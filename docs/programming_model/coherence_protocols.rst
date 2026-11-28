@@ -366,10 +366,10 @@ this rule means for each retention:
 - Under ``PURGE`` (both CXL stores included) a reader whose read request is
   out when its node's write turn arrives waits for that turn to come back:
   the home grants the request in the read phase that follows it.  An EDT that
-  holds a DB's write turn while it waits for another DB's create therefore
-  keeps waiting every reader of that DB that its node did not serve on
-  arrival, the readers of its own node that asked before the turn arrived
-  included.
+  holds a DB's write turn while it waits for another DB's announce to reach
+  its home therefore keeps waiting every reader of the first DB that its node
+  did not serve on arrival, the readers of its own node that asked before the
+  turn arrived included.
 - Under ``RETAIN`` the home sends a read request to the owner its lock word
   names: at once when no migration is under way, and otherwise at the
   confirmation that leaves no write request queued.  A reader whose read

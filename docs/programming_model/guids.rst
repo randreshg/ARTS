@@ -210,17 +210,17 @@ rank's **cache** of a block is a different thing — the landing and coherence
 state that rank keeps for it, made the first time the rank touches the block
 and never by a create.
 
-The create installs the creator's descriptor on its own rank before it
-returns (a create under ``ARTS_DB_PROP_NO_ACQUIRE`` on another rank makes
-none), and a creator on a rank other than the block's home announces the
-block to the home once that descriptor is installed; the home installs the
-block from the announce.  Nothing can name the GUID before the create
-returns it, so the creator's slot is empty when the create installs, and a
-rank's first touch of the block comes after it.  A request, a release leg, a
-destroy or an acquire on the home's own rank that reaches the home before the
-announce — the name travelled to another rank by an edge faster than the
-announce — waits on the slot's out-of-order list until the block is installed.
-On the arms where a creator's first publish goes back to the home
+The create installs the creator's descriptor on its own rank before it returns
+(a create under ``ARTS_DB_PROP_NO_ACQUIRE`` on another rank makes none), and a
+creator on a rank other than the block's home announces the block to the home
+after installing that descriptor, or at once when it makes none; the home
+installs the block from the announce.  Nothing can name the GUID before the
+create returns it, so the creator's slot is empty when the create installs,
+and a rank's first touch of the block comes after it.  A request, a release
+leg, a destroy or an acquire on the home's own rank that reaches the home
+before the announce — the name travelled to another rank by an edge faster
+than the announce — waits on the slot's out-of-order list until the block is
+installed.  On the arms where a creator's first publish goes back to the home
 ({VAL,INV}·HOME, and FLUSH), the home answers the announce with a credit for
 that publish.
 

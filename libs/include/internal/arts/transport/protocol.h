@@ -56,7 +56,7 @@ enum arts_msg_type {
   MSG_TIME_SYNC_RESPONSE,
   /* coherence protocol messages.  The dispatcher routes these to
    * arts_handler_db_* in libs/src/core/coherence/handlers.c.
-   * Sequential append (CLAUDE.md rule: NO gaps in this enum). */
+   * Members are appended in order, with no gaps and no explicit values. */
   MSG_DB_GRANT_REQUEST,
   MSG_DB_GRANT_RESPONSE,
   MSG_DB_PUBLISH,
