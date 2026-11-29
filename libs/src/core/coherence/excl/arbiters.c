@@ -391,8 +391,8 @@ static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
   uint32_t act = CACHE_ACT_NONE;
   /* ro_granted = "this rank owes the home exactly one RO_RETURN" (and, while
    * the read request is out, the early-recall token).  A read grant sets it;
-   * the ro_st -> IDLE TRANSITION clears it (OWN_RO, and REL_RO on a grant
-   * marked for return), not the rc zero edge: under RETAIN rc oscillates
+   * the ro_st -> IDLE TRANSITION clears it (OWN_RO, REL_RO on a grant marked
+   * for return, and CANCEL), not the rc zero edge: under RETAIN rc oscillates
    * 0<->1 while the grant is retained, so clearing on the edge would drop the
    * token on the first release and the eventual recall-driven return would
    * never be sent — the home's r would stick.  An owner serving its own
@@ -549,6 +549,22 @@ static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
       act = CACHE_ACT_REL_RO; /* the edge; the caller derives any send */
     }
     break;
+  case CACHE_OP_CANCEL:
+    /* A read grant, retained or marked for return, is cancelled whatever its
+     * reader count: a reader that releases later finds the read axis idle.
+     * A pending read request, its early token included, is no grant and is
+     * left; a grant always carries ro_granted, so one without it is
+     * refused. */
+    if (ros != CACHE_ST_GRANT && ros != CACHE_ST_GRANT_PURGE) {
+      break;
+    }
+    if (!CACHE_GRANTED(cur)) {
+      act = CACHE_ACT_LATE;
+      break;
+    }
+    next = cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK);
+    act = CACHE_ACT_CANCELLED;
+    break;
   default:
     break;
   }
@@ -569,7 +585,7 @@ static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
  * [phase:2 | owner:14 | w:24 | r:24], run inside a CAS-retry loop.  This IS the
  * home phase-transition table.
  *
- * The transitions:
+ * The transitions on a live word (phase IDLE, RW or RO):
  *   RW_REQ  : w++; phase==IDLE → phase=RW, action=MIGRATE.
  *             (phase==RW: just queue, the next migrate fires at CONFIRM;
  *             phase==RO: hold, r untouched)
@@ -579,6 +595,16 @@ static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
  *             elif r>0 → phase=RO + SERVE_ALL (RW→RO flip); else phase=IDLE.
  *   RO_RET  : r--; on r==0: w>0 → phase=RW + MIGRATE (RO→RW flip);
  *             else phase=IDLE.
+ *   TEARDOWN: phase=TORN; owner, w and r kept.
+ *   RO_CANCEL: unchanged (only a torn word counts a cancel).
+ *
+ * The transitions on a torn word (phase TORN, which nothing clears), each a
+ * counting step at most, with no action:
+ *   RO_RET, RO_CANCEL : r--.
+ *   CONFIRM           : w--, owner=new_owner.
+ *   RW_REQ, RO_REQ    : refused, the word unchanged: neither counted nor
+ *                       served.
+ *   TEARDOWN          : unchanged.
  *
  * phase==RW means a migration is in flight and phase==RO that read grants are
  * being served; no separate flag carries either — everything lives in the
@@ -588,19 +614,23 @@ static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
  * target / served reader(s) are resolved by the caller from
  * rw_waiters/ro_waiters.
  *
- * w and r never pass their fields, and a CONFIRM or RO_RET finds its count
- * above zero, the caller's precondition, which no run inside the contract
- * breaks; a count moves by adding its unit to the word, so one at zero
- * borrows from the fields above it. */
+ * w and r never pass their fields, and a CONFIRM, RO_RET or torn RO_CANCEL
+ * finds its count above zero, the caller's precondition, which no run inside
+ * the contract breaks; a count moves by adding its unit to the word, so one
+ * at zero borrows from the fields above it. */
 static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
     uint64_t cur, int op, unsigned int new_owner, uint32_t *out_action) {
   uint32_t phase = LOCK_PHASE(cur);
   uint32_t w = LOCK_W(cur);
   uint32_t r = LOCK_R(cur);
+  bool torn = phase == EXCL_PHASE_TORN;
   uint64_t next = cur;
   uint32_t action = EXCL_ACTION_NONE;
   switch (op) {
   case EXCL_OP_RW_ACQ:
+    if (torn) {
+      break; /* refused: neither counted nor served */
+    }
     next = cur + EXCL_STATE_W_ONE;
     if (phase == EXCL_PHASE_IDLE) {
       next |= EXCL_STATE_PHASE_AT(EXCL_PHASE_RW);
@@ -610,6 +640,9 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
      * phase==RO: hold (r unaffected here — the RW parks in rw_waiters). */
     break;
   case EXCL_OP_RO_ACQ:
+    if (torn) {
+      break; /* refused: neither counted nor served */
+    }
     next = cur + EXCL_STATE_R_ONE;
     if (phase == EXCL_PHASE_RO) {
       action = EXCL_ACTION_FORWARD_SERVE_ONE;
@@ -623,6 +656,9 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
     next = ((cur - EXCL_STATE_W_ONE) & ~EXCL_STATE_OWNER_FIELD) |
            (((uint64_t)new_owner & EXCL_STATE_OWNER_MASK)
             << EXCL_STATE_OWNER_SHIFT);
+    if (torn) {
+      break; /* the counting step and the owner alone */
+    }
     if (w - 1u > 0u) {
       action = EXCL_ACTION_FORWARD_MIGRATE; /* RW chain */
     } else if (r > 0u) {
@@ -635,6 +671,9 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
     break;
   case EXCL_OP_RO_RET:
     next = cur - EXCL_STATE_R_ONE;
+    if (torn) {
+      break; /* the counting step alone */
+    }
     if (r - 1u == 0u) {
       if (w > 0u) {
         next = (next & ~EXCL_STATE_PHASE_FIELD) |
@@ -645,10 +684,31 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
       }
     }
     break;
+  case EXCL_OP_TEARDOWN:
+    if (!torn) {
+      next = (cur & ~EXCL_STATE_PHASE_FIELD) |
+             EXCL_STATE_PHASE_AT(EXCL_PHASE_TORN);
+    }
+    break;
+  case EXCL_OP_RO_CANCEL:
+    if (torn) {
+      next = cur - EXCL_STATE_R_ONE;
+    }
+    break;
   default:
     break;
   }
   *out_action = action;
   return next;
+}
+
+/* Whether the committed transition pre → next takes a torn word's r from
+ * above zero to zero.  No transition raises a torn word's r, so at most one
+ * per word does; the transition that tears the word (pre not torn) never
+ * does, whatever r it leaves. */
+static ARTS_ALWAYS_INLINE bool lock_owner_drops_debts(uint64_t pre,
+                                                      uint64_t next) {
+  return LOCK_PHASE(pre) == EXCL_PHASE_TORN && LOCK_R(pre) != 0u &&
+         LOCK_R(next) == 0u;
 }
 #endif /* ARTS_RETENTION_RETAIN */

@@ -277,7 +277,7 @@ extern "C" {
  * the CONFIRM whose CAS returns w to zero drops it, at the end of its
  * frame.
  *
- *   phase  ∈ {IDLE=0, RW=1, RO=2} — current arbitration phase.
+ *   phase  ∈ {IDLE=0, RW=1, RO=2, TORN=3} — current arbitration phase.
  *   owner  = 14-bit rank of the current data-owning node (ARTS_GUID_RANK_BITS).
  *            Packing owner here lets CONFIRM set owner+w--+phase in ONE CAS.
  *   w      = count of RW requests whose migration the home has not yet
@@ -287,7 +287,15 @@ extern "C" {
  *            come back (held through a write phase, forwarded, or answered by
  *            the owner itself); the RO→RW flip fires at r==0.  r may
  *            transiently exceed the number of distinct reader ranks under
- *            network reorder (commutative ±1 accounting tolerates this). */
+ *            network reorder (commutative ±1 accounting tolerates this).
+ *
+ * TORN is the phase EXCL_OP_TEARDOWN sets on a word not torn and no row
+ * clears; owner, w and r keep their meaning.  A torn word admits exactly
+ * its counting steps, none of which moves the phase or decides an action:
+ * EXCL_OP_RO_RET and EXCL_OP_RO_CANCEL take one from r, and EXCL_OP_CONFIRM
+ * takes one from w and writes the owner.  An acquire leaves it unchanged,
+ * neither counted nor served.  No row raises a torn word's r, so at most one
+ * takes it from above zero to zero (lock_owner_drops_debts, arbiters.c). */
 #ifdef ARTS_RETENTION_RETAIN
 #define EXCL_STATE_R_BITS 24
 #define EXCL_STATE_W_BITS 24
@@ -309,6 +317,7 @@ extern "C" {
 #define EXCL_PHASE_IDLE 0u
 #define EXCL_PHASE_RW 1u
 #define EXCL_PHASE_RO 2u
+#define EXCL_PHASE_TORN 3u
 
 /* Getters. */
 #define LOCK_R(s) ((uint32_t)(((s) >> EXCL_STATE_R_SHIFT) & EXCL_STATE_R_MASK))
@@ -367,6 +376,11 @@ extern "C" {
 #define EXCL_OP_RO_ACQ 1
 #define EXCL_OP_CONFIRM 2 /* new owner confirms migration complete */
 #define EXCL_OP_RO_RET 3  /* reader returns RO (r--) */
+/* Tears a word not torn (phase TORN; owner, w and r kept); a torn word is
+ * left as it is. */
+#define EXCL_OP_TEARDOWN 4
+/* r-- on a torn word; a word not torn is left as it is. */
+#define EXCL_OP_RO_CANCEL 5
 
 #define EXCL_ACTION_NONE 0
 #define EXCL_ACTION_FORWARD_MIGRATE                                            \
@@ -433,6 +447,12 @@ extern "C" {
 /* The home forwarded this rank, the owner, its own read request: the
  * request's answer, given here from the resident bytes. */
 #define CACHE_OP_OWN_RO 8
+/* Cancels a read grant, in either granted state and whatever its reader
+ * count: ro_st returns to IDLE and ro_granted clears with it, every other
+ * field kept.  A pending read request (its early token included) and an
+ * idle read axis are left as they are, and a granted state without
+ * ro_granted is refused. */
+#define CACHE_OP_CANCEL 9
 /* The forwards that serve another rank or migrate the block do not transit
  * the arbiter: arts_handler_db_excl_forward installs migrate_target or pushes
  * ro_serve itself (the target is not a pure-function output). */
@@ -455,10 +475,12 @@ extern "C" {
 #define CACHE_ACT_DRAIN_RO 6
 #define CACHE_ACT_REL_RO 8     /* the rc zero edge was reached */
 #define CACHE_ACT_MIGRATE 9  /* wc 0-edge + migrate_target set: send DELIVER */
-/* A transition for no request this rank has out, or a count that would pass
- * its field: the commit site raises it.  The arbiter leaves the word
- * unchanged. */
+/* A transition for no request this rank has out, a count that would pass its
+ * field, or a cancel of a read grant without ro_granted: the commit site
+ * raises it.  The arbiter leaves the word unchanged. */
 #define CACHE_ACT_LATE 10
+/* CACHE_OP_CANCEL took a read grant and its ro_granted to IDLE. */
+#define CACHE_ACT_CANCELLED 11
 
 /* CACHE_ACT_REL_RO marks the edge, NOT the wire send.  Whether a RO_RETURN goes
  * out is derived from the COMMITTED transition by the caller —
