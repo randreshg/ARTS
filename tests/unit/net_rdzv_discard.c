@@ -166,7 +166,8 @@ static unsigned levels_now(void) {
 
 int main(void) {
   setenv("FI_PROVIDER", "tcp", 1);
-  arts_net_init(NULL, NULL, NULL, false);
+  /* One process: loopback, which no interface coming or going changes. */
+  arts_net_init(NULL, NULL, NULL, true);
   if (!arts_regpool_init(arts_net_domain(), arts_net_mr_endpoint(),
                          (size_t)16 * 1024 * 1024, 0)) {
     printf("FAIL net_rdzv_discard: regpool init failed\n");

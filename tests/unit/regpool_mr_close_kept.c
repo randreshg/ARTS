@@ -103,7 +103,8 @@ static int failing_close(struct fid *fid) {
 
 int main(void) {
   setenv("FI_PROVIDER", "tcp", 1);
-  arts_net_init(NULL, NULL, NULL, false);
+  /* One process: loopback, which no interface coming or going changes. */
+  arts_net_init(NULL, NULL, NULL, true);
   if (!arts_regpool_init(arts_net_domain(), arts_net_mr_endpoint(), SLAB_BYTES,
                          0)) {
     printf("FAIL regpool_mr_close_kept: regpool init failed\n");

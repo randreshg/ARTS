@@ -107,7 +107,8 @@ static bool wait_for(int want) {
 int main(void) {
   setenv("FI_PROVIDER", "tcp", 1);
 
-  arts_net_init(NULL, NULL, NULL, false); /* auto -- FI_PROVIDER above still applies */
+  /* One process: loopback, which no interface coming or going changes. */
+  arts_net_init(NULL, NULL, NULL, true); /* auto -- FI_PROVIDER above still applies */
   /* Registered pool for the bounce/send path AND the recv landing buffers
    * (needs net_init's domain). */
   if (!arts_regpool_init(arts_net_domain(), arts_net_mr_endpoint(), (size_t)32 * 1024 * 1024, 0)) {
