@@ -529,15 +529,17 @@ void arts_db_drain_publication_waiters(struct arts_db_cache_s *cache) {
 /* ===== Release path =============================================== */
 /* ================================================================== */
 
-/* ===== release-reply wait (shared coherence service) ===============
+/* ===== reply wait (shared coherence service) =======================
  *
- * A release that must not return before the home has answered blocks on a
- * semaphore that the answer posts.  Compiled for every arm; declared in
- * coherence/coherence.h so the arm TUs can invoke it. */
+ * A release that must not return before the home has answered, and a create
+ * whose home is another rank until the home's answer brings the block's name,
+ * block on a semaphore that the answer posts.  Compiled for every arm;
+ * declared in coherence/coherence.h so the arm TUs and the create can invoke
+ * it. */
 void arts_db_await_ack(sem_t *cv) {
   while (sem_wait(cv) != 0) {
     if (errno != EINTR) {
-      ARTS_ERROR("coherence: a release wait failed: %s", strerror(errno));
+      ARTS_ERROR("coherence: a reply wait failed: %s", strerror(errno));
     }
   }
 }
@@ -791,10 +793,10 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
                "mint none; binary mode mismatch?",
                (unsigned long)cache->db_guid);
 #else
-    /* Relaxed stores: two teachers (ACK refill, CREATE_RETURN) may overlap,
-     * but every teacher writes the same {addr, rkey} — one DB has ONE stable
-     * buffer — so the only ordering that matters is the txid release-store
-     * publishing the triple to the consuming exchange. */
+    /* Relaxed stores: every teacher (this ACK refill, the create's answer
+     * written before the creator's install) writes the same {addr, rkey} —
+     * one DB has ONE stable buffer — so the only ordering that matters is the
+     * txid release-store publishing the triple to the consuming exchange. */
     atomic_store_explicit(&cache->home_pub_addr, a->credit_addr,
                           memory_order_relaxed);
     atomic_store_explicit(&cache->home_pub_rkey, a->credit_rkey,

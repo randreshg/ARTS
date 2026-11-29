@@ -87,7 +87,6 @@ static void recorder(void *item, void *args) {
 
 void arts_handler_edt_create(void *i, void *a) { recorder(i, a); }
 void arts_handler_event_create(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_create(void *i, void *a) { recorder(i, a); }
 void arts_handler_event_satisfy_slot(void *i, void *a) { recorder(i, a); }
 void arts_handler_edt_satisfy_slot(void *i, void *a) { recorder(i, a); }
 void arts_handler_event_add_dependence(void *i, void *a) { recorder(i, a); }

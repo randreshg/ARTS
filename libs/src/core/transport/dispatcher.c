@@ -218,10 +218,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #endif /* grant-arm PURGE */
   /* GRANT_INVALIDATE — protocol-split.
    *   VAL, INV under RETAIN (HOME and OWNER): NOT deferred.  Home publishes the
-   *           invalidate target (rw_holder) only after that rank's cache
-   *           install — the CONFIRM owner-swap (post-install in both read
-   *           sources) or the DB_CREATE on the creator — so the target's
-   *           cache is provably already installed when INVALIDATE arrives.
+   *           invalidate target (rw_holder) after that rank's cache install
+   *           (the CONFIRM owner-swap, post-install in both read sources), or,
+   *           for the creator, in the create's request body before the
+   *           creator installs; an INVALIDATE follows a request for the
+   *           block, and the block's name reaches no requester before the
+   *           create returned it to the creator, which installs first, so
+   *           the target's cache is provably already installed when
+   *           INVALIDATE arrives.
    *           Call the pure handler body directly with the looked-up cache.
    *   EXCL: no migrating grant; PURGE: the holder returns the grant itself.
    *           Both refuse the message below. */
@@ -261,10 +265,11 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     };
     /* Pin the db_s for the handler's duration (the embedded cache is its FIRST
      * member, offset 0) so a concurrent DESTROY on another progress thread
-     * cannot free it mid-handler.  The home publishes the rw_holder target only
-     * after that rank's cache install, so the db_s is present for every
-     * program within the destroy contract.  A destroy issued while the
-     * requester's acquire was pending may have NULLed the route slot first;
+     * cannot free it mid-handler.  The home sends an INVALIDATE only for a
+     * request that names the block, which follows the holder's cache install
+     * (above), so the db_s is present for every program within the destroy
+     * contract.  A destroy issued while the requester's acquire was pending
+     * may have NULLed the route slot first;
      * the teardown frees the waiters, so an orphaned INVALIDATE for a
      * torn-down DB is simply dropped, and the home, whose teardown sent that
      * destroy, keeps the count of the tenure the INVALIDATE carried until the
@@ -332,22 +337,20 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
 #endif /* model dispatch for MSG_DB_SNAPSHOT_REQUEST and _RESPONSE */
   case MSG_DB_CREATE: {
-    ARTS_DEBUG("Coh DB_CREATE_COHERENT Received");
-    struct arts_msg_db_create_coherent_packet_s *pack =
-        (struct arts_msg_db_create_coherent_packet_s *)(packet);
-#ifndef NDEBUG
-    /* A create mints a data-block GUID from its own slice of the home's
-     * seqs, and only its creator announces it. */
-    if (ARTS_GUID_DB_GET_SEQ(pack->db_guid) / arts_db_seq_budget !=
-        pack->header.rank) {
-      ARTS_ERROR("DB GUID %lu minted by rank %lu arrived from rank %u",
-                 (unsigned long)pack->db_guid,
-                 (unsigned long)(ARTS_GUID_DB_GET_SEQ(pack->db_guid) /
-                                 arts_db_seq_budget),
-                 pack->header.rank);
-    }
-#endif
-    arts_db_create_announce_enter(pack);
+    ARTS_DEBUG("Coh DB_CREATE Received");
+    /* The home issues the block's name, installs the block and answers;
+     * nothing names the block before this body, so there is nothing to look
+     * up. */
+    arts_handler_db_create((const struct arts_msg_db_create_packet_s *)packet);
+    break;
+  }
+  case MSG_DB_CREATE_RETURN: {
+    ARTS_DEBUG("Coh CREATE_RETURN Received");
+    /* An answer: it reaches the creating worker through the rendezvous its cv
+     * names, by no lookup (the creator has no descriptor of the block before
+     * it). */
+    arts_handler_db_create_return(
+        (const struct arts_msg_db_create_return_packet_s *)packet);
     break;
   }
   case MSG_DB_DESTROY: {
@@ -455,10 +458,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_flush_announce_packet_s *)(packet);
     struct arts_ooo_args_db_flush_announce_s args = {
         .releaser = pack->header.rank, .db_guid = pack->db_guid, .sem = pack->sem};
-    /* A remote creator releases as soon as it has written its copy, which can
-     * be before its own CREATE has been handled here; a route-table miss
-     * cannot tell that from a destroy, so the announce defers and replays on
-     * the install's drain. */
+    /* The leg of a write-back that found no credit.  Its sender holds the
+     * block, whose home installed it before any rank learned its name, so the
+     * engine runs the announce at once on the installed block. */
     arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_FLUSH_ANNOUNCE, &args,
                                     sizeof(args));
     break;
@@ -567,35 +569,11 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
  * write-through) and INV under either read source (its release always asks the
  * home for an invalidation round, carrying payload only under HOME). */
 #if defined(ARTS_VALIDITY_FLUSH)
-  /* PUBLISH / PUBLISH_ACK are refused in one place below; the create's line
-   * credential is this arm's too, and lands in its own cache fields. */
-  case MSG_DB_CREATE_RETURN: {
-    ARTS_DEBUG("Coh CREATE_RETURN Received");
-    struct arts_msg_db_create_return_packet_s *pack =
-        (struct arts_msg_db_create_return_packet_s *)(packet);
-    /* Cat-C lookup-or-drop: record the creator's first flush credit.  The
-     * creator always installed its descriptor before sending the create this
-     * answers, so a MISS means the DB is already destroyed — the credit dies
-     * with it (a credit is a hint, never a precondition). */
-    arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-    if (db != NULL && pack->credit_txid != 0) {
-      struct arts_db_cache_s *cache = &db->cache;
-      atomic_store_explicit(&cache->home_line_addr, pack->credit_addr,
-                            memory_order_relaxed);
-      atomic_store_explicit(&cache->home_line_rkey, pack->credit_rkey,
-                            memory_order_relaxed);
-      atomic_store_explicit(&cache->flush_txid, pack->credit_txid,
-                            memory_order_release);
-    }
-    arts_shared_release(&h);
-    break;
-  }
+/* Refused in one place below: this arm publishes nothing at a release. */
 #elif defined(ARTS_VALIDITY_EXCL) ||                                         \
     (defined(ARTS_READ_SOURCE_OWNER) && !defined(ARTS_VALIDITY_INV))
   case MSG_DB_PUBLISH:
-  case MSG_DB_PUBLISH_ACK:
-  case MSG_DB_CREATE_RETURN: {
+  case MSG_DB_PUBLISH_ACK: {
     ARTS_ERROR("this build received publish message type %d from rank %u — "
                "its releases publish nothing; binary mode mismatch?",
                packet->message_type, packet->rank);
@@ -643,38 +621,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     arts_handler_db_publish_ack(&args);
     break;
   }
-#ifdef ARTS_READ_SOURCE_HOME
-  case MSG_DB_CREATE_RETURN: {
-    ARTS_DEBUG("Coh CREATE_RETURN Received");
-    struct arts_msg_db_create_return_packet_s *pack =
-        (struct arts_msg_db_create_return_packet_s *)(packet);
-    /* Cat-C lookup-or-drop: record the creator's first publish credit.  The
-     * creator always installed its descriptor before sending the create this
-     * answers, so a MISS means the DB is already destroyed — the credit dies
-     * with it (a credit is a hint, never a precondition). */
-    arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-    if (db != NULL && pack->credit_txid != 0) {
-      struct arts_db_cache_s *cache = &db->cache;
-      atomic_store_explicit(&cache->home_pub_addr, pack->credit_addr,
-                            memory_order_relaxed);
-      atomic_store_explicit(&cache->home_pub_rkey, pack->credit_rkey,
-                            memory_order_relaxed);
-      atomic_store_explicit(&cache->home_pub_txid, pack->credit_txid,
-                            memory_order_release);
-    }
-    arts_shared_release(&h);
-    break;
-  }
-#else  /* INV·OWNER: its creates mint no credit */
-  case MSG_DB_CREATE_RETURN: {
-    ARTS_ERROR("this build received a create credit from rank %u — its "
-               "creates mint none; binary mode mismatch?",
-               packet->rank);
-    break;
-  }
-#endif /* ARTS_READ_SOURCE_HOME */
-#endif /* arm dispatch for MSG_DB_PUBLISH, _PUBLISH_ACK and _CREATE_RETURN */
+#endif /* arm dispatch for MSG_DB_PUBLISH and _PUBLISH_ACK */
   case MSG_EVENT_DESTROY: {
     ARTS_DEBUG("Event Destroy Received");
     /* Decode the GUID and route into the OoO engine.  A DESTROY that races
@@ -847,19 +794,17 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .cv = pack->cv,
         .rdzv_txid = pack->rdzv_txid,
     };
-    /* An absent home slot means the create has not landed yet: a
-     * creator-remote seeded RW hold releases via the announce leg, ordered
-     * only after its own DB_CREATE_COHERENT, and with >= 2 progress threads
-     * the two can dispatch out of per-peer order.  Defer, and the
-     * install-time drain replays it.
+    /* A release's sender holds the block, whose home installed it before any
+     * rank learned its name, so the home slot is occupied when a release
+     * arrives: the park below is reached by no program that destroys a block
+     * only after every hold's release.
      *
      * A release cannot outlive its DB: every release still owed is counted in
      * the home's lock_state, and a destroy only MARKS that word — the teardown
      * that detaches the slot runs at the zero edge, after the last owed
      * release has landed and decremented.  So a release message that arrives
      * after the destroy (the program released first, but nothing orders the
-     * two deliveries) still finds the marked home, and a release that finds
-     * the slot absent is waiting for the create, never for a teardown.
+     * two deliveries) still finds the marked home.
      * When the slot is present, run the release inline on the pinned db_s. */
     arts_shared_ptr_t db_h = arts_route_table_lookup_db(pack->db_guid);
     struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(db_h);
@@ -1008,10 +953,12 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .cookie = pack->rdzv.cookie},
         .token = pack->token,
     };
-    /* The home names a holder only after that holder's install (its CONFIRM,
-     * or the creator's own announce), so an empty slot here is a cache
-     * destroyed since, which only a destroy issued with the reader's acquire
-     * in progress leaves.  Never an early arrival: dropped, never parked. */
+    /* The home names a holder after that holder's install (its CONFIRM), or
+     * names the creator before it installs, and a redirect follows a request
+     * that names the block, which reaches no reader before the creator
+     * installed its descriptor, so an empty slot here is a cache destroyed
+     * since, which only a destroy issued with the reader's acquire in
+     * progress leaves.  Never an early arrival: dropped, never parked. */
     {
       arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
       struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);

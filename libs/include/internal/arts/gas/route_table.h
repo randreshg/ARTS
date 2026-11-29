@@ -370,11 +370,12 @@ bool arts_route_item_install_data(arts_route_item_t *item, void *obj,
 void arts_route_table_reserve_or_lookup(arts_guid_t key,
                                         arts_route_item_t **out);
 
-/* Reserve the slot of a GUID this thread minted itself (for this rank, or a
- * data block's GUID from this rank's slice of another home's space) inside a
- * create that has not returned, and that nothing has named to another thread:
- * no other reservation of it can exist, so the first free slot of its probe
- * sequence publishes it at once, with no claim, fence or settle, and the
+/* Reserve the slot of a GUID that nothing has named to another thread of this
+ * rank: one this thread minted for this rank inside a create that has not
+ * returned (the home's body of another rank's create request included), or a
+ * data block's GUID that answered this thread's own create request.  No other
+ * reservation of it can exist on this rank, so the first free slot of its
+ * probe sequence publishes it at once, with no claim, fence or settle, and the
  * reservation never waits.  The caller must not name the GUID anywhere (a
  * message, a parameter, a shared word) before this returns; a Debug build
  * ends the process when another reservation of it is visible. */

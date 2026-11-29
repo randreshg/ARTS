@@ -3620,6 +3620,61 @@ foreach(_v 2n_9w_1p 2n_8w_2p 4n_4w_1p)
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 
+# shutdown_blocked_create_ends: a create homed on another rank whose answer is
+# held at the home (arts_db_create_answer_hook, after the home's install and
+# before the answer leaves) when the run ends, so the creating worker is asleep
+# in its create at the end.  The held thread is one of the home's two progress
+# threads and the other reaps the end's traffic, so only the variant with two
+# progress threads runs it.  Rank 0 prints the verdict before it posts the end
+# and rank 1's oracle prints its skip after its stop poll, so one pass item
+# spans both lines (run_test joins items with '|'): the creator's rank finds a
+# thread that never stopped.  The shutdown leaves work undone by design, so the
+# fail list names the defect forms of the skip alone.  The hook and the DEBUG
+# line it judges exist only with the injection hooks and the teardown at log
+# level 3: the reference tree and its ThreadSanitizer twin.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION AND ARTS_DEBUG_TEARDOWN AND
+   ARTS_LOG_LEVEL GREATER_EQUAL 3)
+    add_arts_test(shutdown_blocked_create_ends)
+    register_multinode_test(shutdown_blocked_create_ends TIMEOUT 60
+                            VARIANTS 2n_8w_2p)
+    arts_test_properties(shutdown_blocked_create_ends_2n_8w_2p PROPERTIES
+        PASS_REGULAR_EXPRESSION
+        "PASS: shutdown_blocked_create_ends reached shutdown.*\\[1:[0-9]+\\] [^\n]*teardown skipped: [0-9]+ thread\\(s\\) still running"
+        FAIL_REGULAR_EXPRESSION
+        "FAIL:;teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) stopped mid-transition)")
+endif()
+
+# db_create_refuses_non_rank: a data-block create whose hint names no rank of
+# the run (a rank past the last, ARTS_HINT_ANY_RANK, ARTS_HINT_ROUND_ROBIN),
+# with the creator's hold or with ARTS_DB_PROP_NO_ACQUIRE, ends the run with
+# status 1 and the error naming the hint, before anything is sent, in every
+# build.  The check is shared code, so the reference tree and its Release twin
+# run it.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(db_create_refuses_non_rank)
+    arts_test_cfg(_cfg 1n_20w)
+    foreach(_shape past_n any_rank round_robin)
+        foreach(_mode hold no_acquire)
+            set(_name db_create_refuses_non_rank_${_shape}_${_mode})
+            if(_mode STREQUAL "no_acquire")
+                set(_mode_arg no_acquire)
+            else()
+                set(_mode_arg "")
+            endif()
+            arts_add_test(${_name} STATUS 1
+                          COMMAND db_create_refuses_non_rank ${_shape}
+                                  ${_mode_arg})
+            set_tests_properties(${_name} PROPERTIES
+                LABELS "single_node"
+                TIMEOUT 30
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                PASS_REGULAR_EXPRESSION
+                "arts_db_create: hint rank [0-9]+ names no rank of this run")
+        endforeach()
+    endforeach()
+endif()
+
 # db_destroy_gpu_kind_remote: a GPU-kind block is destroyed by a task on a rank
 # other than its home, and the home polls until the block is no longer
 # installed.  A GPU kind's destroy retires its descriptor whatever the cell, so

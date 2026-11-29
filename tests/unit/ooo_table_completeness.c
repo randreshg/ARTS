@@ -48,7 +48,6 @@
 
 MK_HANDLER(arts_handler_edt_create)
 MK_HANDLER(arts_handler_event_create)
-MK_HANDLER(arts_handler_db_create)
 MK_HANDLER(arts_handler_event_satisfy_slot)
 MK_HANDLER(arts_handler_edt_satisfy_slot)
 MK_HANDLER(arts_handler_event_add_dependence)
@@ -129,7 +128,6 @@ struct expect_s {
 static const struct expect_s g_expect[] = {
     E(OOO_EDT_CREATE, arts_handler_edt_create),
     E(OOO_EVENT_CREATE, arts_handler_event_create),
-    E(OOO_DB_CREATE, arts_handler_db_create),
     E(OOO_EVENT_SATISFY_SLOT, arts_handler_event_satisfy_slot),
     E(OOO_EDT_SATISFY_SLOT, arts_handler_edt_satisfy_slot),
     E(OOO_EVENT_ADD_DEPENDENCE, arts_handler_event_add_dependence),

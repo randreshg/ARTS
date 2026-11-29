@@ -12,7 +12,7 @@
 /// Without a roster bit its cache outlives the block and goes on naming a
 /// slot the block no longer names, which no value oracle can see: a stale
 /// reference is not lost memory.  So the two halves are asserted directly —
-/// the home names the creator's rank once the create's announce is in, and
+/// the home names the creator's rank once the create has returned, and
 /// the creator's cache no longer names a slot once the block is destroyed.
 
 #include "arts.h"
@@ -62,7 +62,7 @@ struct roster_probe_s {
 
 /* depv[0] = the creator's completion event, depv[1] = the block, RO — the read
  * dependence is the ordering against the create: the home serves it only once
- * the announce has installed the object here.  paramv = {the block, the
+ * the create's request has installed the object here.  paramv = {the block, the
  * creator's rank}. */
 static void home_check_edt(uint32_t paramc, const uint64_t *paramv,
                            uint32_t depc, arts_edt_dep_t depv[]) {
@@ -76,7 +76,7 @@ static void home_check_edt(uint32_t paramc, const uint64_t *paramv,
   arts_shared_ptr_t h = arts_route_table_lookup_db(g);
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
   if (db == NULL || !db->home_initialized) {
-    fail("the home has no directory for a block it was announced");
+    fail("the home has no directory for a block created homed on it");
   } else {
     struct arts_rank_bitset_cursor_s c =
         arts_rank_bitset_cursor(&db->cached_ranks);

@@ -195,7 +195,7 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db) { (void)db; }
 /* ===== arts_db_create_install_home_buffer ===============================
  * The data lives with its owner, the creator at create time; the home holds no
  * canonical buffer.  Nothing to install at create — the creator's own cache
- * buffer is installed by db_create_in_place / the DB_CREATE handler. */
+ * buffer is installed by the create on the creator's rank. */
 void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
                                         uint64_t db_size) {
   (void)cache;

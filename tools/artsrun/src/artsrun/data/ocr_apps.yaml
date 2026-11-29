@@ -128,8 +128,10 @@ apps:
     # the same coordinate.  Without the second plane every tile stays
     # creator-homed on rank 0 in the hinted binary too.  Balance is max/avg
     # 1.009 / 1.036 / 1.091 at 2 / 8 / 32 ranks with no idle rank.  PREAMBLE
-    # COST of the DB plane is now the 14,028 remote DB_CREATE_COHERENT messages
-    # and nothing else: the creating task holds no tile, so there is no
+    # COST of the DB plane is now the 14,028 remote create round trips
+    # (MSG_DB_CREATE + MSG_DB_CREATE_RETURN, issued serially from mainEdt, each
+    # sleeping the creating worker) and nothing else: the creating task holds
+    # no tile, so there is no
     # non-home release and no publish on the {VAL,INV}·HOME arms.  The gate must
     # still measure both ends -- that cost against the steady-state saving
     # (~790 k kernel releases no longer publishing ~80 kB to rank 0, plus

@@ -151,6 +151,16 @@ Pass ``ARTS_DB_PROP_NO_ACQUIRE`` in ``flags`` to skip the creator's
 automatic RW acquire (``*addr`` is then set to ``NULL`` and the first
 consumer EDT performs a normal acquire).
 
+A hint naming a rank other than the creator's makes that rank the block's
+home (an ``ARTS_DB`` block's: a GPU kind lives on its creating rank, and one
+hinted at another rank gets ``NULL_GUID`` with a warning), and the create
+waits for it: the creating worker sleeps until the home's
+answer arrives with the block's GUID, with or without the flag (under
+``ARTS_DB_PROP_NO_ACQUIRE`` the create then installs nothing on the creator's
+rank).  A create whose home is the creator's own rank waits for nothing.  A
+hint whose ``rank`` names no rank of the run ends the run with an error that
+names the rank and the run's rank count.
+
 With or without the flag, a new DB's payload is uninitialized: its contents
 are unspecified until a holder writes them, so a program must not rely on
 what an acquire of a never-written DB reads.

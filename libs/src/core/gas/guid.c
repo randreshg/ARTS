@@ -54,65 +54,61 @@ uint64_t arts_guid_flat_base = 0;
 uint64_t arts_guid_flat_slice = 0;
 
 /* ── DB-kind seq allocator ──────────────────────────────────────────────────
- * DB keys are [szhint:10 | seq:38] (see guid.h).  seq is unique per
- * (home rank, creating rank) with zero communication: every home's seq space
- * is statically sliced by creating rank (arts_db_seq_budget wide), and within
- * this rank's slice a SHARED per-home counter hands out chunks that threads
- * consume through a private cursor — the fast path is a plain thread-local
- * increment, the shared counter is touched once per chunk.  The seqs above
- * the last slice are never minted. */
+ * DB keys are [szhint:10 | seq:38] (see guid.h).  A rank mints the seqs of
+ * the blocks it homes, and only those, from ONE counter shared by its runtime
+ * threads, workers and progress threads alike: a thread claims chunks of it
+ * and consumes each through a private cursor — the fast path is a plain
+ * thread-local increment, the shared counter is touched once per chunk.  Seq
+ * 0 is never minted. */
 #define ARTS_GUID_DB_CHUNK ((uint64_t)1 << 14)
 
-uint64_t arts_db_seq_budget = 0;
-static uint64_t db_seq_creator_base = 0;
-/* [nrank] per-home counters, shared by this rank's minters.  The array is
- * allocated by arts_guid_node_geometry_init before the runtime threads are
- * created, and thread creation publishes the pointer.  Each counter is an ID
+/* This rank's seq counter, the next unclaimed seq: set to 1 by
+ * arts_guid_node_geometry_init before the runtime threads are created (thread
+ * creation publishes it), 0 before that and after the cleanup.  An ID
  * counter: its accesses carry only its own value, since disjointness comes
  * from its RMWs alone. */
-static _Atomic(uint64_t) *db_seq_next = NULL;
+static _Atomic(uint64_t) db_seq_next;
 
 struct db_seq_cursor_s {
   uint64_t cur;
   uint64_t end;
 };
 static ARTS_THREAD_LOCAL struct db_seq_cursor_s *t_db_cursor = NULL;
-/* Every thread parks its cursor array here (own slot, written once at lazy
- * alloc) so global cleanup can free what thread-local storage would strand. */
+/* Every thread parks its cursor here (own slot, written once at lazy alloc)
+ * so global cleanup can free what thread-local storage would strand. */
 static struct db_seq_cursor_s **db_cursor_registry = NULL;
 
-/* Claim `count` consecutive seqs on `home`'s counter.  One atom is both the
- * count and the decision: concurrent claimants receive disjoint spans by the
- * definition of fetch-add, so contiguity and exclusivity need no lock and no
- * observe-then-claim step.  The bound is checked on the RETURNED base — a
+/* Claim `count` consecutive seqs on this rank's counter.  One atom is both
+ * the count and the decision: concurrent claimants receive disjoint spans by
+ * the definition of fetch-add, so contiguity and exclusivity need no lock and
+ * no observe-then-claim step.  The bound is checked on the RETURNED base — a
  * pre-read check would itself be an observe-then-claim race. */
-static uint64_t db_seq_claim(unsigned int home, uint64_t count) {
-  if (db_seq_next == NULL) {
-    /* DB mints require the shared counters the node geometry opens; reaching
-     * here first is an initialization-order bug, not a recoverable state. */
-    ARTS_ERROR("GUID generation: DB seq counters not initialized");
+static uint64_t db_seq_claim(uint64_t count) {
+  uint64_t base =
+      atomic_fetch_add_explicit(&db_seq_next, count, memory_order_relaxed);
+  if (base == 0) {
+    /* DB mints require the counter the node geometry opens; reaching here
+     * first is an initialization-order bug, not a recoverable state. */
+    ARTS_ERROR("GUID generation: the DB seq counter is not initialized");
   }
-  uint64_t base = atomic_fetch_add_explicit(&db_seq_next[home], count,
-                                            memory_order_relaxed);
-  if (base + count > db_seq_creator_base + arts_db_seq_budget) {
-    ARTS_ERROR("GUID generation failed: DB seq slice exhausted "
-               "(home %u, budget %lu)",
-               home, (unsigned long)arts_db_seq_budget);
+  if (base + count > ARTS_GUID_DB_SEQ_MASK + 1) {
+    ARTS_ERROR("GUID generation failed: DB seq space exhausted (home %u)",
+               arts_global_rank_id);
   }
   return base;
 }
 
-static uint64_t db_seq_mint_one(unsigned int home) {
+static uint64_t db_seq_mint_one(void) {
   if (t_db_cursor == NULL) {
     t_db_cursor = (struct db_seq_cursor_s *)arts_calloc(
-        arts_global_rank_count, sizeof(struct db_seq_cursor_s));
+        1, sizeof(struct db_seq_cursor_s));
     if (db_cursor_registry != NULL) {
       db_cursor_registry[arts_thread_info.thread_id] = t_db_cursor;
     }
   }
-  struct db_seq_cursor_s *c = &t_db_cursor[home];
+  struct db_seq_cursor_s *c = t_db_cursor;
   if (c->cur == c->end) {
-    c->cur = db_seq_claim(home, ARTS_GUID_DB_CHUNK);
+    c->cur = db_seq_claim(ARTS_GUID_DB_CHUNK);
     c->end = c->cur + ARTS_GUID_DB_CHUNK;
   }
   return c->cur++;
@@ -141,10 +137,9 @@ static void guid_home_check(unsigned int rank) {
                rank, (unsigned long)ARTS_GUID_RANK_MASK);
   }
   if (rank >= arts_global_rank_count) {
-    /* Both mints index per-home arrays sized to the live rank count (the DB
-     * counters this rank's minters share, each thread's flat counter row) —
-     * an out-of-range home would be a heap write, not a bad key.  Reject
-     * loudly at the boundary instead. */
+    /* The flat mint indexes each thread's counter row by home, sized to the
+     * live rank count — an out-of-range home would be a heap write, not a
+     * bad key.  Reject loudly at the boundary instead. */
     ARTS_ERROR("GUID encode: home rank %u out of range (ranks %u)", rank,
                arts_global_rank_count);
   }
@@ -173,11 +168,10 @@ arts_guid_t arts_guid_create_for_rank(unsigned int rank, unsigned int type) {
   return arts_guid_create_for_rank_internal(rank, type, 1);
 }
 
-arts_guid_t arts_db_guid_mint(unsigned int home, uint64_t len) {
-  guid_home_check(home);
+arts_guid_t arts_db_guid_mint(uint64_t len) {
   return ARTS_GUID_MAKE(
-      ARTS_GUID_DB, home,
-      ARTS_GUID_DB_KEY(arts_db_szhint_encode(len), db_seq_mint_one(home)));
+      ARTS_GUID_DB, arts_global_rank_id,
+      ARTS_GUID_DB_KEY(arts_db_szhint_encode(len), db_seq_mint_one()));
 }
 
 void arts_guid_generator_cleanup() {
@@ -190,8 +184,7 @@ void arts_guid_generator_cleanup() {
   }
   /* The calling thread's cursor was in the registry. */
   t_db_cursor = NULL;
-  arts_free((void *)db_seq_next);
-  db_seq_next = NULL;
+  atomic_store_explicit(&db_seq_next, (uint64_t)0, memory_order_relaxed);
 }
 
 void arts_guid_node_geometry_init(void) {
@@ -200,8 +193,8 @@ void arts_guid_node_geometry_init(void) {
    * rank and thread ids.  Flat keys: rank r owns [r*S, (r+1)*S) with
    * S = 2^48 / N, and its thread t the block of arts_guid_keys_per_thread keys
    * from arts_guid_flat_base + t * arts_guid_keys_per_thread, so no rank's
-   * thread count matters to another's.  DB seqs: creator r owns
-   * [r*B, (r+1)*B) of every home's seq space, B = 2^38 / N. */
+   * thread count matters to another's.  DB seqs: a rank mints only the seqs
+   * of the blocks it homes, so its whole seq space is its own. */
   uint64_t nrank = arts_global_rank_count ? arts_global_rank_count : 1;
   arts_guid_table_count = arts_node_info.total_thread_count;
   uint64_t slice = ((uint64_t)1 << ARTS_GUID_KEY_BITS) / nrank;
@@ -210,15 +203,8 @@ void arts_guid_node_geometry_init(void) {
   arts_guid_flat_base = slice * arts_global_rank_id;
   arts_guid_flat_slice = slice;
 
-  arts_db_seq_budget = (ARTS_GUID_DB_SEQ_MASK + 1) / nrank;
-  db_seq_creator_base = arts_db_seq_budget * arts_global_rank_id;
-  db_seq_next =
-      (_Atomic(uint64_t) *)arts_malloc(sizeof(*db_seq_next) * (size_t)nrank);
-  for (uint64_t r = 0; r < nrank; r++) {
-    /* The first seq of every creator's slice stays unused (a counter
-     * starts one past its slice base). */
-    atomic_init(&db_seq_next[r], db_seq_creator_base + 1);
-  }
+  /* Seq 0 stays unused. */
+  atomic_store_explicit(&db_seq_next, (uint64_t)1, memory_order_relaxed);
   db_cursor_registry = (struct db_seq_cursor_s **)arts_calloc(
       arts_guid_table_count, sizeof(struct db_seq_cursor_s *));
 }

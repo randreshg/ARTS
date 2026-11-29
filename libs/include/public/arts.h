@@ -296,7 +296,8 @@ typedef struct {
  *  ignores them; downstream code may already pass slice info that will
  *  become live in a follow-up patch. */
 typedef struct {
-  /** Target node rank.  ARTS_HINT_CURRENT_RANK | specific rank.  Default
+  /** Target node rank.  ARTS_HINT_CURRENT_RANK | a rank of the run (any
+   *  other value ends the run at the create).  Default
    *  ARTS_HINT_CURRENT_RANK. */
   unsigned int rank;
   /** Reserved for future fine-grained slice access.  Default 0. */
@@ -960,6 +961,16 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
  * between tasks.  Access mode is specified at dependency time via
  * arts_add_dependence(), not at creation.
  *
+ * The block's name is issued at its home rank.  A create whose home is the
+ * calling rank returns at once; one whose home is another rank sends that
+ * rank a request and the calling worker sleeps until the home's answer brings
+ * the name (the EDT does not switch), with or without
+ * @c ARTS_DB_PROP_NO_ACQUIRE.  A home that is no rank of the run ends the run
+ * with an error before anything is sent, for every @p db_type, the GPU kinds
+ * included; a GPU kind (ARTS_DB_GPU_PIN, ARTS_DB_GPU) lives on its creating
+ * rank, so one hinted at another rank of the run gets @c NULL_GUID with a
+ * warning.
+ *
  * @param[out] addr    Receives a pointer to the DB payload (uninitialized).
  *                     Set to @c NULL when @p flags includes
  *                     @c ARTS_DB_PROP_NO_ACQUIRE.
@@ -971,10 +982,11 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
  * @param      flags   Property bits (@c ARTS_DB_PROP_NONE / @c
  *                     ARTS_DB_PROP_NO_ACQUIRE).
  * @param      hint    Advisory metadata.  @c hint->rank selects the home
- *                     node; ARTS_HINT_CURRENT_RANK = current node.  NULL =
- *                     no preference: the build's no-hint DB home policy
- *                     picks the rank (ARTS_NOHINT_DB_HOME: CREATOR default
- *                     — first-touch — or ROUNDROBIN).
+ *                     node, a rank of the run; ARTS_HINT_CURRENT_RANK =
+ *                     current node.  NULL = no preference: the build's
+ *                     no-hint DB home policy picks the rank
+ *                     (ARTS_NOHINT_DB_HOME: CREATOR default — first-touch —
+ *                     or ROUNDROBIN).
  * @return GUID of the created DB.
  * @see arts_db_destroy
  */

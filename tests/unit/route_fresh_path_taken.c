@@ -15,10 +15,11 @@
  * object lives, on the rank whose slot holds it, by an EDT the creator hands
  * it to (an EDT checks its own slot):
  *   - fresh: EDTs, events and data blocks (acquiring and NO_ACQUIRE) created
- *     for this rank with minted GUIDs, and the creator's own descriptor of a
- *     data block homed on another rank;
- *   - general: creates of reserved EDT and event GUIDs, and each EDT, event
- *     and data block a create on another rank homed here.
+ *     for this rank with minted GUIDs, and both installs of a data block
+ *     homed on another rank: the home's, made for the creator's request, and
+ *     the creator's own descriptor, made from the home's answer;
+ *   - general: creates of reserved EDT and event GUIDs, and each EDT and
+ *     event a create on another rank homed here.
  * Only GUIDs the program made are judged, so the runtime's own creates do
  * not enter the oracle.
  */
@@ -187,13 +188,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t dr = arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NONE, &xh);
     arts_db_release(dr);
     /* The creator's own descriptor is checked here first; then the home's
-     * checker, whose read of the block waits for the home's install, looks
-     * at the home's and destroys the block, which also retires the
-     * creator's descriptor. */
+     * checker, which holds the block read-only, looks at the home's and
+     * destroys the block, which also retires the creator's descriptor. */
     arts_event_hint_t ah = ARTS_EVENT_HINT_DEFAULTS;
     ah.rank = r;
     arts_guid_t after = arts_event_create(&ah);
-    uint64_t hpv[5] = {(uint64_t)dr, GENERAL, 2u, 1u, (uint64_t)NULL_GUID};
+    uint64_t hpv[5] = {(uint64_t)dr, FRESH, 2u, 1u, (uint64_t)NULL_GUID};
     arts_guid_t home = edt_on(check_other, r, 5, hpv, 2, NULL_GUID, group);
     arts_add_dependence(after, home, 0, DB_MODE_NULL);
     arts_add_dependence(dr, home, 1, DB_MODE_RO);

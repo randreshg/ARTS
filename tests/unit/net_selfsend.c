@@ -15,6 +15,9 @@
  *      frees the bounce (net_tx_outstanding() returns to 0)
  *   3. 200 rapid sends -> all delivered; report any EAGAIN-ring passes (soft:
  *      the tcp provider rarely back-pressures a loopback, so this only logs)
+ *   4. the ack class (the transmit class with reserved retry-ring slots) is
+ *      exactly the five answers a sleeping worker waits for, over every
+ *      message type
  *
  * Standalone: #includes net.c (its statics) and links the real regpool object
  * (registered memory for the bounce path) + libfabric; runtime externs are
@@ -104,6 +107,30 @@ static bool wait_for(int want) {
   return true;
 }
 
+/* The ack class holds exactly the answers a worker sleeps for: a release's
+ * acknowledgement or landing (VAL/INV publish, FLUSH) and a create's answer. */
+static int check_ack_class(void) {
+  static const unsigned in_class[] = {MSG_DB_PUBLISH_ACK, MSG_DB_PUBLISH_CTS,
+                                      MSG_DB_FLUSH_ACK, MSG_DB_FLUSH_CTS,
+                                      MSG_DB_CREATE_RETURN};
+  int bad = 0;
+  for (unsigned t = 0; t < (unsigned)MSG_COUNT; t++) {
+    bool want = false;
+    for (unsigned i = 0; i < sizeof(in_class) / sizeof(in_class[0]); i++) {
+      want = want || in_class[i] == t;
+    }
+    if (net_is_ack_class(t) != want) {
+      fprintf(stderr, "FAIL net_selfsend: message type %u is %s the ack class\n",
+              t, want ? "missing from" : "in");
+      ++bad;
+    }
+  }
+  if (!bad) {
+    printf("PASS net_selfsend: the ack class is exactly the five answers\n");
+  }
+  return bad;
+}
+
 int main(void) {
   setenv("FI_PROVIDER", "tcp", 1);
 
@@ -131,7 +158,7 @@ int main(void) {
   unsigned alen = arts_net_own_address(addr, sizeof(addr));
   arts_net_av_insert_table(addr, alen, 1);
 
-  int failures = 0;
+  int failures = check_ack_class();
   int expected = 0;
 
   /* --- (1) small header-only send: fi_inject path --------------------- */

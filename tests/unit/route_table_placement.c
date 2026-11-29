@@ -10,7 +10,7 @@
  *   1. Formula and bound: over rank counts, thread counts and table sizes,
  *      every key class (block edges and chunk edges of every sampled rank and
  *      thread, slack keys, the top of the key space, data-block keys of every
- *      sampled size hint and creator slice and the never-minted seqs, keys 0
+ *      sampled size hint and seq range and the never-minted seqs, keys 0
  *      and 2^48 - 1, every kind and several home fields) resolves to the
  *      oracle's table, which is below T.
  *   2. Stagger: chunk j of rank r's thread-t block lands in (t + r + j) mod T

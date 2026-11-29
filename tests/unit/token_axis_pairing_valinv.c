@@ -242,8 +242,6 @@ bool arts_net_send_held_read(int rank, const char *message,
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
-UNREACHED(bool arts_db_create_install_local(arts_shared_ptr_t cb,
-                                            struct arts_route_item_s *s))
 UNREACHED(void arts_db_free(void *ptr))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
@@ -2086,7 +2084,7 @@ static void taken_in_bare(int how) {
       "home's own landing-less write request taken in"};
   begin(names[how], how == 2 ? GUID_SIZED : GUID_EMPTY, true);
   if (how != 2) {
-    /* The descriptor a zero-size block's create announces. */
+    /* A zero-size block's descriptor. */
     atomic_store_explicit(&g_db->cache.db_size, 0u, memory_order_relaxed);
   }
   static void (*const steps[])(void) = {

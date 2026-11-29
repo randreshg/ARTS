@@ -14,7 +14,7 @@
  *   EXCL (the CXL stores included): the cache word does not change.
  *   FLUSH, off the home: the write-back consumes the rank's PUT credit and
  *     its ACK leaves another, so the credit after the publish is non-zero
- *     and not the one before (a fetch's answer and a create's return leave a
+ *     and not the one before (a fetch's answer and a create's answer leave a
  *     credit before any publish, so its presence alone proves nothing); a
  *     create's hold keeps its copy in the slot with no payload pending.  On
  *     the home, and on a read hold, nothing changes.

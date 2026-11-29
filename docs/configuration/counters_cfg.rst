@@ -146,9 +146,12 @@ DataBlock Lifecycle — Time
      - Description
    * - ``TIME_DB_CREATE``
      - Wall time of ``arts_db_create()`` on the creating thread:
-       placement, descriptor and payload allocation, GUID mint, and the
-       local install or the announce to a remote home.  No payload is
-       copied: a created block's payload is uninitialized.
+       placement, then, for a block homed on the creating rank, GUID mint,
+       descriptor and payload allocation and the install; for a block homed
+       on another rank, the request, the wait for the home's answer and the
+       creator's descriptor and payload allocation and install (the home
+       mints the GUID and installs the block).  No payload is copied: a
+       created block's payload is uninitialized.
 
 DataBlock Lifecycle — Count
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

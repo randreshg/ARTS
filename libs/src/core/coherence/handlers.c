@@ -14,7 +14,7 @@
  *     (ref-pinned) and hands a pure (item, args) body the live cache on a
  *     HIT, or DEFERS the args and replays them once DB_CREATE installs.
  *   - Cat-C (non-deferrable, no OOO_* kind — e.g. CACHE_DESTROY /
- *     SNAPSHOT_REDIRECT / GRANT_INVALIDATE / CREATE_RETURN / FLUSH_COMMIT):
+ *     SNAPSHOT_REDIRECT / GRANT_INVALIDATE / FLUSH_COMMIT):
  *     the wire dispatcher does the ref-pinned lookup-acquire; on a HIT it
  *     calls the pure (item, args) body, and on a MISS it applies that
  *     handler's exact miss-action (a silent drop, or the reply its round
@@ -43,7 +43,8 @@
  *     (EXCL·RETAIN), whose step on r it takes before the round's.
  *     FLUSH's answers resolve nothing: a fetch response reaches the block
  *     through the parked EDT it names, and an ACK or a CTS wakes the
- *     releaser, which holds its pin.
+ *     releaser, which holds its pin.  Nor does a create's answer, which
+ *     reaches the creating worker through the rendezvous its cv names.
  *
  * Self-sends.  On this rank a block has one descriptor, which the sending
  * caller holds, so a sender whose target is this rank acts on it rather than
@@ -133,206 +134,8 @@ void arts_handler_db_destroy(void *item_v, void *args_v) {
   arts_db_destroy_arrived(db);
 }
 
-/* NO_ACQUIRE home normalization.  The creator neither acquires nor releases,
- * so the home is the sole idle owner.  Every home create path seeds a
- * create-time RW hold (cache_init CREATOR_HOME / arts_db_home_init) that, for
- * NO_ACQUIRE, no EDT will ever release.  That seed must be undone so the first
- * real acquirer is granted rather than blocked behind a hold nothing releases.
- * Mirrors the local-create path: under a single-writer lock the unreleased hold
- * deadlocks every future writer; the grant-bearing arms collapse the seed to
- * the idle owner.  It runs on the home's descriptor before that descriptor is
- * published, so nothing else can reach it yet. */
-static inline void db_create_no_acquire_idle(struct arts_db_s *db,
-                                             bool no_acquire) {
-  if (!no_acquire) {
-    return;
-  }
-  /* The creator was given no storage, so whatever the create-time seed
-   * claimed about this rank holding a reader copy is false and must go with
-   * the write hold. */
-  arts_db_create_retract_creator_copy(db);
-#if defined(ARTS_VALIDITY_FLUSH)
-  /* An arm that keeps no permission state has no seed to collapse: the
-   * retraction above is the whole normalization. */
-#elif defined(ARTS_VALIDITY_EXCL)
-#if defined(ARTS_RETENTION_RETAIN)
-  /* RETAIN: data lives with the owner, not the home.  With no creator hold there
-   * is no owner unless we make one — so the home rank (this rank; the create
-   * handler runs only on the GUID home, see the assert in
-   * arts_handler_db_create) becomes the IDLE data owner with owner-bit set but
-   * rw_st=IDLE, wc=0.  Its buffer does not exist yet: a create that acquires
-   * nothing has no first user to place it for, so the first user allocates it
-   * (arts_db_buf_ensure) — and the first writer's REQUEST then migrates it
-   * from here, exactly like a sticky owner that has finished its writers.
-   * lock_state is the idle directory naming this rank as owner. */
-  atomic_store_explicit(&db->cache.cache_state,
-                        CACHE_MAKE_FULL(1u, CACHE_ST_IDLE, CACHE_ST_IDLE,
-                                        ARTS_EXCL_NO_TARGET, 0u, 0u),
-                        memory_order_relaxed);
-  atomic_store_explicit(&db->lock_state,
-                        LOCK_MAKE(EXCL_PHASE_IDLE, arts_global_rank_id, 0u, 0u),
-                        memory_order_relaxed);
-#else  /* ARTS_RETENTION_PURGE */
-  /* PURGE: the home holds the canonical buffer and grants from it; the creator
-   * is a non-owner.  Idle both words (the first EXCL_REQUEST is granted, not
-   * blocked behind the unreleased creator hold). */
-  atomic_store_explicit(&db->cache.cache_state, 0ULL, memory_order_relaxed);
-  atomic_store_explicit(&db->lock_state, 0ULL, memory_order_relaxed);
-#endif /* ARTS_RETENTION_* */
-#else
-  /* Grant-bearing arms: with no creator hold this rank is the idle owner —
-   * possession, and no hold under it.  The directory already names it: the
-   * CREATOR_HOME init made it the holder where the home revokes, and this
-   * possession is the whole directory where grants come back unasked.  No
-   * request can be queued yet, so there is nothing to serve. */
-  atomic_init(&db->cache.writer_count, ARTS_GRANT_SEED_IDLE);
-#endif
-}
-
-/* The OOO_DB_CREATE body.  The engine runs it only while the GUID's slot on
- * this rank is empty, and hands it that slot (`item_v`); a create that finds
- * the slot occupied is parked there and dispatched by the occupant's destroy.
- * Two shapes:
- *   - the announce (arts_ooo_args_db_create_s): the home builds the block's
- *     directory for a creator on another rank, or for a creator here that
- *     acquires nothing;
- *   - a creator's own descriptor (arts_ooo_args_create_local_s), built
- *     privately on this rank: it is installed as is, and a creator that is
- *     not the block's home announces the block once its descriptor is
- *     installed.  Its slot is that of a GUID the create minted and named to
- *     no one, so the install cannot lose, and a loss ends the run.
- * The announce's lost install (the slot left the empty state the engine saw:
- * another create filled it, or a retire in flight took it) re-enters the
- * engine by GUID with the same args. */
-void arts_handler_db_create(void *item_v, void *args_v) {
-  arts_route_item_t *slot = (arts_route_item_t *)item_v;
-  if (((const struct arts_ooo_args_create_local_s *)args_v)->size ==
-      ARTS_OOO_CREATE_ADOPT) {
-    const struct arts_ooo_args_create_local_s *l =
-        (const struct arts_ooo_args_create_local_s *)args_v;
-    if (!arts_db_create_install_local((arts_shared_ptr_t)l->descriptor, slot)) {
-      ARTS_ERROR("arts_db_create: data block %lu: a freshly minted GUID found "
-                 "its route slot taken",
-                 (unsigned long)l->guid);
-    }
-    return;
-  }
-  const struct arts_ooo_args_db_create_s *p =
-      (const struct arts_ooo_args_db_create_s *)args_v;
-  unsigned int creator_rank = p->creator;
-  arts_guid_t db_guid = p->db_guid;
-  uint64_t db_size = p->db_size;
-  /* NO_ACQUIRE: the creator neither acquires nor publishes, so the home is
-   * the sole idle owner (not a non-owner awaiting a creator publish). */
-  bool no_acquire = (p->flags & ARTS_DB_PROP_NO_ACQUIRE) != 0;
-
-  /* The block's home directory is built only on the GUID's home rank, where
-   * the descriptor is a full allocation.  Every descriptor installed on a
-   * home rank is one a create built: an acquire of a block its own rank homes
-   * parks on the empty slot instead of installing a cache-only stub. */
-  assert((unsigned int)arts_guid_get_rank(db_guid) == arts_global_rank_id &&
-         "home-directory init must run on the GUID home rank");
-
-  /* Whether the home installs a buffer here is the arm's decision
-   * (arts_db_create_install_home_buffer): an arm whose home holds the
-   * canonical copy installs one now, an arm whose payload lives with its
-   * owner leaves the home metadata-only.  A create that acquires nothing
-   * installs none on any arm — it has no first user to place the payload
-   * for, so the first use allocates it.  Either way a read that arrives
-   * before the block has been published does NOT resolve to a NULL pointer —
-   * the arm holds it (among the home's publication waiters, until the first
-   * publish drains them), routes it to the rank that does hold the bytes, or,
-   * where no publish is ever coming because nobody took a write hold,
-   * materializes the block's first image on the spot.  What is undefined before
-   * the first publish is the block's CONTENTS (OCR ch2: "value of the created
-   * data block is undefined"), never whether it has storage. */
-  struct arts_db_s *stub = (struct arts_db_s *)arts_malloc_aligned(
-      sizeof(struct arts_db_s), ARTS_CACHE_LINE_SIZE);
-  memset(stub, 0, sizeof(struct arts_db_s));
-  stub->db_type = (arts_db_types_t)p->db_type;
-  if (no_acquire) {
-    /* Home is the idle RW owner from creation — identical to a locally created
-     * DB that has already been released by its creator.  HOME_RECV would
-     * leave the right with a creator that holds no cache — a phantom holder
-     * (where the home revokes, the first GRANT_INVALIDATE would go to it) —
-     * and the acquire would stall forever.
-     *
-     * CREATOR_HOME seeds ownership plus the creator's hold, but NO_ACQUIRE
-     * means no EDT will ever release that hold, so it is collapsed to the
-     * idle owner below: where the home revokes, the first GRANT_REQUEST's
-     * INVALIDATE-to-self then drives writer_count to 0 and ships the GRANT;
-     * where grants come back unasked, the home serves it from its own
-     * possession. */
-    arts_db_cache_init(&stub->cache, db_guid, db_size,
-                       ARTS_DB_INIT_CREATOR_HOME, creator_rank);
-    /* Collapse the create-time creator hold to the idle state: the
-     * grant-bearing arms drop writer_count to the idle seed (the sentinel
-     * alone where the home revokes, possession with no hold where grants come
-     * back unasked); EXCL frees the lock+cache state so the first
-     * GRANT_REQUEST / EXCL_REQUEST is granted rather than blocked behind a
-     * hold no EDT will ever release. */
-    db_create_no_acquire_idle(stub, no_acquire);
-    /* No buffer here: a create that acquires nothing has no first user to
-     * place the payload for, so its storage is allocated by whoever first
-     * uses it (arts_db_buf_ensure) —
-     * this rank when the first request it serves needs the bytes, on the
-     * acquiring thread's node when the first user is local. */
-  } else {
-    arts_db_cache_init(&stub->cache, db_guid, db_size, ARTS_DB_INIT_HOME_RECV,
-                       creator_rank);
-  }
-#ifdef ARTS_USE_CXL
-  /* The creator minted the block's store before sending this create; the home
-   * records it and allocates none.  Before the home's buffer install, which
-   * adopts the slot on the residency that keeps no copy, and before the route
-   * install, whose drain can serve a request out of it. */
-  (void)arts_db_cxl_slot_record(&stub->cache, p->cxl_addr);
-#endif
-  /* The home's create-time buffer is the target a publish lands in, at
-   * version 0 — "unpublished", which is what every serve and park predicate
-   * on these arms keys on.  A create confers the block's write right on some
-   * rank (its own, or the home under NO_ACQUIRE), so a publish is coming
-   * wherever the creator acquires, and the target must exist before it can
-   * arrive.  Which arms need one at all is the leaf's own decision: under
-   * OWNER the home holds no payload and its leaf is a no-op. */
-  if (!no_acquire) {
-    arts_db_create_install_home_buffer(&stub->cache, db_size);
-  }
-
-  /* `mine` is this body's own reference across the install, whose drain
-   * runs on the cb and can retire the descriptor (a destroy deferred before
-   * the create). */
-  arts_shared_ptr_t cb = arts_route_table_make_handle(stub, db_guid);
-  stub->self_cb = cb;
-  arts_shared_ptr_t mine = arts_shared_copy(cb);
-  if (!arts_route_table_install_handle_into(slot, cb, db_guid)) {
-    arts_shared_release(&mine);
-    stub->self_cb = NULL;
-    arts_shared_abandon(&cb);
-    /* The descriptor was never published; the store stays the creator's,
-     * named again by the replay. */
-#ifdef ARTS_USE_CXL
-    atomic_store_explicit(&stub->cache.cxl_addr, (uint64_t)0,
-                          memory_order_relaxed);
-#endif
-    arts_db_free(stub);
-    arts_ooo_dispatch_or_defer_guid(db_guid, OOO_DB_CREATE, p, sizeof(*p));
-    return;
-  }
-#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||       \
-    defined(ARTS_VALIDITY_FLUSH)
-  /* Off the critical path: the credit flies while the creator EDT is still
-   * writing, so a create -> write -> release sequence publishes with no
-   * announce round.  A creator that took no right never publishes — no
-   * credit.  Only while this block is still installed: the install's drain
-   * can run a destroy deferred before the create, and a destroyed block's
-   * buffer is on its way back to the pool. */
-  if (!no_acquire && arts_route_table_live(mine, db_guid)) {
-    arts_send_db_create_return(creator_rank, &stub->cache);
-  }
-#endif
-  arts_shared_release(&mine);
-}
+/* A create's request body (arts_handler_db_create) and its answer body
+ * (arts_handler_db_create_return) live in db.c, with the create. */
 
 /* ===== Sharer-side response handlers =============================== */
 

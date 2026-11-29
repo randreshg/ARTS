@@ -83,9 +83,9 @@
 #define ARTS_NET_RECV_BUF_COUNT 2u
 
 /* Per-thread EAGAIN retry ring.  A handful of slots are reserved so
- * the ACK-class messages (PUBLISH_ACK, PUBLISH_CTS) can always be buffered
- * even when data sends have saturated the ring — otherwise a full ring could
- * wedge the very progress that would drain it. */
+ * the ACK-class messages (net_is_ack_class) can always be buffered even when
+ * data sends have saturated the ring — otherwise a full ring could wedge the
+ * very progress that would drain it. */
 #define ARTS_NET_RING_CAP 1024u
 #define ARTS_NET_RING_RESERVED 64u
 #define ARTS_NET_MAX_RINGS 1024u
@@ -329,13 +329,17 @@ static inline void *net_bounce(size_t size) {
   return b;
 }
 
-/* ACK-class messages must never be starved by data-send backpressure — a
- * home rank's ACK is often exactly what unblocks the peer that would
+/* ACK-class messages must never be starved by data-send backpressure: each is
+ * an answer a worker sleeps for (a release's acknowledgement or landing, a
+ * create's answer), so it is often exactly what unblocks the peer that would
  * otherwise keep the ring full. */
 static inline bool net_is_ack_class(unsigned int msg_type) {
   switch (msg_type) {
   case MSG_DB_PUBLISH_ACK:
   case MSG_DB_PUBLISH_CTS:
+  case MSG_DB_FLUSH_ACK:
+  case MSG_DB_FLUSH_CTS:
+  case MSG_DB_CREATE_RETURN:
     return true;
   default:
     return false;

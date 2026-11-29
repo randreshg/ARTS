@@ -74,10 +74,13 @@ void arts_db_grant_advance(struct arts_db_cache_s *cache, struct arts_db_s *db,
   }
   atomic_store_explicit(&db->pending_install_owner, next_owner,
                         memory_order_relaxed);
-  /* The INVALIDATE target is rw_holder, which the home names only after that
-   * rank's install (the creator at DB_CREATE, a new owner at its CONFIRM), so
-   * the target's cache is installed when the INVALIDATE arrives and it is
-   * never deferred. */
+  /* The INVALIDATE target is rw_holder: a new owner, which the home names at
+   * its CONFIRM, after its install, or the creator, which it names in the
+   * create's request body, before the creator installs.  An INVALIDATE serves
+   * a request that names the block, and the name reaches no requester before
+   * the create returned it to the creator, which installs first, so the
+   * target's cache is installed when the INVALIDATE arrives and it is never
+   * deferred. */
   arts_send_db_grant_invalidate(
       db, atomic_load_explicit(&db->rw_holder, memory_order_acquire),
       next_owner, &next_rdzv, next_have, next_token);

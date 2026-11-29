@@ -135,10 +135,11 @@
  *   - PUBLISH: the arms that publish at a release (VAL·HOME, INV under both
  *     read sources); VAL·OWNER's enum omits it (VAL·OWNER fatals on the wire).
  *   - GRANT_RETURN: VAL and INV where grants are handed back unasked.
- *   - GRANT_INVALIDATE: no arm defers it.  A revoking home names a rank as
- *     the invalidate target (rw_holder) only after that rank's cache install,
- *     so the dispatcher and the self-send call the body directly; a home
- *     whose grants come back unasked sends none. */
+ *   - GRANT_INVALIDATE: no arm defers it.  A revoking home's invalidate
+ *     follows a request that names the block, which follows the target
+ *     rw_holder's cache install (the creator's included), so the dispatcher
+ *     and the self-send call the body directly; a home whose grants come back
+ *     unasked sends none. */
 
 /* Event/EDT destroy replay bodies are the wire handlers themselves
  * (arts_handler_event_destroy / arts_handler_edt_destroy) — pure (item, args)
@@ -152,7 +153,6 @@
 static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_EDT_CREATE] = arts_handler_edt_create,
     [OOO_EVENT_CREATE] = arts_handler_event_create,
-    [OOO_DB_CREATE] = arts_handler_db_create,
     [OOO_EVENT_SATISFY_SLOT] = arts_handler_event_satisfy_slot,
     [OOO_EDT_SATISFY_SLOT] = arts_handler_edt_satisfy_slot,
     [OOO_EVENT_ADD_DEPENDENCE] = arts_handler_event_add_dependence,
@@ -223,7 +223,7 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
 #endif
 
 static bool ooo_kind_is_create(ooo_kind_t k) {
-  return k == OOO_EDT_CREATE || k == OOO_EVENT_CREATE || k == OOO_DB_CREATE;
+  return k == OOO_EDT_CREATE || k == OOO_EVENT_CREATE;
 }
 
 /* The create polarity: run the body while the slot is empty, handing it the
@@ -519,8 +519,8 @@ void arts_ooo_free_all(struct arts_route_item_s *slot) {
         atomic_load_explicit(&head->next, memory_order_relaxed);
     struct arts_ooo_payload_s *payload = (struct arts_ooo_payload_s *)head;
     /* A parked create in the adopt shape owns the object it never
-     * installed: an EDT as the object, a data block or an event through the
-     * reference its control block holds for the install. */
+     * installed: an EDT as the object, an event through the reference its
+     * control block holds for the install. */
     if (ooo_kind_is_create(payload->kind) &&
         payload->args_size == sizeof(struct arts_ooo_args_create_local_s)) {
       const struct arts_ooo_args_create_local_s *a =

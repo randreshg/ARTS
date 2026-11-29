@@ -9,7 +9,7 @@
 ///
 /// Three legs: a create that acquires nothing at the block's home; the same
 /// from a non-home rank, whose slot the home records; and an acquiring create
-/// made off-home, whose announce the home must record unchanged.
+/// made off-home, whose request names the slot the home must record unchanged.
 
 #include "arts.h"
 
@@ -83,7 +83,7 @@ static void pass_and_shut_down(void) {
 /* The run's checks at the home.  paramv = {the creator's slot, the acquiring
  * create's guid, the guid of the create that acquired nothing}.  The two read
  * dependences are the checks' ordering against the creates: the home serves
- * them only once each block's announce has installed the object here.  The
+ * them only once each block's create has installed the object here.  The
  * home's status fails a run in which this check never ran, so a run that
  * never reached it cannot pass. */
 static void home_check_edt(uint32_t paramc, const uint64_t *paramv,
@@ -97,7 +97,7 @@ static void home_check_edt(uint32_t paramc, const uint64_t *paramv,
     fail("the home recorded a different slot than the creator allocated");
   }
   /* The create that acquired nothing minted its slot on the creating rank
-   * and named it on the announce. */
+   * and named it in its create request. */
   check_slot(slot_of((arts_guid_t)paramv[2]),
              "a create that acquires nothing off-home left its home with no "
              "slot");
@@ -125,8 +125,8 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(g);
 
   /* A create that acquires nothing, made away from the block's home: this rank
-   * keeps no cache for it, but it mints the block's slot and names it on the
-   * announce.  Checked at the home. */
+   * keeps no cache for it, but it mints the block's slot and names it in its
+   * create request.  Checked at the home. */
   void *np = NULL;
   arts_guid_t ng = arts_db_create(&np, N * sizeof(unsigned int), ARTS_DB,
                                   ARTS_DB_PROP_NO_ACQUIRE,

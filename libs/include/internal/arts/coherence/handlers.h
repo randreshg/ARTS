@@ -18,7 +18,7 @@
  *     a live cache on HIT, or defers the args for replay once DB_CREATE
  *     installs.
  *   Cat-C (non-deferrable, no OOO_* kind — e.g. CACHE_DESTROY /
- *     SNAPSHOT_REDIRECT / GRANT_INVALIDATE / CREATE_RETURN / FLUSH_COMMIT):
+ *     SNAPSHOT_REDIRECT / GRANT_INVALIDATE / FLUSH_COMMIT):
  *     the wire dispatcher does a ref-pinned lookup via
  *     arts_route_table_lookup_db; on HIT it calls the pure (item, args)
  *     body, on MISS it applies the handler's exact miss-action (a silent
@@ -70,7 +70,9 @@
  *     the home's self-send call one answer body.
  *     FLUSH's own answers resolve nothing either: a fetch
  *     response reaches the block through the parked EDT it names, and an ACK or
- *     a CTS wakes the releaser, which holds its own pin. */
+ *     a CTS wakes the releaser, which holds its own pin.  Nor does a create's
+ *     answer (CREATE_RETURN), which reaches the creating worker through the
+ *     rendezvous its cv names. */
 
 #ifndef ARTS_COHERENCE_HANDLERS_H
 #define ARTS_COHERENCE_HANDLERS_H
@@ -251,18 +253,7 @@ void arts_handler_db_destroy(void *item_v, void *args_v);
  * detached it, the destroy round over its roster (arts_db_destroy_begin,
  * coherence.h).  The caller holds `db`. */
 void arts_db_destroy_arrived(struct arts_db_s *db);
-/* OOO_DB_CREATE body (g_ooo_table): item_v is the GUID's route slot, which
- * the engine found empty and the body installs into; args_v is an
- * arts_ooo_args_db_create_s (an announce) or an arts_ooo_args_create_local_s
- * naming a descriptor built on this rank.  The wire dispatcher enters it
- * through arts_ooo_dispatch_or_defer_guid, a local create through the engine
- * on its fresh slot or by GUID. */
-void arts_handler_db_create(void *item_v, void *args_v);
-/* An announce received from a creator on another rank, entering the engine as
- * OOO_DB_CREATE (a creator on the home rank installs its descriptor there
- * itself and announces nothing). */
-void arts_db_create_announce_enter(
-    const struct arts_msg_db_create_coherent_packet_s *p);
+/* A create's request body and its answer body are declared in db.h. */
 
 /* ===== Sharer-side (response) handlers =============================== */
 
@@ -413,13 +404,6 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
 void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
                               uint64_t cv, uint64_t version, bool credit,
                               uint64_t token);
-/* CREATE_RETURN — home -> remote creator after the home-side install: the
- * creator's FIRST publish credit, so create -> write -> release needs no
- * announce round.  Fire-and-forget hint; minting nothing (self-rank,
- * single-rank, data-less DB) sends nothing and leaves the creator on the
- * announce leg. */
-void arts_send_db_create_return(unsigned int creator_rank,
-                                struct arts_db_cache_s *home_cache);
 /* db: the home's descriptor, which the caller holds, named by the message's
  * home token; new_owner_rank: rank home selected as next owner;
  * new_owner_rdzv: that rank's transfer landing (from its queued request),
@@ -445,9 +429,6 @@ void arts_send_db_snapshot_response(unsigned int requester_rank, uint64_t token,
                                     uint32_t kind, uint64_t db_size,
                                     const struct arts_rdzv_landing_s *landing,
                                     arts_shared_ptr_t src_h);
-void arts_send_db_create_coherent(unsigned int home_rank, arts_guid_t db_guid,
-                                  uint64_t db_size, uint16_t flags,
-                                  uint16_t db_type, uint64_t cxl_addr);
 /* The destroy of db_guid, to its home.  held is a handle the caller holds on
  * this rank's descriptor of the block, or NULL; a home on this rank runs the
  * destroy on it while it is live (arts_ooo_dispatch_on).  held is borrowed. */

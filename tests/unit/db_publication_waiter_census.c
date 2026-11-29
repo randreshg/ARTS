@@ -139,8 +139,6 @@ bool arts_net_send_held_read(int rank, const char *message,
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
-UNREACHED(bool arts_db_create_install_local(arts_shared_ptr_t cb,
-                                            struct arts_route_item_s *s))
 UNREACHED(void arts_db_free(void *ptr))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,

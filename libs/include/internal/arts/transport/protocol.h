@@ -64,7 +64,8 @@ enum arts_msg_type {
   MSG_DB_GRANT_INVALIDATE,
   MSG_DB_SNAPSHOT_REQUEST,
   MSG_DB_SNAPSHOT_RESPONSE,
-  MSG_DB_CREATE,
+  MSG_DB_CREATE, /* creator -> home: a create homed on another rank asks the
+                    home to issue the block's name and install the block */
   MSG_DB_DESTROY,
   MSG_DB_CACHE_DESTROY,
   /* Event subsystem rewrite: cross-rank
@@ -133,10 +134,11 @@ enum arts_msg_type {
                           serve this reader from your bytes, or bounce the
                           request back if you no longer have them */
 
-  MSG_DB_CREATE_RETURN, /* home -> remote creator, after the home-side
-                         * install: the DB's stable home buffer as a durable
-                         * publish credit.  Pure hint (Cat-C lookup-or-drop
-                         * at the creator). */
+  MSG_DB_CREATE_RETURN, /* home -> creator, after the home's install: the
+                         * create's answer, to the rendezvous its request
+                         * named (no lookup), with the block's GUID and, on
+                         * the cells whose creator writes into a home buffer,
+                         * that buffer as the creator's first credit. */
   /* EXCL·RETAIN-only: home -> retainer, "give the RO grant back".  Data-less,
    * naming the block alone.  There is no ack: the completion signal is the
    * ordinary RO_RETURN this provokes, and the home's r==0 edge is the
@@ -500,23 +502,24 @@ struct ARTS_PACKED arts_msg_snapshot_response_packet_s {
 #endif
 };
 
-/* DB_CREATE_COHERENT — no trailing payload.  Body:
- *   db_guid(8) + db_size(8) [+ cxl_addr(8) under ARTS_USE_CXL]
- *   + flags(2) + db_type(2) + pad[4]  =  24 bytes, or 32 under
- *   ARTS_USE_CXL,
- * 8-aligned either way.  The block's slot is named by its address alone.  The
- * one conditional member makes the layout build-conditional: every rank in a
- * run must be built alike. */
-struct ARTS_PACKED arts_msg_db_create_coherent_packet_s {
+/* DB_CREATE — creator -> home, no trailing payload.  Body:
+ *   cv(8) + db_size(8) [+ cxl_addr(8) under ARTS_USE_CXL] + flags(2)
+ *   + pad[6]  =  24 bytes, or 32 under ARTS_USE_CXL,
+ * 8-aligned either way.  Only ARTS_DB is homed on another rank, so the
+ * request names no storage kind.  cv is the address of the creating worker's
+ * rendezvous, valid only at the creator, which the answer echoes verbatim.
+ * The block's slot is named by its address alone.  The one conditional
+ * member makes the layout build-conditional: every rank in a run must be
+ * built alike. */
+struct ARTS_PACKED arts_msg_db_create_packet_s {
   struct arts_msg_header_s header;
-  arts_guid_t db_guid;
+  uint64_t cv;
   uint64_t db_size;
 #ifdef ARTS_USE_CXL
-  uint64_t cxl_addr; /* the block's slot, 0 when the creator allocated none */
+  uint64_t cxl_addr; /* the block's slot, 0 for a zero-size block */
 #endif
-  uint16_t flags;
-  uint16_t db_type;
-  uint8_t pad[4]; /* keeps the packet 8-aligned; written 0 */
+  uint16_t flags; /* ARTS_DB_PROP_NONE or ARTS_DB_PROP_NO_ACQUIRE */
+  uint8_t pad[6]; /* keeps the packet 8-aligned; written 0 */
 };
 
 struct ARTS_PACKED arts_msg_destroy_packet_s {
@@ -590,15 +593,23 @@ struct ARTS_PACKED arts_msg_grant_confirm_packet_s {
 #endif
 };
 
-/* CREATE_RETURN — see the enum comment; sent by VAL and INV under HOME and by
- * FLUSH; every other build refuses it.  The credit triple mirrors the
- * publish-ACK refill fields. */
+/* CREATE_RETURN — home -> creator, the answer to one DB_CREATE, on every
+ * cell: cv echoed, the GUID the home issued and, where the creator writes
+ * into a buffer the home owns (VAL and INV under HOME, and FLUSH), the
+ * credit triple, which mirrors the publish-ACK refill fields (zero when the
+ * home minted none: a zero-size block, a create that acquires nothing, a
+ * home buffer no registered slab holds).  The conditional members make the
+ * layout follow the cell: every rank in a run must be built alike. */
 struct ARTS_PACKED arts_msg_db_create_return_packet_s {
   struct arts_msg_header_s header;
+  uint64_t cv;
   arts_guid_t db_guid;
+#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
+    defined(ARTS_VALIDITY_FLUSH)
   uint64_t credit_addr;
   uint64_t credit_rkey;
   uint64_t credit_txid;
+#endif
 };
 
 #ifdef ARTS_VALIDITY_EXCL

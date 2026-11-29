@@ -190,45 +190,6 @@ void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
 }
 #endif /* arms whose release is acknowledged by the home */
 
-/* The create's credit is minted by every arm whose remote creator writes into
- * a line the home owns. */
-#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
-    defined(ARTS_VALIDITY_FLUSH)
-void arts_send_db_create_return(unsigned int creator_rank,
-                                struct arts_db_cache_s *home_cache) {
-  uint64_t home_size =
-      atomic_load_explicit(&home_cache->db_size, memory_order_relaxed);
-  if (creator_rank == arts_global_rank_id || arts_global_rank_count <= 1 ||
-      home_size == 0) {
-    return;
-  }
-  struct arts_msg_db_create_return_packet_s p;
-  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CREATE_RETURN);
-  p.header.rank = arts_global_rank_id;
-  p.db_guid = home_cache->db_guid;
-  p.credit_addr = 0;
-  p.credit_rkey = 0;
-  p.credit_txid = 0;
-  arts_shared_ptr_t mh = arts_db_buf_acquire(home_cache);
-  struct arts_db_buffer_s *master =
-      (struct arts_db_buffer_s *)arts_shared_get(mh);
-  uint64_t addr = 0, rkey = 0;
-  bool ok = (master != NULL &&
-             arts_net_rdzv_local(master->data, home_size, &addr, &rkey));
-  arts_db_buf_release(&mh);
-  if (!ok) {
-    return;
-  }
-  p.credit_addr = addr;
-  p.credit_rkey = rkey;
-  /* No expectation is registered at issue time (the commit packet registers
-   * the pairing on arrival), so a credit superseded by an ACK refill before
-   * its first use is only a burned counter value. */
-  p.credit_txid = arts_net_rdzv_txid_next();
-  arts_transport_send_async((int)creator_rank, (char *)&p, sizeof(p));
-}
-#endif /* arms whose create hands out a line credential */
-
 /* The versioned-snapshot read path: VAL only.  INV's readers hold
  * durable copies and fetch with INV_REQUEST instead. */
 #if defined(ARTS_VALIDITY_VAL)
@@ -342,44 +303,6 @@ void arts_send_db_snapshot_response(unsigned int requester_rank, uint64_t token,
   arts_transport_send_async((int)requester_rank, (char *)&p, sizeof(p));
 }
 #endif /* the versioned-snapshot read path */
-
-void arts_send_db_create_coherent(unsigned int home_rank, arts_guid_t db_guid,
-                                  uint64_t db_size, uint16_t flags,
-                                  uint16_t db_type, uint64_t cxl_addr) {
-  struct arts_msg_db_create_coherent_packet_s p;
-  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CREATE);
-  p.header.rank = arts_global_rank_id;
-  p.db_guid = db_guid;
-  p.db_size = db_size;
-#ifdef ARTS_USE_CXL
-  p.cxl_addr = cxl_addr;
-#else
-  (void)cxl_addr;
-#endif
-  p.flags = flags;
-  p.db_type = db_type;
-  memset(p.pad, 0, sizeof(p.pad));
-  /* A create on the block's home rank installs its descriptor there itself;
-   * only a creator on another rank announces. */
-  assert(home_rank != arts_global_rank_id);
-  arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
-}
-
-void arts_db_create_announce_enter(
-    const struct arts_msg_db_create_coherent_packet_s *p) {
-  struct arts_ooo_args_db_create_s a = {
-      .size = (uint32_t)sizeof(struct arts_ooo_args_db_create_s),
-      .creator = p->header.rank,
-      .db_guid = p->db_guid,
-      .db_size = p->db_size,
-#ifdef ARTS_USE_CXL
-      .cxl_addr = p->cxl_addr,
-#endif
-      .flags = p->flags,
-      .db_type = p->db_type,
-  };
-  arts_ooo_dispatch_or_defer_guid(p->db_guid, OOO_DB_CREATE, &a, sizeof(a));
-}
 
 void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held) {
   unsigned int home_rank = arts_guid_get_rank(db_guid);

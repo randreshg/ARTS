@@ -210,30 +210,33 @@ rank's **cache** of a block is a different thing — the landing and coherence
 state that rank keeps for it, made the first time the rank touches the block
 and never by a create.
 
-The create installs the creator's descriptor on its own rank before it returns
-(a create under ``ARTS_DB_PROP_NO_ACQUIRE`` on another rank makes none), and a
-creator on a rank other than the block's home announces the block to the home
-after installing that descriptor, or at once when it makes none; the home
-installs the block from the announce.  Nothing can name the GUID before the
-create returns it, so the creator's slot is empty when the create installs,
-and a rank's first touch of the block comes after it.  A request, a release
-leg, a destroy or an acquire on the home's own rank that reaches the home
-before the announce — the name travelled to another rank by an edge faster
-than the announce — waits on the slot's out-of-order list until the block is
-installed.  On the arms where a creator's first publish goes back to the home
-({VAL,INV}·HOME, and FLUSH), the home answers the announce with a credit for
-that publish.
+The name is issued at the block's home.  A create whose home is the creator's
+own rank mints the GUID, installs the block and returns, and sends nothing.  A
+create whose home is another rank sends the home one request, and its creating
+worker sleeps until the home's answer arrives: the home mints the GUID,
+installs the block and answers with the GUID, and the creator then installs
+its own descriptor on its rank (a create under ``ARTS_DB_PROP_NO_ACQUIRE``
+makes none) and returns.  Both installs are of a GUID that no reservation but
+its create's can hold yet.  The answer is the one message that carries the
+GUID before the create returns it, and it is addressed to the request, so
+nothing can name the block until it is installed at its home and, where the
+creator holds it, at the creator; a rank's first touch of the block comes after
+it.  On the arms where a creator's first publish goes back to the home
+({VAL,INV}·HOME, and FLUSH), the answer carries the credit for that publish.
+A hint that names no rank of the run ends the run at the create.
 
 Reuse and generations
 ~~~~~~~~~~~~~~~~~~~~~
 
 ARTS's own model gives every object a fresh GUID and never reuses one.
-Create, destroy, dependence, satisfy and acquire are fire-and-forget, and a
-release (an explicit one, the one a destroy runs on its caller's own hold, or
-the EDT's end), a downgrade and a publish are the only points where a
-coherence protocol may wait, so no task's time includes a round trip it does
-not need; a message that arrives before its object exists waits on the home's
-out-of-order queue until the object is installed.  Labeled GUIDs, and
+Destroy, dependence, satisfy and acquire are fire-and-forget, as is the create
+of an event or an EDT; a data-block create whose home is another rank waits
+for the home's answer; that create, a release (an explicit one, the one a
+destroy runs on its caller's own hold, or the EDT's end), a downgrade and a
+publish are the only points where a coherence protocol may wait, so no task's
+time includes a round trip it does not need; a message that arrives before its
+object exists waits on the home's out-of-order queue until the object is
+installed.  Labeled GUIDs, and
 destroying and creating one GUID again, are there to run OCR programs that use
 them; they exist for events and EDTs only, since a data block's GUID comes
 from its create and names one block.

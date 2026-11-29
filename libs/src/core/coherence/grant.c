@@ -637,11 +637,13 @@ void arts_send_db_grant_invalidate(
     /* Self-send: under both read sources the INVALIDATE handler runs
      * directly.
      *
-     * The home publishes the invalidate target (rw_holder) only AFTER that
-     * rank's cache install — the post-install CONFIRM owner-swap or the
-     * DB_CREATE on the creator — so an INVALIDATE always targets an
-     * already-installed cache and never needs deferring through the OoO
-     * engine.
+     * The home publishes the invalidate target (rw_holder) after that rank's
+     * cache install (the post-install CONFIRM owner-swap) or, for the
+     * creator, in the create's request body before the creator installs; an
+     * INVALIDATE serves a request that names the block, and the name reaches
+     * no requester before the create returned it to the creator, which
+     * installs first, so an INVALIDATE always targets an already-installed
+     * cache and never needs deferring through the OoO engine.
      *
      * Direct (non-deferred) self-dispatch is also safe in the new_owner==home
      * self-CONFIRM chain: GRANT_RESPONSE installs a sentinel(+1)+guard(+1)

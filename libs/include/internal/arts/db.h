@@ -276,17 +276,35 @@ void arts_db_descriptor_quarantine_drain(void);
 uint64_t arts_db_descriptors_ended(void);
 #endif
 
-/* Install a descriptor a create built on this rank, named by the control
- * block arts_route_table_make_handle made for it (the descriptor's self_cb).
- * On success the slot takes over the ref `cb` carries and, when this rank is
- * not the block's home, the block is announced to its home.  On a loss
- * nothing changes: the ref is still the caller's.  `slot`: the GUID's slot
- * the engine found empty (the OOO_DB_CREATE body's local shape), installed
- * into once; NULL: the create minted the GUID and has named it to no one, so
- * it reserves by arts_route_table_reserve_fresh. */
-struct arts_route_item_s;
-bool arts_db_create_install_local(arts_shared_ptr_t cb,
-                                  struct arts_route_item_s *slot);
+/* The two halves of a create whose home is another rank (MSG_DB_CREATE and
+ * its answer, MSG_DB_CREATE_RETURN), called by the wire dispatcher on the
+ * packet.  The request body runs on the home: it mints the block's name from
+ * the home's counter, builds the home's descriptor for the creator the header
+ * names (the creator as first holder and on the roster, or, for a create that
+ * takes no hold, the home as the idle owner), installs it, and only then
+ * answers with the name and, on the cells that have one, the creator's first
+ * credit.  The answer body runs on the creator's rank: it writes the name and
+ * the credit into the creating worker's rendezvous the packet's cv names and
+ * posts it, looking nothing up.  Neither waits for an EDT. */
+struct arts_msg_db_create_packet_s;
+struct arts_msg_db_create_return_packet_s;
+void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p);
+void arts_handler_db_create_return(
+    const struct arts_msg_db_create_return_packet_s *p);
+#ifdef ARTS_DEBUG_INJECTION
+/* Called by the home's request body with the block's GUID after its install
+ * and before its answer leaves, on the progress thread that dispatched the
+ * request, which holds a reference of its own to the installed descriptor
+ * and the dispatched packet, no lock and no completion-queue token; the
+ * creating worker sleeps until the answer leaves, after the call returns.
+ * NULL unless a test sets it, before the runtime starts, to act on the block
+ * or the run from that thread in that window: it may hold the thread (the
+ * rank's other progress threads keep reaping and dispatching), but nothing it
+ * does may wait for the create to return or for this thread's dispatch, and
+ * the messages this thread reaped in the same burst after the request are
+ * dispatched only once the call returns. */
+extern void (*arts_db_create_answer_hook)(arts_guid_t db_guid);
+#endif
 
 /* User-visible payload pointer for a DB: a coherent DB's installed coherence
  * buffer, and the inline payload after the wrapping struct for every other

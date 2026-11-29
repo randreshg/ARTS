@@ -11,7 +11,10 @@
  * count; c+2 only where there are three ranks or more), a mode (the creator's
  * hold, or ARTS_DB_PROP_NO_ACQUIRE) and a size (0, 64, 65536 bytes).  Its
  * creator EDT runs on c and creates the block homed on h; with the hold it
- * writes pattern P0 and releases.  The creator then makes, in order:
+ * writes pattern P0 and releases.  Where the home's answer carries a credit
+ * ({VAL,INV}·HOME and FLUSH), the creator's own descriptor of a non-empty
+ * block homed elsewhere holds a non-zero credit txid when the create returns,
+ * read before the release.  The creator then makes, in order:
  *   - a reader on h holding the block RO, before any other rank touches it:
  *     it checks P0 (with the hold) and reads the home's roster, which must
  *     name an acquiring creator other than h and no NO_ACQUIRE creator;
@@ -163,6 +166,36 @@ static bool on_roster(struct arts_db_s *db, unsigned int rank) {
 #endif
 }
 
+/* The cells whose answer to a create carries the home buffer as the creator's
+ * first credit: VAL and INV under HOME, and FLUSH. */
+#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
+    defined(ARTS_VALIDITY_FLUSH)
+#define CREATE_ANSWER_CREDIT 1
+#else
+#define CREATE_ANSWER_CREDIT 0
+#endif
+
+#if CREATE_ANSWER_CREDIT
+/* The txid of the credit in the creator's own descriptor: the presence flag
+ * of the triple the answer carried, which the creator stored before its create
+ * returned and which the first payload flight or write-back takes, so it is
+ * read before the hold's first release. */
+static uint64_t creator_credit_txid(arts_guid_t g) {
+  arts_shared_ptr_t h = arts_route_table_lookup_db(g);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
+  uint64_t txid = 0u;
+  if (db != NULL) {
+#if defined(ARTS_VALIDITY_FLUSH)
+    txid = atomic_load_explicit(&db->cache.flush_txid, memory_order_acquire);
+#else
+    txid = atomic_load_explicit(&db->cache.home_pub_txid, memory_order_acquire);
+#endif
+  }
+  arts_shared_release(&h);
+  return txid;
+}
+#endif
+
 /* runs on the home. depv: B (RO). paramv: s */
 static void home_reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
@@ -275,6 +308,14 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else if (p != NULL) {
     fail("a create with no hold or no bytes returned storage", s);
   }
+#if CREATE_ANSWER_CREDIT
+  /* An acquiring create of a non-empty block homed on another rank holds the
+   * credit the home's answer carried (the home's buffer lies in the registered
+   * pool on every multinode build). */
+  if (sc.hold && sc.size > 0u && sc.c != sc.h && creator_credit_txid(g) == 0u) {
+    fail("the creator holds no credit from the home's answer", s);
+  }
+#endif
   if (sc.hold) {
     arts_db_release(g);
   }

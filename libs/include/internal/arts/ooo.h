@@ -87,7 +87,6 @@ enum arts_ooo_kind {
   /* ===== Model-agnostic creates — the inverted polarity ===== */
   OOO_EDT_CREATE,   /* → arts_handler_edt_create */
   OOO_EVENT_CREATE, /* → arts_handler_event_create */
-  OOO_DB_CREATE,    /* → arts_handler_db_create */
   /* ===== Model-agnostic — always active (all Cat B) ===== */
   OOO_EVENT_SATISFY_SLOT, /* → arts_handler_event_satisfy_slot */
   OOO_EDT_SATISFY_SLOT,     /* → arts_handler_edt_satisfy_slot */
@@ -144,9 +143,10 @@ enum arts_ooo_kind {
   OOO_DB_GRANT_RETURN, /* → arts_handler_db_grant_return @ home */
 #endif
 /* GRANT_INVALIDATE, INVALIDATE and REDIRECT are Cat-C: their targets are
- * provably installed (a revoking home names a holder only after that rank
- * installed) or the MISS has an action of its own (an INVALIDATE's still
- * acks; a REDIRECT's is dropped).  GRANT_RESPONSE, DELIVER and
+ * provably installed (each follows a request that names the block, which
+ * follows the holder's install, the creator's included) or the MISS has an
+ * action of its own (an INVALIDATE's still acks; a REDIRECT's is
+ * dropped).  GRANT_RESPONSE, DELIVER and
  * CONFIRM_ACK answer this rank's own request through its token, and CONFIRM
  * and INV_ACK answer the home's round through the home token; none is looked
  * up or deferred.  A home whose grants come back unasked sends no
@@ -157,11 +157,12 @@ enum arts_ooo_kind {
                      its one reservation found) */
   OOO_DB_SNAPSHOT_REQUEST,  /* → arts_handler_db_snapshot_request @ home */
   OOO_DB_GRANT_REQUEST, /* → arts_handler_db_grant_request @ home */
-  /* NO OOO_DB_GRANT_INVALIDATE — where the home revokes, rw_holder is
-   * flipped only at the post-install CONFIRM (same as OWNER), so the target is
-   * provably installed when INVALIDATE arrives and the dispatcher/self-send
-   * call the body directly; where grants come back unasked, the home sends
-   * none. */
+  /* NO OOO_DB_GRANT_INVALIDATE — where the home revokes, rw_holder names
+   * the creator or is flipped at the post-install CONFIRM (same as OWNER),
+   * and an INVALIDATE follows a request that names the block, which follows
+   * the creator's install, so the target is provably installed when
+   * INVALIDATE arrives and the dispatcher/self-send call the body directly;
+   * where grants come back unasked, the home sends none. */
   OOO_DB_PUBLISH, /* → arts_handler_db_publish @ home */
 #ifdef ARTS_RETENTION_PURGE
   /* The voluntary return.  It can overtake the block's home CREATE, and the
@@ -176,9 +177,9 @@ enum arts_ooo_kind {
   OOO_DB_SNAPSHOT_REQUEST,  /* → arts_handler_db_snapshot_request @ home */
   OOO_DB_GRANT_REQUEST, /* → arts_handler_db_grant_request @ home */
 /* NO OOO_DB_GRANT_INVALIDATE — the OWNER read source never defers INVALIDATE
- * (home publishes the target rw_holder only after that rank's cache install,
- * so the target is provably installed; the dispatcher/self-send call the body
- * directly).
+ * (an INVALIDATE follows a request that names the block, which follows the
+ * target rw_holder's cache install, the creator's included, so the target is
+ * provably installed; the dispatcher/self-send call the body directly).
  * NO OOO_DB_PUBLISH — VAL·OWNER publishes nothing at a release (the
  * dispatcher fatals on the PUBLISH wire message). */
 #elif defined(ARTS_VALIDITY_FLUSH)
@@ -239,16 +240,16 @@ static inline void *arts_ooo_payload_args(struct arts_ooo_payload_s *p) {
  *     already holds the built object: the body installs that object itself,
  *     without a copy.  The payload owns the object until the install; a lost
  *     install re-parks the same object, and a payload freed without dispatch
- *     (teardown) frees it with the GUID kind's deleter.  A data block's or an
- *     event's descriptor is named by its control block (an arts_shared_ptr_t
- *     made before the install, which the object's self_cb aliases) instead,
+ *     (teardown) frees it with the GUID kind's deleter.  An event's
+ *     descriptor is named by its control block (an arts_shared_ptr_t made
+ *     before the install, which the object's self_cb aliases) instead,
  *     because its creator can keep a reference to it while the create is
  *     parked; the payload owns the reference the slot takes over at the
  *     install, and a payload freed without dispatch drops it.
- * A data block's announce to its home is the third shape, struct
- * arts_ooo_args_db_create_s, which leads with the same word.
  * One kind per object keeps the kind ↔ body naming 1:1; every create body
- * handles each shape its object has. */
+ * handles each shape its object has.  A data block has no create kind: its
+ * create installs on the fresh path of a GUID its home issued, which no
+ * occupant can hold. */
 #define ARTS_OOO_CREATE_ADOPT 0u
 
 struct arts_ooo_args_create_blob_s {
@@ -256,25 +257,11 @@ struct arts_ooo_args_create_blob_s {
   /* the object blob packet follows */
 };
 
-/* Create of a data block announced to its home: the shape tag, then the
- * fields of struct arts_msg_db_create_coherent_packet_s after its header. */
-struct arts_ooo_args_db_create_s {
-  uint32_t size;        /* sizeof(struct arts_ooo_args_db_create_s) */
-  unsigned int creator; /* the announcing rank (the wire header's sender) */
-  arts_guid_t db_guid;
-  uint64_t db_size;
-#ifdef ARTS_USE_CXL
-  uint64_t cxl_addr; /* the block's slot, 0 when the creator allocated none */
-#endif
-  uint16_t flags;
-  uint16_t db_type;
-};
-
 struct arts_ooo_args_create_local_s {
   uint32_t size; /* == ARTS_OOO_CREATE_ADOPT */
   arts_guid_t guid;
-  /* The built EDT, or the control block (arts_shared_ptr_t) of a built data
-   * block or event; installed as is. */
+  /* The built EDT, or the control block (arts_shared_ptr_t) of a built
+   * event; installed as is. */
   void *descriptor;
 };
 

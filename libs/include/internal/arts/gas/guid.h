@@ -131,14 +131,11 @@ extern "C" {
  * GUID allocate a transfer landing for its first fetch without asking the
  * home for the size.  Encoding rounds UP, so bound >= exact always.
  *
- * **seq** is unique per (home rank, creating rank) without communication:
- * the seq space of every home is statically partitioned by creating rank
- * (slice width @c arts_db_seq_budget, exported below), so
- * @c seq / arts_db_seq_budget recovers the creator arithmetically.  Within
- * one creating rank the slice is served by shared per-home counters from
- * which threads lease fixed-size chunks — cross-node agreement stays static
- * (zero wire traffic), intra-node agreement is rank-local atomics.  The seqs
- * of every seq space above @c nrank*budget are never minted.
+ * **seq** is unique per home rank: the home mints it, when the block's create
+ * issues the name there (at once on the home's own rank, by a request and
+ * its answer from another), from the one counter of its rank, from which
+ * threads lease fixed-size chunks — rank-local atomics, no agreement between
+ * ranks.  Seq 0 is never minted.
  */
 
 #define ARTS_GUID_DB_SEQ_BITS 38
@@ -162,11 +159,6 @@ extern "C" {
     << ARTS_GUID_DB_SZHINT_SHIFT) |                                            \
    ((uint64_t)(seq) & ARTS_GUID_DB_SEQ_MASK))
 
-/** Width of one creating rank's slice of every home's seq space, 2^38 / N
- *  (written once by arts_guid_node_geometry_init, before the runtime threads
- *  are created). */
-extern uint64_t arts_db_seq_budget;
-
 /** Encode a byte size in [0, ARTS_DB_SIZE_MAX] into the 10-bit szhint field
  *  (ceil — the decoded bound always covers the size).  A Debug build asserts
  *  the range; arts_db_create refuses a longer block before it mints. */
@@ -183,10 +175,11 @@ static inline uint64_t arts_db_szhint_bound(arts_guid_t guid) {
   return granules << 6;
 }
 
-/** Mint a data block's GUID for @p home, keyed [szhint(@p len) | seq]: the
- *  one source of a data-block GUID, called by the create that makes the block
- *  (@p len in [0, ARTS_DB_SIZE_MAX]).  A home outside the run ends it. */
-arts_guid_t arts_db_guid_mint(unsigned int home, uint64_t len);
+/** Mint a data block's GUID homed on this rank, keyed [szhint(@p len) | seq]:
+ *  the one source of a data-block GUID, called on the block's home by the
+ *  create that makes the block (@p len in [0, ARTS_DB_SIZE_MAX]).  The
+ *  exhaustion of the rank's seq space ends the run. */
+arts_guid_t arts_db_guid_mint(uint64_t len);
 
 /**
  * @brief Create a GUID for a given node rank and type.
@@ -216,7 +209,7 @@ extern uint64_t arts_guid_keys_per_thread;
 extern uint64_t arts_guid_flat_base;
 extern uint64_t arts_guid_flat_slice;
 
-/** Set the GUID geometry and open the DB seq counters, once, before the
+/** Set the GUID geometry and open the DB seq counter, once, before the
  *  runtime threads are created.  Reads arts_global_rank_id,
  *  arts_global_rank_count and arts_node_info.total_thread_count. */
 void arts_guid_node_geometry_init(void);
@@ -224,8 +217,8 @@ void arts_guid_node_geometry_init(void);
 /** Initialize the calling thread's GUID key counters. */
 void arts_guid_key_generator_init();
 
-/** Free the DB seq allocator's shared counters and every thread's parked
- *  chunk cursor (global cleanup, after the other runtime threads stopped). */
+/** Close the DB seq counter and free every thread's parked chunk cursor
+ *  (global cleanup, after the other runtime threads stopped). */
 void arts_guid_generator_cleanup();
 
 /**

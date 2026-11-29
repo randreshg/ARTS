@@ -233,19 +233,21 @@ void arts_pending_rw_queue_push(arts_lf_stack_t *q,
 void arts_pending_rw_queue_destroy(arts_lf_stack_t *q);
 #endif /* shared grant plane */
 
-/* Cache_s init kinds — selects how writer_count / home / buffer get
- * initialized. */
+/* Cache_s init kinds — selects how writer_count and the home struct get
+ * initialized; the create that builds the descriptor installs its buffer. */
 typedef enum {
-  /* Creator side, home == self: install buffer, writer_count = the right
-   * plus the creator EDT's hold, home struct with self as the initial
-   * holder. */
+  /* Home side, the home as the block's holder: a create on its home rank
+   * (writer_count = the right plus the creator EDT's hold), or the home's
+   * body of a request from another rank's create that takes no hold, whose
+   * seeded hold is then collapsed to the idle owner.  Home struct with self
+   * as the initial holder. */
   ARTS_DB_INIT_CREATOR_HOME = 0,
-  /* Creator side, home != self: install buffer (creator local),
+  /* Creator side, home != self, built from the home's answer:
    * writer_count = the right plus the creator EDT's hold, no home struct. */
   ARTS_DB_INIT_CREATOR_REMOTE,
-  /* Home side, creator != self (DB_CREATE handler): install
-   * buffer (bytes unspecified), writer_count = 0, home struct with
-   * creator_rank as the initial holder. */
+  /* Home side, an acquiring creator on another rank (the home's body of its
+   * request): writer_count = 0, home struct with creator_rank as the initial
+   * holder, on the roster. */
   ARTS_DB_INIT_HOME_RECV,
   /* Stub install by a dependence's first touch on a rank that is not the
    * block's home: no buffer, writer_count = 0. */
@@ -254,11 +256,11 @@ typedef enum {
 
 /* Initialize a coherence cache_s in place for db_guid.  The cache is
  * embedded by value as the first member of struct arts_db_s; the caller
- * allocates (and zeroes) the db_s and passes &db->cache.  Used by
- * db_create_in_place (creator side), the DB_CREATE wire handler (home
- * side), and stub install on consumer ranks.  creator_rank: only consulted
- * when kind == ARTS_DB_INIT_HOME_RECV (the initial holder, which a revoking
- * home names in rw_holder).
+ * allocates (and zeroes) the db_s and passes &db->cache.  Used by the create
+ * (its home's descriptor, on the home rank, and an acquiring creator's on
+ * another rank) and stub install on consumer ranks.  creator_rank: only
+ * consulted when kind == ARTS_DB_INIT_HOME_RECV (the initial holder, which a
+ * revoking home names in rw_holder).
  * Defined by each arm, around its own cache fields. */
 void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
                         uint64_t db_size, arts_db_init_kind_t kind,
@@ -466,8 +468,9 @@ void arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version);
 #endif
 
 /* Block on the caller's semaphore until the matching reply posts it; returns
- * only then, whatever the shutdown does.  The one blocking wait of the
- * release path, in every arm that has one. */
+ * only then, whatever the shutdown does.  The one blocking wait of a release,
+ * in every arm that has one, and of a create whose home is another rank, for
+ * the home's answer. */
 void arts_db_await_ack(sem_t *cv);
 
 #ifdef ARTS_DEBUG_TEARDOWN
@@ -691,12 +694,14 @@ void arts_db_cache_common_destroy_post(struct arts_db_cache_s *cache);
 #ifdef ARTS_USE_CXL
 /* Record this block's slot in a cache that has none; a cache that already
  * names a slot keeps it.  Every slot has one origin: the block's creator mints
- * it from the arena before the create is sent, and every other rank learns
- * it from the create or a grant.  True when this call installed addr; false
- * when the cache already named a slot or addr is 0. */
+ * it from the arena (before its request when the home is another rank), and
+ * every other rank learns it from the create's request or a grant.  True
+ * when this call installed addr; false when the cache already named a slot or
+ * addr is 0. */
 bool arts_db_cxl_slot_record(struct arts_db_cache_s *cache, uint64_t addr);
-/* Allocate a slot of db_size bytes out of the arena for a create that
- * builds no descriptor here; 0 for a zero-size block, which has none. */
+/* Allocate a slot of db_size bytes out of the arena for a create whose home
+ * is another rank, before its descriptor exists; 0 for a zero-size block,
+ * which has none. */
 uint64_t arts_db_cxl_slot_mint(uint64_t db_size);
 /* Allocate out of the arena, for the size the cache DECLARES, and
  * record it.  False when the block is zero-size (db_size == 0) or
@@ -714,23 +719,13 @@ static inline uint64_t
 arts_db_cxl_slot_addr(const struct arts_db_cache_s *cache) {
   return atomic_load_explicit(&cache->cxl_addr, memory_order_acquire);
 }
-#else
-/* Every create announces the address it knows, and a build with no CXL
- * store knows none — so the call site is the same one in both builds. */
-static inline uint64_t
-arts_db_cxl_slot_addr(const struct arts_db_cache_s *cache) {
-  (void)cache;
-  return 0u;
-}
-static inline uint64_t arts_db_cxl_slot_mint(uint64_t db_size) {
-  (void)db_size;
-  return 0u;
-}
 #endif /* ARTS_USE_CXL */
 
-/* Case-D (arts_handler_db_create) per-protocol leaf function.
- * install_home_buffer: HOME/OWNER defer the install to the creator's first
- * PUBLISH (no-op here).  Defined once per protocol TU. */
+/* The arm's decision, in the home's body of an acquiring creator's request
+ * from another rank (arts_handler_db_create), whether the home holds a
+ * buffer from the create: one the creator's first release lands in where the
+ * home holds the canonical copy, none where the payload lives with its owner.
+ * Defined once per protocol TU. */
 void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
                                         uint64_t db_size);
 

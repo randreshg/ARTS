@@ -20,11 +20,14 @@
  *
  * The golden values below are frozen per config.  The ordinals and the
  * header are identical across every config, and so is a packet's size, with
- * three exceptions frozen per cell: the packets that carry an answer token
- * (VAL and INV), the packets that embed a landing, whose cookie no EXCL build
- * carries, and the destroy notice's answer, which carries the read grants the
- * notice cancelled under EXCL·RETAIN alone.  The protocol-gated structs
- * differ in presence: the
+ * five exceptions.  Four are frozen per cell: the packets that carry an
+ * answer token (VAL and INV), the packets that embed a landing, whose cookie
+ * no EXCL build carries, the destroy notice's answer, which carries the read
+ * grants the notice cancelled under EXCL·RETAIN alone, and the create's
+ * answer, which carries the creator's credit on the cells whose home mints
+ * one.  One is frozen per build: the create's request, which carries the
+ * block's CXL slot in a CXL build.  The protocol-gated structs differ in
+ * presence: the
  * ARTS_VALIDITY_EXCL block, the ARTS_RETENTION_RETAIN subset nested inside
  * it, the ARTS_VALIDITY_INV block and the ARTS_VALIDITY_FLUSH block, each
  * frozen inside its own guard.  The FLUSH block's two fetch packets also
@@ -360,23 +363,51 @@ _Static_assert(sizeof(struct arts_msg_inv_redirect_packet_s) == 72,
 _Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, token) == 64,
                "inv_redirect token drifted");
 #endif
-_Static_assert(sizeof(struct arts_msg_db_create_return_packet_s) == 48,
-               "db_create_return sizeof drifted");
-#ifdef ARTS_USE_CXL
-_Static_assert(sizeof(struct arts_msg_db_create_coherent_packet_s) == 48,
-               "db_create_coherent sizeof drifted (CXL build)");
-_Static_assert(offsetof(struct arts_msg_db_create_coherent_packet_s,
-                        cxl_addr) == 32,
-               "db_create_coherent's CXL slot must follow db_size");
-_Static_assert(offsetof(struct arts_msg_db_create_coherent_packet_s, pad) ==
-                   44,
-               "db_create_coherent pad drifted (CXL build)");
+/* The create's answer: the name, and on the cells whose home mints the
+ * creator's credit, the credit's three words. */
+_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s, cv) == 16,
+               "db_create_return cv drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s, db_guid) ==
+                   24,
+               "db_create_return db_guid drifted");
+#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
+    defined(ARTS_VALIDITY_FLUSH)
+_Static_assert(sizeof(struct arts_msg_db_create_return_packet_s) == 56,
+               "db_create_return sizeof drifted (credit cell)");
+_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s,
+                        credit_addr) == 32,
+               "db_create_return credit_addr drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s,
+                        credit_rkey) == 40,
+               "db_create_return credit_rkey drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s,
+                        credit_txid) == 48,
+               "db_create_return credit_txid drifted");
 #else
-_Static_assert(sizeof(struct arts_msg_db_create_coherent_packet_s) == 40,
-               "db_create_coherent sizeof drifted");
-_Static_assert(offsetof(struct arts_msg_db_create_coherent_packet_s, pad) ==
-                   36,
-               "db_create_coherent pad drifted");
+_Static_assert(sizeof(struct arts_msg_db_create_return_packet_s) == 32,
+               "db_create_return sizeof drifted (no-credit cell)");
+#endif
+/* The create's request. */
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, cv) == 16,
+               "db_create cv drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, db_size) == 24,
+               "db_create db_size drifted");
+#ifdef ARTS_USE_CXL
+_Static_assert(sizeof(struct arts_msg_db_create_packet_s) == 48,
+               "db_create sizeof drifted (CXL build)");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, cxl_addr) == 32,
+               "db_create's CXL slot must follow db_size");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, flags) == 40,
+               "db_create flags drifted (CXL build)");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, pad) == 42,
+               "db_create pad drifted (CXL build)");
+#else
+_Static_assert(sizeof(struct arts_msg_db_create_packet_s) == 40,
+               "db_create sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, flags) == 32,
+               "db_create flags drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, pad) == 34,
+               "db_create pad drifted");
 #endif
 _Static_assert(sizeof(struct arts_msg_destroy_packet_s) == 24,
                "destroy sizeof drifted");

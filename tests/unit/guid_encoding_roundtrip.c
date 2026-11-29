@@ -26,24 +26,31 @@
  *      its base key and for a home past the last rank.
  *   4. Per-(rank,type) counters are disjoint: two reserves of the SAME rank
  *      advance, two reserves of DIFFERENT types never alias keys.
- *   5. Exhaustion of a thread's block or of a rank's DB seq slice is a HARD
+ *   5. Exhaustion of a thread's block or of the rank's DB seq space is a HARD
  *      ERROR (no wraparound) — verified in a forked child so the abort doesn't
  *      take the test process down.
  *   6. szhint: the data-block mint keys the length's encoding beside a seq
- *      of its creator slice; the decoded bound covers every length up to
+ *      of the rank's counter; the decoded bound covers every length up to
  *      ARTS_DB_SIZE_MAX, which decodes exactly, and stays below the all-ones
  *      value.
  *   7. Node init alone fixes the geometry, from the rank, the rank count and
  *      the rank's thread count.  Over simulated ranks of 2-5 threads each,
  *      every thread block lies in its rank's slice [r*S, (r+1)*S),
  *      S = 2^48 / N, no two blocks overlap, each thread's mints stay in its
- *      block and each rank's DB seqs in its creator slice.
+ *      block, and each rank's data-block mints name that rank.
  *   8. Two ranks that run the same sequence (arts_guid_reserve and an
  *      explicit-rank arts_guid_reserve_range for EDTs and events, creates'
  *      mints for data blocks) get pairwise distinct GUIDs, each in its
  *      minter's slice.  The encoder's rank guards fail loudly (forked
- *      children): ARTS_HINT_ANY_RANK reaching it, a home >= N of every kind,
- *      a reservation of a data-block kind, and a flat mint of one.
+ *      children): ARTS_HINT_ANY_RANK reaching a flat mint, a home >= N of
+ *      every flat kind, a reservation of a data-block kind, and a flat mint
+ *      of one.
+ *   9. The rank's one DB seq counter starts at 1 after node init and is 0
+ *      before it; seq 0 is never minted; a thread's consecutive mints are
+ *      consecutive inside its chunk of 2^14 seqs and the next chunk is the
+ *      counter's next span; the last chunk of the 2^38 seq space is leased
+ *      whole and the one after it is a hard error; a mint before node init
+ *      is a hard error.
  */
 
 #include "arts/system/shutdown.h"
@@ -120,7 +127,6 @@ static void node_init(unsigned int rank, unsigned int nrank,
 static const char *geometry_mismatch(unsigned int r, unsigned int n,
                                      unsigned int t) {
   uint64_t slice = ((uint64_t)1 << ARTS_GUID_KEY_BITS) / n;
-  uint64_t budget = (ARTS_GUID_DB_SEQ_MASK + 1) / n;
   if (arts_guid_table_count != t) {
     return "arts_guid_table_count";
   }
@@ -133,14 +139,8 @@ static const char *geometry_mismatch(unsigned int r, unsigned int n,
   if (arts_guid_flat_slice != slice) {
     return "flat slice";
   }
-  if (arts_db_seq_budget != budget || db_seq_creator_base != budget * r) {
-    return "DB creator slice";
-  }
-  for (unsigned int h = 0; h < n; h++) {
-    if (atomic_load_explicit(&db_seq_next[h], memory_order_relaxed) !=
-        budget * r + 1) {
-      return "DB counters";
-    }
+  if (atomic_load_explicit(&db_seq_next, memory_order_relaxed) != 1) {
+    return "DB seq counter";
   }
   return NULL;
 }
@@ -160,14 +160,18 @@ static int dies(void (*fn)(void)) {
   return WIFEXITED(st) && WEXITSTATUS(st) == 1;
 }
 
-static void exhaust_db_slice(void) {
-  /* The home's counter at the slice's last seqs: the next chunk lease runs
-   * past the slice. */
+static void exhaust_db_space(void) {
+  /* The rank's counter at the space's last seqs: the next chunk lease runs
+   * past it. */
   node_init(0, 1, 1);
-  atomic_store_explicit(&db_seq_next[0],
-                        db_seq_creator_base + arts_db_seq_budget - 4,
+  atomic_store_explicit(&db_seq_next, ARTS_GUID_DB_SEQ_MASK + 1 - 4,
                         memory_order_relaxed);
-  (void)arts_db_guid_mint(0, 64);
+  (void)arts_db_guid_mint(64);
+}
+
+static void mint_before_init(void) {
+  node_fini();
+  (void)arts_db_guid_mint(64);
 }
 
 static void exhaust_thread_block(void) {
@@ -181,14 +185,6 @@ static void exhaust_thread_block(void) {
 
 static void encode_any_rank_flat(void) {
   (void)arts_guid_reserve_range(ARTS_GUID_EVENT, 2, ARTS_HINT_ANY_RANK);
-}
-
-static void encode_any_rank_db(void) {
-  (void)arts_db_guid_mint(ARTS_HINT_ANY_RANK, 64);
-}
-
-static void encode_db_home_past_n(void) {
-  (void)arts_db_guid_mint(arts_global_rank_count, 64);
 }
 
 static void encode_db_kind_flat(void) {
@@ -334,8 +330,8 @@ int main(void) {
 
   /* ---- Test 4: counter disjointness across type. ---- */
   node_init(0, 1, 1);
-  arts_guid_t a = arts_db_guid_mint(0, 64);
-  arts_guid_t b = arts_db_guid_mint(0, 64);
+  arts_guid_t a = arts_db_guid_mint(64);
+  arts_guid_t b = arts_db_guid_mint(64);
   if (a == b) {
     FAIL("two same-(rank,type) reserves aliased\n");
   }
@@ -347,8 +343,11 @@ int main(void) {
   }
 
   /* ---- Test 5: exhaustion is a HARD ERROR (forked children). ---- */
-  if (!dies(exhaust_db_slice)) {
-    FAIL("DB seq slice exhaustion did not hard-error\n");
+  if (!dies(exhaust_db_space)) {
+    FAIL("DB seq space exhaustion did not hard-error\n");
+  }
+  if (!dies(mint_before_init)) {
+    FAIL("a DB mint before node init did not hard-error\n");
   }
   if (!dies(exhaust_thread_block)) {
     FAIL("flat-kind block exhaustion did not hard-error\n");
@@ -357,17 +356,16 @@ int main(void) {
   /* ---- Test 6: szhint — the mint keys the length's bound, which covers it,
    * and every length a create accepts encodes below the all-ones value. */
   {
-    node_init(0, 2, 1);
+    node_init(1, 2, 1);
     uint64_t probes[] = {0,    1,    63,   64,   65,   2047, 2048,
                          2049, 4095, 4096, 4097, 65536};
     for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
       uint64_t sz = probes[i];
-      arts_guid_t g = arts_db_guid_mint(1, sz);
+      arts_guid_t g = arts_db_guid_mint(sz);
       if (arts_guid_get_kind(g) != ARTS_GUID_DB ||
           arts_guid_get_rank(g) != 1u ||
           ARTS_GUID_DB_GET_SZHINT(g) != arts_db_szhint_encode(sz) ||
-          ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(g)) / arts_db_seq_budget !=
-              0u) {
+          ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(g)) != i + 1u) {
         FAIL("the mint of a %lu-byte block did not key [szhint | own seq]\n",
              (unsigned long)sz);
       }
@@ -467,10 +465,12 @@ int main(void) {
                  ", %" PRIu64 ")\n",
                  r, n, t, lo, hi);
           }
-          uint64_t seq = ARTS_GUID_DB_GET_SEQ(
-              ARTS_GUID_GET_KEY(arts_db_guid_mint(home, 64)));
-          if (seq / arts_db_seq_budget != r) {
-            FAIL("rank %u of %u: a DB seq left the creator slice\n", r, n);
+          arts_guid_t db = arts_db_guid_mint(64);
+          if (arts_guid_get_rank(db) != r ||
+              ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(db)) != t + 1u) {
+            FAIL("rank %u of %u: a data-block mint does not name the rank "
+                 "and the counter's next seq\n",
+                 r, n);
           }
         }
         arts_thread_info.thread_id = 0;
@@ -512,8 +512,11 @@ int main(void) {
         for (unsigned int h = 0; h < NRANK; h++) {
           arts_guid_t seq[PER_HOME];
           if (kinds[ki] == ARTS_GUID_DB) {
+            if (h != r) {
+              continue; /* a data block is minted for the minting rank */
+            }
             for (unsigned int i = 0; i < PER_HOME; i++) {
-              seq[i] = arts_db_guid_mint(h, (uint64_t)i * 64u);
+              seq[i] = arts_db_guid_mint((uint64_t)i * 64u);
             }
           } else {
             seq[0] = arts_guid_reserve(kinds[ki], h);
@@ -527,7 +530,7 @@ int main(void) {
             uint64_t key = ARTS_GUID_GET_KEY(seq[i]);
             int in_slice =
                 kinds[ki] == ARTS_GUID_DB
-                    ? ARTS_GUID_DB_GET_SEQ(key) / arts_db_seq_budget == r
+                    ? ARTS_GUID_DB_GET_SEQ(key) != 0
                     : key - arts_guid_flat_base <
                           arts_guid_keys_per_thread * arts_guid_table_count;
             if (arts_guid_get_kind(seq[i]) != kinds[ki] ||
@@ -548,11 +551,8 @@ int main(void) {
              got[i]);
       }
     }
-    if (!dies(encode_any_rank_flat) || !dies(encode_any_rank_db)) {
+    if (!dies(encode_any_rank_flat)) {
       FAIL("ARTS_HINT_ANY_RANK reached the encoder without a hard error\n");
-    }
-    if (!dies(encode_db_home_past_n)) {
-      FAIL("a DB home >= N did not hard-error\n");
     }
     if (!dies(reserve_db_kind) || !dies(reserve_range_db_kind)) {
       FAIL("a reservation of a data-block kind did not hard-error\n");
@@ -565,10 +565,50 @@ int main(void) {
     }
   }
 
+  /* ---- Test 9: the rank's one DB seq counter. ---- */
+  {
+    node_fini();
+    if (atomic_load_explicit(&db_seq_next, memory_order_relaxed) != 0) {
+      FAIL("the DB seq counter is not 0 before node init\n");
+    }
+    node_init(0, 2, 1);
+    const uint64_t chunk = ARTS_GUID_DB_CHUNK;
+    if (atomic_load_explicit(&db_seq_next, memory_order_relaxed) != 1) {
+      FAIL("the DB seq counter does not start at 1\n");
+    }
+    for (uint64_t i = 0; i < chunk; i++) {
+      uint64_t q =
+          ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(arts_db_guid_mint(0)));
+      if (q != 1 + i) {
+        FAIL("mint %lu of the first chunk has seq %lu\n", (unsigned long)i,
+             (unsigned long)q);
+      }
+    }
+    if (atomic_load_explicit(&db_seq_next, memory_order_relaxed) !=
+        1 + chunk) {
+      FAIL("one chunk leased, the counter is not at 1 + chunk\n");
+    }
+    if (ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(arts_db_guid_mint(0))) !=
+            1 + chunk ||
+        atomic_load_explicit(&db_seq_next, memory_order_relaxed) !=
+            1 + 2 * chunk) {
+      FAIL("the second chunk is not the counter's next span\n");
+    }
+    /* The space's last chunk is leased whole. */
+    node_init(0, 2, 1);
+    atomic_store_explicit(&db_seq_next, ARTS_GUID_DB_SEQ_MASK + 1 - chunk,
+                          memory_order_relaxed);
+    if (ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(arts_db_guid_mint(0))) !=
+        ARTS_GUID_DB_SEQ_MASK + 1 - chunk) {
+      FAIL("the last chunk of the seq space was not leased\n");
+    }
+  }
+
   node_fini();
   printf("PASS guid_encoding_roundtrip: field round-trip, range inverse, "
          "counter disjoint, exhaustion hard-errors, szhint bound-covers, "
          "rank-sliced thread blocks, same sequence distinct per rank, rank "
-         "guards, data-block reservation and flat mint refused\n");
+         "guards, data-block reservation and flat mint refused, the one DB "
+         "seq counter\n");
   return 0;
 }

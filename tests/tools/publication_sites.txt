@@ -278,7 +278,6 @@ reference                    arts_db_buf_write_inplace            init  version 
 INV.*.*,VAL.*.*              arts_db_cache_common_init            init  writer_count  -/2  -
 VAL.*.*                      arts_db_cache_common_init            init  req_state     -/1  -
 INV.*.*                      arts_db_cache_init                   init  writer_count  -/1  -
-INV.*.*,VAL.*.*              db_create_no_acquire_idle            init  writer_count  -/1  -
 
 # Accesses through a pointer variable of objects that are not the registered
 # words (the reader pool's free-slot word, the runtime barrier's count and the
@@ -293,10 +292,8 @@ reference                    arts_runtime_stop_threads            store flag    
 INV.*.*                      arts_db_create_retract_creator_copy  load  cache_state   -/1  -
 INV.*.*                      arts_db_create_retract_creator_copy  rmw   cache_state   -/1  -
 EXCL.*.*                     db_create_no_acquire_idle            store cache_state   -/1  -
-EXCL.*.*                     db_create_no_acquire_local           store cache_state   -/1  -
 EXCL.PURGE.*                 db_create_no_acquire_idle            store lock_state    -/1  -
-EXCL.PURGE.*                 db_create_no_acquire_local           store lock_state    -/1  -
-INV.*.*,VAL.*.*              db_create_no_acquire_local           store writer_count  -/1  -
+INV.*.*,VAL.*.*              db_create_no_acquire_idle            store writer_count  -/1  -
 
 # A load that only steers the exchange after it, or reads back what its own
 # thread wrote.

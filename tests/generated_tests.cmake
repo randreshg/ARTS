@@ -498,8 +498,8 @@ endif()
 # for it, so every rank still ends with status 0.  A release under HOME,
 # the invalidation arm's release round and FLUSH's write-back wait for an
 # acknowledgement; a release whose bytes travel with it, from a rank that
-# holds no landing in the home's copy (a creator away from the block's home,
-# among others), asks for one first, and so does EXCL·PURGE's, except in
+# holds no landing in the home's copy (a rank writing the block for the first
+# time, among others), asks for one first, and so does EXCL·PURGE's, except in
 # the store-backed trees, which write the store instead and wait for nothing.
 # One rank answers itself without waiting.  Ranks 0 and 1 carry every turn;
 # the two progress threads let the shutdown overtake an answer in flight.

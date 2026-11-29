@@ -346,10 +346,10 @@ read request:
 On VAL and INV a parked reader therefore waits only for messages in flight;
 for the answer of the home, or of the node the home redirects the request to,
 neither of which waits for an EDT that can itself be waiting for an acquire;
-for the DB's create, when the request reached the home before it; and, under
-``HOME``, for the creating EDT's first publication (its release, its downgrade
-or its publish), while the home's copy is not yet published (a reader on the
-home node waits for that publication too, with no request).  A read waits for
+and, under ``HOME``, for the creating EDT's first publication (its release,
+its downgrade or its publish), while the home's copy is not yet published (a
+reader on the home node waits for that publication too, with no request).  A
+read waits for
 no publication of an EDT that can itself be waiting for an acquire; the one
 publication it can wait for is the creating EDT's first, and a running EDT
 waits for nothing.  That is why on those arms an EDT's read dependences are
@@ -366,10 +366,11 @@ this rule means for each retention:
 - Under ``PURGE`` (both CXL stores included) a reader whose read request is
   out when its node's write turn arrives waits for that turn to come back:
   the home grants the request in the read phase that follows it.  An EDT that
-  holds a DB's write turn while it waits for another DB's announce to reach
-  its home therefore keeps waiting every reader of the first DB that its node
-  did not serve on arrival, the readers of its own node that asked before the
-  turn arrived included.
+  holds a DB's write turn while its acquire walk waits for another DB (walks
+  are ordered by GUID and every acquire of a walk names a block that exists, so
+  the wait is bounded) therefore keeps waiting every reader of the first DB
+  that its node did not serve on arrival, the readers of its own node that
+  asked before the turn arrived included.
 - Under ``RETAIN`` the home sends a read request to the owner its lock word
   names: at once when no migration is under way, and otherwise at the
   confirmation that leaves no write request queued.  A reader whose read

@@ -48,7 +48,7 @@ counters:
   TIME_DB_CREATE:
     group: 'DB time'
     unit: ns
-    help: 'Wall time of arts_db_create on the creating thread: placement, descriptor and payload allocation, GUID mint, and the local install or the announce to a remote home (no payload copy)'
+    help: 'Wall time of arts_db_create on the creating thread: placement, then for a block homed on the creating rank the GUID mint, descriptor and payload allocation and install, or for a block homed on another rank the request, the wait for the home''s answer and the creator''s descriptor and payload allocation and install (no payload copy)'
 
   NUM_DB_CREATE:
     group: 'DB counts'

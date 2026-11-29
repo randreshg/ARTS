@@ -40,6 +40,8 @@
 #include "arts/db.h"
 
 #include <assert.h>
+#include <semaphore.h>
+#include <stdint.h>
 #include <string.h>
 
 #ifdef ARTS_DEBUG_DB_QUARANTINE
@@ -60,7 +62,9 @@
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
+#include "arts/system/schedfuzz.h"
 #include "arts/system/threads.h"
+#include "arts/transport/net.h"
 #include "arts/transport/protocol.h"
 #include "arts/utils/malloc.h"
 #include "arts/utils/shared.h" /* arts_shared_ptr_t, get/release */
@@ -365,117 +369,38 @@ static pthread_rwlock_t *db_gpu_lock_create(void) {
 }
 #endif
 
-/*
- * db_create_in_place — Initialize a DB header in pre-allocated memory.
- *
- * Sets up the arts_db_s header fields (type, size, the GPU staging state,
- * db_list) and records metrics.  The caller is responsible for
- * route-table registration.
- *
- * `acquires` says whether the create takes the creator's hold, which is also
- * what decides who allocates the payload: a create that acquires has its
- * first user right here and allocates for it, while one that does not leaves
- * the buffer to the first acquirer (arts_db_buf_ensure).
- */
-static void db_create_in_place(arts_guid_t guid, void *addr, uint64_t len,
-                               arts_db_types_t db_type, bool acquires) {
-  struct arts_db_s *db_res = (struct arts_db_s *)addr;
-  /* lifecycle/deleter handled by the route_table cb (deleter-by-kind) on
-   * install; self_cb, the alias to that cb, is armed by db_create_enter once
-   * the cb is made. */
-#ifdef ARTS_GPU_LAYOUT
-  atomic_store_explicit(&db_res->version, 0u, memory_order_relaxed);
-  db_res->time_stamp = 0;
-  db_res->gpu_lock = NULL;
+/* The cells whose creator on another rank writes into a buffer its home owns
+ * (VAL and INV under HOME, and FLUSH): the create's answer carries that buffer
+ * as the creator's first credit. */
+#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
+    defined(ARTS_VALIDITY_FLUSH)
+#define DB_CREATE_CREDIT 1
+#else
+#define DB_CREATE_CREDIT 0
 #endif
-#ifdef ARTS_USE_GPU
-  if (db_type == ARTS_DB_GPU) {
-    db_res->gpu_lock = db_gpu_lock_create();
-  }
-#endif
-  db_res->db_type = db_type;
-  /* ARTS_DB enters the coherence protocol at create time.  Initialize the
-   * embedded cache (first member of db_s) with CREATOR_HOME init —
-   * arts_db_create only routes here when the local rank is the creator
-   * (route == arts_global_rank_id), which for round-robin home is also the
-   * home rank.  Non-coherent subtypes leave the embedded cache zeroed.
-   *
-   * Note: db_create_in_place is called only on the local-create
-   * branch of arts_db_create; the remote-create branch builds its own
-   * stub directly and does NOT invoke this routine. */
-  /* Every DB — coherent or not — records its payload length in the cache.
-   * Size lives here (cache->db_size), not in a separate per-object header: a
-   * DB always carries its own length. */
-  struct arts_db_cache_s *cache = &db_res->cache;
-  /* The allocation is not necessarily zeroed; zero the embedded cache before
-   * in-place init. */
-  memset(cache, 0, sizeof(*cache));
-  atomic_store_explicit(&cache->db_size, len, memory_order_relaxed);
-  cache->db_guid = guid;
-  if (db_type == ARTS_DB) {
-    arts_db_cache_init(cache, guid, len, ARTS_DB_INIT_CREATOR_HOME,
-                       arts_global_rank_id);
-#ifdef ARTS_USE_CXL
-    /* The block's slot, in place while the cache is still private: the
-     * pointer this create hands out may BE the slot, and the buffer install
-     * below adopts the slot on the residency that keeps no copy.  After the
-     * cache's init, which is what zeroes the field, and before both.  Inside
-     * the coherent branch on purpose — a kind that keeps no coherence state
-     * has no funnel to read a slot. */
-    (void)arts_db_cxl_slot_create(cache);
-#endif
-    /* Install a fresh buffer so subsequent coherent acquires
-     * (acquire_local / arts_db_resolve_slot_cached) find a non-NULL
-     * cache->buffer.  The user pointer returned by arts_db_create
-     * points into this buffer's payload, so writes by the creator
-     * EDT land in buf->data and are published when the write half of its
-     * hold's release bumps the version.  No initial value: the payload an
-     * acquiring create hands out is uninitialized by contract.
-     *
-     * Only when the create acquires: then the creating thread IS the
-     * payload's first user and allocating here places it on that thread's
-     * node.  A create that acquires nothing has no first user yet, so the
-     * buffer waits for one (arts_db_buf_ensure at every point that can be
-     * it) rather than being placed for a thread that may never read it. */
-    if (len > 0 && acquires) {
-      arts_db_buf_install(cache, /*new_version=*/1,
-                          /*data_payload=*/NULL, len);
-    }
-  }
-  /* The GPU kinds (ARTS_DB_GPU_PIN, ARTS_DB_GPU) live on the creator rank
-   * and have no DB-level coherence.  The embedded cache stays zeroed and
-   * db_list stays NULL. */
-#ifdef ARTS_USE_GPU
-  if (db_type == ARTS_DB_GPU) {
-    /* The shadow descriptor: this subtype keeps no coherence state, so the
-     * zero fill is every atomic member's initial value. */
-    struct arts_db_s *shadow =
-        (struct arts_db_s *)(((char *)addr) + sizeof(struct arts_db_s) + len);
-    memset(shadow, 0, sizeof(*shadow));
-    shadow->db_type = db_type;
-    atomic_store_explicit(&shadow->cache.db_size, len, memory_order_relaxed);
-    shadow->cache.db_guid = guid;
-  }
-#endif
-}
 
-/* A coherent block created with ARTS_DB_PROP_NO_ACQUIRE on its home rank:
- * the creator never acquires or releases, so the home is the sole idle
- * owner.  db_create_in_place seeded the creator's hold, but nothing tracks or
- * releases a hold for a create that takes none, so the seed is undone while
- * the descriptor is still private.  Left in place, the unreleased hold blocks
- * every future writer. */
-static void db_create_no_acquire_local(struct arts_db_s *db) {
+/* A coherent block whose create takes no hold (ARTS_DB_PROP_NO_ACQUIRE),
+ * built on its home with the home as holder (ARTS_DB_INIT_CREATOR_HOME),
+ * whether the create ran there or asked for the block from another rank: the
+ * creator never acquires or releases, so the home is the sole idle owner.
+ * The init seeded the creator's hold, but nothing tracks or releases a hold
+ * for a create that takes none, so the seed is undone while the descriptor
+ * is still private.  Left in place, the unreleased hold blocks every future
+ * writer. */
+static void db_create_no_acquire_idle(struct arts_db_s *db) {
+  /* The creator was given no storage, so any create-time claim to a reader
+   * copy of it is false and goes with the write hold. */
+  arts_db_create_retract_creator_copy(db);
 #if defined(ARTS_VALIDITY_EXCL)
 #if defined(ARTS_RETENTION_RETAIN)
-  /* RETAIN: data lives with the owner, not the home — with no
-   * creator hold there is no owner unless we make one.  This rank (the GUID
-   * home, where a local create runs) becomes the IDLE data owner with
-   * owner-bit set but rw_st=IDLE, wc=0.  Its buffer does not exist yet: with
-   * no creator to place it for, the first user allocates it — a remote writer
-   * in the buffer it prepares for the migration, which then carries the size
-   * and no bytes, or the acquiring thread when the first user is local.
-   * lock_state is the idle directory naming this rank as owner. */
+  /* RETAIN: data lives with the owner, not the home — with no creator hold
+   * there is no owner unless we make one.  This rank, the block's home,
+   * becomes the IDLE data owner with owner-bit set but rw_st=IDLE, wc=0.  Its
+   * buffer does not exist yet: with no creator to place it for, the first
+   * user allocates it — a remote writer in the buffer it prepares for the
+   * migration, which then carries the size and no bytes, or the acquiring
+   * thread when the first user is local.  lock_state is the idle directory
+   * naming this rank as owner. */
   atomic_store_explicit(&db->cache.cache_state,
                         CACHE_MAKE_FULL(1u, CACHE_ST_IDLE, CACHE_ST_IDLE,
                                         ARTS_EXCL_NO_TARGET, 0u, 0u),
@@ -484,62 +409,159 @@ static void db_create_no_acquire_local(struct arts_db_s *db) {
                         LOCK_MAKE(EXCL_PHASE_IDLE, arts_global_rank_id, 0u, 0u),
                         memory_order_relaxed);
 #else  /* ARTS_RETENTION_PURGE */
-  /* PURGE retention: the home holds the canonical buffer; undo the
-   * create-time creator RW seed → free lock, so the first acquirer is granted
-   * rather than blocked behind a hold no EDT will ever release. */
+  /* PURGE: the home holds the canonical buffer and grants from it; both words
+   * go idle, so the first request is granted rather than blocked behind a
+   * hold no EDT will ever release. */
   atomic_store_explicit(&db->cache.cache_state, 0ULL, memory_order_relaxed);
   atomic_store_explicit(&db->lock_state, 0ULL, memory_order_relaxed);
 #endif /* ARTS_RETENTION_* */
 #elif defined(ARTS_VALIDITY_FLUSH)
-  /* An arm that keeps no permission state has no seed to undo. */
+  /* An arm that keeps no permission state has no seed to undo: the
+   * retraction above is the whole normalization. */
 #else
   /* Grant-bearing arms: this rank becomes the idle owner — possession, and no
-   * hold under it.  With no creator hold there is nothing to release, so the
-   * first foreign request finds an idle grant rather than queueing behind a
-   * hold nobody will ever drop. */
+   * hold under it.  The directory already names it: the init made it the
+   * holder where the home revokes, and this possession is the whole directory
+   * where grants come back unasked.  No request can be queued yet, so there
+   * is nothing to serve. */
   atomic_store_explicit(&db->cache.writer_count, ARTS_GRANT_SEED_IDLE,
                         memory_order_relaxed);
 #endif
-  /* The creator was given no storage, so any create-time claim to a reader
-   * copy of it is false and goes with the write hold. */
-  arts_db_create_retract_creator_copy(db);
 }
 
-bool arts_db_create_install_local(arts_shared_ptr_t cb,
-                                  struct arts_route_item_s *slot) {
-  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cb);
-  arts_guid_t guid = db->cache.db_guid;
-  /* The install hands the passed ref to the slot before it writes the cb's
-   * home and drains on it, so the install and the reads below go through a
-   * ref of this call's own. */
-  arts_shared_ptr_t pin = arts_shared_copy(cb);
-  bool installed = (slot != NULL)
-                       ? arts_route_table_install_handle_into(slot, cb, guid)
-                       : arts_route_table_install_handle_fresh(cb, guid);
-  if (!installed) {
-    arts_shared_release(&pin);
-    return false;
+/*
+ * db_home_descriptor — the one builder of a block's descriptor on its home
+ * rank, private until the caller installs it.
+ *
+ * `req` is the request of a creator on another rank, NULL for a create on
+ * this rank, and the init kind follows from it: a create on this rank, and
+ * the request of a create that takes no hold, make the home the block's
+ * holder (ARTS_DB_INIT_CREATOR_HOME, normalized to the idle owner where the
+ * create takes no hold); the request of an acquiring creator makes that
+ * creator the holder the home names, on the home's roster
+ * (ARTS_DB_INIT_HOME_RECV).  Only ARTS_DB is ever requested.
+ *
+ * `acquires` says whether the create takes the creator's hold, which also
+ * decides who allocates the payload.  A create on this rank that acquires has
+ * its first user right here and allocates for it, while one that does not
+ * leaves the buffer to the first acquirer (arts_db_buf_ensure); for a creator
+ * on another rank the arm decides whether the home holds a buffer from the
+ * create (arts_db_create_install_home_buffer), and a create that takes no
+ * hold gives it none.
+ */
+static struct arts_db_s *
+db_home_descriptor(arts_guid_t guid, uint64_t len, arts_db_types_t db_type,
+                   bool acquires,
+                   const struct arts_msg_db_create_packet_s *req) {
+  uint64_t span = db_descriptor_span(db_type, len);
+  struct arts_db_s *db = (struct arts_db_s *)db_descriptor_alloc(db_type, span);
+  if (db == NULL) {
+    /* A silent NULL_GUID here would surface as arbitrary downstream
+     * failures instead of the real cause. */
+    ARTS_ERROR("arts_db_create: descriptor allocation of %lu bytes failed",
+               (unsigned long)span);
   }
-  unsigned int home = arts_guid_get_rank(guid);
-  if (home != arts_global_rank_id && db->db_type == ARTS_DB) {
-    /* The announce follows the install: whatever the home sends back for the
-     * block finds this rank's descriptor. */
-    arts_send_db_create_coherent(
-        home, guid,
-        atomic_load_explicit(&db->cache.db_size, memory_order_relaxed),
-        ARTS_DB_PROP_NONE, (uint16_t)ARTS_DB,
-        arts_db_cxl_slot_addr(&db->cache));
+  /* The allocation is not necessarily zeroed: the descriptor is zeroed before
+   * its init, an inline payload is not (its contents are unspecified by
+   * contract).  Lifecycle and deleter come with the route table's cb at the
+   * install; self_cb, the alias to that cb, is armed by the caller once the
+   * cb is made. */
+  memset(db, 0, sizeof(*db));
+#ifdef ARTS_GPU_LAYOUT
+  atomic_store_explicit(&db->version, 0u, memory_order_relaxed);
+  db->time_stamp = 0;
+  db->gpu_lock = NULL;
+#endif
+#ifdef ARTS_USE_GPU
+  if (db_type == ARTS_DB_GPU) {
+    db->gpu_lock = db_gpu_lock_create();
+  }
+#endif
+  db->db_type = db_type;
+  /* Every DB — coherent or not — records its payload length in the cache.
+   * Size lives here (cache->db_size), not in a separate per-object header: a
+   * DB always carries its own length. */
+  struct arts_db_cache_s *cache = &db->cache;
+  atomic_store_explicit(&cache->db_size, len, memory_order_relaxed);
+  cache->db_guid = guid;
+  if (db_type == ARTS_DB) {
+    /* ARTS_DB enters the coherence protocol at create time. */
+    bool remote = (req != NULL);
+    arts_db_cache_init(cache, guid, len,
+                       (remote && acquires) ? ARTS_DB_INIT_HOME_RECV
+                                            : ARTS_DB_INIT_CREATOR_HOME,
+                       remote ? req->header.rank : arts_global_rank_id);
+    if (!acquires) {
+      db_create_no_acquire_idle(db);
+    }
+#ifdef ARTS_USE_CXL
+    /* The block's slot, in place while the cache is still private.  Its
+     * creator mints it: here for a create on this rank, before its request
+     * for a creator on another rank, whose request names it.  After the
+     * cache's init, which is what zeroes the field, and before the buffer
+     * install, which adopts the slot on the residency that keeps no copy, and
+     * the route install.  Inside the coherent branch on purpose — a kind that
+     * keeps no coherence state has no funnel to read a slot. */
+    if (remote) {
+      (void)arts_db_cxl_slot_record(cache, req->cxl_addr);
+    } else {
+      (void)arts_db_cxl_slot_create(cache);
+    }
+#endif
+    if (acquires && remote) {
+      /* The target of the creator's first publish or write-back, on the arms
+       * whose home holds one: it exists before either can arrive. */
+      arts_db_create_install_home_buffer(cache, len);
+    } else if (acquires && len > 0) {
+      /* The creator's own buffer, placed on the creating thread's node: the
+       * pointer the create hands out points into its payload, and the write
+       * half of the hold's release publishes what the creator writes there.
+       * No initial value: the payload an acquiring create hands out is
+       * uninitialized by contract. */
+      arts_db_buf_install(cache, /*new_version=*/1, /*data_payload=*/NULL,
+                          len);
+    }
+  }
+  /* The GPU kinds (ARTS_DB_GPU_PIN, ARTS_DB_GPU) live on their creating rank
+   * and have no DB-level coherence: the embedded cache stays zeroed. */
+#ifdef ARTS_USE_GPU
+  if (db_type == ARTS_DB_GPU) {
+    /* The shadow descriptor: this subtype keeps no coherence state, so the
+     * zero fill is every atomic member's initial value. */
+    struct arts_db_s *shadow =
+        (struct arts_db_s *)(((char *)db) + sizeof(struct arts_db_s) + len);
+    memset(shadow, 0, sizeof(*shadow));
+    shadow->db_type = db_type;
+    atomic_store_explicit(&shadow->cache.db_size, len, memory_order_relaxed);
+    shadow->cache.db_guid = guid;
+  }
+#endif
+  return db;
+}
+
+/* Install a descriptor a create built on this rank, named by the control
+ * block made for it (its self_cb), on the fresh path: its GUID was minted by
+ * the caller on the block's home, or came in the answer to the caller's own
+ * request, and the caller has named it to no other thread, so no other
+ * reservation of it can exist and the install cannot lose; a loss ends the
+ * run.  The slot takes over the ref `cb` carries. */
+static void db_create_install(arts_shared_ptr_t cb, arts_guid_t guid) {
+  /* The install hands the passed ref to the slot before it writes the cb's
+   * home and drains on it, so it runs under a ref of this call's own. */
+  arts_shared_ptr_t pin = arts_shared_copy(cb);
+  if (!arts_route_table_install_handle_fresh(cb, guid)) {
+    ARTS_ERROR("arts_db_create: data block %lu: a freshly issued GUID found "
+               "its route slot taken",
+               (unsigned long)guid);
   }
   arts_shared_release(&pin);
-  return true;
 }
 
-/* Hand a descriptor built privately on this rank to the engine, on the slot
- * of a GUID this create minted and named to no one yet.  A create that
- * acquires holds its own reference to it (the created-DB list), so the
- * pointer it hands out and every later operation of the creator on its block
- * name this descriptor; one that does not acquire hands out no pointer and
- * holds no reference. */
+/* A creator's descriptor, built privately on this rank, entering the route
+ * table: the creator's hold is recorded on the created-DB list when the
+ * create takes one (that list's reference keeps the descriptor for the
+ * creator's later operations on its block), the descriptor installs, and the
+ * pointer handed out is its image, NULL for a create that takes no hold. */
 static void db_create_enter(struct arts_db_s *db, arts_guid_t guid,
                             bool acquires, void **addr) {
   arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid);
@@ -547,81 +569,196 @@ static void db_create_enter(struct arts_db_s *db, arts_guid_t guid,
   if (acquires) {
     arts_db_auto_acquire(arts_shared_copy(cb));
   }
+  db_create_install(cb, guid);
   *addr = acquires ? arts_db_user_ptr(db) : NULL;
-  struct arts_ooo_args_create_local_s a = {
-      .size = ARTS_OOO_CREATE_ADOPT, .guid = guid, .descriptor = (void *)cb};
-  arts_route_item_t *slot;
-  arts_route_table_reserve_fresh(guid, &slot);
-  arts_ooo_dispatch_or_defer(slot, NULL, OOO_DB_CREATE, guid, &a, sizeof(a));
 }
 
-/* The creator's cache-only descriptor for a block homed on another rank,
- * built privately: arts_db_cache_stub_size() spans cache + db_type but not the
- * home fields, which this rank never touches.  *cb is the handle the install
- * takes over, *mine the creator's own reference. */
-static struct arts_db_s *db_creator_descriptor(arts_guid_t guid, uint64_t len,
-                                               arts_shared_ptr_t *cb,
-                                               arts_shared_ptr_t *mine) {
-  uint64_t stub_sz = arts_db_cache_stub_size();
-  struct arts_db_s *stub =
-      (struct arts_db_s *)arts_malloc_aligned(stub_sz, ARTS_CACHE_LINE_SIZE);
-  memset(stub, 0, stub_sz);
-  stub->db_type = ARTS_DB;
-  arts_db_cache_init(&stub->cache, guid, len, ARTS_DB_INIT_CREATOR_REMOTE,
-                     /*creator_rank=*/0);
+/* The rendezvous of a create homed on another rank, in the creating worker's
+ * frame.  The request names it by address (cv); the answer, on a progress
+ * thread of this rank, writes the name (and the credit) into it, then posts
+ * `sem` and touches it no more.  The worker reads the fields only after its
+ * wait returned, which the post orders after those writes, and leaves the
+ * frame only then. */
+struct db_create_rendezvous_s {
+  sem_t sem;
+  arts_guid_t db_guid;
+#if DB_CREATE_CREDIT
+  uint64_t credit_addr; /* the credit is zero where the home minted none */
+  uint64_t credit_rkey;
+  uint64_t credit_txid;
+#endif
+};
+
+/* A create of a coherent block homed on another rank, whose home issues the
+ * name.  The creating worker sends the request and sleeps in
+ * arts_db_await_ack until the answer posts its rendezvous; nothing else
+ * waits.  The answer waits for no EDT: the home's progress thread mints,
+ * builds, installs and answers, and this rank's progress thread dispatches
+ * the answer.  Before the request the creator mints only its block's slot (the
+ * CXL store); after the answer an acquiring creator builds its descriptor
+ * here, so its buffer is placed for its first user, installs it and holds it,
+ * while one that takes no hold builds nothing and is on no roster. */
+static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
+                                    bool acquires, void **addr) {
+  /* A progress thread asleep here could be the thread that must dispatch the
+   * answer. */
+  assert(arts_thread_info.role != ARTS_ROLE_PROGRESS &&
+         "a block homed on another rank is created by a worker");
 #ifdef ARTS_USE_CXL
-  /* Still private: the slot is in place before anything can be admitted to
-   * the block or handed a pointer into it. */
-  (void)arts_db_cxl_slot_create(&stub->cache);
+  uint64_t slot = arts_db_cxl_slot_mint(len);
+#endif
+  struct db_create_rendezvous_s rv;
+  sem_init(&rv.sem, 0, 0);
+  struct arts_msg_db_create_packet_s p;
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CREATE);
+  p.cv = (uint64_t)(uintptr_t)&rv;
+  p.db_size = len;
+#ifdef ARTS_USE_CXL
+  p.cxl_addr = slot;
+#endif
+  p.flags = acquires ? ARTS_DB_PROP_NONE : ARTS_DB_PROP_NO_ACQUIRE;
+  memset(p.pad, 0, sizeof(p.pad));
+  arts_transport_send_async((int)home, (char *)&p, sizeof(p));
+  arts_db_await_ack(&rv.sem);
+  sem_destroy(&rv.sem);
+  arts_guid_t guid = rv.db_guid;
+#ifndef NDEBUG
+  if (arts_guid_get_kind(guid) != ARTS_GUID_DB ||
+      arts_guid_get_rank(guid) != home || arts_db_szhint_bound(guid) < len) {
+    ARTS_ERROR("arts_db_create: rank %u answered a create of %llu bytes with "
+               "GUID %lu",
+               home, (unsigned long long)len, (unsigned long)guid);
+  }
+#endif
+  if (!acquires) {
+    *addr = NULL;
+    return guid;
+  }
+  /* The cache-only descriptor: arts_db_cache_stub_size() spans cache +
+   * db_type but not the home fields, which this rank never touches. */
+  uint64_t stub_sz = arts_db_cache_stub_size();
+  struct arts_db_s *db =
+      (struct arts_db_s *)arts_malloc_aligned(stub_sz, ARTS_CACHE_LINE_SIZE);
+  memset(db, 0, stub_sz);
+  db->db_type = ARTS_DB;
+  arts_db_cache_init(&db->cache, guid, len, ARTS_DB_INIT_CREATOR_REMOTE,
+                     arts_global_rank_id);
+#ifdef ARTS_USE_CXL
+  /* Still private: the slot is in place before the buffer install, which
+   * adopts it on the residency that keeps no copy, and before anything can be
+   * admitted to the block or handed a pointer into it. */
+  (void)arts_db_cxl_slot_record(&db->cache, slot);
 #endif
   /* CREATOR_REMOTE init installs no buffer; the creator's writes land in this
    * one, which its release publishes. */
   if (len > 0) {
-    arts_db_buf_install(&stub->cache, /*new_version=*/1,
+    arts_db_buf_install(&db->cache, /*new_version=*/1,
                         /*data_payload=*/NULL, len);
   }
-  *cb = arts_route_table_make_handle(stub, guid);
-  stub->self_cb = *cb;
-  *mine = arts_shared_copy(*cb);
-  return stub;
+#if DB_CREATE_CREDIT
+  if (rv.credit_txid != 0) {
+    /* Taught as by every teacher of the credit: addr and rkey, then the txid
+     * with release. */
+#if defined(ARTS_VALIDITY_FLUSH)
+    atomic_store_explicit(&db->cache.home_line_addr, rv.credit_addr,
+                          memory_order_relaxed);
+    atomic_store_explicit(&db->cache.home_line_rkey, rv.credit_rkey,
+                          memory_order_relaxed);
+    atomic_store_explicit(&db->cache.flush_txid, rv.credit_txid,
+                          memory_order_release);
+#else
+    atomic_store_explicit(&db->cache.home_pub_addr, rv.credit_addr,
+                          memory_order_relaxed);
+    atomic_store_explicit(&db->cache.home_pub_rkey, rv.credit_rkey,
+                          memory_order_relaxed);
+    atomic_store_explicit(&db->cache.home_pub_txid, rv.credit_txid,
+                          memory_order_release);
+#endif
+  }
+#endif
+  db_create_enter(db, guid, true, addr);
+  return guid;
 }
 
-/* An acquiring create of a coherent block homed on another rank.  The creator
- * side holds a cache-only descriptor carrying the creator's seeded hold,
- * whose buffer the creator writes, published by its release.  The GUID was
- * minted by this create and is named by nothing else yet, so the descriptor
- * installs into an empty slot.  The home learns of the block from the
- * announce this rank sends once that descriptor is installed here, so
- * everything the home sends back for the block (the write-through credit,
- * and where the home revokes its first GRANT_INVALIDATE to rw_holder =
- * creator) finds it. */
-static void db_create_remote_creator(arts_guid_t guid, uint64_t len,
-                                     void **addr) {
-  arts_shared_ptr_t cb = NULL;
-  arts_shared_ptr_t mine = NULL;
-  struct arts_db_s *creator = db_creator_descriptor(guid, len, &cb, &mine);
-  if (!arts_db_create_install_local(cb, NULL)) {
-    ARTS_ERROR("arts_db_create: data block %lu: a freshly minted GUID found "
-               "its route slot taken",
-               (unsigned long)guid);
+#ifdef ARTS_DEBUG_INJECTION
+void (*arts_db_create_answer_hook)(arts_guid_t db_guid) = NULL;
+#endif
+
+void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p) {
+  bool acquires = (p->flags & ARTS_DB_PROP_NO_ACQUIRE) == 0;
+  arts_guid_t guid = arts_db_guid_mint(p->db_size);
+  struct arts_db_s *db =
+      db_home_descriptor(guid, p->db_size, ARTS_DB, acquires, p);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid);
+  db->self_cb = cb;
+  /* This body's own reference, for its reads after the install. */
+  arts_shared_ptr_t mine = arts_shared_copy(cb);
+  arts_sched_fuzz_point(); /* widen the window before the install commits */
+  db_create_install(cb, guid);
+#ifdef ARTS_DEBUG_INJECTION
+  if (arts_db_create_answer_hook != NULL) {
+    arts_db_create_answer_hook(guid);
   }
-  *addr = arts_db_user_ptr(creator);
-  arts_db_auto_acquire(mine);
+#endif
+  struct arts_msg_db_create_return_packet_s a;
+  arts_fill_packet_header(&a.header, sizeof(a), MSG_DB_CREATE_RETURN);
+  a.cv = p->cv;
+  a.db_guid = guid;
+#if DB_CREATE_CREDIT
+  a.credit_addr = 0;
+  a.credit_rkey = 0;
+  a.credit_txid = 0;
+  if (acquires && p->db_size > 0) {
+    /* The creator's first credit: the home buffer's wire advertisement plus
+     * a fresh pairing txid, receiver-minted by the rendezvous contract.  No
+     * expectation is registered at issue time (the commit registers the
+     * pairing on arrival), so a credit an ACK refill supersedes before its
+     * first use is only a burned counter value.  A home buffer no registered
+     * slab holds teaches none, and the creator's first payload flight or
+     * write-back takes the credit-less round. */
+    arts_shared_ptr_t mh = arts_db_buf_acquire(&db->cache);
+    struct arts_db_buffer_s *home_buf =
+        (struct arts_db_buffer_s *)arts_shared_get(mh);
+    uint64_t addr = 0, rkey = 0;
+    if (home_buf != NULL &&
+        arts_net_rdzv_local(home_buf->data, p->db_size, &addr, &rkey)) {
+      a.credit_addr = addr;
+      a.credit_rkey = rkey;
+      a.credit_txid = arts_net_rdzv_txid_next();
+    }
+    arts_db_buf_release(&mh);
+  }
+#endif
+  arts_transport_send_async((int)p->header.rank, (char *)&a, sizeof(a));
+  arts_shared_release(&mine);
+}
+
+void arts_handler_db_create_return(
+    const struct arts_msg_db_create_return_packet_s *p) {
+  struct db_create_rendezvous_s *rv =
+      (struct db_create_rendezvous_s *)(uintptr_t)p->cv;
+  rv->db_guid = p->db_guid;
+#if DB_CREATE_CREDIT
+  rv->credit_addr = p->credit_addr;
+  rv->credit_rkey = p->credit_rkey;
+  rv->credit_txid = p->credit_txid;
+#endif
+  sem_post(&rv->sem);
 }
 
 /*
  * arts_db_create — Unified DataBlock creation.
  *
- * Handles all DB subtypes (ARTS_DB, ARTS_DB_GPU_PIN, ARTS_DB_GPU).  When
- * hint->rank targets a remote node, only ARTS_DB is supported: the block is
- * announced to its home via DB_CREATE_COHERENT.  A GPU kind returns
- * NULL_GUID with a warning.
- *
- * The create mints the block's GUID, so nothing names it before the create
- * returns it, and the descriptor this create built installs on the GUID's
- * empty slot on this rank; the pointer handed out is the image in that
- * descriptor.  A creator on a rank other than the block's home announces the
- * block once its descriptor is installed.
+ * Handles all DB subtypes (ARTS_DB, ARTS_DB_GPU_PIN, ARTS_DB_GPU).  The home
+ * is the hint's rank, or the no-hint policy's; a home that is no rank of the
+ * run ends the run before anything is sent.  The block's name is issued at
+ * its home.  On this rank the create mints it, builds the home's descriptor,
+ * installs it on the GUID's empty slot and returns.  On another rank (ARTS_DB
+ * only: a GPU kind lives on its creating rank and gets NULL_GUID with a
+ * warning) the creating worker sends the home a request and sleeps until the
+ * answer brings the name; an acquiring creator then installs its own
+ * descriptor.  Nothing names the block before the create returns its GUID,
+ * and the pointer handed out is the image in this rank's descriptor.
  */
 arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
                            uint16_t flags, const arts_db_hint_t *hint) {
@@ -661,7 +798,14 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
   } else {
     rank = hint->rank;
   }
-  bool no_acquire = (flags & ARTS_DB_PROP_NO_ACQUIRE) != 0;
+  if (rank >= arts_global_rank_count) {
+    /* A rank past the run's last, or a placement sentinel other than
+     * ARTS_HINT_CURRENT_RANK: no rank could answer a request sent there. */
+    ARTS_ERROR("arts_db_create: hint rank %u names no rank of this run (%u "
+               "ranks)",
+               rank, arts_global_rank_count);
+  }
+  bool acquires = (flags & ARTS_DB_PROP_NO_ACQUIRE) == 0;
   if (rank != arts_global_rank_id && db_type != ARTS_DB) {
     /* The GPU kinds (ARTS_DB_GPU_PIN, ARTS_DB_GPU) live on the creator
      * rank.  Creating one on a different rank is a programming error —
@@ -675,10 +819,10 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
     return NULL_GUID;
   }
   /* Counted before the block can be seen, so a record taken at an end its
-   * install or announce causes includes the create. */
+   * install or request causes includes the create. */
   INCREMENT_NUM_DB_CREATE_BY(1);
   INCREMENT_BYTES_DB_CREATE_BY(len);
-  if (no_acquire) {
+  if (!acquires) {
     INCREMENT_NUM_DB_CREATE_NO_ACQUIRE_BY(1);
   } else {
     /* The creator's hold is a write acquisition, held from the create on. */
@@ -688,39 +832,17 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
   arts_guid_t guid;
 
   if (rank == arts_global_rank_id) {
-    uint64_t db_span = db_descriptor_span(db_type, len);
-    void *ptr = db_descriptor_alloc(db_type, db_span);
-    if (ptr == NULL) {
-      /* A silent NULL_GUID here would surface as arbitrary downstream
-       * failures instead of the real cause. */
-      ARTS_ERROR("arts_db_create: descriptor allocation of %lu bytes failed",
-                 (unsigned long)db_span);
-    }
-    guid = arts_db_guid_mint(arts_global_rank_id, len);
-    db_create_in_place(guid, ptr, len, db_type, /*acquires=*/!no_acquire);
-    if (no_acquire && db_type == ARTS_DB) {
-      db_create_no_acquire_local((struct arts_db_s *)ptr);
-    }
-    db_create_enter((struct arts_db_s *)ptr, guid, !no_acquire, addr);
+    guid = arts_db_guid_mint(len);
+    struct arts_db_s *db = db_home_descriptor(guid, len, db_type, acquires,
+                                              /*req=*/NULL);
+    db_create_enter(db, guid, acquires, addr);
     ARTS_DEBUG("arts_db_create: DB[Guid:%lu, Type:%s, Size:%lu] "
                "created locally",
                guid, GET_DB_TYPE_NAME(db_type), len);
   } else {
-    guid = arts_db_guid_mint(rank, len);
-    if (no_acquire) {
-      /* NO_ACQUIRE: no creator-side descriptor.  The home is the sole idle
-       * owner; the first consumer's request acquires ownership.  The block's
-       * store is minted here, as for every create, and named on the
-       * announce. */
-      arts_send_db_create_coherent(rank, guid, len, ARTS_DB_PROP_NO_ACQUIRE,
-                                   (uint16_t)db_type,
-                                   arts_db_cxl_slot_mint(len));
-      *addr = NULL;
-    } else {
-      db_create_remote_creator(guid, len, addr);
-    }
+    guid = db_create_remote(rank, len, acquires, addr);
     ARTS_DEBUG("arts_db_create: DB[Guid:%lu, Type:%s, Size:%lu] "
-               "created remotely on rank %u via DB_CREATE_COHERENT",
+               "issued by its home, rank %u",
                guid, GET_DB_TYPE_NAME(db_type), len, rank);
   }
   TIME_DB_CREATE_STOP();

@@ -63,10 +63,15 @@
 ///     write's own fetch brings one; under EXCL·PURGE·HOME the grant carries it
 ///     and nothing acknowledges the release; under INV·OWNER the release
 ///     publishes control only, with no landing;
+///   - a burst of blocks homed on rank 0 that no rank has written, each first
+///     written on another rank.  That rank holds no landing for the block, so
+///     under {VAL,INV}·HOME its first payload flight asks the home for one and
+///     waits for the clear-to-send, which the shutdown may overtake;
 ///   - creators on the other ranks, each creating a block homed on rank 0,
-///     writing it and releasing it: unless the create's answer has brought
-///     one, the create's hold has no landing in the home's copy, so a release
-///     that carries its payload to the home asks for one and waits for it.
+///     writing it and releasing it: where the create's answer carries a credit
+///     ({VAL,INV}·HOME, FLUSH) the release flies on it; elsewhere the create's
+///     hold has no landing in the home's copy, so a release that carries its
+///     payload to the home asks for one and waits for it.
 /// Every write is ordered before the next write of its block, so the program
 /// is valid under CDAG as well.
 ///
@@ -164,10 +169,11 @@ static void start_shutdown(void) {
   arts_edt_create(shutdown_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0});
 }
 
-/* Gated on the pre-burst writes' group.  paramv = the BURST blocks.  The
- * burst: one more write per block, off its home, interleaved with the away
- * creators, so both kinds of release are in flight when the shutdown comes.
- * No group: shutdown_edt is its own. */
+/* Gated on the pre-burst writes' group.  paramv = the BURST blocks written
+ * ahead, then the BURST blocks nobody has written.  The burst: one more write
+ * per written block and a first write per fresh block, off their home,
+ * interleaved with the away creators, so every kind of release is in flight
+ * when the shutdown comes.  No group: shutdown_edt is its own. */
 static void burst_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -176,6 +182,7 @@ static void burst_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int nranks = arts_get_total_ranks();
   for (unsigned int h = 0; h < BURST; h++) {
     write_once((arts_guid_t)paramv[h], away_rank(h, nranks), NULL_GUID);
+    write_once((arts_guid_t)paramv[BURST + h], away_rank(h, nranks), NULL_GUID);
     arts_edt_create(away_creator_edt, 0, NULL, 0,
                     &(arts_edt_hint_t){.rank = away_rank(h, nranks)});
   }
@@ -233,8 +240,9 @@ static void warmup(const uint64_t *paramv) {
     return;
   }
   /* Each burst block is written once, ahead of the burst, on the rank that
-   * writes it again in the burst. */
-  uint64_t blocks[BURST];
+   * writes it again in the burst; the fresh blocks are written by no rank
+   * until the burst. */
+  uint64_t blocks[2u * BURST];
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -242,8 +250,9 @@ static void warmup(const uint64_t *paramv) {
     arts_guid_t b = create_counter();
     blocks[h] = (uint64_t)b;
     write_once(b, away_rank(h, nranks), group);
+    blocks[BURST + h] = (uint64_t)create_counter();
   }
-  arts_guid_t n = arts_edt_create(burst_edt, BURST, blocks, 1,
+  arts_guid_t n = arts_edt_create(burst_edt, 2u * BURST, blocks, 1,
                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_NULL);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
