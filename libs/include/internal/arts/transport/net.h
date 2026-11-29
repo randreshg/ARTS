@@ -126,6 +126,23 @@ void arts_net_held_edt_returned(void);
 #define arts_net_held_edt_runnable() ((void)0)
 #define arts_net_held_edt_returned() ((void)0)
 #endif
+
+/* ARTS_CACHE_DESTROY_ACK_HOLD=1 (an ARTS_DEBUG_INJECTION hook): every
+ * CACHE_DESTROY_ACK this rank sends is copied and held instead of sent, until
+ * the rank's hold is opened; any other non-empty value is refused.  Its two
+ * test entries, which read 0 and do nothing while the hook is off:
+ *   arts_net_destroy_acks_held()     — the answers this rank has held so far
+ *       (monotone).  A caller that reads n is ordered after n holds, each
+ *       made by a notice's handler after that handler retired the rank's
+ *       copy, if it had one.
+ *   arts_net_destroy_ack_hold_open() — opens this rank's hold for good: the
+ *       held answers leave in the order they were held, each through the send
+ *       gate, and every later answer leaves at once.  A second open does
+ *       nothing.  Never called by the thread that owns the rank's end. */
+#ifdef ARTS_DEBUG_INJECTION
+uint64_t arts_net_destroy_acks_held(void);
+void arts_net_destroy_ack_hold_open(void);
+#endif
 void arts_transport_send_payload_async_free(int rank, char *message,
                                             unsigned int length, char *payload,
                                             unsigned int offset, uint64_t size,

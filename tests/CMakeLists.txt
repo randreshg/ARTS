@@ -1200,7 +1200,8 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT ARTS_DEBUG_INJECTION)
             ARTS_REGPOOL_FORCE_FULL_NODES
             ARTS_REQUEST_DELAY_MS
             ARTS_NET_RDZV_CUT
-            ARTS_NET_REFUSE_EP_CLOSE)
+            ARTS_NET_REFUSE_EP_CLOSE
+            ARTS_CACHE_DESTROY_ACK_HOLD)
         arts_add_test(injection_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
         set_tests_properties(injection_hook_refused_${_hook} PROPERTIES
@@ -1304,6 +1305,24 @@ if(ARTS_DEBUG_INJECTION)
         ENVIRONMENT "ARTS_CONFIG=${_mn_cfg};ARTS_NET_REFUSE_EP_CLOSE=2"
         PASS_REGULAR_EXPRESSION
         "ARTS_NET_REFUSE_EP_CLOSE=\"2\" is not a rank of this run \\(0-1\\)")
+    # The destroy-answer hold has one spelling, 1: a zero, a sign, a blank, a
+    # suffix and a number that only wraps to 1 are all refused.
+    foreach(_case "zero:0:0" "sign:+1:[+]1" "blank: 1: 1" "suffix:1x:1x"
+            "wrap:18446744073709551617:18446744073709551617")
+        string(REGEX MATCH "^([^:]*):([^:]*):(.*)$" _m "${_case}")
+        set(_t injection_value_refused_ack_hold_${CMAKE_MATCH_1})
+        set(_value "${CMAKE_MATCH_2}")
+        set(_shown "${CMAKE_MATCH_3}")
+        arts_add_multinode_test(${_t} STATUS 1 COMMAND multinode_edt)
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 30
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT
+            "ARTS_CONFIG=${_mn_cfg};ARTS_CACHE_DESTROY_ACK_HOLD=${_value}"
+            PASS_REGULAR_EXPRESSION
+            "ARTS_CACHE_DESTROY_ACK_HOLD=\"${_shown}\" is not 1, the one value that turns the hold on")
+    endforeach()
     # Only the teardown's endpoint close acts on this hook, so a tree without
     # the teardown refuses a value that names a rank of the run.
     if(NOT ARTS_DEBUG_TEARDOWN)
@@ -1323,7 +1342,8 @@ if(ARTS_DEBUG_INJECTION)
             ARTS_WRITE_COMPLETION_DELAY_MS
             ARTS_REQUEST_DELAY_MS
             ARTS_NET_RDZV_CUT
-            ARTS_NET_REFUSE_EP_CLOSE)
+            ARTS_NET_REFUSE_EP_CLOSE
+            ARTS_CACHE_DESTROY_ACK_HOLD)
         arts_add_test(injection_fabric_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
         set_tests_properties(injection_fabric_hook_refused_${_hook} PROPERTIES
@@ -1976,7 +1996,16 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     # self-only fabric: a progress call enters the shutdown before it
     # dispatches the rest of its burst and never dispatches the frame, and a
     # send held in the ring-full spin stands down once its own reap took the
-    # frame in.  Same standalone harness shape as net_selfsend.
+    # frame in.  It also sends a destroy answer through the send core: one
+    # sent after the gate closed is neither counted, queued nor delivered,
+    # and, where the injection hooks are compiled, neither is it held; the
+    # answers the hold took leave once each in the order they were held when
+    # it opens, are dropped by a gate that closed before the open, and are
+    # freed unsent by quiesce; an answer another thread held is sent by the
+    # opener, a sender stopped before its push across the open sends its
+    # answer itself, and one stopped across another sender's push is held
+    # after it.
+    # Same standalone harness shape as net_selfsend.
     add_executable(net_gate_drop_fabric unit/net_gate_drop_fabric.c $<TARGET_OBJECTS:arts_regpool>)
     target_include_directories(net_gate_drop_fabric PRIVATE
         ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
@@ -3379,6 +3408,134 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS" AND
         set_tests_properties(db_destroy_ack_sweep PROPERTIES
             PASS_REGULAR_EXPRESSION "${_sweep_pass}"
             FAIL_REGULAR_EXPRESSION "FAIL:")
+    endif()
+endif()
+
+# db_destroy_ack_hold: a destroy round whose one answer the roster peer holds
+# (ARTS_CACHE_DESTROY_ACK_HOLD=1), on two ranks.  The peer's poll witnesses
+# the held answer after its descriptor's retire, the destroyer's successor that
+# the destroy returned meanwhile, and the home that its round is open.  Every
+# cell's destroy and descriptor differ, so every tree with the hooks runs it.
+#   release  the peer then opens its hold and the home's round ends; two
+#            rounds, each rank once the home and once the peer.
+#   cut      the home ends the run instead.  With the teardown the home's
+#            oracle closes the cut round, which its RETIRED-HOME-INFO line
+#            reports with the one descriptor ended, and the peer's quiesce
+#            frees the held copy unsent.  The walk's line is a DEBUG-level
+#            message and the peer's an INFO-level one; the walk's count of
+#            descriptors ended needs the quarantine, and the landing count is
+#            what the home's check that its round is open before the end
+#            reads.  Without the teardown (the reference cell under
+#            AddressSanitizer) nothing runs after the end: the verdict is the
+#            held witness, the status and the sanitizer, and no oracle line.
+# In the reference tree, whose transport and teardown every cell shares: the
+# release with the read requests also held (ARTS_REQUEST_DELAY_MS), wherever
+# the hooks are compiled, since its verdict is the program's own; and, with
+# the teardown, the cut with the home's endpoint close refused (the walk drops
+# nothing, the home is retained, reclaim keeps the landings and the pool
+# stays) and the cut made by the rendezvous hook on the holding rank
+# (ARTS_NET_RDZV_CUT).
+if(ARTS_DEBUG_INJECTION)
+    add_arts_test(db_destroy_ack_hold)
+    # arts_ack_hold_test(<name> <mode> PASS <regex> FAIL <regex>...
+    #                    [ENV <VAR=value>...])
+    function(arts_ack_hold_test name mode)
+        cmake_parse_arguments(ARG "" "PASS" "FAIL;ENV" ${ARGN})
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            set(_env "ARTS_CONFIG=${_cfg}" "ARTS_CACHE_DESTROY_ACK_HOLD=1"
+                ${ARG_ENV})
+            arts_add_multinode_test(${name}_${_v}
+                                    COMMAND db_destroy_ack_hold ${mode})
+            arts_test_properties(${name}_${_v} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT 90
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "${_env}"
+                PASS_REGULAR_EXPRESSION "${ARG_PASS}"
+                FAIL_REGULAR_EXPRESSION "${ARG_FAIL}")
+        endforeach()
+    endfunction()
+    # Every order of the lines of `chain`, kept in their order, and `line`.
+    function(arts_ack_hold_orders out line)
+        set(_chain ${ARGN})
+        list(LENGTH _chain _n)
+        set(_alts "")
+        foreach(_at RANGE 0 ${_n})
+            set(_seq ${_chain})
+            list(INSERT _seq ${_at} "${line}")
+            list(JOIN _seq ".*" _alt)
+            list(APPEND _alts "${_alt}")
+        endforeach()
+        list(JOIN _alts "|" _alts)
+        set(${out} "(${_alts})" PARENT_SCOPE)
+    endfunction()
+
+    set(_release_pass "PASS: db_destroy_ack_hold release 2 rounds, each answer held and then sent once")
+    # The teardown's walk must report no violation and no parked payload,
+    # whatever the last tasks' ends still owe when the end arrives.
+    set(_release_fail "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+        "QUIESCENCE-DEBUG: [^\n]*ooo=[1-9]")
+    arts_ack_hold_test(db_destroy_ack_hold_release release
+        PASS "${_release_pass}"
+        FAIL ${_release_fail})
+    if(ARTS_TEST_REFERENCE_TREE)
+        arts_ack_hold_test(db_destroy_ack_hold_req_delay release
+            ENV "ARTS_REQUEST_DELAY_MS=5:drain"
+            PASS "${_release_pass}"
+            FAIL ${_release_fail})
+    endif()
+
+    set(_held "PASS: db_destroy_ack_hold cut: the answer is held and its round open before the end")
+    set(_swept "\\[0:[0-9]+\\] [^\n]*RETIRED-HOME-INFO: walk: 1 listed live, rounds swept 1, cut units 1, tenure pins 0, retained 0, descriptors ended 1")
+    set(_freed "\\[1:[0-9]+\\] [^\n]*ARTS_CACHE_DESTROY_ACK_HOLD freed 1 held answer\\(s\\) unsent")
+    set(_hold_fail "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+        "shutdown watchdog" "after this thread's shutdown post")
+    # A cut leaves work undone, so a thread still running is legal: the
+    # fail lists name the skip forms that are defects.
+    set(_skip_fail
+        "teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) stopped mid-transition)")
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_DEBUG_LANDING_BALANCE AND
+       ARTS_DEBUG_DB_QUARANTINE AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        arts_ack_hold_orders(_ends "${_freed}" "${_swept}")
+        # The descriptor the walk ended is the walk's figure alone: the home's
+        # reclaim, which discards nothing here, reports none ended.
+        arts_ack_hold_test(db_destroy_ack_hold_cut cut
+            PASS "${_held}.*${_ends}"
+            FAIL ${_hold_fail} "${_skip_fail}" "left unfreed"
+                 "RETIRED-HOME-INFO: walk after a failed quiesce"
+                 "\\[0:[0-9]+\\] [^\n]*TEARDOWN-INFO: [^\n]*descriptors ended [1-9]")
+    endif()
+    if(ARTS_TEST_REFERENCE_TREE AND NOT ARTS_DEBUG_TEARDOWN AND
+       ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+        arts_ack_hold_test(db_destroy_ack_hold_cut_kept cut
+            PASS "${_held}"
+            FAIL ${_hold_fail} "RETIRED-HOME-INFO: walk"
+                 "ARTS_CACHE_DESTROY_ACK_HOLD freed")
+    endif()
+    if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_TEARDOWN AND
+       ARTS_DEBUG_LANDING_BALANCE AND ARTS_DEBUG_DB_QUARANTINE AND
+       ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        arts_ack_hold_orders(_ends "${_freed}"
+            "\\[0:[0-9]+\\] [^\n]*fi_close\\(ep\\) failed"
+            "\\[0:[0-9]+\\] [^\n]*RETIRED-HOME-INFO: walk after a failed quiesce: 1 listed live, rounds swept 0, cut units 0, tenure pins 0, retained 1, descriptors ended 0"
+            "\\[0:[0-9]+\\] [^\n]*its landings and recv buffers are kept"
+            "\\[0:[0-9]+\\] [^\n]*registered pool, domain and fabric left unfreed: the fabric may still write")
+        arts_ack_hold_test(db_destroy_ack_hold_cut_refused cut
+            ENV "ARTS_NET_REFUSE_EP_CLOSE=0"
+            PASS "${_held}.*${_ends}"
+            FAIL ${_hold_fail} "${_skip_fail}"
+                 "RETIRED-HOME-INFO: walk: "
+                 "fi_close\\((domain|fabric)\\) failed"
+                 "\\[1:[0-9]+\\] [^\n]*left unfreed")
+        arts_ack_hold_orders(_ends "${_swept}" "${_freed}"
+            "\\[1:[0-9]+\\] [^\n]*TEARDOWN-INFO: reclaim discarded 1 unpaired rendezvous expectation\\(s\\) \\(descriptors ended 0, landings out 0\\)")
+        arts_ack_hold_test(db_destroy_ack_hold_rdzv_cut rdzv
+            ENV "ARTS_NET_RDZV_CUT=1"
+            PASS "PASS: db_destroy_ack_hold rdzv: the answer is held and its round open before the end.*${_ends}"
+            FAIL ${_hold_fail} "${_skip_fail}" "left unfreed"
+                 "RETIRED-HOME-INFO: walk after a failed quiesce"
+                 "\\[0:[0-9]+\\] [^\n]*TEARDOWN-INFO: reclaim discarded")
     endif()
 endif()
 

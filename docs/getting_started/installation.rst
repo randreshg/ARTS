@@ -263,7 +263,18 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        endpoint's close as refused and keeps the endpoint, the registered
        pool, the domain and the fabric; it acts only in a tree built with
        ``ARTS_DEBUG_TEARDOWN``, and an injection tree without it refuses the
-       variable).
+       variable),
+       ``ARTS_CACHE_DESTROY_ACK_HOLD=1`` (each rank copies and holds every
+       answer it would send to a data block's destroy notice until a test
+       opens that rank's hold, which sends the held answers in the order they
+       were held and lets every later one leave at once; a rank's teardown,
+       in a tree built with ``ARTS_DEBUG_TEARDOWN``, frees, unsent, the
+       answers its hold still has, and without it they stay to the process
+       exit; any other non-empty value is refused).
+       A Debug build without this option refuses a run that sets one of these
+       variables, and a run of one rank, which brings no fabric up, refuses
+       every hook that acts on the fabric (all but ``ARTS_SCHED_FUZZ`` and
+       ``ARTS_REGPOOL_FORCE_FULL_NODES``).
        The tests that need a hook register only where this is on.
    * - ``ARTS_DEBUG_DB_QUARANTINE``
      - OFF

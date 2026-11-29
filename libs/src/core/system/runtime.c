@@ -112,7 +112,8 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   static const char *const hook_vars[] = {
       "ARTS_SCHED_FUZZ", "ARTS_WRITE_COMPLETION_DELAY_MS", "ARTS_NET_MAX_MSG",
       "ARTS_REGPOOL_FORCE_FULL_NODES", "ARTS_REQUEST_DELAY_MS",
-      "ARTS_NET_RDZV_CUT", "ARTS_NET_REFUSE_EP_CLOSE"};
+      "ARTS_NET_RDZV_CUT", "ARTS_NET_REFUSE_EP_CLOSE",
+      "ARTS_CACHE_DESTROY_ACK_HOLD"};
   for (size_t i = 0; i < sizeof(hook_vars) / sizeof(hook_vars[0]); i++) {
     const char *v = getenv(hook_vars[i]);
     if (v != NULL && v[0] != '\0') {
@@ -187,7 +188,7 @@ void arts_runtime_node_init(struct arts_config_s *config) {
     static const char *const fabric_hook_vars[] = {
         "ARTS_NET_MAX_MSG", "ARTS_WRITE_COMPLETION_DELAY_MS",
         "ARTS_REQUEST_DELAY_MS", "ARTS_NET_RDZV_CUT",
-        "ARTS_NET_REFUSE_EP_CLOSE"};
+        "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD"};
     for (size_t i = 0;
          i < sizeof(fabric_hook_vars) / sizeof(fabric_hook_vars[0]); i++) {
       const char *v = getenv(fabric_hook_vars[i]);

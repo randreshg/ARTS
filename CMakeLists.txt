@@ -434,7 +434,7 @@ endif()
 # Each hook stays inert until its own environment variable is set, so one
 # switch compiles them all and the run chooses which to use.
 option(ARTS_DEBUG_INJECTION
-    "Compile the run-time injection hooks, each inert until its environment variable is set: ARTS_SCHED_FUZZ, ARTS_WRITE_COMPLETION_DELAY_MS, ARTS_NET_MAX_MSG, ARTS_REGPOOL_FORCE_FULL_NODES, ARTS_REQUEST_DELAY_MS, ARTS_NET_RDZV_CUT, ARTS_NET_REFUSE_EP_CLOSE" OFF)
+    "Compile the run-time injection hooks, each inert until its environment variable is set: ARTS_SCHED_FUZZ, ARTS_WRITE_COMPLETION_DELAY_MS, ARTS_NET_MAX_MSG, ARTS_REGPOOL_FORCE_FULL_NODES, ARTS_REQUEST_DELAY_MS, ARTS_NET_RDZV_CUT, ARTS_NET_REFUSE_EP_CLOSE, ARTS_CACHE_DESTROY_ACK_HOLD" OFF)
 # Holds every freed coherent descriptor back, filled, and checks the fill when
 # it leaves: active in every run of the tree, since it watches all of them.
 option(ARTS_DEBUG_DB_QUARANTINE
