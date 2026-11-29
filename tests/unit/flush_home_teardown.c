@@ -137,7 +137,8 @@ UNREACHED(void *arts_db_acquire_local(struct arts_db_cache_s *cache))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(void arts_send_db_cache_destroy_ack(unsigned int home_rank,
                                               arts_guid_t db_guid,
-                                              uint64_t home_token))
+                                              uint64_t home_token,
+                                              uint32_t cancelled))
 #ifndef NDEBUG
 UNREACHED(void arts_dep_acq_resolve_once(struct arts_edt_s *edt, uint32_t slot))
 #endif

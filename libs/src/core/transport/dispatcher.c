@@ -385,11 +385,16 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_msg_cache_destroy_ack_packet_s *pack =
         (struct arts_msg_cache_destroy_ack_packet_s *)(packet);
     /* An answer: no lookup; the home's descriptor is the token's, which the
-     * unit this answer consumes keeps (the home's slot is empty by now). */
+     * unit this answer consumes keeps (the home's slot is empty by now).
+     * Under EXCL·RETAIN it also reports the read grants its notice
+     * cancelled. */
     struct arts_db_cache_destroy_args_s args = {
         .db_guid = pack->db_guid,
         .home_token = pack->home_token,
         .sender = pack->header.rank,
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+        .cancelled = pack->cancelled,
+#endif
     };
     arts_handler_db_cache_destroy_ack(&args);
     break;
@@ -872,14 +877,13 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #endif /* ARTS_RETENTION_PURGE */
 #ifdef ARTS_RETENTION_RETAIN
   /* RETAIN-only: async migration/serve protocol, each handler called on the
-   * packet.  FORWARD, RORET and RECALL resolve the block once where they
-   * arrive (a FORWARD is a hop, a RORET a release at the home, a RECALL
-   * unsolicited); a RORET can arrive after the block's destroy has torn the
-   * home down, and is then dropped.  DELIVER, CONFIRM and the FORWARD that
-   * serves this rank its own read request are answers and act on the
-   * descriptor their token names: the requester's, or for CONFIRM the
-   * home's, which the home's count, held while w is above zero, keeps
-   * however late the CONFIRM lands. */
+   * packet.  FORWARD and RECALL resolve the block once where they arrive (a
+   * FORWARD is a hop, a RECALL unsolicited).  DELIVER, CONFIRM, RORET and the
+   * FORWARD that serves this rank its own read request are answers and act on
+   * the descriptor their token names: the requester's, or for CONFIRM and
+   * RORET the home's.  The home's count, held while w is above zero, keeps it
+   * however late a CONFIRM lands, and a read grant's unit in r however late
+   * its RORET lands, the home's teardown included. */
   case MSG_DB_EXCL_FORWARD: {
     ARTS_DEBUG("Coh EXCL_FORWARD Received");
     arts_handler_db_excl_forward((void *)packet);

@@ -403,8 +403,23 @@ the frame's own last step, consumes one unit.  The unit that takes the count
 to zero ends the round and drops its descriptor count, and no step that leaves
 it above zero touches the descriptor again.  The round's count is independent
 of the arm's other counted items (an invalidation round's acknowledgments,
-a baton or a write grant's confirmation), which keep their own counts and
-can end before or after it.
+a baton, a write grant's confirmation or an EXCL·RETAIN read grant's
+return), which keep their own counts and can end before or after it.
+
+Under EXCL·RETAIN the home also owes the read grants it served and has not had
+returned: its lock word counts each in ``r`` until the grant's return, which
+names the home by the token the serve carried.  The destroy closes each such
+grant once, by that return or by its notice's cancel: the node that holds the
+grant with its return still owed ends it without returning it and reports it
+in its answer (the home does the same, in its own frame, for a grant its own
+node holds), and the home takes one from ``r`` for it.  The home's frame marks
+the lock word torn before it sends the first notice.  A request that reaches
+the torn word is neither counted nor served.  While ``r`` counts a grant at
+the torn word, the home holds one more count of its descriptor besides the
+round's, so a return that arrives after the home's route slot was returned
+still finds it (an answer is kept by the round's count, whatever ``r`` is);
+the descriptor goes at the later of the last close and the round's end,
+unless another of the arm's counts outlasts both.
 
 FLUSH aggregates no fetches: a fetch belongs to one EDT and is answered before
 that EDT runs, so none can trail a legal destroy.  Its destroy, which has no

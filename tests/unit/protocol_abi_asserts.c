@@ -20,9 +20,11 @@
  *
  * The golden values below are frozen per config.  The ordinals and the
  * header are identical across every config, and so is a packet's size, with
- * two exceptions frozen per cell: the packets that carry an answer token (VAL
- * and INV), and the packets that embed a landing, whose cookie no EXCL build
- * carries.  The protocol-gated structs differ in presence: the
+ * three exceptions frozen per cell: the packets that carry an answer token
+ * (VAL and INV), the packets that embed a landing, whose cookie no EXCL build
+ * carries, and the destroy notice's answer, which carries the read grants the
+ * notice cancelled under EXCL·RETAIN alone.  The protocol-gated structs
+ * differ in presence: the
  * ARTS_VALIDITY_EXCL block, the ARTS_RETENTION_RETAIN subset nested inside
  * it, the ARTS_VALIDITY_INV block and the ARTS_VALIDITY_FLUSH block, each
  * frozen inside its own guard.  The FLUSH block's two fetch packets also
@@ -393,8 +395,19 @@ _Static_assert(offsetof(struct arts_msg_cache_destroy_ack_packet_s, db_guid) ==
 _Static_assert(offsetof(struct arts_msg_cache_destroy_ack_packet_s,
                         home_token) == 24,
                "cache_destroy_ack home_token drifted");
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+/* The answer's count of the read grants its notice cancelled. */
+_Static_assert(offsetof(struct arts_msg_cache_destroy_ack_packet_s,
+                        cancelled) == 32,
+               "cache_destroy_ack cancelled drifted");
+_Static_assert(offsetof(struct arts_msg_cache_destroy_ack_packet_s, pad) == 36,
+               "cache_destroy_ack pad drifted");
+_Static_assert(sizeof(struct arts_msg_cache_destroy_ack_packet_s) == 40,
+               "cache_destroy_ack sizeof drifted");
+#else
 _Static_assert(sizeof(struct arts_msg_cache_destroy_ack_packet_s) == 32,
                "cache_destroy_ack sizeof drifted");
+#endif
 _Static_assert(sizeof(struct arts_msg_rank_version_pair_s) == 16,
                "rank_version_pair sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_grant_return_packet_s) == 32,
@@ -470,8 +483,18 @@ _Static_assert(sizeof(struct arts_msg_excl_confirm_packet_s) == 32,
 _Static_assert(offsetof(struct arts_msg_excl_confirm_packet_s, home_token) ==
                    24,
                "lock_confirm home_token drifted");
-_Static_assert(sizeof(struct arts_msg_excl_notice_packet_s) == 24,
-               "lock_notice sizeof drifted");
+/* A read grant's return names the home by its token; a recall names the
+ * block alone. */
+_Static_assert(offsetof(struct arts_msg_excl_roret_packet_s, db_guid) == 16,
+               "lock_roret db_guid drifted");
+_Static_assert(offsetof(struct arts_msg_excl_roret_packet_s, home_token) == 24,
+               "lock_roret home_token drifted");
+_Static_assert(sizeof(struct arts_msg_excl_roret_packet_s) == 32,
+               "lock_roret sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_excl_recall_packet_s, db_guid) == 16,
+               "lock_recall db_guid drifted");
+_Static_assert(sizeof(struct arts_msg_excl_recall_packet_s) == 24,
+               "lock_recall sizeof drifted");
 #endif /* ARTS_RETENTION_RETAIN */
 #endif
 #ifdef ARTS_VALIDITY_FLUSH

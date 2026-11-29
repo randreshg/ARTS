@@ -101,7 +101,10 @@ void arts_db_home_teardown(struct arts_db_s *db) {
  * rather than before it: only the caller whose retire detaches the object
  * starts the destroy round (coherence.h) and puts CACHE_DESTROY on the wire,
  * so each roster rank is told once whatever the number of destroys (a second
- * one is a program error). */
+ * one is a program error).  Under RETAIN that caller also tears lock_state
+ * before the first notice (every notice's answer may report a cancelled read
+ * grant, which only a torn word takes), and its own answer, for the home's
+ * own cancelled grant, follows the notices and precedes its unit's step. */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
   /* Retire first: only the caller that detaches the object fans out.
    * Reading db below stays safe after the detach — the caller's count on the
@@ -110,6 +113,9 @@ void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
   if (!arts_db_destroy_begin(db)) {
     return;
   }
+#ifdef ARTS_RETENTION_RETAIN
+  uint32_t own_cancelled = arts_excl_teardown_tear(db);
+#endif
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);
   unsigned int rank;
@@ -119,6 +125,11 @@ void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
       arts_send_db_cache_destroy(rank, db_guid, token);
     }
   }
+#ifdef ARTS_RETENTION_RETAIN
+  if (own_cancelled != 0u) {
+    arts_excl_answer_cancelled(db);
+  }
+#endif
   arts_db_destroy_finish(db);
   /* No rw_waiters drain here: the request queue is single-consumer (under
    * RETAIN the CONFIRM that pops the migrated requester, under PURGE the

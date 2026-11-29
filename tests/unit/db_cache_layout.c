@@ -36,6 +36,9 @@
  *      ARTS_RETIRED_HOME_REGISTRY, the back-pointer to its registry node)
  *      lies wholly in the home region, past the cache-only stub: only the
  *      home's full descriptor carries it.
+ *   9. (EXCL·RETAIN) The cache's ro_home_token, the home token a read grant
+ *      keeps, lies wholly inside the cache-only stub: every rank that holds a
+ *      read grant keeps one.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -258,6 +261,7 @@ static void print_fingerprint(void) {
   MEMBER(cache_t, migrate_rdzv);
   MEMBER(cache_t, migrate_token);
   MEMBER(cache_t, migrate_home_token);
+  MEMBER(cache_t, ro_home_token);
 #elif !defined(ARTS_USE_CXL)
   MEMBER(cache_t, home_pub_rdzv);
 #endif
@@ -498,6 +502,18 @@ int main(void) {
           (uint64_t)0xfffffULL << 22) {
     (void)fprintf(stderr, "FAIL db_cache_layout: the RETAIN cache word's "
                           "fields do not fill bits 63..44 and 41..0\n");
+    rc = 1;
+  }
+  /* (9) the read grant's home token inside the cache-only stub. */
+  size_t end_ro_home_token =
+      offsetof(struct arts_db_s, cache) +
+      offsetof(struct arts_db_cache_s, ro_home_token) +
+      sizeof(((struct arts_db_cache_s *)0)->ro_home_token);
+  if (!(end_ro_home_token <= stub)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: ro_home_token ends at %zu, past the "
+                  "cache-only stub (%llu)\n",
+                  end_ro_home_token, (unsigned long long)stub);
     rc = 1;
   }
 #endif

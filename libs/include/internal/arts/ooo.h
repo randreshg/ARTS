@@ -118,10 +118,10 @@ enum arts_ooo_kind {
                      its one reservation found) */
   OOO_DB_EXCL_REQUEST, /* → arts_handler_db_excl_request @ home */
 /* NO OOO_DB_EXCL_RELEASE: RETAIN has no synchronous publish
- * release.  DELIVER and CONFIRM are answers that act on the descriptor their
- * token names; FORWARD, RO_RETURN and RECALL are whole-packet entries that look
- * the block up once, never deferred (an RO_RETURN that trails the teardown
- * misses and is dropped). */
+ * release.  DELIVER, CONFIRM and RO_RETURN are answers that act on the
+ * descriptor their token names (an RO_RETURN that trails the teardown acts on
+ * the torn home, which the count for the debts keeps); FORWARD and RECALL are
+ * whole-packet entries that look the block up once, never deferred. */
 #elif defined(ARTS_VALIDITY_INV)
   OOO_DB_ACQUIRE, /* → arts_db_acquire_replay_dep (re-attempts the one deferred
                      local dep; pushed by the acquire's resolution on the slot

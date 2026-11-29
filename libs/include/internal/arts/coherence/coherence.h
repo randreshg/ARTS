@@ -119,17 +119,25 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * the tenure, dropped by the put-down that ends it); on EXCL·RETAIN, the
  * home's unconfirmed write requests, queued or migrating, while w is above zero
  * (taken by every write request before the CAS that may lift w off zero and
- * given back by one whose CAS found w above zero, dropped by the EXCL_CONFIRM
- * whose CAS returns w to zero).  An answer to a round that finds the home
+ * given back by one whose CAS did not take w from zero to one, dropped by the
+ * EXCL_CONFIRM whose CAS returns w to zero), and, from the teardown on, the
+ * read grants still counted in r (the count for the debts: taken by the
+ * tearing frame before the CAS that tears the word, dropped at once when that
+ * CAS leaves r at zero, else by the RORET or the cancelled answer whose CAS
+ * takes the torn r to zero).  An answer to a round that finds the home
  * retired still takes the round's counting step on the descriptor (an ack's
  * decrement, a CONFIRM's put-down, an EXCL_CONFIRM's w decrement) and nothing
- * else: it finishes, serves, sends and resumes nothing, and the step that ends
- * the round drops its count.  As for a request axis, the teardown sweep drops the count
- * of a round a cut shutdown left open on a home still installed at teardown;
- * on a retired home, which the retired-home registry lists from its destroy
- * round on, the teardown's retired-home sweep drops it once the writes are
- * shut out, as when the shutdown cuts a CONFIRM under HOME that legally
- * trails the home's teardown.
+ * else: it finishes, serves, sends and resumes nothing, and the step that
+ * ends the round drops its count.  A RORET decides on the lock word, not on
+ * the retire: on the torn word it takes its r decrement alone, and one whose
+ * CAS lands between the retire and the torn CAS takes the live row, which
+ * forwards a migration only at r 1 -> 0 with w above zero, a pair no destroy
+ * inside the contract leaves.  As for a request axis, the teardown sweep
+ * drops the count of a round a cut shutdown left open on a home still
+ * installed at teardown; on a retired home, which the retired-home registry
+ * lists from its destroy round on, the teardown's retired-home sweep drops it
+ * once the writes are shut out, as when the shutdown cuts a CONFIRM under HOME
+ * that legally trails the home's teardown.
  *
  * Self-sends.  A request whose home is this rank runs inline the body that,
  * from the wire, runs under the pin the dispatcher's lookup takes; here the
@@ -171,8 +179,11 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * bodies drop no count their caller runs under: a DESTROY (on the caller's own
  * reference), a snapshot redirect, an INV invalidate and its ack (whose body
  * runs under the round's count and drops it last), EXCL·RETAIN's RECALL and
- * RO_RETURN (whose callers, a request body, a recall body and a read release,
- * run under a pin or a count no body drops).
+ * RO_RETURN (whose callers, a request body, a recall body, a read release and
+ * the owner's answer to its own read request, run under a pin or a count no
+ * body drops; the RO_RETURN's body runs on the descriptor its caller holds,
+ * the home's, whatever its state, and can drop only the count for the
+ * debts).
  *
  * Orders.  The take is a relaxed increment made before the send, so the
  * deliveries that cause the answer order it before the answer's acq_rel
@@ -190,13 +201,17 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * EXCL_CONFIRM can legally reach the home retired meanwhile and drop the count,
  * so the take precedes the CAS that lifts w; every write of that word is an
  * acq_rel read-modify-write, so the CAS that returns w to zero reads from the
- * lifting CAS's release sequence and the take happens before its drop.  A home
- * round's take runs under the frame that starts the round: the request body
- * whose claim lifts the baton or whose CAS lifts w, the release body that runs
- * the round, or a finisher, under the count of the round it ends, for a round
- * it re-arms.  The tag load is relaxed: the descriptor stays valid either way,
- * and a body that runs while a retire is under way copes with it as one a
- * lookup pinned before the retire does. */
+ * lifting CAS's release sequence and the take happens before its drop.  So is
+ * its count for the debts: a RORET or a cancelled answer can legally reach the
+ * torn home at once and drop it, so the tearing frame takes it before the CAS
+ * that tears the word, and every drop is a CAS reading from that CAS's release
+ * sequence.  A home round's take runs under the frame that starts the round:
+ * the request body whose claim lifts the baton or whose CAS lifts w, the
+ * release body that runs the round, the tearing frame, or a finisher, under
+ * the count of the round it ends, for a round it re-arms.  The tag load is
+ * relaxed: the descriptor stays valid either way, and a body that runs while
+ * a retire is under way copes with it as one a lookup pinned before the
+ * retire does. */
 static inline bool arts_db_token_retired(struct arts_db_s *db,
                                          arts_guid_t db_guid) {
   return arts_shared_tag(db->self_cb) != (uint64_t)db_guid;
@@ -492,8 +507,9 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb);
 #if !defined(ARTS_VALIDITY_FLUSH)
 /* The home's rows of the sweep: how many rounds the home started and has not
  * ended (an armed INV round, a held {VAL,INV}·RETAIN baton, EXCL·RETAIN's
- * w != 0), each owning one count of the home's descriptor.  0 on a cache-only
- * stub.  Read relaxed, after every other thread stopped. */
+ * w != 0 and its torn word with r != 0), each owning one count of the home's
+ * descriptor.  0 on a cache-only stub.  Read relaxed, after every other
+ * thread stopped. */
 unsigned int arts_db_home_open_rows(struct arts_db_s *db);
 #endif
 
@@ -506,7 +522,10 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
  * CACHE_DESTROY, which carries the home's token; its own finish
  * (arts_db_destroy_finish) consumes its unit.  Each rank answers its notice
  * once, whether its lookup hit or missed, and the answer consumes one unit
- * through the token.  Only these three steps write due while the runtime runs;
+ * through the token, after the arm's step for what the notice cancelled
+ * (EXCL·RETAIN's read grant: its step on r, which the frame's own unit also
+ * follows for the home's own grant).  Only these three steps write due while
+ * the runtime runs;
  * each is an acq_rel RMW, so the one that takes it from 1 to 0 reads every
  * earlier one, and that step alone drops the round's count, the descriptor's
  * last use through the round.  A step that leaves due above zero does not

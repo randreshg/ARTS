@@ -416,12 +416,19 @@ void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid,
 }
 
 void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
-                                    uint64_t home_token) {
+                                    uint64_t home_token, uint32_t cancelled) {
   assert(home_rank != arts_global_rank_id);
   struct arts_msg_cache_destroy_ack_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY_ACK);
   p.db_guid = db_guid;
   p.home_token = home_token;
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  p.cancelled = cancelled;
+  p.pad = 0u;
+#else
+  assert(cancelled == 0u && "only EXCL·RETAIN's notice cancels a grant");
+  (void)cancelled;
+#endif
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 

@@ -28,8 +28,14 @@
  *   release  two rounds, (H, P) = (0, 1) then (1, 0).  After H's checks a
  *            task on P opens P's hold; where the build counts destroy rounds,
  *            H then polls until its round ended, having started exactly one.
- *            Each rank opens its hold once and has held exactly one answer at
- *            the end.
+ *            Where the build counts the descriptors a rank ended
+ *            (ARTS_DEBUG_DB_QUARANTINE), P's poll also waits until P ended
+ *            exactly one descriptor since its reader began, its descriptor of
+ *            the block, which its last count's drop ends after the retire;
+ *            and H's poll, once its round ended, until H ended exactly one
+ *            since its checks, its home's: a count left on either descriptor
+ *            keeps it.  Each rank opens its hold once and has held exactly
+ *            one answer at the end.
  *   cut      one round, (0, 1).  After H's checks the same DB-free task ends
  *            the run, the hold never opened: the round is the teardown's.
  *   rdzv     the cut, ended by ARTS_NET_RDZV_CUT=1 instead: the block is
@@ -49,6 +55,7 @@
 
 #include "arts.h"
 #include "arts/coherence/coherence.h"
+#include "arts/db.h"
 #include "arts/gas/route_table.h"
 #include "arts/transport/net.h"
 #include "../test_failure_status.h"
@@ -110,6 +117,8 @@ enum {
   P_BLOCK,
   P_HELD_EVENT, /* on the home: the peer holds the answer */
   P_SINCE,
+  P_PEER_ENDED, /* the peer's descriptors ended when its reader began */
+  P_HOME_ENDED, /* the home's descriptors ended at its checks */
   P_COUNT
 };
 
@@ -167,12 +176,14 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   (void)depv;
-#ifdef ARTS_DEBUG_LANDING_BALANCE
+#if defined(ARTS_DEBUG_LANDING_BALANCE) || defined(ARTS_DEBUG_DB_QUARANTINE)
   uint64_t pv[P_COUNT];
   memcpy(pv, paramv, sizeof(pv));
   if (pv[P_SINCE] == 0u) {
     pv[P_SINCE] = (uint64_t)now_ms();
   }
+  bool late = now_ms() - (long)pv[P_SINCE] > SETTLE_MS;
+#ifdef ARTS_DEBUG_LANDING_BALANCE
   /* started, then outstanding: a zero read after the start was counted is
    * the round's end. */
   uint64_t started = arts_db_destroy_rounds_started();
@@ -186,7 +197,7 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   if (open != 0) {
-    if (now_ms() - (long)pv[P_SINCE] > SETTLE_MS) {
+    if (late) {
       arts_printf("FAIL: db_destroy_ack_hold round %lu: %lld destroy round(s) "
                   "still outstanding on home %u after its peer opened its "
                   "hold: the held answer never arrived\n",
@@ -198,6 +209,32 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)edt_on(settle, arts_get_current_rank(), P_COUNT, pv, 0, NULL_GUID);
     return;
   }
+#endif
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  /* The home's descriptor is the one this rank ends after its checks: it
+   * ends at its last count's drop, which can trail the round's end. */
+  uint64_t ended = arts_db_descriptors_ended() - pv[P_HOME_ENDED];
+  if (ended > 1u) {
+    arts_printf("FAIL: db_destroy_ack_hold round %lu: home %u ended %lu "
+                "descriptors after its checks, expected 1\n",
+                (unsigned long)paramv[P_ROUND], arts_get_current_rank(),
+                (unsigned long)ended);
+    fail_and_end();
+    return;
+  }
+  if (ended == 0u) {
+    if (late) {
+      arts_printf("FAIL: db_destroy_ack_hold round %lu: home %u's descriptor "
+                  "of the destroyed block did not end after its peer opened "
+                  "its hold: a count is left on it\n",
+                  (unsigned long)paramv[P_ROUND], arts_get_current_rank());
+      fail_and_end();
+      return;
+    }
+    (void)edt_on(settle, arts_get_current_rank(), P_COUNT, pv, 0, NULL_GUID);
+    return;
+  }
+#endif
 #endif
   after_round(paramv);
 }
@@ -291,6 +328,10 @@ static void check(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   if (mode == MODE_RELEASE) {
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+    /* The held answer keeps the round, and so the home's descriptor, open. */
+    pv[P_HOME_ENDED] = arts_db_descriptors_ended();
+#endif
     (void)edt_on(opener, (unsigned int)paramv[P_PEER], P_COUNT, pv, 0,
                  NULL_GUID);
     return;
@@ -343,8 +384,37 @@ static void probe(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     fail_and_end();
     return;
   }
+  bool ended = true;
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  if (paramv[P_MODE] == MODE_RELEASE) {
+    /* The descriptor ends at its last count's drop, which can trail the
+     * answer's hold: the notice's dispatch holds a count across it. */
+    uint64_t n = arts_db_descriptors_ended() - pv[P_PEER_ENDED];
+    if (n > 1u) {
+      arts_printf("FAIL: db_destroy_ack_hold round %lu: rank %u ended %lu "
+                  "descriptors since its reader began, expected 1\n",
+                  (unsigned long)paramv[P_ROUND], arts_get_current_rank(),
+                  (unsigned long)n);
+      fail_and_end();
+      return;
+    }
+    ended = n == 1u;
+  }
+#endif
   if (held == 1u && !live) {
-    arts_event_satisfy((arts_guid_t)paramv[P_HELD_EVENT], NULL_GUID);
+    if (ended) {
+      arts_event_satisfy((arts_guid_t)paramv[P_HELD_EVENT], NULL_GUID);
+      return;
+    }
+    if (now_ms() - (long)pv[P_SINCE] > SETTLE_MS) {
+      arts_printf("FAIL: db_destroy_ack_hold round %lu: rank %u's descriptor "
+                  "of the block, retired by its notice, did not end: a count "
+                  "is left on it\n",
+                  (unsigned long)paramv[P_ROUND], arts_get_current_rank());
+      fail_and_end();
+      return;
+    }
+    (void)edt_on(probe, arts_get_current_rank(), P_COUNT, pv, 0, NULL_GUID);
     return;
   }
   if (held == 1u || now_ms() - (long)pv[P_SINCE] > SETTLE_MS) {
@@ -386,6 +456,11 @@ static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
+  uint64_t pv[P_COUNT];
+  memcpy(pv, paramv, sizeof(pv));
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  pv[P_PEER_ENDED] = arts_db_descriptors_ended();
+#endif
   if (paramv[P_MODE] != MODE_RDZV) {
     const unsigned char *p = (const unsigned char *)depv[0].ptr;
     unsigned char want = (unsigned char)(0x40u + paramv[P_ROUND]);
@@ -402,7 +477,7 @@ static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                 (unsigned long)paramv[P_ROUND], arts_get_current_rank());
     arts_test_fail();
   }
-  (void)edt_on(probe, arts_get_current_rank(), P_COUNT, paramv, 0, NULL_GUID);
+  (void)edt_on(probe, arts_get_current_rank(), P_COUNT, pv, 0, NULL_GUID);
 }
 
 /* runs on the home. paramv: mode, round, home, peer */
@@ -433,7 +508,7 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t read_done = latch_on(here, 1);
   uint64_t pv[P_COUNT] = {paramv[P_MODE], paramv[P_ROUND], paramv[P_HOME],
                           paramv[P_PEER], (uint64_t)g,     (uint64_t)held,
-                          0u};
+                          0u,             0u,              0u};
   arts_guid_t c = edt_on(check, here, P_COUNT, pv, 1, NULL_GUID);
   arts_add_dependence(held, c, 0, DB_MODE_NULL);
   uint64_t dpv[2] = {(uint64_t)g, paramv[P_ROUND]};

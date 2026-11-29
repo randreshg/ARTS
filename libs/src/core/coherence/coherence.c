@@ -1609,9 +1609,17 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 #endif
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
   /* The home's count, held while w is above zero: after the stop, a write
-   * request the home took in whose CONFIRM the shutdown cut. */
-  if (LOCK_W(atomic_load_explicit(&db->lock_state, memory_order_relaxed)) !=
-      0u) {
+   * request the home took in whose CONFIRM the shutdown cut.  And the count
+   * for the debts, held exactly while the word is torn with r above zero
+   * (excl/types.h): a read grant counted at the teardown whose return or
+   * cancelled answer the shutdown cut, or that was never served.  No stop
+   * falls inside the tearing frame, the one step that holds the count with r
+   * at zero. */
+  uint64_t ls = atomic_load_explicit(&db->lock_state, memory_order_relaxed);
+  if (LOCK_W(ls) != 0u) {
+    open += 1u;
+  }
+  if (LOCK_PHASE(ls) == EXCL_PHASE_TORN && LOCK_R(ls) != 0u) {
     open += 1u;
   }
 #endif

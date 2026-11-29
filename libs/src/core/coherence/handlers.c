@@ -22,9 +22,9 @@
  * Either way an (item, args) body operates on the already-acquired,
  * ref-pinned cache (the FIRST member of the db_s the caller hands it) and
  * does not look it up to operate on it.  A message handed over as the whole
- * packet (the EXCL·RETAIN FORWARD, RO_RETURN and RECALL) has a wire entry
- * that looks its block up once and a body on the object (a FORWARD that
- * serves this rank its own read request is an answer, below).
+ * packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry that looks
+ * its block up once and a body on the object (a FORWARD that serves this
+ * rank its own read request is an answer, below).
  *   - Answers to this rank's own requests (VAL, INV; EXCL: EXCL_GRANT,
  *     EXCL_DELIVER, and under RETAIN the EXCL_FORWARD that
  *     serves the owner its own read request): the entry takes the
@@ -36,6 +36,11 @@
  *     to a round the home started (an INV round's acks, a transfer's
  *     CONFIRM, the EXCL_CONFIRM that ends a migration) take the home's
  *     descriptor from the home token the same way, under the round's count.
+ *     So does EXCL·RETAIN's RORET, a read grant's return, under that grant's
+ *     unit in r: the install's count until the home's retire, the teardown
+ *     frame's until its torn CAS, and the count for the debts after it.  A
+ *     destroy notice's answer reports the read grants the notice cancelled
+ *     (EXCL·RETAIN), whose step on r it takes before the round's.
  *     FLUSH's answers resolve nothing: a fetch response reaches the block
  *     through the parked EDT it names, and an ACK or a CTS wakes the
  *     releaser, which holds its pin.
@@ -518,8 +523,18 @@ void arts_handler_db_snapshot_response(
  * its dispatcher fatals on the message. */
 
 /* The arm's step at a caching rank, between the notice's lookup and the
- * cache's retire, on the descriptor the lookup pinned: none on any arm. */
-static inline void cache_destroy_arm_step(struct arts_db_s *db) { (void)db; }
+ * cache's retire, on the descriptor the lookup pinned; it returns the read
+ * grants it cancelled, which the answer reports.  EXCL·RETAIN cancels the
+ * read grant this rank holds with its debt, whatever its reader count; no
+ * other arm has a step. */
+static inline uint32_t cache_destroy_arm_step(struct arts_db_s *db) {
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  return arts_excl_cancel_read_grant(&db->cache);
+#else
+  (void)db;
+  return 0u;
+#endif
+}
 
 /* Cat-C pure body (CACHE_DESTROY).  The wire dispatcher has already looked
  * the cache up once, with a held ref, and passes the db_s as item_v (cache is
@@ -538,17 +553,20 @@ static inline void cache_destroy_arm_step(struct arts_db_s *db) { (void)db; }
  * publish (a destroy follows the release of every hold), so no wake is
  * attempted.  Hit or miss, and whether or not the retire found the cache
  * still installed, the notice is answered once, after the retire, to the
- * home the header names, echoing its token unchanged: the home's round owes
- * one unit for it.  Nothing here parks or looks the block up again. */
+ * home the header names, echoing its token unchanged, with the read grants
+ * the arm's step cancelled (0 on a miss): the home's round owes one unit for
+ * it.  Nothing here parks or looks the block up again. */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v) {
   const struct arts_db_cache_destroy_args_s *a =
       (const struct arts_db_cache_destroy_args_s *)args_v;
   struct arts_db_s *db = (struct arts_db_s *)item_v;
+  uint32_t cancelled = 0u;
   if (db != NULL) {
-    cache_destroy_arm_step(db);
+    cancelled = cache_destroy_arm_step(db);
     (void)arts_ooo_retire(a->db_guid, db->self_cb);
   }
-  arts_send_db_cache_destroy_ack(a->sender, a->db_guid, a->home_token);
+  arts_send_db_cache_destroy_ack(a->sender, a->db_guid, a->home_token,
+                                 cancelled);
 }
 
 /* arts_handler_db_cache_destroy_ack, the home's side of the round, is the

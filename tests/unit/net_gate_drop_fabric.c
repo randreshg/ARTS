@@ -515,6 +515,7 @@ static void expect_sent_since(const char *what, struct send_mark m,
 
 static void send_answer(uint64_t token) {
   struct arts_msg_cache_destroy_ack_packet_s p;
+  memset(&p, 0, sizeof(p));
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY_ACK);
   p.db_guid = (arts_guid_t)0x5eed;
   p.home_token = token;

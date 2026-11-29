@@ -1550,16 +1550,21 @@ endif()
 # retentions close them at different sites (PURGE's grant, RETAIN's
 # DELIVER and the resident owner's grant to itself), the CXL store changes
 # the grant's commit (no one-sided answer; the fetch before the CAS), and only
-# RETAIN's home holds a count of its own, while a write request it took in
-# awaits its CONFIRM (w above zero).  The two residencies differ only in the
-# fetch and purge bodies, which the test never enters (its requesters' blocks
-# are zero-size, and its block with bytes is driven at the home alone), so
-# one CXL tree carries it: the EXCL trees but the DIRECT one.  The home's
-# teardown runs here too, at each retention's own point (RETAIN's destroy;
-# PURGE's destroy or last counted release, whichever reaches the marked word
-# with nothing counted): the retire first, then the roster's notices, once,
-# and the destroy round they start, which ends with the last answer; under
-# RETAIN with the per-home step of the retired-home sweep beside w.
+# RETAIN's home holds counts of its own: while a write request it took in
+# awaits its CONFIRM (w above zero), and, from its teardown on, while a read
+# grant it counted is still owed.  Under RETAIN a read grant's return goes to
+# the home by the home's token, which the grant keeps.  The two residencies
+# differ only in the fetch and purge bodies, which the test never enters (its
+# requesters' blocks are zero-size, and its block with bytes is driven at the
+# home alone), so one CXL tree carries it: the EXCL trees but the DIRECT one.
+# The home's teardown runs here too, at each retention's own point (RETAIN's
+# destroy; PURGE's destroy or last counted release, whichever reaches the
+# marked word with nothing counted): the retire first, then the roster's
+# notices, once, and the destroy round they start, which ends with the last
+# answer; under RETAIN the notice's cancel of a read grant, the torn word,
+# which refuses requests and takes the counting steps of trailing returns,
+# CONFIRMs and cancelled answers, and the per-home step of the retired-home
+# sweep beside w and the count for the debts.
 if(ARTS_VALIDITY STREQUAL "EXCL" AND
    NOT ARTS_CXL_TREE_RESIDENCY STREQUAL "DIRECT")
     arts_grant_home_unit(token_pairing_excl 30)
@@ -1592,8 +1597,9 @@ endif()
 # frames racing their own answers for the last one.  A decrement that leaves
 # units owed is its frame's last use of the descriptor, which only a
 # ThreadSanitizer tree sees broken whatever the order the threads ran in.
-# Every cell compiles the round the same, so the reference tree and its
-# Release and sanitizer twins run it.
+# Every cell compiles the round's own steps the same (the answer's arm step
+# acts only under EXCL·RETAIN, which token_pairing_excl drives), so the
+# reference tree and its Release and sanitizer twins run it.
 if(ARTS_TEST_REFERENCE_TREE)
     arts_grant_home_unit(destroy_round_mt 120)
 endif()
@@ -3362,7 +3368,9 @@ endforeach()
 # db_destroy_reaches_cachers: every rank that held a block's descriptor, the
 # write right, a read copy or nothing, has it retired by the block's destroy;
 # each rank polls its own route table for the blocks it held, so a missed
-# destroy shows whatever the descriptor kept, with no label reused.
+# destroy shows whatever the descriptor kept, with no label reused, and under
+# the quarantine waits until it ended exactly one descriptor per block it
+# held, so a count left on a home or a cache shows too.
 add_arts_test(db_destroy_reaches_cachers)
 register_multinode_test(db_destroy_reaches_cachers TIMEOUT 90)
 foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
@@ -3417,11 +3425,18 @@ endif()
 # the destroy returned meanwhile, and the home that its round is open.  Every
 # cell's destroy and descriptor differ, so every tree with the hooks runs it.
 #   release  the peer then opens its hold and the home's round ends; two
-#            rounds, each rank once the home and once the peer.
+#            rounds, each rank once the home and once the peer.  Under the
+#            quarantine the peer's poll waits for its descriptor of the block
+#            to end, and the home's, after the round, for its own: each rank
+#            must end exactly that one, so a count left on either fails.
+#            Under EXCL·RETAIN the home's end also waits for the answer's
+#            report of the read grant the notice cancelled.
 #   cut      the home ends the run instead.  With the teardown the home's
-#            oracle closes the cut round, which its RETIRED-HOME-INFO line
-#            reports with the one descriptor ended, and the peer's quiesce
-#            frees the held copy unsent.  The walk's line is a DEBUG-level
+#            oracle closes the cut round and, under EXCL·RETAIN, drops the
+#            count for the debts the cut answer left open (one tenure pin,
+#            none elsewhere), which its RETIRED-HOME-INFO line reports with
+#            the one descriptor ended, and the peer's quiesce frees the held
+#            copy unsent.  The walk's line is a DEBUG-level
 #            message and the peer's an INFO-level one; the walk's count of
 #            descriptors ended needs the quarantine, and the landing count is
 #            what the home's check that its round is open before the end
@@ -3487,7 +3502,15 @@ if(ARTS_DEBUG_INJECTION)
     endif()
 
     set(_held "PASS: db_destroy_ack_hold cut: the answer is held and its round open before the end")
-    set(_swept "\\[0:[0-9]+\\] [^\n]*RETIRED-HOME-INFO: walk: 1 listed live, rounds swept 1, cut units 1, tenure pins 0, retained 0, descriptors ended 1")
+    # Under EXCL·RETAIN the peer's read grant owes the home a return: the
+    # notice cancels it and only the cut answer would report it, so the
+    # home's count for the debts is the walk's one tenure pin.
+    if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "RETAIN")
+        set(_pins 1)
+    else()
+        set(_pins 0)
+    endif()
+    set(_swept "\\[0:[0-9]+\\] [^\n]*RETIRED-HOME-INFO: walk: 1 listed live, rounds swept 1, cut units 1, tenure pins ${_pins}, retained 0, descriptors ended 1")
     set(_freed "\\[1:[0-9]+\\] [^\n]*ARTS_CACHE_DESTROY_ACK_HOLD freed 1 held answer\\(s\\) unsent")
     set(_hold_fail "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
         "shutdown watchdog" "after this thread's shutdown post")
@@ -3539,10 +3562,35 @@ if(ARTS_DEBUG_INJECTION)
     endif()
 endif()
 
+# db_read_return_trails_teardown: under EXCL·RETAIN a rank answers its own
+# read request as the block's new owner, and the runtime's injection hook
+# (arts_excl_own_read_return_hook) holds that answer's return to the home
+# until the block's teardown has torn the home's word and its destroy round
+# has ended; the home must keep its descriptor until the return, which acts on
+# it through the home's token, takes the torn word's last unit.  The torn
+# word, the count for the debts and the token path exist only in that cell,
+# and the verdict reads the round counts and the descriptors ended, so the
+# test registers where the hooks, the landing count and the quarantine all
+# compile: the cell's validation tree and its ThreadSanitizer twin.  The hook
+# holds one of the owner's progress threads and the other must dispatch the
+# notice, so only the variant with two progress threads runs it.
+if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+   ARTS_DEBUG_INJECTION AND ARTS_DEBUG_LANDING_BALANCE AND
+   ARTS_DEBUG_DB_QUARANTINE)
+    add_arts_test(db_read_return_trails_teardown)
+    register_multinode_test(db_read_return_trails_teardown TIMEOUT 90
+                            VARIANTS 2n_8w_2p)
+    arts_test_properties(db_read_return_trails_teardown_2n_8w_2p PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_read_return_trails_teardown"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endif()
+
 # db_destroy_untouched_rank: a block homed on the first rank is destroyed by a
 # task on the last rank that never acquired it; the home polls its route table
 # until the block is no longer installed, so a destroy that never left the
-# last rank, or that no arm's home teardown acted on, fails the run.  Both
+# last rank, or that no arm's home teardown acted on, fails the run.  Under
+# the quarantine the home also waits until it ended exactly one descriptor,
+# the block's, so a count left on a home whose roster is empty fails it.  Both
 # two-rank variants, since the poll makes the verdict independent of the order
 # the home dispatches the messages in.
 add_arts_test(db_destroy_untouched_rank)
@@ -3606,6 +3654,10 @@ function(arts_destroy_inflight_test name program)
     endforeach()
 endfunction()
 
+# The miss mode stays out of the EXCL·RETAIN tree: there a rank's own retire
+# of its descriptor cancels no read grant it retains, so its notice, finding
+# the slot empty, reports none, the home's r keeps that grant's unit and the
+# home never settles.
 if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_LANDING_BALANCE)
     arts_destroy_inflight_test(db_destroy_reaches_cachers_miss
                                db_destroy_reaches_cachers ARGS miss
@@ -3619,9 +3671,11 @@ endif()
 if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
     # A request nobody answers stops the dataflow before any destroy, and the
     # run ends at the test's TIMEOUT.  After its last destroy it waits for
-    # every block it homed or cached to be uninstalled and, where the build
-    # counts rendezvous landings, for every landing to end: a home or a cache
-    # still installed, or a landing still out, fails the run.
+    # every block it homed or cached to be uninstalled, where the build
+    # counts rendezvous landings for every landing to end, and under the
+    # quarantine for each rank to have ended exactly one descriptor per block
+    # it homed or cached: a home or a cache still installed or not ended, or
+    # a landing still out, fails the run.
     add_arts_test(db_first_touch_settles)
     arts_destroy_inflight_test(db_first_touch_settles_writers db_first_touch_settles
                                ARGS 0 6 VARIANTS 2n_9w_1p 2n_8w_2p

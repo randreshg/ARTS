@@ -339,6 +339,11 @@ INV.*.*,VAL.*.*                release_write_half                   rmw   versio
 INV.*.*,VAL.*.HOME             pub_flight_drive                     load  version       -/1  -
 INV.*.*,VAL.*.*                arts_send_db_grant_request           load  version       -/1  -
 
+# The destroy's cancel of a read grant (RETAIN), at a rank's notice or at the
+# home's own teardown: it closes the grant's debt and moves no bytes.
+EXCL.RETAIN.*                  arts_excl_cancel_read_grant          load  cache_state   -/1  -
+EXCL.RETAIN.*                  arts_excl_cancel_read_grant          rmw   cache_state   -/1  -
+
 # The grant's count after the install's possession edge.  Every write of the
 # count is a read-modify-write, so each continues the install's release
 # sequence; a writer that uses the buffer is admitted by the exchange the

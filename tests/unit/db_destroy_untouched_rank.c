@@ -14,7 +14,11 @@
  * counts destroy rounds (ARTS_DEBUG_LANDING_BALANCE) the home also waits for
  * its one round to have started, then to have ended, and checks at the end
  * that exactly one started: the issuer is outside the block's roster, so no
- * notice or answer is made on its behalf.  Every arm's
+ * notice or answer is made on its behalf.  Where the build counts the
+ * descriptors a rank ended (ARTS_DEBUG_DB_QUARANTINE) the home also waits
+ * until it ended exactly one since the main task began, the block's home
+ * descriptor, the only one it holds: a count left on a home whose roster is
+ * empty keeps it.  Every arm's
  * `arts_db_destroy_arrived` is reached by that destroy, so each arm's home
  * teardown runs for a block no other rank ever touched.
  *
@@ -28,6 +32,7 @@
 
 #include "arts.h"
 #include "arts/coherence/coherence.h"
+#include "arts/db.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
 
@@ -48,13 +53,14 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
 }
 
 /* runs on the home. paramv: g, the home's clock at its first poll (0 before
- * it) */
+ * it), the home's descriptors ended when the main task began */
 static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
-  uint64_t pv[2] = {paramv[0], paramv[1] ? paramv[1] : (uint64_t)now_ms()};
+  uint64_t pv[3] = {paramv[0], paramv[1] ? paramv[1] : (uint64_t)now_ms(),
+                    paramv[2]};
   arts_shared_ptr_t h = arts_route_table_lookup_db((arts_guid_t)paramv[0]);
   bool live = arts_shared_get(h) != NULL;
   arts_shared_release(&h);
@@ -81,6 +87,22 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
 #endif
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  /* The home's descriptor ends at its last count's drop, which can trail its
+   * uninstall and its round's end. */
+  uint64_t ended = arts_db_descriptors_ended() - paramv[2];
+  if (ended > 1u) {
+    arts_printf("FAIL: db_destroy_untouched_rank the home ended %lu "
+                "descriptors, expected 1\n",
+                (unsigned long)ended);
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+  if (ended == 0u) {
+    live = true;
+  }
+#endif
   if (!live) {
     if (arts_test_status() == 0) {
       arts_printf("PASS: db_destroy_untouched_rank destroyed from rank %u\n",
@@ -90,25 +112,27 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   if (now_ms() - (long)pv[1] > SETTLE_MS) {
-    arts_printf("FAIL: db_destroy_untouched_rank block %lu still installed "
-                "or its destroy round still open on its home\n",
+    arts_printf("FAIL: db_destroy_untouched_rank block %lu still installed, "
+                "its destroy round still open or its descriptor not ended on "
+                "its home\n",
                 (unsigned long)paramv[0]);
     arts_test_fail();
     arts_shutdown();
     return;
   }
-  (void)edt_on(poller, arts_get_current_rank(), 2, pv);
+  (void)edt_on(poller, arts_get_current_rank(), 3, pv);
 }
 
-/* runs on the last rank. paramv: g, home */
+/* runs on the last rank. paramv: g, home, the home's descriptors ended when
+ * the main task began */
 static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
   arts_db_destroy((arts_guid_t)paramv[0]);
-  uint64_t pv[2] = {paramv[0], 0u};
-  (void)edt_on(poller, (unsigned int)paramv[1], 2, pv);
+  uint64_t pv[3] = {paramv[0], 0u, paramv[2]};
+  (void)edt_on(poller, (unsigned int)paramv[1], 3, pv);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -123,6 +147,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
+  uint64_t ended = 0u;
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  ended = arts_db_descriptors_ended();
+#endif
   unsigned int home = arts_get_current_rank();
   arts_db_hint_t dh = ARTS_DB_HINT_DEFAULTS;
   dh.rank = home;
@@ -136,8 +164,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   memset(p, 1, BYTES);
   arts_db_release(g);
-  uint64_t pv[2] = {(uint64_t)g, home};
-  (void)edt_on(destroyer, arts_get_total_ranks() - 1u, 2, pv);
+  uint64_t pv[3] = {(uint64_t)g, home, ended};
+  (void)edt_on(destroyer, arts_get_total_ranks() - 1u, 3, pv);
 }
 
 int main(int argc, char **argv) {

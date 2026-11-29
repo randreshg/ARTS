@@ -168,13 +168,17 @@ extern "C" {
  * (GRANT or GRANT_PURGE) the bit says the grant came by DELIVER(RO), so this
  * rank owes that one RO_RETURN, which the transition that takes ro_st back
  * to IDLE pays: the zero edge of a grant marked for return, or a recall that
- * retires a resting grant.  While ro_st is REQ it is a recall that overtook
- * the request's answer: a read DELIVER consumes it by committing the grant
- * marked for return, and the answer this rank gives its own request as the
- * owner, which sends the RO_RETURN itself, clears it.  A read served by the
- * write grant or the resident copy is counted nowhere but rc and touches
- * neither ro_st nor this bit.  A rank has one read request out at a time,
- * so a single bit suffices. */
+ * retires a resting grant.  The block's destroy closes the debt the other
+ * way: its notice's cancel (CACHE_OP_CANCEL) takes ro_st back to IDLE with
+ * no RO_RETURN, and the notice's answer reports it.  Each of these is a CAS
+ * on this word from a granted state with the bit to IDLE without it, so the
+ * first to commit closes the debt and the others find none.  While ro_st is
+ * REQ it is a recall that overtook the request's answer: a read DELIVER
+ * consumes it by committing the grant marked for return, and the answer this
+ * rank gives its own request as the owner, which sends the RO_RETURN itself,
+ * clears it.  A read served by the write grant or the resident copy is
+ * counted nowhere but rc and touches neither ro_st nor this bit.  A rank has
+ * one read request out at a time, so a single bit suffices. */
 #define CACHE_OWNER_GRANTED_SHIFT 63
 #define CACHE_OWNER_LEASED_MASK ((uint64_t)1ULL << CACHE_OWNER_GRANTED_SHIFT)
 #define CACHE_GRANTED(s) (((s) & CACHE_OWNER_LEASED_MASK) != 0u)
@@ -295,7 +299,22 @@ extern "C" {
  * EXCL_OP_RO_RET and EXCL_OP_RO_CANCEL take one from r, and EXCL_OP_CONFIRM
  * takes one from w and writes the owner.  An acquire leaves it unchanged,
  * neither counted nor served.  No row raises a torn word's r, so at most one
- * takes it from above zero to zero (lock_owner_drops_debts, arbiters.c). */
+ * takes it from above zero to zero (lock_owner_drops_debts, arbiters.c).
+ *
+ * The frame whose retire detached the home tears the word, once.  Each read
+ * grant r counts then is closed once, by its RO_RETURN, which names the home
+ * by its token, or by the destroy notice's cancel, which that rank's answer
+ * (or the home's own, for its own grant) reports; each takes its unit from
+ * r.  From the tearing frame's take to the last of them the home holds a
+ * second count on its own descriptor, the count for the debts.  The frame
+ * takes it after the home's own cancel and before the torn CAS, and every
+ * dropping step is a CAS that reads from that CAS's release sequence, so the
+ * take happens before any drop.  The frame drops it at once when its CAS
+ * leaves r at zero; otherwise the one step whose CAS takes a torn r to zero
+ * drops it, as its last access.  So, once the tearing frame's step is done
+ * (its torn CAS and, when that CAS leaves r at zero, its drop), the count is
+ * held exactly while the word is torn with r above zero; inside that step
+ * the frame holds it with r at zero. */
 #ifdef ARTS_RETENTION_RETAIN
 #define EXCL_STATE_R_BITS 24
 #define EXCL_STATE_W_BITS 24
@@ -553,6 +572,17 @@ struct arts_db_cache_s {
   struct arts_rdzv_landing_s migrate_rdzv;
   uint64_t migrate_token;
   uint64_t migrate_home_token;
+  /* The home's token for the read grant this rank holds, which its RO_RETURN
+   * echoes; only the home turns it into a pointer.  Stored relaxed by the
+   * read DELIVER's commit before the CAS that publishes the grant (0 at
+   * cache init, before the cache is published); loaded relaxed by a sender
+   * of the grant's RO_RETURN (a recall's retire, the zero edge of a marked
+   * grant) after its CAS that took the granted state with its debt, which
+   * reads from that commit's release sequence.  Every value written is the
+   * block's one home descriptor, so a later grant's store racing an earlier
+   * sender's load writes the same value: the field is atomic only so that
+   * this race is defined. */
+  _Atomic(uint64_t) ro_home_token;
 #elif !defined(ARTS_USE_CXL)
   /* Home's publish landing for THIS grant's release (advertised in the
    * grant, 1:1 with the eventual RW release).  Written by the grant handler
@@ -674,8 +704,30 @@ struct arts_db_s {
  * slot, then, when that return detached the block, start the destroy round
  * over every rank that ever cached it, coherence.h).  Called under PURGE by
  * the transition that leaves lock_state marked with nothing counted (the
- * destroy or the last release), under RETAIN by the destroy. */
+ * destroy or the last release), under RETAIN by the destroy, whose frame,
+ * once its retire detached the block, also tears the word (below) before it
+ * tells the roster, and gives its own answer for the home's own cancelled
+ * grant after. */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid);
+
+#ifdef ARTS_RETENTION_RETAIN
+/* The destroy's cancel of the read grant this rank holds, one acq_rel CAS of
+ * CACHE_OP_CANCEL: 1 when it took a granted state with its debt to IDLE, 0
+ * when the word holds no grant, which it leaves untouched.  A granted state
+ * without its debt is fatal. */
+uint32_t arts_excl_cancel_read_grant(struct arts_db_cache_s *cache);
+/* The RETAIN steps of the teardown, by the frame whose retire detached the
+ * home, under the counts it holds: the home's own cancel, the count for the
+ * debts, the torn CAS (EXCL_OP_TEARDOWN), and the count's drop at once when
+ * that CAS leaves r at zero.  Returns the home's own cancelled count, which
+ * the frame's own answer reports after its notices. */
+uint32_t arts_excl_teardown_tear(struct arts_db_s *db);
+/* An answer's step on r for the read grant its notice cancelled
+ * (EXCL_OP_RO_CANCEL on the torn word), dropping the count for the debts when
+ * it takes r to zero; under the unit the answer has yet to consume.  A word
+ * not torn is fatal. */
+void arts_excl_answer_cancelled(struct arts_db_s *db);
+#endif
 
 /* Shared by both retentions, the two steps of ro_aside (above): the add of
  * the n readers a serving transition took out of the cache word, by its

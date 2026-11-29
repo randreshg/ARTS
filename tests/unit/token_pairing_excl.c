@@ -78,6 +78,30 @@
  *   The home's teardown: a destroy retires the block and only then tells
  *   each rank of its roster, once; a second destroy of the same home tells no
  *   rank again.
+ *   A read grant's debt and its home's token: a cache starts with no token,
+ *   and a read DELIVER keeps the one it carries before its readers wake; the
+ *   zero edge of a marked grant, a recall that retires an idle grant and one
+ *   that overtook the grant it marked return it with that token.  The
+ *   destroy's notice cancels a read grant before its retire, retained or
+ *   marked with its reader live, and its answer says 1, a later release and a
+ *   later recall sending nothing; on a pending read request, with or without
+ *   the early token, on an idle cache and on a grant a recall returned first
+ *   it moves nothing and says 0.  The home puts its token on every serve
+ *   FORWARD and on the read DELIVER it sends as the owner, and a return acts
+ *   on the descriptor its token names, with no lookup: on the live word by
+ *   the live rows.  The teardown tears the word after the home's own cancel
+ *   and the count for the debts, dropped at once when no grant is owed; at
+ *   the fuzz point before the torn CAS that count is held and a return takes
+ *   the live row (injection trees).  Otherwise the count goes with whichever
+ *   closes the last debt: an answer that cancelled a grant (inside its
+ *   notice's send, or after both frames let go), a return that trails the
+ *   teardown (a recall's, sent before the notice), the home's own read return
+ *   after a destroy run inside its readers' wake, the home's own answer for
+ *   its own cancelled grant beside a remote one, or the retired-home sweep.
+ *   A CONFIRM on the torn word takes its counting step alone; a second
+ *   destroy takes no second count; requests that reach the torn word are
+ *   counted nowhere and recall nothing, their nodes queued until the
+ *   descriptor goes.
  * PURGE:
  *   the two requests of a rank are independent: a write grant wakes the
  *   writers alone and sets the readers parked on the read request aside,
@@ -133,6 +157,8 @@
 #include "coherence/rank_bitset.c"
 #ifdef ARTS_RETENTION_RETAIN
 #include "coherence/excl/retain.c"
+/* The destroy notice's body at a caching rank. */
+#include "coherence/handlers.c"
 #else
 #include "coherence/excl/purge.c"
 #endif
@@ -592,6 +618,25 @@ static void db2_deleter(void *p) {
   free(g_db2);
 }
 
+/* A caching rank's descriptor of the scenario's block beside its home, in
+ * the scenarios whose notice runs its real body at that rank: its deleter's
+ * runs, and whether its retire detached it. */
+static struct arts_db_s *g_rdb;
+static int g_rdeleted;
+static bool g_rretired;
+/* The cache word of the descriptor the last retire detached, read just
+ * before it. */
+static uint64_t g_word_at_retire;
+
+static void rdb_deleter(void *p) {
+  if (p != g_rdb) {
+    fail("the deleter ran on another object");
+  }
+  g_rdeleted++;
+  arts_db_cache_destructor(&g_rdb->cache);
+  guard_stub_free(g_rdb);
+}
+
 /* ---- the home's teardown: the retire and the roster's notices ---- */
 
 /* Set by a scenario that tears its home down: no other reaches the retire
@@ -624,6 +669,19 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
     arts_shared_release(&h);
     return true;
   }
+  if (g_rdb != NULL && g_rdeleted == 0 && cb == g_rdb->self_cb) {
+    if (arts_shared_tag(cb) != (uint64_t)key) {
+      g_retire_misses++;
+      return false;
+    }
+    g_word_at_retire =
+        atomic_load_explicit(&g_rdb->cache.cache_state, memory_order_relaxed);
+    arts_shared_set_tag(cb, 0u);
+    g_rretired = true;
+    arts_shared_ptr_t h = cb;
+    arts_shared_release(&h);
+    return true;
+  }
   if (cb != g_db->self_cb) {
     fail("a retire of another object");
   }
@@ -631,6 +689,8 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
     g_retire_misses++;
     return false;
   }
+  g_word_at_retire =
+      atomic_load_explicit(&g_db->cache.cache_state, memory_order_relaxed);
   arts_shared_set_tag(cb, 0u);
   g_retired = true;
   arts_shared_ptr_t h = cb;
@@ -694,6 +754,25 @@ void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid,
   }
 }
 
+#ifdef ARTS_RETENTION_RETAIN
+/* A caching rank's answer to a destroy notice, recorded with the messages the
+ * wire captured as its sender builds it: the round's token echoed and the
+ * read grants the notice cancelled. */
+void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
+                                    uint64_t home_token, uint32_t cancelled) {
+  if (home_rank == arts_global_rank_id) {
+    fail("a rank answered its own notice");
+  }
+  struct arts_msg_cache_destroy_ack_packet_s p;
+  memset(&p, 0, sizeof(p));
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY_ACK);
+  p.db_guid = db_guid;
+  p.home_token = home_token;
+  p.cancelled = cancelled;
+  arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
+}
+#endif
+
 /* A requester's first-touch cache (rank REQ), or the block's home descriptor
  * (rank HOME) of a block a creator on rank `creator` made.  The control
  * block holds the test's reference, which stands for the install's. */
@@ -740,6 +819,10 @@ static void begin(const char *name, arts_guid_t guid, bool home,
   g_db2 = NULL;
   g_deleted2 = 0;
   g_retired2 = false;
+  g_rdb = NULL;
+  g_rdeleted = 0;
+  g_rretired = false;
+  g_word_at_retire = 0u;
 #ifdef ARTS_DEBUG_INJECTION
   g_fuzz_hook = NULL;
 #endif
@@ -858,10 +941,12 @@ request_of(arts_db_access_mode_t mode) {
 }
 
 #ifdef ARTS_RETENTION_RETAIN
+/* The home's token, opaque to a rank that is not the home. */
 #define HOME_TOKEN ((uint64_t)0x40e00u)
 /* The answer, from the owner the home forwarded the request to: no payload,
- * or a one-sided one. */
-static void grant(arts_db_access_mode_t mode, bool payload) {
+ * or a one-sided one; a read grant marked for return when `tag` is set.
+ * Either mode carries the home's token. */
+static void deliver(arts_db_access_mode_t mode, bool payload, uint32_t tag) {
   const struct arts_msg_excl_request_packet_s *r = request_of(mode);
   struct arts_msg_excl_deliver_packet_s p;
   memset(&p, 0, sizeof(p));
@@ -869,11 +954,15 @@ static void grant(arts_db_access_mode_t mode, bool payload) {
   p.header.rank = OTHER;
   p.db_guid = r->db_guid;
   p.mode = r->mode;
+  p.tag = tag;
   p.data_size = 0u;
   p.rdzv_txid = payload ? 0x77u : 0u;
   p.token = r->token;
-  p.home_token = mode == DB_MODE_RW ? HOME_TOKEN : 0u;
+  p.home_token = HOME_TOKEN;
   arts_handler_db_excl_deliver(&p, sizeof(p));
+}
+static void grant(arts_db_access_mode_t mode, bool payload) {
+  deliver(mode, payload, 0u);
 }
 
 /* A migration's landing and tokens are consumed by whoever grants it. */
@@ -1269,8 +1358,44 @@ static int notice_index(int nth) {
 /* Whether each notice was answered. */
 static bool g_answered[MAXSENT];
 
+#ifdef ARTS_RETENTION_RETAIN
+/* A notice reaches rank REQ, whose descriptor is g_rdb: the dispatcher's
+ * lookup pins it while it is installed, and the notice's body runs on it (or
+ * on a miss) and answers.  Returns the answer's cancelled count, after
+ * checking that the answer went to the home with the round's token. */
+static uint32_t notice_at_reader(arts_guid_t guid, uint64_t token) {
+  unsigned int rank = arts_global_rank_id;
+  arts_global_rank_id = REQ;
+  struct arts_db_cache_destroy_args_s a = {
+      .db_guid = guid, .home_token = token, .sender = HOME};
+  arts_shared_ptr_t pin =
+      g_rdeleted == 0 ? arts_route_table_copy_live(g_rdb->self_cb, guid) : NULL;
+  int before = g_nsent;
+  arts_handler_db_cache_destroy(arts_shared_get(pin), &a);
+  arts_shared_release(&pin);
+  arts_global_rank_id = rank;
+  if (g_nsent != before + 1 ||
+      g_sent[before].type != MSG_DB_CACHE_DESTROY_ACK ||
+      g_sent[before].rank != (int)HOME ||
+      g_sent[before].len !=
+          sizeof(struct arts_msg_cache_destroy_ack_packet_s)) {
+    fail("the notice at the caching rank was not answered once, to the home");
+  }
+  const struct arts_msg_cache_destroy_ack_packet_s *p =
+      (const struct arts_msg_cache_destroy_ack_packet_s *)g_sent[before].buf;
+  if (p->header.rank != REQ || p->db_guid != guid || p->home_token != token ||
+      p->pad != 0u) {
+    fail("the answer did not echo its notice");
+  }
+  return p->cancelled;
+}
+#endif
+
 /* The answer to the nth notice, as the rank it named sends it, echoing what
- * the notice carried, through the home's answer body. */
+ * the notice carried, through the home's answer body.  Where the scenario
+ * keeps rank REQ's descriptor, REQ's answer is the one its notice's body
+ * sends, with the read grants it cancelled; every other answer cancelled
+ * none. */
 static void answer_notice(int nth) {
   int i = notice_index(nth);
   if (g_answered[i]) {
@@ -1284,6 +1409,11 @@ static void answer_notice(int nth) {
       .home_token = p->home_token,
       .sender = (unsigned int)g_sent[i].rank,
   };
+#ifdef ARTS_RETENTION_RETAIN
+  if (g_rdb != NULL && g_sent[i].rank == (int)REQ) {
+    a.cancelled = notice_at_reader(p->db_guid, p->home_token);
+  }
+#endif
   arts_handler_db_cache_destroy_ack(&a);
 }
 
@@ -1382,8 +1512,9 @@ static void rounds_over(unsigned int homes) {
 
 /* The frames that still held the retired home let go, which leaves it to
  * the answers its notices still owe: the deleter runs with the last of them,
- * once, and frees everything the home allocated. */
-static void end_torn_down(arts_shared_ptr_t *held) {
+ * once, and frees everything the home allocated; `wakes` waiters woke in
+ * all. */
+static void end_torn_down_woken(arts_shared_ptr_t *held, int wakes) {
   if (g_deleted != 0) {
     fail("the descriptor went while a frame still held it");
   }
@@ -1404,6 +1535,10 @@ static void end_torn_down(arts_shared_ptr_t *held) {
       answer_notice(k);
     }
   }
+  if (g_deleted != 1) {
+    fail("the descriptor did not go with the last of its round's answers "
+         "and the frames");
+  }
   if (g_buf_counted && g_buf_deleted != 1) {
     fail("the home's buffer did not go with its descriptor");
   }
@@ -1412,7 +1547,10 @@ static void end_torn_down(arts_shared_ptr_t *held) {
   if (g_live_allocs != g_allocs_at_begin) {
     fail("the retired home's deleter left an allocation behind");
   }
-  end_destroyed(0);
+  end_destroyed(wakes);
+}
+static void end_torn_down(arts_shared_ptr_t *held) {
+  end_torn_down_woken(held, 0);
 }
 
 #ifdef ARTS_RETENTION_RETAIN
@@ -1478,8 +1616,8 @@ static void read_retained(void) {
   arts_handler_db_excl_request(g_db, &a);
   const struct arts_msg_excl_forward_packet_s *f = forward(0);
   if (f->mode != DB_MODE_RO || f->target != REQ || f->token != a.token ||
-      f->home_token != 0u) {
-    fail("the serve FORWARD did not carry the reader's token");
+      f->home_token != arts_db_token(g_db)) {
+    fail("the serve FORWARD did not carry the reader's token and the home's");
   }
   uint64_t s = atomic_load_explicit(&g_db->lock_state, memory_order_relaxed);
   if (LOCK_R(s) != 1u || LOCK_W(s) != 0u) {
@@ -1670,11 +1808,11 @@ static bool migration_in_take_window(void) {
     return false; /* not yet past the write request's CAS */
   }
   g_fuzz_hook = NULL;
-  struct arts_msg_excl_notice_packet_s ret;
+  struct arts_msg_excl_roret_packet_s ret;
   memset(&ret, 0, sizeof(ret));
   ret.header.rank = READER;
   ret.db_guid = g_db->cache.db_guid;
-  g_lookup = g_db->self_cb;
+  ret.home_token = arts_db_token(g_db);
   arts_handler_db_excl_roret(&ret); /* the flip: FORWARD(migrate) to REQ */
   retire();
   arts_shared_ptr_t install = g_db->self_cb;
@@ -1781,7 +1919,7 @@ static void check_cache(uint64_t want, uint32_t want_aside, const char *what) {
 }
 
 /* The home forwards this rank its own read request: the token its request
- * carried, a landing the owner moves no bytes into. */
+ * carried and the home's, a landing the owner moves no bytes into. */
 static void forward_own_read(void) {
   const struct arts_msg_excl_request_packet_s *r = request_of(DB_MODE_RO);
   struct arts_msg_excl_forward_packet_s f;
@@ -1792,12 +1930,33 @@ static void forward_own_read(void) {
   f.target = arts_global_rank_id;
   f.rdzv = r->rdzv;
   f.token = r->token;
+  f.home_token = HOME_TOKEN;
   g_lookup = g_db->self_cb;
   arts_handler_db_excl_forward(&f);
 }
 
+/* The nth return this rank sent: its own packet, to the home, naming the
+ * block and carrying `token`. */
+static void check_roret(int nth, uint64_t token, const char *what) {
+  int at = -1;
+  for (int i = 0, k = nth; i < g_nsent && at < 0; i++) {
+    if (g_sent[i].type == MSG_DB_EXCL_RORET && k-- == 0) {
+      at = i;
+    }
+  }
+  if (at < 0) {
+    fail(what);
+  }
+  const struct arts_msg_excl_roret_packet_s *p =
+      (const struct arts_msg_excl_roret_packet_s *)g_sent[at].buf;
+  if (g_sent[at].rank != (int)HOME || g_sent[at].len != sizeof(*p) ||
+      p->db_guid != g_db->cache.db_guid || p->home_token != token) {
+    fail(what);
+  }
+}
+
 static void recall(void) {
-  struct arts_msg_excl_notice_packet_s p;
+  struct arts_msg_excl_recall_packet_s p;
   memset(&p, 0, sizeof(p));
   p.header.rank = HOME;
   p.db_guid = g_db->cache.db_guid;
@@ -1841,6 +2000,8 @@ static void own_read_after_migration(void) {
       count_sent(MSG_DB_EXCL_DELIVER) != 0) {
     fail("the answer did not return the home's count alone");
   }
+  check_roret(0, HOME_TOKEN,
+              "the owner's answer did not return by its FORWARD's home token");
   check_cache(OWNED(1, ST_G, ST_I, 0u, 3u), 0u,
               "the answer did not return the readers set aside");
   recall();
@@ -2027,6 +2188,7 @@ static void serve_stall(void) {
   f.mode = DB_MODE_RO;
   f.target = READER;
   f.token = FAR_TOKEN + READER;
+  f.home_token = HOME_TOKEN;
   f.tag = 1u;
   arts_handler_db_excl_forward(&f);
 }
@@ -2037,6 +2199,19 @@ static int delivers_to(unsigned int rank) {
     n += g_sent[i].type == MSG_DB_EXCL_DELIVER && g_sent[i].rank == (int)rank;
   }
   return n;
+}
+
+/* Every read DELIVER the owner sent carries the home's token its serve
+ * FORWARD named. */
+static void check_serve_tokens(void) {
+  for (int i = 0; i < g_nsent; i++) {
+    const struct arts_msg_excl_deliver_packet_s *d =
+        (const struct arts_msg_excl_deliver_packet_s *)g_sent[i].buf;
+    if (g_sent[i].type == MSG_DB_EXCL_DELIVER && d->mode == DB_MODE_RO &&
+        d->home_token != HOME_TOKEN) {
+      fail("a read DELIVER did not carry the home's token its serve named");
+    }
+  }
 }
 
 static void serve_rejudges_gate(void) {
@@ -2053,6 +2228,7 @@ static void serve_rejudges_gate(void) {
   f.mode = DB_MODE_RO;
   f.target = OTHER;
   f.token = FAR_TOKEN + OTHER;
+  f.home_token = HOME_TOKEN;
   arts_handler_db_excl_forward(&f); /* A */
   if (g_ensure_hook != NULL) {
     fail("the serve never reached its drain");
@@ -2060,12 +2236,14 @@ static void serve_rejudges_gate(void) {
   if (delivers_to(OTHER) != 1 || delivers_to(READER) != 0) {
     fail("a read copy left while a writer of this rank was live");
   }
+  check_serve_tokens();
   check_cache(OWNED(1, ST_G, ST_I, 1u, 0u), 0u,
               "the writer does not hold the write grant");
   arts_db_release_rw(&g_db->cache, NULL);
   if (delivers_to(READER) != 1) {
     fail("the writer's release did not serve the read pushed back");
   }
+  check_serve_tokens();
   check_cache(OWNED(1, ST_I, ST_I, 0u, 0u), 0u,
               "the serve did not relinquish the write grant");
   end(1);
@@ -2101,6 +2279,871 @@ static void sweep_home(void) {
   arts_handler_db_excl_request(g_db, &a);
   arts_db_sweep_open_items(g_db, g_db->self_cb);
   end(0);
+}
+
+/* ---- a read grant's debt and its home's token: the reader ---- */
+
+static void token_at_wake(void) {
+  if (atomic_load_explicit(&g_db->cache.ro_home_token, memory_order_relaxed) !=
+      HOME_TOKEN) {
+    fail("a reader woke before its grant kept the home's token");
+  }
+}
+
+/* A cache starts with no home token; the read DELIVER keeps the one it
+ * carries before any reader it serves wakes, and the retained grant's zero
+ * edge sends nothing. */
+static void read_keeps_token(void) {
+  begin("a read grant keeps the home's token before its readers wake",
+        GUID_SIZED, false, HOME);
+  if (atomic_load_explicit(&g_db->cache.ro_home_token, memory_order_relaxed) !=
+      0u) {
+    fail("a new cache holds a home's token");
+  }
+  acquire(DB_MODE_RO);
+  g_wake_hook = token_at_wake;
+  deliver(DB_MODE_RO, false, 0u);
+  check_wakes(1);
+  arts_db_release_ro(&g_db->cache);
+  if (count_sent(MSG_DB_EXCL_RORET) != 0) {
+    fail("a retained read grant returned at its zero edge");
+  }
+  end(1);
+}
+
+/* A grant marked for return, by the home or by a recall that overtook it,
+ * returns at its zero edge, and a resting grant to the recall that retires
+ * it; each return carries the token the grant kept. */
+static void read_returns_by_token(int how) {
+  static const char *names[] = {
+      "a marked read grant's zero edge returns it by the home's token",
+      "a recall that retires a resting read grant returns it by the home's "
+      "token",
+      "a read grant a recall overtook returns at its zero edge by the home's "
+      "token"};
+  begin(names[how], GUID_SIZED, false, HOME);
+  acquire(DB_MODE_RO);
+  if (how == 2) {
+    recall();
+  }
+  deliver(DB_MODE_RO, false, how == 0 ? 1u : 0u);
+  if (how == 2) {
+    check_cache(OWNED(0, ST_I, ST_GP, 0u, 1u) | CACHE_OWNER_LEASED_MASK, 0u,
+                "the grant the recall overtook was not marked for return");
+  }
+  arts_db_release_ro(&g_db->cache);
+  if (how == 1) {
+    if (count_sent(MSG_DB_EXCL_RORET) != 0) {
+      fail("a retained read grant returned at its zero edge");
+    }
+    recall();
+  }
+  if (count_sent(MSG_DB_EXCL_RORET) != 1) {
+    fail("the read grant was not returned once");
+  }
+  check_roret(0, HOME_TOKEN, "the return did not carry the home's token");
+  check_cache(OWNED(0, ST_I, ST_I, 0u, 0u), 0u, "the return left its debt");
+  end(1);
+}
+
+/* The destroy round's token, which a notice carries and its answer echoes. */
+#define ROUND_TOKEN ((uint64_t)0x40e40u)
+
+/* The destroy's notice at this rank, its body on the descriptor the
+ * dispatcher's lookup pinned (`*pin`, which the caller releases).  Returns the
+ * answer's cancelled count, after checking that the notice retired the cache
+ * and was answered once, to the home, echoing it. */
+static uint32_t notice_here(arts_shared_ptr_t *pin) {
+  struct arts_db_cache_destroy_args_s a = {.db_guid = g_db->cache.db_guid,
+                                           .home_token = ROUND_TOKEN,
+                                           .sender = HOME};
+  *pin = arts_shared_copy(g_db->self_cb);
+  int before = g_nsent;
+  arts_handler_db_cache_destroy(g_db, &a);
+  if (!g_retired) {
+    fail("the notice did not retire the cache");
+  }
+  if (g_nsent != before + 1 ||
+      g_sent[before].type != MSG_DB_CACHE_DESTROY_ACK ||
+      g_sent[before].rank != (int)HOME ||
+      g_sent[before].len !=
+          sizeof(struct arts_msg_cache_destroy_ack_packet_s)) {
+    fail("the notice was not answered once, to the home");
+  }
+  const struct arts_msg_cache_destroy_ack_packet_s *p =
+      (const struct arts_msg_cache_destroy_ack_packet_s *)g_sent[before].buf;
+  if (p->header.rank != REQ || p->db_guid != g_db->cache.db_guid ||
+      p->home_token != ROUND_TOKEN || p->pad != 0u) {
+    fail("the answer did not echo its notice");
+  }
+  return p->cancelled;
+}
+
+/* The retired cache goes with the notice's pin, the last count on it. */
+static void end_notice(arts_shared_ptr_t *pin, int wakes) {
+  check_wakes(wakes);
+  if (g_deleted != 0) {
+    fail("the retired cache went under the notice's pin");
+  }
+  arts_shared_release(pin);
+  if (g_deleted != 1) {
+    fail("the retired cache did not go with the notice's pin");
+  }
+  finish();
+}
+
+/* The notice cancels a resting grant before its retire and says 1; a recall
+ * that trails it misses and sends nothing. */
+static void notice_cancels_resting(void) {
+  begin("the notice cancels a resting read grant and says 1; a later recall "
+        "misses",
+        GUID_SIZED, false, HOME);
+  g_teardown = true;
+  acquire(DB_MODE_RO);
+  deliver(DB_MODE_RO, false, 0u);
+  arts_db_release_ro(&g_db->cache);
+  arts_shared_ptr_t pin;
+  if (notice_here(&pin) != 1u) {
+    fail("the answer did not report the cancelled grant");
+  }
+  if (g_word_at_retire != OWNED(0, ST_I, ST_I, 0u, 0u)) {
+    fail("the cancel did not precede the retire");
+  }
+  recall();
+  if (count_sent(MSG_DB_EXCL_RORET) != 0) {
+    fail("a cancelled read grant was returned");
+  }
+  end_notice(&pin, 1);
+}
+
+/* The notice cancels a marked grant whose reader still holds it, keeping the
+ * reader's count, and says 1; the reader's release then sends nothing. */
+static void notice_cancels_marked_live(void) {
+  begin("the notice cancels a marked read grant its reader holds and says 1; "
+        "the release sends nothing",
+        GUID_SIZED, false, HOME);
+  g_teardown = true;
+  acquire(DB_MODE_RO);
+  deliver(DB_MODE_RO, false, 1u);
+  arts_shared_ptr_t pin;
+  if (notice_here(&pin) != 1u) {
+    fail("the answer did not report the cancelled grant");
+  }
+  if (g_word_at_retire != OWNED(0, ST_I, ST_I, 0u, 1u)) {
+    fail("the cancel did not precede the retire, or moved the reader count");
+  }
+  arts_db_release_ro(&g_db->cache);
+  if (count_sent(MSG_DB_EXCL_RORET) != 0) {
+    fail("a release after the cancel returned the grant");
+  }
+  check_cache(OWNED(0, ST_I, ST_I, 0u, 0u), 0u,
+              "the release after the cancel left the word");
+  end_notice(&pin, 1);
+}
+
+/* With no read grant held, the notice moves nothing and says 0: a pending
+ * read request, with or without the early token (its count keeps the retired
+ * cache until its answer), an idle cache, and a grant a recall's return
+ * closed before the notice. */
+static void notice_finds_no_grant(int how) {
+  static const char *names[] = {
+      "the notice leaves a pending read request and says 0",
+      "the notice leaves a pending read request with the early token and says "
+      "0",
+      "the notice leaves an idle cache and says 0",
+      "the notice finds a grant a recall returned first and says 0"};
+  begin(names[how], GUID_SIZED, false, HOME);
+  g_teardown = true;
+  if (how != 2) {
+    acquire(DB_MODE_RO);
+  }
+  if (how == 1) {
+    recall();
+  }
+  if (how == 3) {
+    deliver(DB_MODE_RO, false, 0u);
+    arts_db_release_ro(&g_db->cache);
+    recall();
+    check_roret(0, HOME_TOKEN, "the recall did not return by the home's token");
+  }
+  uint64_t before =
+      atomic_load_explicit(&g_db->cache.cache_state, memory_order_relaxed);
+  arts_shared_ptr_t pin;
+  if (notice_here(&pin) != 0u) {
+    fail("the answer reported a grant the notice did not cancel");
+  }
+  if (g_word_at_retire != before ||
+      atomic_load_explicit(&g_db->cache.cache_state, memory_order_relaxed) !=
+          before) {
+    fail("the notice moved a word that holds no read grant");
+  }
+  if (how == 0 || how == 1) {
+    arts_shared_release(&pin);
+    if (g_deleted != 0) {
+      fail("the open read request's count did not keep the retired cache");
+    }
+    deliver(DB_MODE_RO, false, 0u);
+    if (g_deleted != 1) {
+      fail("the read answer on the retired cache kept its request's count");
+    }
+    check_wakes(0);
+    finish();
+    return;
+  }
+  end_notice(&pin, how == 3 ? 1 : 0);
+}
+
+/* ---- a read grant's debt and its home's token: the home ---- */
+
+/* A return at the home, its packet built as its sender builds it: acted on by
+ * the token it carries, with no lookup to find the home. */
+static void roret_from(unsigned int rank, uint64_t token) {
+  struct arts_msg_excl_roret_packet_s p;
+  memset(&p, 0, sizeof(p));
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_EXCL_RORET);
+  p.header.rank = rank;
+  p.db_guid = g_db->cache.db_guid;
+  p.home_token = token;
+  g_lookup = NULL;
+  arts_handler_db_excl_roret(&p);
+}
+
+/* The home's token on every serve FORWARD (here the flip's drain of a read
+ * held through a write phase) and on the read DELIVER the home rank sends as
+ * the owner. */
+static void serves_carry_home_token(bool owner_home) {
+  if (!owner_home) {
+    begin("the flip's serve FORWARD carries the home's token", GUID_SIZED, true,
+          OTHER);
+    struct arts_ooo_args_db_excl_request_s w = far_request(REQ, DB_MODE_RW);
+    struct arts_ooo_args_db_excl_request_s r = far_request(READER, DB_MODE_RO);
+    arts_handler_db_excl_request(g_db, &w);
+    arts_handler_db_excl_request(g_db, &r); /* held behind the write phase */
+    confirm_from(REQ);                      /* the flip serves it */
+    const struct arts_msg_excl_forward_packet_s *f = forward(1);
+    if (f->mode != DB_MODE_RO || f->target != READER || f->token != r.token ||
+        f->home_token != arts_db_token(g_db)) {
+      fail("the flip's serve FORWARD did not carry the reader's token and the "
+           "home's");
+    }
+    end(0);
+    return;
+  }
+  begin("the read DELIVER the home sends as the owner carries its token",
+        GUID_SIZED, true, HOME);
+  arts_db_release_rw(&g_db->cache, NULL); /* the creator's hold: sticky */
+  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &a);
+  const struct arts_msg_excl_deliver_packet_s *d =
+      (const struct arts_msg_excl_deliver_packet_s *)g_sent[0].buf;
+  if (g_nsent != 1 || g_sent[0].type != MSG_DB_EXCL_DELIVER ||
+      g_sent[0].rank != (int)REQ || d->mode != DB_MODE_RO ||
+      d->token != a.token || d->home_token != arts_db_token(g_db)) {
+    fail("the owner's read DELIVER did not carry the reader's token and the "
+         "home's");
+  }
+  end(0);
+}
+
+/* A return by the home's token, with no lookup, on the live word: it ends
+ * the read phase, or flips it to the queued writer, whose migration leaves. */
+static void return_by_token(bool writer) {
+  begin(writer ? "a return by the home's token flips the read phase to the "
+                 "queued writer"
+               : "a return by the home's token ends the read phase",
+        GUID_SIZED, true, OTHER);
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r);
+  if (writer) {
+    struct arts_ooo_args_db_excl_request_s w = far_request(READER, DB_MODE_RW);
+    arts_handler_db_excl_request(g_db, &w);
+    if (count_sent(MSG_DB_EXCL_RECALL) != 1) {
+      fail("the writer did not recall the resting read grant");
+    }
+  }
+  roret_from(REQ, arts_db_token(g_db));
+  uint64_t s = atomic_load_explicit(&g_db->lock_state, memory_order_relaxed);
+  if (!writer) {
+    if (s != LOCK_MAKE(EXCL_PHASE_IDLE, OTHER, 0u, 0u)) {
+      fail("the return by token did not end the read phase");
+    }
+    end(0);
+    return;
+  }
+  if (s != LOCK_MAKE(EXCL_PHASE_RW, OTHER, 1u, 0u)) {
+    fail("the return by token did not flip to the queued writer");
+  }
+  const struct arts_msg_excl_forward_packet_s *f = forward(1);
+  if (f->mode != DB_MODE_RW || f->target != READER ||
+      f->home_token != arts_db_token(g_db)) {
+    fail("the flip did not migrate the block to the writer");
+  }
+  confirm_from(READER);
+  end(0);
+}
+
+/* Rank REQ's descriptor of the scenario's block beside its home: a stub whose
+ * word is `word`, keeping the home's token where it holds a read grant.  Its
+ * control block holds the test's reference, which stands for REQ's
+ * install. */
+static void reader_begin(uint64_t word) {
+  size_t sz = (size_t)arts_db_cache_stub_size();
+  g_rdb = (struct arts_db_s *)guard_stub_alloc(sz, _Alignof(struct arts_db_s));
+  g_rdb->db_type = ARTS_DB;
+  unsigned int rank = arts_global_rank_id;
+  arts_global_rank_id = REQ;
+  arts_db_cache_init(&g_rdb->cache, g_db->cache.db_guid, 0u, ARTS_DB_INIT_STUB,
+                     OTHER);
+  arts_global_rank_id = rank;
+  atomic_store_explicit(&g_rdb->cache.cache_state, word, memory_order_relaxed);
+  if (CACHE_GRANTED(word)) {
+    atomic_store_explicit(&g_rdb->cache.ro_home_token, arts_db_token(g_db),
+                          memory_order_relaxed);
+  }
+  g_rdb->self_cb = arts_shared_make(g_rdb, rdb_deleter);
+  arts_shared_set_tag(g_rdb->self_cb, (uint64_t)g_db->cache.db_guid);
+}
+
+/* A read grant resting at REQ, its debt owed to the home. */
+#define RESTING_GRANT (OWNED(0, ST_I, ST_G, 0u, 0u) | CACHE_OWNER_LEASED_MASK)
+
+static void check_torn(uint32_t w, uint32_t r, unsigned int owner,
+                       const char *what) {
+  uint64_t s = atomic_load_explicit(&g_db->lock_state, memory_order_relaxed);
+  if (s != LOCK_MAKE(EXCL_PHASE_TORN, owner, w, r)) {
+    char m[200];
+    snprintf(m, sizeof(m), "%s (word=%llx, expected torn w=%u r=%u owner=%u)",
+             what, (unsigned long long)s, w, r, owner);
+    fail(m);
+  }
+}
+
+static void check_reader_gone(void) {
+  if (!g_rretired || g_rdeleted != 1) {
+    fail("REQ's cache did not go with its notice");
+  }
+}
+
+/* A resting grant at REQ is cancelled by REQ's notice, whose answer says 1:
+ * that answer takes the torn word's r to zero and drops the count for the
+ * debts, and the descriptor goes with the last of it, the round's last unit
+ * and the frames: with the answer inside its notice's send, or after both
+ * frames let go. */
+static void teardown_cancels_remote_grant(bool inside) {
+  begin_teardown(inside ? "a remote grant cancelled inside its notice's send "
+                          "drops the count for the debts"
+                        : "a remote grant cancelled after the frames let go "
+                          "drops the count for the debts");
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r); /* served, resting at REQ */
+  reader_begin(RESTING_GRANT);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  if (inside) {
+    g_notice_hook = answer_first;
+  }
+  destroy_arrives();
+  check_torn(0u, inside ? 0u : 1u, OTHER,
+             inside ? "the answer inside its notice's send did not take its "
+                      "cancelled grant"
+                    : "the teardown did not tear the word with the grant owed");
+  end_torn_down(&held);
+  check_reader_gone();
+}
+
+/* REQ's recall at REQ: its resting grant is retired and the return leaves
+ * for the home, carrying the token the grant kept.  Returns where the return
+ * was recorded. */
+static int recall_at_reader(void) {
+  unsigned int rank = arts_global_rank_id;
+  arts_global_rank_id = REQ;
+  struct arts_msg_excl_recall_packet_s p;
+  memset(&p, 0, sizeof(p));
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_EXCL_RECALL);
+  p.header.rank = HOME;
+  p.db_guid = g_db->cache.db_guid;
+  g_lookup = g_rdb->self_cb;
+  int at = g_nsent;
+  arts_handler_db_excl_recall(&p);
+  g_lookup = NULL;
+  arts_global_rank_id = rank;
+  const struct arts_msg_excl_roret_packet_s *ret =
+      (const struct arts_msg_excl_roret_packet_s *)g_sent[at].buf;
+  if (g_nsent != at + 1 || g_sent[at].type != MSG_DB_EXCL_RORET ||
+      g_sent[at].rank != (int)HOME || g_sent[at].len != sizeof(*ret) ||
+      ret->header.rank != REQ || ret->db_guid != g_db->cache.db_guid ||
+      ret->home_token != arts_db_token(g_db)) {
+    fail("the recall did not return the grant by the home's token");
+  }
+  return at;
+}
+
+/* The return a recall sent before the notice trails the teardown: REQ's
+ * answer says 0, the round ends with the descriptor kept by the count for
+ * the debts, torn with r = 1, and the return, acted on by its token with no
+ * lookup, drops that count: the descriptor goes exactly then. */
+static void return_trails_teardown(void) {
+  begin_teardown("a return sent before the notice trails the teardown: the "
+                 "torn word takes it by its token and the home goes with it");
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r);
+  reader_begin(RESTING_GRANT);
+  int ret = recall_at_reader();
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(0u, 1u, OTHER,
+             "the teardown did not tear the word, a return owed");
+  answer_notice(0); /* REQ: nothing to cancel */
+  if (((const struct arts_msg_cache_destroy_ack_packet_s *)sent(
+           MSG_DB_CACHE_DESTROY_ACK, 0))
+          ->cancelled != 0u) {
+    fail("REQ's answer reported a grant its recall had returned");
+  }
+  answer_notice(1);
+  check_reader_gone();
+  if (due_now(g_db) != 0u) {
+    fail("the round did not end with its answers");
+  }
+  arts_shared_release(&held);
+  if (g_deleted != 0) {
+    fail("the home went with its round, a return still owed");
+  }
+  check_torn(0u, 1u, OTHER, "the round's end moved the torn word");
+  struct arts_msg_excl_roret_packet_s p;
+  memcpy(&p, g_sent[ret].buf, sizeof(p));
+  g_lookup = NULL;
+  arts_handler_db_excl_roret(&p);
+  if (g_deleted != 1) {
+    fail("the trailing return did not drop the count for the debts");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the retired home's deleter left an allocation behind");
+  }
+  end_destroyed(0);
+}
+
+/* After a teardown that left r at zero: the held frame's count and the
+ * round's are all that is left, the count for the debts dropped once. */
+static void check_refs_after_tear(void) {
+#ifndef NDEBUG
+  int64_t refs = arts_shared_debug_refs(g_db->self_cb);
+  if (refs != 2) {
+    char m[160];
+    snprintf(m, sizeof(m),
+             "%lld references after the teardown, expected 2 (the held "
+             "frame's and the round's)",
+             (long long)refs);
+    fail(m);
+  }
+#endif
+}
+
+/* With no read grant owed, the teardown drops the count for the debts at
+ * once: the held frame and the round's count are all it leaves. */
+static void teardown_drops_at_once(void) {
+  begin_teardown("a teardown with no read grant owed drops the count for the "
+                 "debts at once");
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(0u, 0u, OTHER, "the teardown did not tear the idle word");
+  check_refs_after_tear();
+  end_torn_down(&held);
+}
+
+#if defined(ARTS_DEBUG_INJECTION) && !defined(NDEBUG)
+static int64_t g_refs_at_entry;
+
+/* At the teardown's fuzz point before its torn CAS: the round's count and the
+ * count for the debts are held, the install's is gone; a return that lands
+ * there takes the live row, the word not yet torn. */
+static bool return_before_tear(void) {
+  uint64_t s = atomic_load_explicit(&g_db->lock_state, memory_order_relaxed);
+  if (!g_retired || LOCK_PHASE(s) == EXCL_PHASE_TORN) {
+    return false;
+  }
+  g_fuzz_hook = NULL;
+  int64_t refs = arts_shared_debug_refs(g_db->self_cb);
+  if (refs != g_refs_at_entry - 1 + 2) {
+    char m[160];
+    snprintf(m, sizeof(m),
+             "%lld references before the torn CAS, expected %lld: the count "
+             "for the debts is not taken before it",
+             (long long)refs, (long long)(g_refs_at_entry + 1));
+    fail(m);
+  }
+  roret_from(REQ, arts_db_token(g_db));
+  if (atomic_load_explicit(&g_db->lock_state, memory_order_relaxed) !=
+      LOCK_MAKE(EXCL_PHASE_IDLE, OTHER, 0u, 0u)) {
+    fail("the return before the torn CAS did not take the live row");
+  }
+  return true;
+}
+
+/* The count for the debts is taken before the torn CAS; a return in that
+ * window takes the live row and drops nothing, and the torn CAS, finding r at
+ * zero, drops the count at once. */
+static void count_before_tear(void) {
+  begin_teardown("the count for the debts is taken before the torn CAS; a "
+                 "return in that window takes the live row");
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
+  g_refs_at_entry = arts_shared_debug_refs(g_db->self_cb);
+  g_fuzz_hook = return_before_tear;
+  arts_db_destroy_arrived(g_db);
+  arts_shared_release(&pin);
+  if (g_fuzz_hook != NULL) {
+    fail("the teardown passed no fuzz point before its torn CAS");
+  }
+  check_torn(0u, 0u, OTHER,
+             "the torn CAS did not see the return the window took");
+  check_refs_after_tear();
+  end_torn_down(&held);
+}
+#endif
+
+#ifdef ARTS_DEBUG_INJECTION
+static int g_own_return_hooks;
+
+/* Between the own read's resume and its return: the destroy ran in the
+ * readers' wake, so the word is torn with this read owed, and the home is
+ * kept by the counts still out (the write request's and w's, the read
+ * request's, the debts'). */
+static void own_return_hook(arts_guid_t guid) {
+  g_own_return_hooks++;
+  if (guid != g_db->cache.db_guid) {
+    fail("the own read's hook named another block");
+  }
+  check_torn(0u, 1u, HOME,
+             "the destroy in the readers' wake did not tear the word with "
+             "the own read owed");
+  if (g_deleted != 0) {
+    fail("the home went before its own read's return");
+  }
+#ifndef NDEBUG
+  if (arts_shared_debug_refs(g_db->self_cb) != 4) {
+    fail("the counts out at the own read's return are not the four it "
+         "expects");
+  }
+#endif
+}
+#endif
+
+/* Inside the read answer's wake the readers and the writer release and the
+ * block is destroyed, each notice answered inside its send. */
+static void own_readers_destroy(void) {
+  arts_db_release_ro(&g_db->cache);
+  arts_db_release_rw(&g_db->cache, NULL);
+  g_notice_hook = answer_each;
+  destroy_arrives();
+  g_notice_hook = NULL;
+  check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
+                (const uint32_t[]){2u, 2u});
+  check_torn(0u, 1u, HOME,
+             "the destroy in the readers' wake did not tear the word with the "
+             "own read owed");
+}
+static void own_writer_woke(void) { g_wake_hook = own_readers_destroy; }
+
+/* The home's own read request, held through the migration that makes the
+ * home the owner, is answered inline inside the DELIVER's frame; the destroy
+ * runs inside that answer's wake and tears the word with the read owed.  The
+ * answer's return then runs on the descriptor it holds, takes the torn row
+ * and drops the count for the debts, and the read request's count goes after
+ * it; the descriptor goes with the DELIVER frame's last count. */
+static void own_return_trails_teardown(void) {
+  begin_teardown("the home's own read return after a destroy in its readers' "
+                 "wake drops the count for the debts on the held descriptor");
+  acquire(DB_MODE_RW); /* a migration to this rank, FORWARD to OTHER */
+  acquire(DB_MODE_RO); /* held behind the write phase */
+  struct arts_msg_excl_deliver_packet_s d;
+  memset(&d, 0, sizeof(d));
+  d.header.rank = OTHER;
+  d.db_guid = g_db->cache.db_guid;
+  d.mode = DB_MODE_RW;
+  d.token = forward(0)->token;
+  d.home_token = forward(0)->home_token;
+  g_lookup = NULL;
+  g_wake_hook = own_writer_woke;
+#ifdef ARTS_DEBUG_INJECTION
+  g_own_return_hooks = 0;
+  arts_excl_own_read_return_hook = own_return_hook;
+#endif
+  arts_handler_db_excl_deliver(&d, sizeof(d));
+#ifdef ARTS_DEBUG_INJECTION
+  arts_excl_own_read_return_hook = NULL;
+  if (g_own_return_hooks != 1) {
+    fail("the own read's answer did not pass its hook once");
+  }
+#endif
+  if (g_deleted != 1) {
+    fail("the home outlived the DELIVER's frame: its own return did not drop "
+         "the count for the debts");
+  }
+  if (count_notices() != 2) {
+    fail("the destroy in the readers' wake did not run");
+  }
+  if (count_sent(MSG_DB_EXCL_RORET) != 0) {
+    fail("the home's own return left the rank");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the retired home's deleter left an allocation behind");
+  }
+  end_destroyed(2);
+}
+
+/* The home's own read grant, served by the owner OTHER and resting, is the
+ * home's own cancel at the teardown, and its own answer takes it from r;
+ * REQ's resting grant is its notice's cancel, whose answer of 1 takes the
+ * last unit of r and drops the count for the debts. */
+static void own_cancel_beside_remote(void) {
+  begin_teardown("the home's own cancelled grant is its own answer's, beside "
+                 "a remote answer of 1");
+  acquire(DB_MODE_RO); /* served by the owner OTHER */
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r); /* served, resting at REQ */
+  const struct arts_msg_excl_forward_packet_s *f = forward(0);
+  if (f->mode != DB_MODE_RO || f->target != HOME ||
+      f->home_token != arts_db_token(g_db)) {
+    fail("the home's own read was not forwarded to the owner with its token");
+  }
+  struct arts_msg_excl_deliver_packet_s d;
+  memset(&d, 0, sizeof(d));
+  d.header.rank = OTHER;
+  d.db_guid = g_db->cache.db_guid;
+  d.mode = DB_MODE_RO;
+  d.token = f->token;
+  d.home_token = f->home_token;
+  arts_handler_db_excl_deliver(&d, sizeof(d));
+  check_wakes(1);
+  arts_db_release_ro(&g_db->cache); /* the grant rests */
+  check_cache(OWNED(0, ST_I, ST_G, 0u, 0u) | CACHE_OWNER_LEASED_MASK, 0u,
+              "the home's own read grant does not rest with its debt");
+  reader_begin(RESTING_GRANT);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(0u, 1u, OTHER,
+             "the home's own answer did not take its own cancelled grant");
+  check_cache(OWNED(0, ST_I, ST_I, 0u, 0u), 0u,
+              "the teardown did not cancel the home's own read grant");
+  end_torn_down_woken(&held, 1);
+  check_reader_gone();
+}
+
+/* A CONFIRM that trails the teardown meets the torn word: w down, the owner
+ * written, r and the phase kept, nothing forwarded, and w's count dropped;
+ * the count for the debts stays with the read still counted. */
+static void confirm_on_torn_word(void) {
+  begin_teardown("a CONFIRM that trails the teardown takes only its counting "
+                 "step on the torn word");
+  struct arts_ooo_args_db_excl_request_s w = far_request(REQ, DB_MODE_RW);
+  struct arts_ooo_args_db_excl_request_s r = far_request(READER, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &w); /* migrating to REQ */
+  arts_handler_db_excl_request(g_db, &r); /* held behind the write phase */
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(1u, 1u, OTHER, "the teardown did not tear the word, w and r kept");
+  int forwards = count_sent(MSG_DB_EXCL_FORWARD);
+  confirm_from(REQ);
+  check_torn(0u, 1u, REQ,
+             "the CONFIRM on the torn word did more than its counting step");
+  if (count_sent(MSG_DB_EXCL_FORWARD) != forwards) {
+    fail("the CONFIRM on the torn word forwarded");
+  }
+  for (int k = 0; k < count_notices(); k++) {
+    answer_notice(k);
+  }
+  arts_shared_release(&held);
+  if (g_deleted != 0) {
+    fail("the home went with a read still counted");
+  }
+  struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
+  arts_db_retired_home_sweep(g_db, &sw);
+  if (sw.rounds != 0u || sw.tenure_pins != 1u || g_deleted != 1) {
+    fail("the CONFIRM left a count beside the count for the debts");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the retired home's deleter left an allocation behind");
+  }
+  end_destroyed(0);
+}
+
+/* A torn home a cut left with a read grant owed: the per-home sweep drops
+ * the count for the debts as a tenure pin, and the descriptor goes in it. */
+static void sweep_drops_debts(void) {
+  begin_teardown("the retired-home sweep drops the count for the debts of a "
+                 "torn word with a grant owed");
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(0u, 1u, OTHER, "the teardown did not tear the word, a grant owed");
+  answer_notice(0);
+  answer_notice(1);
+  arts_shared_release(&held);
+  if (g_deleted != 0) {
+    fail("the home went with its round, a grant still owed");
+  }
+  struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
+  arts_db_retired_home_sweep(g_db, &sw);
+  printf("     sweep: rounds %u, cut units %llu, tenure pins %u\n", sw.rounds,
+         (unsigned long long)sw.cut_units, sw.tenure_pins);
+  if (sw.rounds != 0u || sw.cut_units != 0u || sw.tenure_pins != 1u) {
+    fail("the sweep did not drop exactly the count for the debts");
+  }
+  if (g_deleted != 1) {
+    fail("the deleter did not run inside the sweep");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the retired home's deleter left an allocation behind");
+  }
+  end_destroyed(0);
+}
+
+/* A second destroy of the torn home wins no retire and takes no second
+ * count: the return the home still owes is its last. */
+static void second_destroy_takes_nothing(void) {
+  begin_teardown("a second destroy of a torn home takes no second count for "
+                 "the debts");
+  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(0u, 1u, OTHER, "the teardown did not tear the word, a grant owed");
+#ifndef NDEBUG
+  int64_t refs = arts_shared_debug_refs(g_db->self_cb);
+#endif
+  destroy_arrives();
+  if (g_retire_misses != 1 || count_notices() != 2) {
+    fail("a second destroy retired the home or told the roster again");
+  }
+  check_torn(0u, 1u, OTHER, "a second destroy moved the torn word");
+#ifndef NDEBUG
+  if (arts_shared_debug_refs(g_db->self_cb) != refs) {
+    fail("a second destroy took a count");
+  }
+#endif
+  g_retire_misses = 0;
+  answer_notice(0);
+  answer_notice(1);
+  arts_shared_release(&held);
+  if (g_deleted != 0) {
+    fail("the home went with its round, a grant still owed");
+  }
+  roret_from(REQ, arts_db_token(g_db));
+  if (g_deleted != 1) {
+    fail("the last return did not free the home");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the retired home's deleter left an allocation behind");
+  }
+  end_destroyed(0);
+}
+
+static bool retainer_bit(unsigned int rank) {
+  return ((atomic_load_explicit(&g_db->ro_retainers.words[rank / 64u],
+                                memory_order_relaxed) >>
+           (rank % 64u)) &
+          1u) != 0u;
+}
+
+/* A request whose frame took the home before its retire, under that frame's
+ * own pin. */
+static void late_request(unsigned int rank, arts_db_access_mode_t mode) {
+  struct arts_ooo_args_db_excl_request_s a = far_request(rank, mode);
+  arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
+  arts_handler_db_excl_request(g_db, &a);
+  arts_shared_release(&pin);
+}
+
+/* Requests that reach the torn word are refused: the word is left as it is,
+ * the write request's count goes back, no RECALL leaves and the resting
+ * grant's roster bit stays, the read request's re-check forwards nothing, and
+ * both nodes stay queued until the descriptor goes.  Then the last debt's
+ * close frees it, the nodes with it.  With a write grant still unconfirmed
+ * (w = 1) a CAS that refused the request still shows w = 1 beside r > 0. */
+static void torn_word_refuses(bool writing) {
+  begin_teardown(writing ? "requests on a torn word with a write grant "
+                           "unconfirmed are refused and recall nothing"
+                         : "requests on a torn word are refused, counted "
+                           "nowhere and recall nothing");
+  unsigned int retainer = writing ? OTHER : REQ;
+  struct arts_ooo_args_db_excl_request_s r =
+      far_request(writing ? READER : REQ, DB_MODE_RO);
+  arts_handler_db_excl_request(g_db, &r); /* served, resting */
+  if (writing) {
+    struct arts_ooo_args_db_excl_request_s w = far_request(REQ, DB_MODE_RW);
+    arts_handler_db_excl_request(g_db, &w); /* waits; recalls READER */
+    struct arts_ooo_args_db_excl_request_s r2 = far_request(OTHER, DB_MODE_RO);
+    arts_handler_db_excl_request(g_db, &r2); /* joins the read phase */
+  }
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_torn(writing ? 1u : 0u, writing ? 2u : 1u, OTHER,
+             "the teardown did not tear the word with its counts kept");
+  for (int k = 0; k < count_notices(); k++) {
+    answer_notice(k);
+  }
+  if (!retainer_bit(retainer)) {
+    fail("setup: the resting grant's roster bit is not set");
+  }
+  int recalls = count_sent(MSG_DB_EXCL_RECALL);
+  int forwards = count_sent(MSG_DB_EXCL_FORWARD);
+  uint64_t word = atomic_load_explicit(&g_db->lock_state, memory_order_relaxed);
+#ifndef NDEBUG
+  int64_t refs = arts_shared_debug_refs(g_db->self_cb);
+#endif
+  late_request(writing ? READER : OTHER, DB_MODE_RW);
+  if (atomic_load_explicit(&g_db->lock_state, memory_order_relaxed) != word) {
+    fail("a write request moved the torn word");
+  }
+#ifndef NDEBUG
+  if (arts_shared_debug_refs(g_db->self_cb) != refs) {
+    fail("a refused write request kept the home's count");
+  }
+#endif
+  if (count_sent(MSG_DB_EXCL_RECALL) != recalls || !retainer_bit(retainer)) {
+    fail("a refused write request recalled a resting grant");
+  }
+  late_request(READER, DB_MODE_RO);
+  if (atomic_load_explicit(&g_db->lock_state, memory_order_relaxed) != word ||
+      count_sent(MSG_DB_EXCL_FORWARD) != forwards) {
+    fail("a read request on the torn word was counted or served");
+  }
+  unsigned int rank = ~0u;
+  uint64_t token = 0u;
+  if (!arts_home_grantreq_queue_peek_linked(&g_db->rw_waiters, &rank, NULL,
+                                            NULL, &token) ||
+      rank != (writing ? REQ : OTHER) ||
+      arts_lf_stack_empty(&g_db->ro_waiters)) {
+    fail("the refused requests' nodes are not queued");
+  }
+  arts_shared_release(&held);
+  if (g_deleted != 0) {
+    fail("the home went with its round, a grant still owed");
+  }
+  if (writing) {
+    struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
+    arts_db_retired_home_sweep(g_db, &sw);
+    if (sw.rounds != 0u || sw.tenure_pins != 2u) {
+      fail("the sweep did not find w's count and the count for the debts");
+    }
+  } else {
+    roret_from(REQ, arts_db_token(g_db));
+  }
+  if (g_deleted != 1) {
+    fail("the last debt's close did not free the home");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the refused requests' nodes did not go with the descriptor");
+  }
+  end_destroyed(0);
 }
 #else
 /* The creator on another rank holds the write turn; the home's own write
@@ -2787,6 +3830,20 @@ int main(void) {
   readers_aside_before_the_wake();
   serve_rejudges_gate();
   stray_read_answers();
+  read_keeps_token();
+  read_returns_by_token(0);
+  read_returns_by_token(1);
+  read_returns_by_token(2);
+  notice_cancels_resting();
+  notice_cancels_marked_live();
+  notice_finds_no_grant(0);
+  notice_finds_no_grant(1);
+  notice_finds_no_grant(2);
+  notice_finds_no_grant(3);
+  serves_carry_home_token(false);
+  serves_carry_home_token(true);
+  return_by_token(false);
+  return_by_token(true);
 #else
   write_turns_set_readers_aside();
   write_turn_ends_inside_wake();
@@ -2811,6 +3868,20 @@ int main(void) {
 #ifdef ARTS_RETENTION_RETAIN
   tenure_beside_round(true);
   tenure_beside_round(false);
+  teardown_cancels_remote_grant(true);
+  teardown_cancels_remote_grant(false);
+  return_trails_teardown();
+  teardown_drops_at_once();
+#if defined(ARTS_DEBUG_INJECTION) && !defined(NDEBUG)
+  count_before_tear();
+#endif
+  own_return_trails_teardown();
+  own_cancel_beside_remote();
+  confirm_on_torn_word();
+  sweep_drops_debts();
+  second_destroy_takes_nothing();
+  torn_word_refuses(false);
+  torn_word_refuses(true);
 #endif
   printf("PASS token_pairing_excl\n");
   return 0;

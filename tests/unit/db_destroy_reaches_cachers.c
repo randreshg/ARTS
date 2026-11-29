@@ -28,6 +28,18 @@
  * outstanding ones until zero, and at the end the started count must still
  * equal the total: a larger one is a round counted twice.
  *
+ * Where the build counts the descriptors a rank ended
+ * (ARTS_DEBUG_DB_QUARANTINE) a rank's poll also waits until it ended exactly
+ * one descriptor per distinct block it noted (the creator's, the home's, a
+ * user's; one rank can note a block more than once).  The count takes in
+ * every coherent descriptor that ends, a discarded one included (a
+ * first-touch stub that lost its install, a create's descriptor whose
+ * install failed); it is exact here because a rank readies its writer and
+ * its reader of a block one after the other, so its first touch races no
+ * other install of the block, and none ends before the first block exists.
+ * So a count left on a home or a cache, or a descriptor ended twice, fails
+ * the run.
+ *
  * With `miss` the notice finds nothing to retire: before each destroy every
  * rank but the block's home, the rank its name says, retires its own
  * descriptor of the block by identity, after every reader released, so the
@@ -47,6 +59,7 @@
 #include "arts.h"
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/coherence.h"
+#include "arts/db.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
 
@@ -128,13 +141,14 @@ static void user(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
+/* Runs on the block's home.  paramv: g */
 static void count_home(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   atomic_fetch_add_explicit(&g_expected, 1u, memory_order_relaxed);
+  note_seen((arts_guid_t)paramv[0]);
 }
 
 /* Runs on a rank that is not the home, after every reader released.  paramv:
@@ -205,7 +219,8 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_add_dependence(gate, d, 0, DB_MODE_NULL);
   arts_guid_t counted = latch_on(here, 1);
-  (void)edt_on(count_home, home, 0, NULL, 0, counted);
+  uint64_t cpv[1] = {(uint64_t)g};
+  (void)edt_on(count_home, home, 1, cpv, 0, counted);
   arts_add_dependence(counted, d, 1, DB_MODE_NULL);
 
   arts_guid_t prev = NULL_GUID;
@@ -227,13 +242,48 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* paramv: started_ms, done latch */
+static int guid_order(const void *a, const void *b) {
+  arts_guid_t x = *(const arts_guid_t *)a;
+  arts_guid_t y = *(const arts_guid_t *)b;
+  return (x > y) - (x < y);
+}
+
+/* The number of distinct blocks among the n first noted. */
+static uint64_t distinct_seen(unsigned int n) {
+  if (n > MAX_SEEN) {
+    n = MAX_SEEN;
+  }
+  if (n == 0u) {
+    return 0u;
+  }
+  arts_guid_t *v = (arts_guid_t *)malloc(n * sizeof(arts_guid_t));
+  if (v == NULL) {
+    arts_printf("FAIL: db_destroy_reaches_cachers no memory to count the "
+                "blocks noted\n");
+    arts_test_fail();
+    return 0u;
+  }
+  memcpy(v, g_seen, n * sizeof(arts_guid_t));
+  qsort(v, n, sizeof(arts_guid_t), guid_order);
+  uint64_t d = 1u;
+  for (unsigned int i = 1; i < n; i++) {
+    d += (v[i] != v[i - 1u]) ? 1u : 0u;
+  }
+  free(v);
+  return d;
+}
+
+/* paramv: started_ms, done latch, 1 + the distinct blocks noted here (0
+ * before the first poll counts them) */
 static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
   unsigned int n = atomic_load_explicit(&g_nseen, memory_order_relaxed);
+  uint64_t pv[3] = {paramv[0], paramv[1],
+                    paramv[2] != 0u ? paramv[2] : distinct_seen(n) + 1u};
+  uint64_t blocks = pv[2] - 1u;
   unsigned int live = 0;
   arts_guid_t first_live = NULL_GUID;
   for (unsigned int i = 0; i < n && i < MAX_SEEN; i++) {
@@ -274,21 +324,38 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 #else
   int64_t open = 0;
 #endif
-  if (live == 0u && out == 0 && open == 0) {
+  /* Each descriptor ends at its last count's drop, which can trail its
+   * uninstall. */
+  uint64_t ended = blocks;
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  ended = arts_db_descriptors_ended();
+  if (ended > blocks) {
+    arts_printf("FAIL: db_destroy_reaches_cachers rank %u ended %lu "
+                "descriptors, expected %lu\n",
+                arts_get_current_rank(), (unsigned long)ended,
+                (unsigned long)blocks);
+    arts_test_fail();
+    arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+    return;
+  }
+#endif
+  if (live == 0u && out == 0 && open == 0 && ended == blocks) {
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
   if (now_ms() - (long)paramv[0] > SETTLE_MS) {
     arts_printf("FAIL: db_destroy_reaches_cachers rank %u: %u destroyed "
                 "block(s) still installed (first %lu), %lld landing(s) never "
-                "ended, %lld destroy round(s) not ended\n",
+                "ended, %lld destroy round(s) not ended, %lu of %lu "
+                "descriptors ended\n",
                 arts_get_current_rank(), live, (unsigned long)first_live,
-                (long long)out, (long long)open);
+                (long long)out, (long long)open, (unsigned long)ended,
+                (unsigned long)blocks);
     arts_test_fail();
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
-  (void)edt_on(poller, arts_get_current_rank(), 2, paramv, 0, NULL_GUID);
+  (void)edt_on(poller, arts_get_current_rank(), 3, pv, 0, NULL_GUID);
 }
 
 static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -315,8 +382,8 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t f = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
   arts_add_dependence(done, f, 0, DB_MODE_NULL);
   for (unsigned int r = 0; r < n; r++) {
-    uint64_t pv[2] = {(uint64_t)now_ms(), (uint64_t)done};
-    (void)edt_on(poller, r, 2, pv, 0, NULL_GUID);
+    uint64_t pv[3] = {(uint64_t)now_ms(), (uint64_t)done, 0u};
+    (void)edt_on(poller, r, 3, pv, 0, NULL_GUID);
   }
 }
 

@@ -103,7 +103,8 @@ enum arts_msg_type {
   MSG_DB_EXCL_FORWARD, /* home → current owner: serve RO reader or migrate RW */
   MSG_DB_EXCL_DELIVER, /* owner → target: data + mode (no version field) */
   MSG_DB_EXCL_CONFIRM, /* new owner → home: migration complete */
-  MSG_DB_EXCL_RORET,   /* reader → home: RO release (data-less) */
+  MSG_DB_EXCL_RORET,   /* reader → home: a read grant returned, by the home's
+                          token (data-less) */
 
   /* Rendezvous data-plane control message.  Bulk payloads move one-sided
    * (fi_writedata PUT into a receiver-advertised landing buffer); this small
@@ -136,10 +137,10 @@ enum arts_msg_type {
                          * install: the DB's stable home buffer as a durable
                          * publish credit.  Pure hint (Cat-C lookup-or-drop
                          * at the creator). */
-  /* EXCL·RETAIN-only: home -> retainer, "give the RO grant back".  Data-less;
-   * shares arts_msg_excl_notice_packet_s with RORET.  There is no ack: the
-   * completion signal is the ordinary RO_RETURN this provokes, and the home's
-   * r==0 edge is the continuation that fires the RO->RW flip. */
+  /* EXCL·RETAIN-only: home -> retainer, "give the RO grant back".  Data-less,
+   * naming the block alone.  There is no ack: the completion signal is the
+   * ordinary RO_RETURN this provokes, and the home's r==0 edge is the
+   * continuation that fires the RO->RW flip. */
   MSG_DB_EXCL_RECALL,
 
   /* Grant-arm PURGE-only: holder -> home, "the write right is yours again".
@@ -234,7 +235,7 @@ struct ARTS_PACKED arts_msg_time_sync_resp_packet_s {
  * 8-byte boundary; senders call arts_transport_send_payload_async_free right
  * after sizeof(packet_struct) bytes, so the payload
  * starts at sizeof() — that offset must be 8-aligned.  Header is packed
- * (44 bytes), so each struct's body fields determine the pad. */
+ * (16 bytes), so each struct's body fields determine the pad. */
 
 /* Rendezvous landing advertisement — embedded in request-class messages so the
  * payload sender can fi_writedata straight into the advertiser's registered
@@ -524,8 +525,11 @@ struct ARTS_PACKED arts_msg_destroy_packet_s {
 };
 
 /* The home's destroy round: its notice to a caching rank, and that rank's
- * answer, which echoes both fields.  The header names the sender: the home
- * the answer goes to, and the rank that answers. */
+ * answer, which echoes both fields and, under EXCL·RETAIN, counts the read
+ * grants the notice cancelled there (0 or 1).  The header names the sender:
+ * the home the answer goes to, and the rank that answers.  The one
+ * conditional member makes the answer's layout follow the cell: every rank
+ * in a run must be built alike. */
 struct ARTS_PACKED arts_msg_cache_destroy_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
@@ -536,6 +540,10 @@ struct ARTS_PACKED arts_msg_cache_destroy_ack_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t home_token; /* the round's, echoed */
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  uint32_t cancelled;
+  uint32_t pad; /* keeps the packet 8-aligned; written 0 */
+#endif
 };
 
 /* ===== Wire packets some arms only send ======================================
@@ -597,11 +605,14 @@ struct ARTS_PACKED arts_msg_db_create_return_packet_s {
 /* Answer tokens (EXCL), as on VAL and INV: a request names the requester's
  * descriptor in `token`, which the home stores with the request (and under
  * RETAIN a FORWARD carries to the owner that serves it) and every answer
- * echoes: EXCL_GRANT, EXCL_DELIVER.  Under RETAIN a migration also
- * carries the home's own descriptor as `home_token`, on FORWARD, DELIVER and
+ * echoes: EXCL_GRANT, EXCL_DELIVER.  Under RETAIN the home's own descriptor
+ * rides as `home_token` too.  A migration carries it on FORWARD, DELIVER and
  * EXCL_CONFIRM: the home holds a count on it while a write request it took in
  * is unconfirmed (w above zero), which the CONFIRM that returns w to zero
- * drops. */
+ * drops.  A read serve carries it on FORWARD and DELIVER, the reader keeps it
+ * with its read grant, and EXCL_RORET, the grant's return, echoes it: the
+ * home counts the grant in r until that return, or until the destroy
+ * notice's answer reports it cancelled. */
 struct ARTS_PACKED arts_msg_excl_request_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
@@ -678,7 +689,7 @@ struct ARTS_PACKED arts_msg_excl_forward_packet_s {
   uint32_t pad; /* keeps the fields below 8-aligned; written 0 */
   struct arts_msg_rdzv_landing_s rdzv; /* target's landing, forwarded */
   uint64_t token;      /* the target's request's, for the DELIVER */
-  uint64_t home_token; /* migrate: the home's, for the DELIVER; serve: 0 */
+  uint64_t home_token; /* the home's, for the DELIVER */
 };
 
 /* EXCL_DELIVER: owner → target.  The DB data travels by PUT into the target's
@@ -694,7 +705,7 @@ struct ARTS_PACKED arts_msg_excl_deliver_packet_s {
   uint64_t data_size;
   uint64_t rdzv_txid;
   uint64_t token;      /* the target's request's, echoed */
-  uint64_t home_token; /* RW: the home's, for the CONFIRM; RO: 0 */
+  uint64_t home_token; /* the home's: RW for the CONFIRM, RO for the RORET */
 };
 
 /* EXCL_CONFIRM: new owner → home, the migration is complete.  An answer to
@@ -705,10 +716,18 @@ struct ARTS_PACKED arts_msg_excl_confirm_packet_s {
   uint64_t home_token;
 };
 
-/* EXCL_RORET (reader → home, a read grant returned) and EXCL_RECALL (home →
- * retainer): data-less notices naming the block, resolved by GUID where they
- * arrive. */
-struct ARTS_PACKED arts_msg_excl_notice_packet_s {
+/* EXCL_RORET: reader → home, a read grant returned, data-less.  It names the
+ * home by the token the grant's serve carried, and the home acts on that
+ * descriptor, which the grant's unit in r keeps. */
+struct ARTS_PACKED arts_msg_excl_roret_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint64_t home_token;
+};
+
+/* EXCL_RECALL: home → retainer, data-less, naming the block, which the
+ * retainer resolves by GUID. */
+struct ARTS_PACKED arts_msg_excl_recall_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
 };

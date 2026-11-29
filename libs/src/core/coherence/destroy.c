@@ -237,9 +237,35 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
   destroy_round_ended();
 }
 
+/* An answer's step for the read grants its notice cancelled, before its
+ * unit's step: EXCL·RETAIN's step on r, which the unit it has yet to consume
+ * covers; no other arm's notice cancels anything. */
+static inline void destroy_answer_arm_step(struct arts_db_s *db,
+                                           uint32_t cancelled) {
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  if (cancelled > 1u) {
+    ARTS_ERROR("a destroy answer reports %u read grants cancelled on one "
+               "rank, which holds at most one",
+               cancelled);
+  }
+  if (cancelled == 1u) {
+    arts_excl_answer_cancelled(db);
+  }
+#else
+  (void)db;
+  if (cancelled != 0u) {
+    ARTS_ERROR("a destroy answer reports %u read grants cancelled on an arm "
+               "whose notice cancels none",
+               cancelled);
+  }
+#endif
+}
+
 void arts_handler_db_cache_destroy_ack(
     const struct arts_db_cache_destroy_args_s *a) {
-  arts_db_destroy_finish(arts_db_from_token(a->home_token, a->db_guid));
+  struct arts_db_s *db = arts_db_from_token(a->home_token, a->db_guid);
+  destroy_answer_arm_step(db, a->cancelled);
+  arts_db_destroy_finish(db);
 }
 
 /* ===== the retired-home sweep's per-home step ========================== */

@@ -24,13 +24,26 @@
  * the run; so does a destroy round still open there.  Each block's home
  * started one round, so a rank's count of started rounds, which it reads
  * first and then its count of outstanding ones, ends at the number of blocks
- * (b % ranks) it homes.  An acquire that is never answered stops the dataflow before the
- * poll, and the run then ends at the test's TIMEOUT.  Run with
- * ARTS_SCHED_FUZZ, the acquires and the requests interleave at every decision
- * point.
+ * (b % ranks) it homes.  Where the build counts the descriptors a rank ended
+ * (ARTS_DEBUG_DB_QUARANTINE) each rank's poll also waits until it ended
+ * exactly one per block it noted, the maker on H and the setup on C.  The
+ * count takes in every coherent descriptor that ends, a discarded one
+ * included (a first-touch stub that lost its install, a create's descriptor
+ * whose install failed); it is exact here because each rank builds one
+ * descriptor per block: H's is its maker's, and C's first touches of a block
+ * all run on the trigger's thread, whose satisfy readies every acquirer, so
+ * none races another's install.  None ends before the run starts (the main
+ * task checks that on its own rank); a count left on a home or a cache keeps
+ * its descriptor.  An acquire that is never answered stops the dataflow
+ * before the poll, and the run then ends at the test's TIMEOUT.  Run with
+ * ARTS_SCHED_FUZZ, the acquires and the requests interleave at every
+ * decision point.
  *
  * The reader on H orders the destroy after every hold, so the poll's "not
- * installed" means torn down.
+ * installed" means torn down.  Under EXCL·RETAIN C's writers make C the
+ * block's owner, so H's read is a read grant C serves, which owes the home
+ * its return; the reader checks that its rank's cache word holds such a
+ * grant, which the destroy's own cancel at H then closes.
  *
  * Arguments: [readers writers [blocks]] (0, 6, 32); with `wfirst` before them
  * the writers are made ready first.  Needs two ranks.
@@ -46,8 +59,14 @@
 #include "arts.h"
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/coherence.h"
+#include "arts/db.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
+
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+#include "arts/coherence/excl/types.h"
+#include "arts/utils/shared.h"
+#endif
 
 #ifdef ARTS_DEBUG_LANDING_BALANCE
 #define LANDINGS_OUT() arts_db_landings_outstanding()
@@ -148,13 +167,37 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
 }
 
-/* The reader on the home (depv[1] is g, read-only). */
+/* The reader on the home (depv[1] is g, read-only).  paramv: writers */
 static void home_reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)paramv;
   (void)depc;
   (void)depv;
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  /* Only a writer on C moves the ownership away from H. */
+  if (paramv[0] == 0u) {
+    return;
+  }
+  arts_shared_ptr_t h = arts_route_table_lookup_db(depv[1].guid);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
+  uint64_t w = 0u;
+  if (db != NULL) {
+    w = atomic_load_explicit(&db->cache.cache_state, memory_order_acquire);
+  }
+  arts_shared_release(&h);
+  uint32_t ro = CACHE_RO_ST(w);
+  if (db == NULL ||
+      (ro != CACHE_ST_GRANT && ro != CACHE_ST_GRANT_PURGE) ||
+      !CACHE_GRANTED(w)) {
+    arts_printf("FAIL: db_first_touch_settles rank %u reads block %lu under "
+                "no read grant that owes its home a return (%s, word=%llx)\n",
+                arts_get_current_rank(), (unsigned long)depv[1].guid,
+                db == NULL ? "no descriptor" : "cache word",
+                (unsigned long long)w);
+    arts_test_fail();
+  }
+#endif
 }
 
 /* Runs on C. paramv: g, latch, destroyer rank, all, spin_us, readers,
@@ -186,8 +229,9 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   spin_us((long)paramv[4]);
   unsigned int where = (unsigned int)paramv[2];
   arts_guid_t read = latch_on(where, 1);
+  uint64_t hpv[1] = {nw};
   arts_guid_t hr =
-      edt_on(home_reader, (unsigned int)paramv[8], 0, NULL, 2, read);
+      edt_on(home_reader, (unsigned int)paramv[8], 1, hpv, 2, read);
   arts_add_dependence(latch, hr, 0, DB_MODE_NULL);
   arts_add_dependence(g, hr, 1, DB_MODE_RO);
   uint64_t dpv[2] = {(uint64_t)g, paramv[3]};
@@ -276,16 +320,31 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 #else
   int64_t open = 0;
 #endif
-  if (live == 0u && out == 0 && open == 0) {
+  /* Every descriptor this rank ends is one of a block it noted, each ended
+   * at its last count's drop, which can trail its uninstall. */
+  uint64_t ended = n;
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  ended = arts_db_descriptors_ended();
+  if (ended > n) {
+    arts_printf("FAIL: db_first_touch_settles rank %u ended %lu "
+                "descriptors, expected %u\n",
+                arts_get_current_rank(), (unsigned long)ended, n);
+    arts_test_fail();
+    arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+    return;
+  }
+#endif
+  if (live == 0u && out == 0 && open == 0 && ended == n) {
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
   if (now_ms() - (long)paramv[0] > SETTLE_MS) {
     arts_printf("FAIL: db_first_touch_settles rank %u: %u destroyed block(s) "
                 "never torn down on this rank, %lld landing(s) never ended, "
-                "%lld destroy round(s) not ended\n",
+                "%lld destroy round(s) not ended, %lu of %u descriptors "
+                "ended\n",
                 arts_get_current_rank(), live, (long long)out,
-                (long long)open);
+                (long long)open, (unsigned long)ended, n);
     arts_test_fail();
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
@@ -342,6 +401,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  if (arts_db_descriptors_ended() != 0u) {
+    arts_printf("FAIL: db_first_touch_settles rank %u ended %lu descriptors "
+                "before any block exists\n",
+                arts_get_current_rank(),
+                (unsigned long)arts_db_descriptors_ended());
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+#endif
   arts_guid_t all = latch_on(0u, (int32_t)g_blocks);
   arts_guid_t t = edt_on(settle, 0u, 0, NULL, 1, NULL_GUID);
   arts_add_dependence(all, t, 0, DB_MODE_NULL);
