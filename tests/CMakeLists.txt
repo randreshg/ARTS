@@ -3602,6 +3602,24 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 
+# db_create_issue: every create path (the home on the creator's rank, on the
+# next rank and, from three ranks up, on the one after; the creator's hold or
+# ARTS_DB_PROP_NO_ACQUIRE; sizes 0, 64 and 65536) from EDTs on every rank.  The
+# name carries the home and covers the size, every name is distinct, the home's
+# roster names an acquiring creator and no NO_ACQUIRE one, every rank reads the
+# bytes the writes before it left, and after the destroys no rank holds a block.
+# Where the quarantine and the landing count compile, the ranks' descriptors
+# ended and destroy rounds are judged too.  Writes are ordered by
+# happens-before, so every cell, FLUSH included, runs it.
+add_arts_test(db_create_issue)
+register_multinode_test(db_create_issue TIMEOUT 120
+                        VARIANTS 2n_9w_1p 2n_8w_2p 4n_4w_1p)
+foreach(_v 2n_9w_1p 2n_8w_2p 4n_4w_1p)
+    arts_test_properties(db_create_issue_${_v} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_create_issue"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+
 # db_destroy_gpu_kind_remote: a GPU-kind block is destroyed by a task on a rank
 # other than its home, and the home polls until the block is no longer
 # installed.  A GPU kind's destroy retires its descriptor whatever the cell, so
