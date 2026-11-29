@@ -104,16 +104,19 @@
  * of them sends MSG_DB_PUBLISH, so none defines this body. */
 
 /* The OOO_DB_DESTROY body: a block's destroy at its home, on the descriptor
- * the engine or a holder dispatched it on.  The storage kind decides.  A GPU
- * kind lives on its creating rank alone and keeps no home protocol: it is
- * retired here, its storage going once the last reference drops.  A coherent
- * block goes to its arm (arts_db_destroy_arrived), which retires the
- * descriptor through its self_cb once nothing it counts is owed (at once, or
- * under EXCL·PURGE at the last counted release) and, when that retire
- * detached it, fans the destroy out to its own exact roster (the creator, the
- * readers, every write requester); any waiter left parked at destroy time (UB
+ * the engine or a holder dispatched it on, either way under a count that
+ * frame holds.  The storage kind decides.  A GPU kind lives on its creating
+ * rank alone and keeps no home protocol: it is retired here, its storage
+ * going once the last reference drops.  A coherent block goes to its arm
+ * (arts_db_destroy_arrived), which retires the descriptor through its self_cb
+ * once nothing it counts is owed (at once, or under EXCL·PURGE at the last
+ * counted release) and, when that retire detached it, starts the destroy
+ * round over its own exact roster (the creator, the readers, every write
+ * requester): the descriptor stays until the round's last unit and every
+ * other count are gone.  Any waiter left parked at destroy time (UB
  * per OCR) is never woken, and its slot's descriptor pin keeps the
- * descriptor, and so the waiter, until the process ends. */
+ * descriptor, and so the waiter, until the process ends.  The caller is not
+ * held for the round. */
 void arts_handler_db_destroy(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   const struct arts_ooo_args_db_destroy_s *a =
@@ -514,28 +517,42 @@ void arts_handler_db_snapshot_response(
  * !EXCL && (!OWNER || INV)); the exclusion arm has no synchronous publish and
  * its dispatcher fatals on the message. */
 
+/* The arm's step at a caching rank, between the notice's lookup and the
+ * cache's retire, on the descriptor the lookup pinned: none on any arm. */
+static inline void cache_destroy_arm_step(struct arts_db_s *db) { (void)db; }
+
 /* Cat-C pure body (CACHE_DESTROY).  The wire dispatcher has already looked
- * the cache up with a held ref and passes the db_s as item_v (cache is its
- * FIRST member, offset 0); a home never sends this to its own rank.  No
- * lookup/NULL-check here.  Its home tells each rank on its roster once, from
- * the destroy whose retire detached the block; every such rank installed its
- * cache before the request that put it there, and nothing else retires it, so
- * the lookup does not miss in a run inside the contract.  The dispatcher
- * drops a notice that finds no cache.
+ * the cache up once, with a held ref, and passes the db_s as item_v (cache is
+ * its FIRST member, offset 0), or NULL on a miss; a home never sends this to
+ * its own rank.  Its home tells each rank on its roster once, from the
+ * destroy whose retire detached the block; every such rank installed its
+ * cache before the request that put it there, so in a run inside the contract
+ * the lookup hits unless that cache is gone already.
  *
- * Destroy is just the route-slot detach of the object the message was
- * dispatched on (CAS value→NULL + drop the install ref), through its self_cb
- * under the dispatcher's ref; the cb deleter (arts_db_cache_destructor) runs
- * at refcount 0 and does the cleanup (free the parked-waiter nodes).  A
- * parked EDT is an acquire the destroy contract excludes, and so is a release
- * still waiting for its publish (a destroy follows the release of every
- * hold), so no wake is attempted. */
+ * On a hit the arm's step runs, then the route-slot detach of the object the
+ * message was dispatched on (CAS value→NULL + drop the install ref), through
+ * its self_cb under the dispatcher's ref, which keeps the descriptor across
+ * the retire; the cb deleter (arts_db_cache_destructor) runs at refcount 0 and
+ * does the cleanup (free the parked-waiter nodes).  A parked EDT is an acquire
+ * the destroy contract excludes, and so is a release still waiting for its
+ * publish (a destroy follows the release of every hold), so no wake is
+ * attempted.  Hit or miss, and whether or not the retire found the cache
+ * still installed, the notice is answered once, after the retire, to the
+ * home the header names, echoing its token unchanged: the home's round owes
+ * one unit for it.  Nothing here parks or looks the block up again. */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v) {
-  struct arts_db_cache_destroy_args_s *a =
-      (struct arts_db_cache_destroy_args_s *)args_v;
+  const struct arts_db_cache_destroy_args_s *a =
+      (const struct arts_db_cache_destroy_args_s *)args_v;
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  (void)arts_ooo_retire(a->db_guid, db->self_cb);
+  if (db != NULL) {
+    cache_destroy_arm_step(db);
+    (void)arts_ooo_retire(a->db_guid, db->self_cb);
+  }
+  arts_send_db_cache_destroy_ack(a->sender, a->db_guid, a->home_token);
 }
+
+/* arts_handler_db_cache_destroy_ack, the home's side of the round, is the
+ * round's own (coherence/destroy.c). */
 
 /* The OWNER SNAPSHOT_REDIRECT handler arts_handler_db_snapshot_redirect lives
  * in coherence/val/owner.c (owner-side, REDIRECT only exists under OWNER). */

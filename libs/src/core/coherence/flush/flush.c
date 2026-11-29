@@ -98,9 +98,11 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   struct arts_db_s *db = arts_db_of_cache(c);
   if (kind == ARTS_DB_INIT_HOME_RECV) {
     arts_db_home_init(db, creator_rank, n);
+    arts_db_destroy_round_init(db);
     db->home_initialized = true;
   } else if (kind == ARTS_DB_INIT_CREATOR_HOME) {
     arts_db_home_init(db, arts_global_rank_id, n);
+    arts_db_destroy_round_init(db);
     db->home_initialized = true;
   }
   /* CREATOR_REMOTE and STUB are cache-only: nothing else to arm. */
@@ -116,6 +118,9 @@ void arts_db_cache_destructor(struct arts_db_cache_s *cache) {
   struct arts_db_s *db = arts_db_of_cache(cache);
   if (db->home_initialized) {
     arts_db_home_teardown(db);
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+    arts_db_retired_home_clear(db);
+#endif
     db->home_initialized = false;
   }
 }
@@ -650,19 +655,22 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db) { (void)db; }
 /* The teardown is immediate: a read release sends nothing and a write-back
  * blocks until the home ACKs it, so under the destroy contract nothing a
  * release sends can arrive after the destroy.  The slot return comes first,
- * and only the destroy whose return detached the block tells the sharers, so
- * its CACHE_DESTROYs leave once however many destroys arrive; the roster is
- * read after the detach, under the count the destroy runs under, which keeps
- * the descriptor. */
+ * and only the destroy whose return detached the block starts the destroy
+ * round (coherence.h) and tells the sharers, so its CACHE_DESTROYs leave once
+ * however many destroys arrive; the roster is read after the detach, under the
+ * count the destroy runs under, and each sharer is charged before its notice
+ * leaves.  The home line stays in the descriptor until its destructor. */
 void arts_db_destroy_arrived(struct arts_db_s *db) {
-  arts_guid_t db_guid = db->cache.db_guid;
-  if (!arts_ooo_retire(db_guid, db->self_cb)) {
+  if (!arts_db_destroy_begin(db)) {
     return;
   }
+  arts_guid_t db_guid = db->cache.db_guid;
   unsigned int n = arts_global_rank_count;
   for (unsigned int r = 0; r < n; r++) {
     if (r != arts_global_rank_id && sharers_test(db, r)) {
-      arts_send_db_cache_destroy(r, db_guid);
+      uint64_t token = arts_db_destroy_charge(db);
+      arts_send_db_cache_destroy(r, db_guid, token);
     }
   }
+  arts_db_destroy_finish(db);
 }

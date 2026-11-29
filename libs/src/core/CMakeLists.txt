@@ -73,7 +73,7 @@ arts_coherence_model_tus(DB_COHERENCE_MODEL_TU ${ARTS_VALIDITY} ${ARTS_RETENTION
 # DB + coherence (db.c carries CUDA staging paths -> GPU wrapper).
 set(ARTS_MEMORY_SOURCES
     db.c
-    coherence/coherence.c coherence/buffer.c
+    coherence/coherence.c coherence/buffer.c coherence/destroy.c
     coherence/handlers.c coherence/senders.c
     ${DB_COHERENCE_MODEL_TU})
 add_library(arts_memory OBJECT ${ARTS_MEMORY_SOURCES})

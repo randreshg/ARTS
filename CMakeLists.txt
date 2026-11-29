@@ -484,6 +484,13 @@ foreach(_facility IN LISTS ARTS_DEBUG_FACILITIES)
         message(STATUS "Debug facility: ${_facility}")
     endif()
 endforeach()
+# Derived, never an option of its own: a home whose destroy round a cut left
+# open stays listed where the teardown reclaims it or LeakSanitizer must see
+# it reachable.  It adds a field to the home's descriptor, so every unit of
+# the tree (a CUDA unit included) sees it through this definition.
+if(ARTS_DEBUG_TEARDOWN OR ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+    add_compile_definitions(ARTS_RETIRED_HOME_REGISTRY=1)
+endif()
 
 # The bound, in seconds, a rank's end may take once it began: longer where a
 # sanitizer slows the end or the orderly teardown is part of it.  One value

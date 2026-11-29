@@ -21,7 +21,10 @@
  * cached until none is installed and, where the build counts rendezvous
  * landings (ARTS_DEBUG_LANDING_BALANCE), until it has none outstanding: a
  * home or a cache still installed, or a landing still out, after 20 s fails
- * the run.  An acquire that is never answered stops the dataflow before the
+ * the run; so does a destroy round still open there.  Each block's home
+ * started one round, so a rank's count of started rounds, which it reads
+ * first and then its count of outstanding ones, ends at the number of blocks
+ * (b % ranks) it homes.  An acquire that is never answered stops the dataflow before the
  * poll, and the run then ends at the test's TIMEOUT.  Run with
  * ARTS_SCHED_FUZZ, the acquires and the requests interleave at every decision
  * point.
@@ -42,6 +45,7 @@
 
 #include "arts.h"
 #include "arts/coherence/buffer.h"
+#include "arts/coherence/coherence.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
 
@@ -229,7 +233,7 @@ static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-/* paramv: started_ms, done latch */
+/* paramv: started_ms, done latch, the rounds this rank is home for */
 static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -245,19 +249,48 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shared_release(&h);
   }
   int64_t out = LANDINGS_OUT();
-  if (live == 0u && out == 0) {
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  /* started first: a zero outstanding read after it reached the expected
+   * total is the rounds' end, not a zero from before they began. */
+  uint64_t started = arts_db_destroy_rounds_started();
+  if (started > paramv[2]) {
+    arts_printf("FAIL: db_first_touch_settles rank %u started %lu destroy "
+                "rounds, expected %lu\n",
+                arts_get_current_rank(), (unsigned long)started,
+                (unsigned long)paramv[2]);
+    arts_test_fail();
+    arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+    return;
+  }
+  int64_t open =
+      (started < paramv[2]) ? 1 : arts_db_destroy_rounds_outstanding();
+  if (live == 0u && out == 0 && open == 0 &&
+      arts_db_destroy_rounds_started() != paramv[2]) {
+    arts_printf("FAIL: db_first_touch_settles rank %u started more destroy "
+                "rounds than the %lu blocks it homes\n",
+                arts_get_current_rank(), (unsigned long)paramv[2]);
+    arts_test_fail();
+    arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+    return;
+  }
+#else
+  int64_t open = 0;
+#endif
+  if (live == 0u && out == 0 && open == 0) {
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
   if (now_ms() - (long)paramv[0] > SETTLE_MS) {
     arts_printf("FAIL: db_first_touch_settles rank %u: %u destroyed block(s) "
-                "never torn down on this rank, %lld landing(s) never ended\n",
-                arts_get_current_rank(), live, (long long)out);
+                "never torn down on this rank, %lld landing(s) never ended, "
+                "%lld destroy round(s) not ended\n",
+                arts_get_current_rank(), live, (long long)out,
+                (long long)open);
     arts_test_fail();
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
-  (void)edt_on(poller, arts_get_current_rank(), 2, paramv, 0, NULL_GUID);
+  (void)edt_on(poller, arts_get_current_rank(), 3, paramv, 0, NULL_GUID);
 }
 
 static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -271,8 +304,12 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t f = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
   arts_add_dependence(done, f, 0, DB_MODE_NULL);
   for (unsigned int r = 0; r < n; r++) {
-    uint64_t pv[2] = {(uint64_t)now_ms(), (uint64_t)done};
-    (void)edt_on(poller, r, 2, pv, 0, NULL_GUID);
+    unsigned int homed = 0;
+    for (unsigned int b = 0; b < g_blocks; b++) {
+      homed += (b % n == r) ? 1u : 0u;
+    }
+    uint64_t pv[3] = {(uint64_t)now_ms(), (uint64_t)done, homed};
+    (void)edt_on(poller, r, 3, pv, 0, NULL_GUID);
   }
 }
 

@@ -103,6 +103,20 @@
  *   reaches the torn-down word is neither counted nor answered, a refused
  *   write request's node staying queued until the descriptor goes.
  *
+ * The home's destroy round, at either retention's teardown: the frame that
+ * retires the block owes one unit, charges each notice before it leaves (the
+ * home's token in it), and each answer consumes one unit through that token;
+ * only the last unit drops the round's count, so the descriptor and the
+ * buffer it owns go with the last of the frame's finish and the answers: one
+ * answer inside its notice's send and the other after both destroys let go,
+ * every answer inside its send, no remote bit, a roster bit beyond the first
+ * word set after the first notice, two homes answered in the opposite order;
+ * (RETAIN) w beside the round, each order of the EXCL_CONFIRM and the last
+ * answer, then the per-home sweep dropping exactly the count still owed.
+ * Where the tree keeps the retired-home registry, the winning frame's thread
+ * lists the home before its first notice, the deleter clears the entry and
+ * the prune frees it, inside each scenario's allocation balance.
+ *
  * Of the transitions a correct run reaches, one is driven here alone: the
  * serve's second judgement of its gate, which needs a writer to go live while
  * the serve stands between its gate and its drain, a stall only this
@@ -113,6 +127,7 @@
  * PURE test: no arts_rt, no ports, no threads.
  */
 #include "coherence/coherence.c"
+#include "coherence/destroy.c"
 #include "coherence/excl/directory.c"
 #include "coherence/grantreq_queue.c"
 #include "coherence/rank_bitset.c"
@@ -161,6 +176,7 @@ ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #include "arts/system/shutdown.h"
 #include "counter_stubs.h"
+#include "guard_stub.h"
 
 static const char *g_scenario = "setup";
 
@@ -361,6 +377,8 @@ static struct {
   int rank;
   unsigned int type;
   unsigned int len;
+  /* A destroy notice: the units its home owed when it left. */
+  uint32_t due;
   _Alignas(8) char buf[256];
 } g_sent[MAXSENT];
 static int g_nsent;
@@ -530,6 +548,14 @@ void arts_dep_waiter_check(const struct arts_edt_s *edt, arts_guid_t edt_guid,
 /* ---- the descriptor and the oracle ---- */
 
 static int g_deleted;
+/* A second home on this rank, in the scenario that runs two: its deleter's
+ * runs, and whether its retire detached it. */
+static struct arts_db_s *g_db2;
+static int g_deleted2;
+static bool g_retired2;
+/* A buffer the scenario's home owns, counted by its own deleter. */
+static int g_buf_deleted;
+static bool g_buf_counted;
 static size_t g_db_bytes;
 /* The deleter fills the descriptor and keeps it (poisoned under the address
  * sanitizer) instead of freeing it, so a frame that writes it afterwards is
@@ -554,7 +580,16 @@ static void db_deleter(void *p) {
 #endif
     return;
   }
-  free(g_db);
+  guard_stub_free(g_db);
+}
+
+static void db2_deleter(void *p) {
+  if (p != g_db2) {
+    fail("the deleter ran on another object");
+  }
+  g_deleted2++;
+  arts_db_cache_destructor(&g_db2->cache);
+  free(g_db2);
 }
 
 /* ---- the home's teardown: the retire and the roster's notices ---- */
@@ -578,6 +613,17 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
   if (!g_teardown) {
     fail("a retire in a scenario that tears no home down");
   }
+  if (g_db2 != NULL && g_deleted2 == 0 && cb == g_db2->self_cb) {
+    if (arts_shared_tag(cb) != (uint64_t)key) {
+      g_retire_misses++;
+      return false;
+    }
+    arts_shared_set_tag(cb, 0u);
+    g_retired2 = true;
+    arts_shared_ptr_t h = cb;
+    arts_shared_release(&h);
+    return true;
+  }
   if (cb != g_db->self_cb) {
     fail("a retire of another object");
   }
@@ -592,24 +638,60 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
   return true;
 }
 
+static struct arts_db_s *home_named(arts_guid_t guid) {
+  if (g_db2 != NULL && g_deleted2 == 0 && g_db2->cache.db_guid == guid) {
+    return g_db2;
+  }
+  if (g_db->cache.db_guid != guid) {
+    fail("a notice names a block no scenario made");
+  }
+  return g_db;
+}
+
+/* Runs inside the send of the notice just recorded, before the sender
+ * returns: the rank answering at once, or the roster changing under the
+ * walk. */
+static void (*g_notice_hook)(void);
+
 /* A roster rank is told of the destroy only by the frame whose retire
- * detached the block, so no notice precedes that retire.  The notice is
- * recorded with the messages the wire captured. */
-void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid) {
-  (void)db_guid;
+ * detached the block, so no notice precedes that retire, and the winning
+ * frame's thread lists the home before its first notice.  The notice is
+ * recorded with the messages the wire captured, as its sender builds it,
+ * beside the units the home owed when it left. */
+void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid,
+                                uint64_t home_token) {
   if (!g_teardown) {
     fail("a destroy notice in a scenario that tears no home down");
   }
-  if (!g_retired) {
+  struct arts_db_s *home = home_named(db_guid);
+  if (!(home == g_db2 ? g_retired2 : g_retired)) {
     fail("a destroy notice left before the block's retire");
   }
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  if (arts_db_retired_home_probe(0u, db_guid).named != 1u) {
+    fail("a destroy notice left before its home was listed");
+  }
+#endif
   if (g_nsent == MAXSENT) {
     fail("too many messages");
   }
+  struct arts_msg_cache_destroy_packet_s p;
+  memset(&p, 0, sizeof(p));
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY);
+  p.db_guid = db_guid;
+  p.home_token = home_token;
   g_sent[g_nsent].rank = (int)rank;
   g_sent[g_nsent].type = MSG_DB_CACHE_DESTROY;
-  g_sent[g_nsent].len = 0u;
+  g_sent[g_nsent].len = sizeof(p);
+  g_sent[g_nsent].due =
+      atomic_load_explicit(&home->destroy_round.due, memory_order_relaxed);
+  memcpy(g_sent[g_nsent].buf, &p, sizeof(p));
   g_nsent++;
+  void (*hook)(void) = g_notice_hook;
+  g_notice_hook = NULL;
+  if (hook != NULL) {
+    hook();
+  }
 }
 
 /* A requester's first-touch cache (rank REQ), or the block's home descriptor
@@ -624,9 +706,15 @@ static void begin(const char *name, arts_guid_t guid, bool home,
   g_allocs_at_begin = g_live_allocs;
   arts_global_rank_id = home ? HOME : REQ;
   size_t sz = (sizeof(struct arts_db_s) + 63u) & ~(size_t)63u;
+  if (home) {
+    g_db = (struct arts_db_s *)aligned_alloc(64, sz);
+    memset(g_db, 0, sz);
+  } else {
+    sz = (size_t)arts_db_cache_stub_size();
+    g_db = (struct arts_db_s *)guard_stub_alloc(sz, _Alignof(struct arts_db_s));
+    GUARD_STUB_CHECK_LAYOUT(sz);
+  }
   g_db_bytes = sz;
-  g_db = (struct arts_db_s *)aligned_alloc(64, sz);
-  memset(g_db, 0, sz);
   g_db->db_type = ARTS_DB;
   arts_db_init_kind_t kind = ARTS_DB_INIT_STUB;
   if (home) {
@@ -647,6 +735,11 @@ static void begin(const char *name, arts_guid_t guid, bool home,
   g_wake_hook = NULL;
   g_ensure_hook = NULL;
   g_poison = false;
+  g_notice_hook = NULL;
+  g_buf_counted = false;
+  g_db2 = NULL;
+  g_deleted2 = 0;
+  g_retired2 = false;
 #ifdef ARTS_DEBUG_INJECTION
   g_fuzz_hook = NULL;
 #endif
@@ -721,7 +814,7 @@ static void end_destroyed(int wakes) {
       fail("the descriptor was written after its deleter ran");
     }
   }
-  free(g_poisoned);
+  guard_stub_free(g_poisoned);
   g_poisoned = NULL;
   g_poison = false;
   finish();
@@ -1134,19 +1227,25 @@ static void destroy_arrives(void) {
 
 /* The home descriptor of a block a creator on OTHER made and REQ cached: its
  * roster names both. */
+static void round_baseline(void);
 static void begin_teardown(const char *name) {
   begin(name, GUID_SIZED, true, OTHER);
   g_teardown = true;
   arts_rank_bitset_note(&g_db->cached_ranks, REQ);
   g_poison = true;
+  round_baseline();
 }
 
 /* The home retired its block and sent, in all, one notice to OTHER and one to
- * REQ. */
+ * REQ, each naming the block and carrying the home's token. */
 static bool told_roster_once(void) {
   int to_req = 0, to_other = 0;
   for (int i = 0; i < g_nsent; i++) {
-    if (g_sent[i].type != MSG_DB_CACHE_DESTROY) {
+    const struct arts_msg_cache_destroy_packet_s *p =
+        (const struct arts_msg_cache_destroy_packet_s *)g_sent[i].buf;
+    if (g_sent[i].type != MSG_DB_CACHE_DESTROY ||
+        p->db_guid != g_db->cache.db_guid ||
+        p->home_token != arts_db_token(g_db)) {
       return false;
     }
     to_req += g_sent[i].rank == (int)REQ;
@@ -1155,13 +1254,161 @@ static bool told_roster_once(void) {
   return g_retired && g_nsent == 2 && to_req == 1 && to_other == 1;
 }
 
-/* The frames that still held the retired home let go: the deleter runs then,
+/* ---- the home's destroy round: its answers and its end ---- */
+
+static int notice_index(int nth) {
+  for (int i = 0; i < g_nsent; i++) {
+    if (g_sent[i].type == MSG_DB_CACHE_DESTROY && nth-- == 0) {
+      return i;
+    }
+  }
+  fail("an expected destroy notice did not leave");
+  return -1;
+}
+
+/* Whether each notice was answered. */
+static bool g_answered[MAXSENT];
+
+/* The answer to the nth notice, as the rank it named sends it, echoing what
+ * the notice carried, through the home's answer body. */
+static void answer_notice(int nth) {
+  int i = notice_index(nth);
+  if (g_answered[i]) {
+    fail("a notice answered twice");
+  }
+  g_answered[i] = true;
+  const struct arts_msg_cache_destroy_packet_s *p =
+      (const struct arts_msg_cache_destroy_packet_s *)g_sent[i].buf;
+  struct arts_db_cache_destroy_args_s a = {
+      .db_guid = p->db_guid,
+      .home_token = p->home_token,
+      .sender = (unsigned int)g_sent[i].rank,
+  };
+  arts_handler_db_cache_destroy_ack(&a);
+}
+
+/* A buffer the home's descriptor owns, with a deleter of its own. */
+static void buf_free_counted(void *p) {
+  g_buf_deleted++;
+  free(p);
+}
+static void home_buffer_counted(void) {
+  struct arts_db_buffer_s *b =
+      (struct arts_db_buffer_s *)calloc(1, sizeof(*b) + BYTES);
+  b->cb = arts_shared_make(b, buf_free_counted);
+  arts_shared_slot_store(&g_db->cache.buffer, b->cb);
+  g_buf_deleted = 0;
+  g_buf_counted = true;
+}
+
+static int count_notices(void) {
+  int n = 0;
+  for (int i = 0; i < g_nsent; i++) {
+    n += g_sent[i].type == MSG_DB_CACHE_DESTROY;
+  }
+  return n;
+}
+
+/* Inside the send of a notice: its rank answers at once. */
+static void answer_first(void) { answer_notice(0); }
+static void answer_each(void) {
+  answer_notice(count_notices() - 1);
+  g_notice_hook = answer_each;
+}
+
+static uint32_t due_now(struct arts_db_s *home) {
+  return atomic_load_explicit(&home->destroy_round.due, memory_order_relaxed);
+}
+
+/* The notices sent so far for `home`, from the `first`th on: exactly one per
+ * rank of `ranks`, in that order, each naming the block and the home's token
+ * and leaving with `due[i]` units owed. */
+static void check_notices(struct arts_db_s *home, int first, int n,
+                          const unsigned int *ranks, const uint32_t *due) {
+  if (count_notices() < first + n) {
+    fail("a roster rank was not told");
+  }
+  for (int k = 0; k < n; k++) {
+    int i = notice_index(first + k);
+    const struct arts_msg_cache_destroy_packet_s *p =
+        (const struct arts_msg_cache_destroy_packet_s *)g_sent[i].buf;
+    if (g_sent[i].rank != (int)ranks[k] || p->db_guid != home->cache.db_guid ||
+        p->home_token != arts_db_token(home)) {
+      fail("the notices did not reach exactly the roster with the home's "
+           "token");
+    }
+    if (g_sent[i].due != due[k]) {
+      char m[128];
+      snprintf(m, sizeof(m), "notice %d left with %u units owed, expected %u",
+               k, g_sent[i].due, due[k]);
+      fail(m);
+    }
+  }
+}
+
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+static uint64_t g_started0;
+#endif
+static void round_baseline(void) {
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  g_started0 = arts_db_destroy_rounds_started();
+#endif
+  memset(g_answered, 0, sizeof(g_answered));
+}
+
+/* The scenario's `homes` rounds are over: each was counted as started once
+ * and none is outstanding; their list entries read cleared and the thread's
+ * prune frees them. */
+static void rounds_over(unsigned int homes) {
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  if (arts_db_destroy_rounds_started() != g_started0 + homes ||
+      arts_db_destroy_rounds_outstanding() != 0) {
+    fail("the rounds started or outstanding are off");
+  }
+#endif
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  struct arts_db_retired_home_probe_s p = arts_db_retired_home_probe(0u, 0u);
+  if (p.nodes != homes || p.cleared != homes) {
+    fail("a gone home's list entry does not read cleared");
+  }
+  arts_db_retired_home_prune();
+  if (arts_db_retired_home_probe(0u, 0u).nodes != 0u) {
+    fail("the prune left a cleared entry on the list");
+  }
+#else
+  (void)homes;
+#endif
+}
+
+/* The frames that still held the retired home let go, which leaves it to
+ * the answers its notices still owe: the deleter runs with the last of them,
  * once, and frees everything the home allocated. */
 static void end_torn_down(arts_shared_ptr_t *held) {
   if (g_deleted != 0) {
     fail("the descriptor went while a frame still held it");
   }
   arts_shared_release(held);
+  int n = count_notices();
+  uint32_t owed = 0u;
+  for (int k = 0; k < n; k++) {
+    owed += !g_answered[notice_index(k)];
+  }
+  if (owed == 0u ? g_deleted != 1 : (g_deleted != 0 || due_now(g_db) != owed)) {
+    fail("the descriptor's end does not follow its round's last unit");
+  }
+  if (g_buf_counted && owed != 0u && g_buf_deleted != 0) {
+    fail("the home's buffer went with an answer still owed");
+  }
+  for (int k = n - 1; k >= 0; k--) {
+    if (!g_answered[notice_index(k)]) {
+      answer_notice(k);
+    }
+  }
+  if (g_buf_counted && g_buf_deleted != 1) {
+    fail("the home's buffer did not go with its descriptor");
+  }
+  g_buf_counted = false;
+  rounds_over(1u);
   if (g_live_allocs != g_allocs_at_begin) {
     fail("the retired home's deleter left an allocation behind");
   }
@@ -1179,7 +1426,12 @@ static void end_torn_down(arts_shared_ptr_t *held) {
 static void home_teardown_once(void) {
   begin_teardown("the home's teardown tells each roster rank once");
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  /* REQ answers inside its own notice's send, before the walk reaches
+   * OTHER; OTHER only once both frames let go. */
+  g_notice_hook = answer_first;
   destroy_arrives();
+  check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
+                (const uint32_t[]){2u, 2u});
   if (!told_roster_once()) {
     fail("the destroy did not retire the block and tell each roster rank "
          "exactly once");
@@ -1437,8 +1689,7 @@ static bool migration_in_take_window(void) {
 static void take_before_cas(void) {
   begin("home count taken before the CAS that lifts w", GUID_SIZED, true,
         OTHER);
-  struct arts_ooo_args_db_excl_request_s rd =
-      far_request(READER, DB_MODE_RO);
+  struct arts_ooo_args_db_excl_request_s rd = far_request(READER, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &rd); /* the read phase, r = 1 */
   struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
   g_fuzz_hook = migration_in_take_window;
@@ -1486,8 +1737,7 @@ static void retired_confirm_serves_nothing(void) {
         OTHER);
   struct arts_ooo_args_db_excl_request_s w = far_request(OTHER, DB_MODE_RW);
   struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
-  struct arts_ooo_args_db_excl_request_s r2 =
-      far_request(READER, DB_MODE_RO);
+  struct arts_ooo_args_db_excl_request_s r2 = far_request(READER, DB_MODE_RO);
   struct arts_ooo_args_db_excl_request_s rw = far_request(REQ, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &w);
   arts_handler_db_excl_request(g_db, &r);  /* held behind the write phase */
@@ -1569,8 +1819,7 @@ static void own_read_after_migration(void) {
   acquire(DB_MODE_RW);
   acquire(DB_MODE_RO);
   if (count_sent(MSG_DB_EXCL_REQUEST) != 2 ||
-      request_of(DB_MODE_RO)->pad != 0u ||
-      request_of(DB_MODE_RW)->pad != 0u) {
+      request_of(DB_MODE_RO)->pad != 0u || request_of(DB_MODE_RW)->pad != 0u) {
     fail("each axis did not send its own request, its pad written 0");
   }
   recall();
@@ -2070,6 +2319,8 @@ static void home_teardown(bool release_out) {
     fail("the teardown did not retire the block and tell each roster rank "
          "exactly once");
   }
+  check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
+                (const uint32_t[]){2u, 3u});
   const uint64_t torn = LOCK_MAKE_STATE_TD(1u, 0u, 0u, 0u);
   destroy_arrives();
   if (g_nsent != 2 || g_retire_misses != 0 ||
@@ -2144,8 +2395,7 @@ static void write_turns_set_readers_aside(void) {
   acquire(DB_MODE_RO);
   acquire(DB_MODE_RW);
   if (count_sent(MSG_DB_EXCL_REQUEST) != 2 ||
-      request_of(DB_MODE_RO)->pad != 0u ||
-      request_of(DB_MODE_RW)->pad != 0u) {
+      request_of(DB_MODE_RO)->pad != 0u || request_of(DB_MODE_RW)->pad != 0u) {
     fail("each axis did not send its own request, its pad written 0");
   }
   grant(DB_MODE_RW, false);
@@ -2294,7 +2544,208 @@ static void self_read_grant(void) {
 }
 #endif
 
+/* ---- the home's destroy round, at either retention's teardown ---- */
+
+/* A rank beyond the first 64, whose roster bit lies in the second word, in
+ * the one scenario that runs that many ranks. */
+#define FAR 66u
+#define FAR_RANKS 70u
+/* A second block of the same home, in the scenario that runs two. */
+#define GUID_SECOND                                                            \
+  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(0u, 0x65u))
+
+/* The home at the edge where a destroy tears it down at once: under PURGE
+ * its creator's write turn has come back. */
+static void creator_released(struct arts_db_s *db) {
+#ifdef ARTS_RETENTION_PURGE
+  struct arts_ooo_args_db_excl_release_s r;
+  memset(&r, 0, sizeof(r));
+  r.releaser = OTHER;
+  r.db_guid = db->cache.db_guid;
+  r.mode = DB_MODE_RW;
+  arts_handler_db_excl_release(db, &r);
+#else
+  (void)db;
+#endif
+}
+
+/* Every answer arrives inside its own notice's send: the frame's finish
+ * takes the last unit, and the descriptor goes once the frame lets go. */
+static void home_round_inline(void) {
+  begin_teardown("every destroy answer inside its notice's send");
+  creator_released(g_db);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  g_notice_hook = answer_each;
+  destroy_arrives();
+  g_notice_hook = NULL;
+  check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
+                (const uint32_t[]){2u, 2u});
+  if (due_now(g_db) != 0u || g_deleted != 0) {
+    fail("the frame's finish did not end the round");
+  }
+  end_torn_down(&held);
+}
+
+/* A home its own rank made, idle, that no other rank touched: the roster
+ * holds no remote bit, no notice leaves, and the frame's own unit is the
+ * round's last. */
+static void home_round_empty(void) {
+  begin("a destroy round with no remote bit", GUID_SIZED, true, HOME);
+  g_teardown = true;
+  g_poison = true;
+  round_baseline();
+#ifdef ARTS_RETENTION_PURGE
+  /* A create that took no hold leaves the home idle. */
+  atomic_store_explicit(&g_db->lock_state, LOCK_MAKE_STATE(0u, 0u, 0u),
+                        memory_order_relaxed);
+#endif
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  if (g_nsent != 0 || !g_retired) {
+    fail("a home with no remote bit told a rank or kept its slot");
+  }
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  if (arts_db_retired_home_probe(0u, GUID_SIZED).named != 1u) {
+    fail("a home with no remote bit was not listed");
+  }
+#endif
+  if (due_now(g_db) != 0u) {
+    fail("the frame's finish did not end the round");
+  }
+  end_torn_down(&held);
+}
+
+/* A roster bit in the second word, which the walk has yet to read, set after
+ * the first notice left: the walk reaches it, charges it and tells that rank
+ * too, and the round ends only after its answer. */
+static void set_far(void) { arts_rank_bitset_note(&g_db->cached_ranks, FAR); }
+static void home_round_late_bit(void) {
+  arts_global_rank_count = FAR_RANKS;
+  begin_teardown("a roster bit beyond the first word set after the first "
+                 "notice");
+  creator_released(g_db);
+  home_buffer_counted();
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  g_notice_hook = set_far;
+  destroy_arrives();
+  check_notices(g_db, 0, 3, (const unsigned int[]){REQ, OTHER, FAR},
+                (const uint32_t[]){2u, 3u, 4u});
+  end_torn_down(&held);
+  arts_global_rank_count = 4u;
+}
+
+/* Two homes on this rank, each retired with an answer owed, answered in the
+ * opposite order: each answer acts on the home its token names. */
+static void two_home_rounds(void) {
+  begin_teardown("two homes' rounds answered in the opposite order");
+  creator_released(g_db);
+  size_t sz = (sizeof(struct arts_db_s) + 63u) & ~(size_t)63u;
+  g_db2 = (struct arts_db_s *)aligned_alloc(64, sz);
+  memset(g_db2, 0, sz);
+  g_db2->db_type = ARTS_DB;
+  arts_db_cache_init(&g_db2->cache, GUID_SECOND, 0u, ARTS_DB_INIT_HOME_RECV,
+                     OTHER);
+  g_db2->self_cb = arts_shared_make(g_db2, db2_deleter);
+  arts_shared_set_tag(g_db2->self_cb, (uint64_t)GUID_SECOND);
+  creator_released(g_db2);
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  arts_shared_ptr_t pin2 = arts_shared_copy(g_db2->self_cb);
+  arts_db_destroy_arrived(g_db2);
+  arts_shared_release(&pin2);
+  check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
+                (const uint32_t[]){2u, 3u});
+  check_notices(g_db2, 2, 1, (const unsigned int[]){OTHER},
+                (const uint32_t[]){2u});
+  answer_notice(2);
+  if (g_deleted2 != 1 || g_deleted != 0) {
+    fail("an answer acted on another home than its token named");
+  }
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  /* The second home's entry reads cleared and the prune frees it; the first
+   * home's, still owed its answers, stays. */
+  struct arts_db_retired_home_probe_s p = arts_db_retired_home_probe(0u, 0u);
+  if (p.nodes != 2u || p.cleared != 1u ||
+      arts_db_retired_home_probe(0u, g_db->cache.db_guid).named != 1u) {
+    fail("the list entries do not follow the two homes");
+  }
+  arts_db_retired_home_prune();
+#endif
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  /* Both rounds started; what is left is the first home's, which
+   * end_torn_down judges alone. */
+  g_started0++;
+#endif
+  end_torn_down(&held);
+}
+
+#ifdef ARTS_RETENTION_RETAIN
+/* A write grant the home took in, whose EXCL_CONFIRM can trail the teardown,
+ * beside the destroy round of the same retired home.  Order 1: every destroy
+ * answer arrives and the round ends, the CONFIRM held.  Order 2: the CONFIRM
+ * returns w to zero first, the last destroy answer held.  The test then lets
+ * its own reference go and runs the per-home sweep, which drops exactly what
+ * is still owed: the home's count for w in order 1, the round's in order
+ * 2. */
+static void tenure_beside_round(bool answers_first) {
+  begin_teardown(answers_first
+                     ? "w outlasting its home's destroy round: the sweep "
+                       "drops the home's count"
+                     : "a destroy round outlasting its home's w: the sweep "
+                       "cuts the round");
+  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
+  arts_handler_db_excl_request(g_db, &a);
+  if (LOCK_W(atomic_load_explicit(&g_db->lock_state, memory_order_relaxed)) !=
+      1u) {
+    fail("the write request did not lift w");
+  }
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
+                (const uint32_t[]){2u, 3u});
+  if (answers_first) {
+    answer_notice(0);
+    answer_notice(1);
+    if (due_now(g_db) != 0u) {
+      fail("the round did not end beside the held CONFIRM");
+    }
+  } else {
+    confirm_from(REQ);
+    answer_notice(0);
+    if (due_now(g_db) != 1u ||
+        LOCK_W(atomic_load_explicit(&g_db->lock_state, memory_order_relaxed)) !=
+            0u) {
+      fail("w did not return to zero beside the held round");
+    }
+  }
+  arts_shared_release(&held);
+  if (g_deleted != 0) {
+    fail("nothing held the retired home");
+  }
+  struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
+  arts_db_retired_home_sweep(g_db, &sw);
+  printf("     sweep: rounds %u, cut units %llu, tenure pins %u\n", sw.rounds,
+         (unsigned long long)sw.cut_units, sw.tenure_pins);
+  if (answers_first
+          ? (sw.rounds != 0u || sw.cut_units != 0u || sw.tenure_pins != 1u)
+          : (sw.rounds != 1u || sw.cut_units != 1u || sw.tenure_pins != 0u)) {
+    fail("the sweep did not drop exactly what the home still owed");
+  }
+  if (g_deleted != 1) {
+    fail("the deleter did not run inside the sweep");
+  }
+  rounds_over(1u);
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the retired home's deleter left an allocation behind");
+  }
+  end_destroyed(0);
+}
+#endif
+
 int main(void) {
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  arts_db_retired_home_registry_init(1u);
+#endif
   read_granted();
   write_granted();
   answer_retired();
@@ -2352,6 +2803,14 @@ int main(void) {
   refused_read();
   home_teardown(true);
   home_teardown(false);
+#endif
+  home_round_inline();
+  home_round_empty();
+  home_round_late_bit();
+  two_home_rounds();
+#ifdef ARTS_RETENTION_RETAIN
+  tenure_beside_round(true);
+  tenure_beside_round(false);
 #endif
   printf("PASS token_pairing_excl\n");
   return 0;

@@ -31,9 +31,10 @@
  *      write into it.
  *
  *   4. Destroy lifecycle (the cache destructor).  Final teardown
- *      is driven by the cb (shared-ptr) deferred-free model: destroy fans out,
- *      then the slot's retire (through the descriptor's self_cb) drops the
- *      install ref, and once all refs drain arts_db_free runs the cache
+ *      is driven by the cb (shared-ptr) deferred-free model: the slot's
+ *      retire (through the descriptor's self_cb) drops the install ref, the
+ *      home's destroy round (coherence/destroy.c) holds one ref until the
+ *      last of its units, and once all refs drain arts_db_free runs the cache
  *      destructor and releases the descriptor's storage.
  */
 
@@ -124,9 +125,11 @@ void arts_db_cache_common_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   struct arts_db_s *db_self = arts_db_of_cache(c);
   if (kind == ARTS_DB_INIT_HOME_RECV) {
     arts_db_home_init(db_self, creator_rank, n);
+    arts_db_destroy_round_init(db_self);
     db_self->home_initialized = true;
   } else if (kind == ARTS_DB_INIT_CREATOR_HOME) {
     arts_db_home_init(db_self, self, n);
+    arts_db_destroy_round_init(db_self);
     db_self->home_initialized = true;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
     /* The creator boots holding the write right, with its own create-time
@@ -1590,10 +1593,43 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
 }
 #endif /* ARTS_DEBUG_TEARDOWN */
 
+#if !defined(ARTS_VALIDITY_FLUSH)
+/* After every other thread stopped, the words read relaxed.  The home's rows
+ * read home fields, which a cache-only stub does not carry. */
+unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
+  unsigned int open = 0u;
+  if (!db->home_initialized) {
+    return 0u;
+  }
+#if defined(ARTS_VALIDITY_INV)
+  /* An armed invalidation round. */
+  open += atomic_load_explicit(&db->round_acks, memory_order_relaxed) != 0u
+              ? 1u
+              : 0u;
+#endif
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  /* The home's count, held while w is above zero: after the stop, a write
+   * request the home took in whose CONFIRM the shutdown cut. */
+  if (LOCK_W(atomic_load_explicit(&db->lock_state, memory_order_relaxed)) !=
+      0u) {
+    open += 1u;
+  }
+#endif
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    !defined(ARTS_RETENTION_PURGE)
+  /* A held baton: once every thread has stopped, a tenure whose transfer
+   * awaits its CONFIRM. */
+  open += atomic_load_explicit(&db->grant_baton, memory_order_relaxed) != 0u
+              ? 1u
+              : 0u;
+#endif
+  return open;
+}
+#endif
+
 /* After every other thread stopped, the words read relaxed.  Each item below
  * is an open request axis or an open round of the home (coherence.h): its
- * count is the one its cut answer would have dropped.  The home's rows read
- * home fields, which a cache-only stub does not carry. */
+ * count is the one its cut answer would have dropped. */
 void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
   unsigned int open = 0u;
 #if defined(ARTS_VALIDITY_VAL)
@@ -1615,38 +1651,16 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
       atomic_load_explicit(&db->cache.pub_flight, memory_order_relaxed) != 0u
           ? 1u
           : 0u;
-  if (db->home_initialized) {
-    /* An armed invalidation round. */
-    open += atomic_load_explicit(&db->round_acks, memory_order_relaxed) != 0u
-                ? 1u
-                : 0u;
-  }
 #elif defined(ARTS_VALIDITY_EXCL)
   uint64_t s =
       atomic_load_explicit(&db->cache.cache_state, memory_order_relaxed);
   open += (CACHE_RO_ST(s) == CACHE_ST_REQ) ? 1u : 0u;
   open += (CACHE_RW_ST(s) == CACHE_ST_REQ) ? 1u : 0u;
-#ifdef ARTS_RETENTION_RETAIN
-  /* The home's count, held while w is above zero: after the stop, a write
-   * request the home took in whose CONFIRM the shutdown cut. */
-  if (db->home_initialized &&
-      LOCK_W(atomic_load_explicit(&db->lock_state, memory_order_relaxed)) !=
-          0u) {
-    open += 1u;
-  }
-#endif
 #else
   (void)db;
 #endif
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
-    !defined(ARTS_RETENTION_PURGE)
-  if (db->home_initialized) {
-    /* A held baton: once every thread has stopped, a tenure whose transfer
-     * awaits its CONFIRM. */
-    open += atomic_load_explicit(&db->grant_baton, memory_order_relaxed) != 0u
-                ? 1u
-                : 0u;
-  }
+#if !defined(ARTS_VALIDITY_FLUSH)
+  open += arts_db_home_open_rows(db);
 #endif
   while (open-- != 0u) {
     arts_shared_ptr_t h = cb;
@@ -1683,6 +1697,9 @@ void arts_db_cache_common_destroy_post(struct arts_db_cache_s *cache) {
     struct arts_db_s *db_self = arts_db_of_cache(cache);
     if (db_self->home_initialized) {
       arts_db_home_teardown(db_self);
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+      arts_db_retired_home_clear(db_self);
+#endif
       db_self->home_initialized = false;
     }
   }

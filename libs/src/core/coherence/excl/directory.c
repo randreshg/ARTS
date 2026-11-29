@@ -99,14 +99,15 @@ void arts_db_home_teardown(struct arts_db_s *db) {
 /* Tear the home down: return the route slot, then notify every rank that
  * ever cached this DB.  The fan-out sits INSIDE the retire's single flight
  * rather than before it: only the caller whose retire detaches the object
- * puts CACHE_DESTROY on the wire, so each roster rank is told once whatever
- * the number of destroys (a second one is a program error). */
+ * starts the destroy round (coherence.h) and puts CACHE_DESTROY on the wire,
+ * so each roster rank is told once whatever the number of destroys (a second
+ * one is a program error). */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
   /* Retire first: only the caller that detaches the object fans out.
    * Reading db below stays safe after the detach — the caller's count on the
    * object (its dispatch pin, or the hold a release returns), which self_cb
    * is borrowed under, keeps it across the call. */
-  if (!arts_ooo_retire(db_guid, db->self_cb)) {
+  if (!arts_db_destroy_begin(db)) {
     return;
   }
   struct arts_rank_bitset_cursor_s c =
@@ -114,9 +115,11 @@ void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
   unsigned int rank;
   while (arts_rank_bitset_next(&c, &rank)) {
     if (rank != arts_global_rank_id) {
-      arts_send_db_cache_destroy(rank, db_guid);
+      uint64_t token = arts_db_destroy_charge(db);
+      arts_send_db_cache_destroy(rank, db_guid, token);
     }
   }
+  arts_db_destroy_finish(db);
   /* No rw_waiters drain here: the request queue is single-consumer (under
    * RETAIN the CONFIRM that pops the migrated requester, under PURGE the
    * committer of the transition that grants the front its write turn,

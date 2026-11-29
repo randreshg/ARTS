@@ -1406,9 +1406,11 @@ void *arts_shared_get(arts_shared_ptr_t p) {
   (void)p;
   return NULL;
 }
-void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid) {
+void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid,
+                                uint64_t home_token) {
   (void)sharer_rank;
   (void)db_guid;
+  (void)home_token;
 }
 #endif
 

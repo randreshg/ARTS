@@ -19,17 +19,34 @@
  * label is reused to see it.  Each reader also checks that it sees every
  * write.  Every write turn is ordered, so the program is CDAG-valid.
  *
- * Arguments: [rounds [blocks]] (8, 24).  Needs two ranks.
+ * Where the build counts destroy rounds (ARTS_DEBUG_LANDING_BALANCE) each
+ * block's home started one round, so a rank is expected to have started one
+ * per block it is home of, which each maker reads from the name it created
+ * (a NULL hint leaves the home to the build's policy) and a one-shot task on
+ * that rank adds to the rank's total before the destroy.  A rank's poll reads
+ * its count of started rounds until it reaches that total, then its count of
+ * outstanding ones until zero, and at the end the started count must still
+ * equal the total: a larger one is a round counted twice.
+ *
+ * With `miss` the notice finds nothing to retire: before each destroy every
+ * rank but the block's home, the rank its name says, retires its own
+ * descriptor of the block by identity, after every reader released, so the
+ * home's roster still names it and its notice meets an empty slot, which must
+ * be answered all the same.
+ *
+ * Arguments: [miss] [rounds [blocks]] (8, 24).  Needs two ranks.
  */
 
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "arts.h"
 #include "arts/coherence/buffer.h"
+#include "arts/coherence/coherence.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
 
@@ -42,6 +59,11 @@
 #define SETTLE_MS 20000L
 
 static unsigned int g_rounds = 8, g_blocks = 24;
+static bool g_miss;
+
+/* The destroy rounds this rank is home for; added to by tasks that run here,
+ * each ordered before the destroy of its block. */
+static _Atomic(uint64_t) g_expected;
 
 /* The blocks this rank held a descriptor of, recorded by the EDT that ran
  * here with the block. */
@@ -106,6 +128,34 @@ static void user(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
+static void count_home(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                       arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  atomic_fetch_add_explicit(&g_expected, 1u, memory_order_relaxed);
+}
+
+/* Runs on a rank that is not the home, after every reader released.  paramv:
+ * g */
+static void retire_own(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                       arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_guid_t g = (arts_guid_t)paramv[0];
+  arts_shared_ptr_t h = arts_route_table_lookup_db(g);
+  if (arts_shared_get(h) == NULL ||
+      !arts_route_table_set_destroyed_if(g, h)) {
+    arts_printf("FAIL: db_destroy_reaches_cachers rank %u had no descriptor of "
+                "block %lu to retire\n",
+                arts_get_current_rank(), (unsigned long)g);
+    arts_test_fail();
+  }
+  arts_shared_release(&h);
+}
+
 /* paramv: g, round latch */
 static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
@@ -116,7 +166,7 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
 }
 
-/* runs on H. paramv: round latch, size */
+/* runs on H. paramv: round latch, size, miss */
 static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                   arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -136,8 +186,27 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t readers = latch_on(here, (int32_t)(n - 1u));
   uint64_t dpv[2] = {(uint64_t)g, paramv[0]};
-  arts_guid_t d = edt_on(destroyer, here, 2, dpv, 1, NULL_GUID);
-  arts_add_dependence(readers, d, 0, DB_MODE_NULL);
+  arts_guid_t d = edt_on(destroyer, here, 2, dpv, 2, NULL_GUID);
+  /* The block's home is the rank its name says, which may not be this one:
+   * this rank then holds the creator's descriptor, as every other rank holds
+   * its users'. */
+  unsigned int home = arts_guid_get_rank(g);
+  arts_guid_t gate = readers;
+  if (paramv[2] != 0u) {
+    gate = latch_on(here, (int32_t)(n - 1u));
+    for (unsigned int r = 0; r < n; r++) {
+      if (r == home) {
+        continue;
+      }
+      uint64_t rpv[1] = {(uint64_t)g};
+      arts_guid_t rt = edt_on(retire_own, r, 1, rpv, 1, gate);
+      arts_add_dependence(readers, rt, 0, DB_MODE_NULL);
+    }
+  }
+  arts_add_dependence(gate, d, 0, DB_MODE_NULL);
+  arts_guid_t counted = latch_on(here, 1);
+  (void)edt_on(count_home, home, 0, NULL, 0, counted);
+  arts_add_dependence(counted, d, 1, DB_MODE_NULL);
 
   arts_guid_t prev = NULL_GUID;
   for (unsigned int k = 1; k < n; k++) {
@@ -177,16 +246,44 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shared_release(&h);
   }
   int64_t out = LANDINGS_OUT();
-  if (live == 0u && out == 0) {
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  /* started, then outstanding: a zero read after started reached the total is
+   * the rounds' end, not a zero from before they began. */
+  uint64_t expected = atomic_load_explicit(&g_expected, memory_order_relaxed);
+  uint64_t started = arts_db_destroy_rounds_started();
+  if (started > expected) {
+    arts_printf("FAIL: db_destroy_reaches_cachers rank %u started %lu destroy "
+                "rounds, expected %lu\n",
+                arts_get_current_rank(), (unsigned long)started,
+                (unsigned long)expected);
+    arts_test_fail();
+    arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+    return;
+  }
+  int64_t open =
+      (started < expected) ? 1 : arts_db_destroy_rounds_outstanding();
+  if (live == 0u && out == 0 && open == 0 &&
+      arts_db_destroy_rounds_started() != expected) {
+    arts_printf("FAIL: db_destroy_reaches_cachers rank %u started more destroy "
+                "rounds than the %lu blocks it is home of\n",
+                arts_get_current_rank(), (unsigned long)expected);
+    arts_test_fail();
+    arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+    return;
+  }
+#else
+  int64_t open = 0;
+#endif
+  if (live == 0u && out == 0 && open == 0) {
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
   if (now_ms() - (long)paramv[0] > SETTLE_MS) {
     arts_printf("FAIL: db_destroy_reaches_cachers rank %u: %u destroyed "
                 "block(s) still installed (first %lu), %lld landing(s) never "
-                "ended\n",
+                "ended, %lld destroy round(s) not ended\n",
                 arts_get_current_rank(), live, (unsigned long)first_live,
-                (long long)out);
+                (long long)out, (long long)open);
     arts_test_fail();
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
@@ -201,8 +298,8 @@ static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   if (arts_test_status() == 0) {
-    arts_printf("PASS: db_destroy_reaches_cachers %u rounds x %u blocks\n",
-                g_rounds, g_blocks);
+    arts_printf("PASS: db_destroy_reaches_cachers%s %u rounds x %u blocks\n",
+                g_miss ? " miss" : "", g_rounds, g_blocks);
   }
   arts_shutdown();
 }
@@ -242,8 +339,9 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   for (unsigned int b = 0; b < g_blocks; b++) {
     unsigned int h = (b + round) % n;
-    uint64_t mpv[2] = {(uint64_t)all, (b % 4u == 0u) ? 0u : 64u};
-    (void)edt_on(maker, h, 2, mpv, 0, NULL_GUID);
+    uint64_t mpv[3] = {(uint64_t)all, (b % 4u == 0u) ? 0u : 64u,
+                       g_miss ? 1u : 0u};
+    (void)edt_on(maker, h, 3, mpv, 0, NULL_GUID);
   }
 }
 
@@ -254,11 +352,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   int argc = (int)paramv[0];
   char **argv = (char **)paramv[1];
-  if (argc > 1) {
-    g_rounds = (unsigned int)strtoul(argv[1], NULL, 10);
+  int a = 1;
+  if (argc > a && strcmp(argv[a], "miss") == 0) {
+    g_miss = true;
+    a++;
   }
-  if (argc > 2) {
-    g_blocks = (unsigned int)strtoul(argv[2], NULL, 10);
+  if (argc > a) {
+    g_rounds = (unsigned int)strtoul(argv[a], NULL, 10);
+  }
+  if (argc > a + 1) {
+    g_blocks = (unsigned int)strtoul(argv[a + 1], NULL, 10);
   }
   if (arts_get_total_ranks() < 2u) {
     arts_printf("FAIL: db_destroy_reaches_cachers needs two ranks\n");

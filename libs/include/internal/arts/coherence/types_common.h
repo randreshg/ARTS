@@ -100,6 +100,31 @@ extern "C" {
 #include "arts/rank_bitset.h"
 #include "arts/coherence/census.h" /* ARTS_DB_CENSUS */
 
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+struct arts_db_retired_home_s; /* coherence/destroy.c */
+#endif
+
+/* The home's destroy round (coherence.h), embedded in every arm's home after
+ * its own home fields, so a cache-only stub never carries it.
+ *
+ * due: the units the round still owes: the frame that won the retire, until
+ * its finish, plus every notice charged and not yet answered.  0 until that
+ * frame stores 1, before anything names the round; afterwards every write is
+ * an acq_rel RMW (a charge, a finish, an answer), so the one that takes it
+ * from 1 to 0 reads every earlier one and is the round's end; the teardown
+ * sweep reads and closes it once every other thread stopped.
+ *
+ * registry: the retired-home registry's node listing this home, written by
+ * the frame that won the retire before its first notice, NULL from
+ * construction otherwise; read by the descriptor's destructor, which the last
+ * release of its count orders after that write. */
+struct arts_db_destroy_round_s {
+  _Atomic(uint32_t) due;
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  struct arts_db_retired_home_s *registry;
+#endif
+};
+
 /* Sentinel for arts_db_cache_s.incoming_new_owner meaning "no ownership
  * transfer pending".  A real rank is always < rank_count, so UINT_MAX is a safe
  * out-of-band value (and rank 0 is a valid owner, so 0 cannot be the sentinel).

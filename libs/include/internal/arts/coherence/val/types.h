@@ -384,6 +384,8 @@ struct arts_db_s {
   uint8_t pending_return_ack;
   uint8_t pending_return_credit;
 #endif
+  /* The home's destroy round (types_common.h). */
+  struct arts_db_destroy_round_s destroy_round;
 #ifdef ARTS_GPU_LAYOUT
   /* GPU staging state.  The lock exists only for an ARTS_DB_GPU block (NULL
    * otherwise) and is set before the create publishes the descriptor.  A CPU

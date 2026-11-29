@@ -449,6 +449,8 @@ struct arts_db_s {
    * names a rank to tell only for a creator on another rank that holds the
    * block), every other by arts_rank_bitset_note */
   struct arts_rank_bitset_s cached_ranks;
+  /* The home's destroy round (types_common.h). */
+  struct arts_db_destroy_round_s destroy_round;
 
 #ifdef ARTS_GPU_LAYOUT
   /* GPU staging state.  The lock exists only for an ARTS_DB_GPU block (NULL

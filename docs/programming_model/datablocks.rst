@@ -275,11 +275,26 @@ when the destroy is issued: the runtime need not serve it, and it may never
 complete.  A block is destroyed once: a second destroy of it waits for a block
 of that GUID, which never comes, and is a program error too.
 
-The destroy is not acknowledged: the home tears the block down and notifies
-every rank that caches it, and a rank's copy is retired when that notice
-lands.  A release message sent before the destroy may still reach the home
-after it, since nothing orders the delivery of the two messages; the runtime
-absorbs it, and storage is freed once the last outstanding reference drains.
+The destroy is fire-and-forget for its caller: the call returns without
+waiting for the block's teardown, and nothing the caller does afterwards
+depends on it.  The home tears the block down and runs a round of its own:
+it retires its descriptor, which returns the block's route slot, and notifies
+every rank on the block's roster, and a rank's copy is retired when its notice
+lands.  Each notified rank answers its notice once, whether or not it still
+holds a descriptor of the block, so a notice that finds the slot empty (a copy
+retired some other way) is answered all the same.  The round ends when the
+home has consumed every answer; every arm runs this one round.  The home's
+descriptor is freed at its last reference: the round holds one until it ends,
+and a dispatch frame or a protocol exchange that outlived the destroy (a
+grant's confirmation, an invalidation round) can hold one after that.  The
+descriptor then drops its own reference to the block's buffer, and the buffer
+is freed when its last holder drops it, which can be later still: a one-sided
+transfer of the payload holds the buffer until its local completion.  The
+slot's return, the round's end, the descriptor's last reference and the
+buffer's are distinct events, and a run that ends while a round is open keeps
+its home to the process exit.  A release message sent before the
+destroy may still reach the home after it, since nothing orders the delivery
+of the two messages; the runtime absorbs it.
 No request can follow a legal destroy, under any coherence protocol: a read
 request's readers wait for its own answer and a write request's writers for
 its grant, so either is out only while an acquisition is pending.

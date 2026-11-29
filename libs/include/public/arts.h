@@ -1104,11 +1104,14 @@ void arts_db_publish(arts_guid_t guid);
  * second destroy of it waits for a block of that GUID, which never comes, and
  * is a program error too.
  *
- * The destroy is not acknowledged.  The block's home tears the block down and
- * tells every rank that caches it.  A release message sent before the destroy
- * may still reach the home after it, since nothing orders the delivery of the
- * two messages; the runtime absorbs it.  Storage is freed when the last
- * outstanding reference drops.
+ * The destroy is fire-and-forget for its caller: the call returns without
+ * waiting for the teardown.  The block's home tears the block down and tells
+ * every rank that caches it, and runs an internal round that ends when every
+ * rank it told has answered; the caller observes none of it.  A release
+ * message sent before the destroy may still reach the home after it, since
+ * nothing orders the delivery of the two messages; the runtime absorbs it.
+ * Storage is freed when that round has ended and the last outstanding
+ * reference drops.
  *
  * @param guid DataBlock GUID.
  */

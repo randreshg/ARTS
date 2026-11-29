@@ -239,6 +239,11 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   for (unsigned int t = 0; t < tc; t++) {
     atomic_init(&arts_node_info.thread_stop[t].state, ARTS_THREAD_RUNNING);
   }
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  /* One retired-home list per runtime thread, kept to the process exit or the
+   * teardown that empties them. */
+  arts_db_retired_home_registry_init(tc);
+#endif
 
   /* Thread counts */
   arts_node_info.worker_thread_count = config->worker_thread_count;
@@ -389,6 +394,40 @@ static void runtime_reclaim_report(size_t discarded, uint64_t ended) {
   }
 }
 
+/* Information, never a verdict but to a test that cuts a destroy round on
+ * purpose: the retired homes the walk found listed and live, the rounds it
+ * closed with their cut units, the home-round counts it dropped, the homes it
+ * left live and, under the quarantine, the descriptors ended during the walk.
+ * After a failed quiesce the walk drops nothing. */
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+static void runtime_retired_home_report(bool writes_shut_out,
+                                        const struct arts_db_retired_walk_s *w,
+                                        uint64_t ended) {
+#if ARTS_LOG_LEVEL >= 3
+  if (w->live == 0u) {
+    return;
+  }
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+  char ended_s[48];
+  (void)snprintf(ended_s, sizeof(ended_s), ", descriptors ended %llu",
+                 (unsigned long long)ended);
+#else
+  const char *ended_s = "";
+  (void)ended;
+#endif
+  ARTS_DEBUG("RETIRED-HOME-INFO: walk%s: %u listed live, rounds swept %u, "
+             "cut units %llu, tenure pins %u, retained %u%s",
+             writes_shut_out ? "" : " after a failed quiesce", w->live,
+             w->swept.rounds, (unsigned long long)w->swept.cut_units,
+             w->swept.tenure_pins, w->retained, ended_s);
+#else
+  (void)writes_shut_out;
+  (void)w;
+  (void)ended;
+#endif
+}
+#endif
+
 /* The teardown proper, once every other runtime thread has stopped and the
  * deques are gone. */
 static void
@@ -400,6 +439,15 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * abort); compiled out below DEBUG log level — see the check's
    * definition. */
   arts_db_debug_quiescence_check(exempt, queued_edts);
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  /* Information beside the landing figure: destroy rounds this rank started
+   * and has not ended, apart from its landings and its live blocks. */
+  if (arts_db_destroy_rounds_outstanding() != 0) {
+    ARTS_DEBUG("RETIRED-HOME-INFO: %lld destroy round(s) outstanding at "
+               "shutdown",
+               (long long)arts_db_destroy_rounds_outstanding());
+  }
+#endif
   /* Fabric teardown, phase 1, before anything below frees: every other
    * runtime thread has stored its stop, so none touches the fabric again.
    * Quiesce discards or reaps in-flight txns (their bounces return to the
@@ -433,6 +481,24 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
     __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
   abandoned_edts =
       arts_route_table_node_sweep(arts_edt_admitted, arts_db_sweep_detach);
+#endif
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  /* The homes retired with a destroy round or a home round still open, in
+   * every teardown tree: once the close shut the writes out, each one's open
+   * rounds lose their counts; otherwise each stays with everything it holds,
+   * since a peer may still write. */
+  {
+    uint64_t ended = 0;
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+    ended = arts_db_descriptors_ended();
+#endif
+    struct arts_db_retired_walk_s walk;
+    arts_db_retired_home_walk(writes_shut_out, &walk);
+#ifdef ARTS_DEBUG_DB_QUARANTINE
+    ended = arts_db_descriptors_ended() - ended;
+#endif
+    runtime_retired_home_report(writes_shut_out, &walk, ended);
+  }
 #endif
 
   /* Counter cleanup (reverse of arts_runtime_node_init allocation). */
@@ -505,6 +571,11 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
 #endif
     runtime_reclaim_report(discarded, ended);
   }
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  /* A discard above may have ended a listed home: free the cleared nodes, and
+   * the lists once none is live. */
+  arts_db_retired_home_registry_reclaim();
+#endif
 #ifdef ARTS_DEBUG_DB_QUARANTINE
   arts_db_descriptor_quarantine_drain();
 #endif

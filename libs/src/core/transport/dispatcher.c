@@ -267,8 +267,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
      * requester's acquire was pending may have NULLed the route slot first;
      * the teardown frees the waiters, so an orphaned INVALIDATE for a
      * torn-down DB is simply dropped, and the home, whose teardown sent that
-     * destroy, keeps the count of the tenure the INVALIDATE carried to the
-     * process exit (the teardown sweep reaches installed descriptors only). */
+     * destroy, keeps the count of the tenure the INVALIDATE carried until the
+     * teardown's retired-home sweep, which drops it once the writes are shut
+     * out, or to the process exit (the installed sweep reaches installed
+     * descriptors only). */
     arts_shared_ptr_t db_h = arts_route_table_lookup_db(pack->db_guid);
     struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(db_h);
     if (db != NULL) {
@@ -364,17 +366,32 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh CACHE_DESTROY Received");
     struct arts_msg_cache_destroy_packet_s *pack =
         (struct arts_msg_cache_destroy_packet_s *)(packet);
-    /* Cat-C lookup-acquire-or-drop: HIT retires this rank's cache (parked
-     * acquirers are freed with it, never resumed); MISS, which no run inside
-     * the contract meets (the home tells a roster rank once, and only after
-     * that rank installed its cache), silently drops. */
-    struct arts_db_cache_destroy_args_s args = {.db_guid = pack->db_guid};
+    /* Cat-C, one pinned lookup: HIT retires this rank's cache (parked
+     * acquirers are freed with it, never resumed) and answers; MISS answers
+     * all the same, since the home's round owes a unit for every notice.
+     * Never parked, never looked up again. */
+    struct arts_db_cache_destroy_args_s args = {
+        .db_guid = pack->db_guid,
+        .home_token = pack->home_token,
+        .sender = pack->header.rank,
+    };
     arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-    if (db != NULL) {
-      arts_handler_db_cache_destroy(db, &args);
-    }
+    arts_handler_db_cache_destroy(arts_shared_get(h), &args);
     arts_shared_release(&h);
+    break;
+  }
+  case MSG_DB_CACHE_DESTROY_ACK: {
+    ARTS_DEBUG("Coh CACHE_DESTROY_ACK Received");
+    struct arts_msg_cache_destroy_ack_packet_s *pack =
+        (struct arts_msg_cache_destroy_ack_packet_s *)(packet);
+    /* An answer: no lookup; the home's descriptor is the token's, which the
+     * unit this answer consumes keeps (the home's slot is empty by now). */
+    struct arts_db_cache_destroy_args_s args = {
+        .db_guid = pack->db_guid,
+        .home_token = pack->home_token,
+        .sender = pack->header.rank,
+    };
+    arts_handler_db_cache_destroy_ack(&args);
     break;
   }
   /* The FLUSH arm's own rounds: the fetch that serves an acquire, and the

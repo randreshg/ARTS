@@ -218,10 +218,12 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
   arts_db_home_destroy_now(db);
 }
 
-/* The teardown, run by the destroy: the slot return, then the roster fan-out
- * when that return detached the block, so its CACHE_DESTROYs leave once
- * however many destroys arrive; the roster is read after the detach, under
- * the count the destroy runs under, which keeps the descriptor.  The roster
+/* The teardown, run by the destroy: the slot return, then, when that return
+ * detached the block, the destroy round (coherence.h) over the roster, so its
+ * CACHE_DESTROYs leave once however many destroys arrive; the roster is read
+ * after the detach, under the count the destroy runs under, and each rank is
+ * charged before its notice leaves, the round's units a word of their own,
+ * apart from an invalidation round's acks.  The roster
  * is complete: every rank holding a cache of the block (its creator, every
  * read requester and every write requester) has a bit, so each is told.  No
  * pending_rw drain: the grant request queue is single-consumer (the transfer
@@ -233,18 +235,20 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * it) reaches the retired descriptor through its home token, which the baton
  * tenure's count keeps, and only ends the tenure. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
-  arts_guid_t guid = db->cache.db_guid;
-  if (!arts_ooo_retire(guid, db->self_cb)) {
+  if (!arts_db_destroy_begin(db)) {
     return;
   }
+  arts_guid_t guid = db->cache.db_guid;
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);
   unsigned int rank;
   while (arts_rank_bitset_next(&c, &rank)) {
     if (rank != arts_global_rank_id) {
-      arts_send_db_cache_destroy(rank, guid);
+      uint64_t token = arts_db_destroy_charge(db);
+      arts_send_db_cache_destroy(rank, guid, token);
     }
   }
+  arts_db_destroy_finish(db);
 }
 
 /* ===== the invalidation round ===========================================

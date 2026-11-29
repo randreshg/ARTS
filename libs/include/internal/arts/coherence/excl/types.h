@@ -633,6 +633,8 @@ struct arts_db_s {
    * of a bit a drain has already taken. */
   struct arts_rank_bitset_s ro_retainers;
 #endif
+  /* The home's destroy round (types_common.h). */
+  struct arts_db_destroy_round_s destroy_round;
 #ifdef ARTS_GPU_LAYOUT
   /* GPU staging state.  The lock exists only for an ARTS_DB_GPU block (NULL
    * otherwise) and is set before the create publishes the descriptor.  A CPU
@@ -647,10 +649,10 @@ struct arts_db_s {
 } ARTS_ALIGNED_MAX;
 
 /* Shared by both retentions: perform the home teardown (return the route
- * slot, then, when that return detached the block, notify every rank that
- * ever cached it).  Called under PURGE by the transition that leaves
- * lock_state marked with nothing counted (the destroy or the last release),
- * under RETAIN by the destroy. */
+ * slot, then, when that return detached the block, start the destroy round
+ * over every rank that ever cached it, coherence.h).  Called under PURGE by
+ * the transition that leaves lock_state marked with nothing counted (the
+ * destroy or the last release), under RETAIN by the destroy. */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid);
 
 /* Shared by both retentions, the two steps of ro_aside (above): the add of

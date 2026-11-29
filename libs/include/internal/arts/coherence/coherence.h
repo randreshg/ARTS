@@ -43,6 +43,39 @@ extern "C" {
 
 #include <assert.h>
 
+/*--- A descriptor's token and the counts an open item holds on it ---------
+ * A token is the descriptor's address on the rank that issued it; only that
+ * rank turns it back into a pointer, which the count an open item holds keeps
+ * valid (the contract below and the destroy round's, further on).  A take is
+ * a relaxed increment made before the send whose answer drops it.  FLUSH uses
+ * the home token only for the destroy round. */
+static inline uint64_t arts_db_token(struct arts_db_s *db) {
+  return (uint64_t)(uintptr_t)db;
+}
+static inline struct arts_db_s *arts_db_from_token(uint64_t token,
+                                                   arts_guid_t db_guid) {
+  struct arts_db_s *db = (struct arts_db_s *)(uintptr_t)token;
+  assert(db != NULL && db->cache.db_guid == db_guid &&
+         "an answer's token names the block its request was for");
+  (void)db_guid;
+  return db;
+}
+static inline void arts_db_axis_take(struct arts_db_s *db) {
+  (void)arts_shared_copy(db->self_cb);
+}
+/* Drops n counts.  With none to drop it reads nothing: a caller that closed
+ * no axis may hold no count on db any more. */
+static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
+  if (n == 0u) {
+    return;
+  }
+  arts_shared_ptr_t cb = db->self_cb;
+  while (n-- != 0u) {
+    arts_shared_ptr_t h = cb;
+    arts_shared_release(&h);
+  }
+}
+
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
     defined(ARTS_VALIDITY_EXCL)
 /*--- Request axes and their answer tokens ----------------------------------
@@ -92,9 +125,11 @@ extern "C" {
  * decrement, a CONFIRM's put-down, an EXCL_CONFIRM's w decrement) and nothing
  * else: it finishes, serves, sends and resumes nothing, and the step that ends
  * the round drops its count.  As for a request axis, the teardown sweep drops the count
- * of a round a cut shutdown left open only on a home still installed at
- * teardown; a retired home keeps it to the process exit, as when the shutdown
- * cuts a CONFIRM under HOME that legally trails the home's teardown.
+ * of a round a cut shutdown left open on a home still installed at teardown;
+ * on a retired home, which the retired-home registry lists from its destroy
+ * round on, the teardown's retired-home sweep drops it once the writes are
+ * shut out, as when the shutdown cuts a CONFIRM under HOME that legally
+ * trails the home's teardown.
  *
  * Self-sends.  A request whose home is this rank runs inline the body that,
  * from the wire, runs under the pin the dispatcher's lookup takes; here the
@@ -162,35 +197,9 @@ extern "C" {
  * it re-arms.  The tag load is relaxed: the descriptor stays valid either way,
  * and a body that runs while a retire is under way copes with it as one a
  * lookup pinned before the retire does. */
-static inline uint64_t arts_db_token(struct arts_db_s *db) {
-  return (uint64_t)(uintptr_t)db;
-}
-static inline struct arts_db_s *arts_db_from_token(uint64_t token,
-                                                   arts_guid_t db_guid) {
-  struct arts_db_s *db = (struct arts_db_s *)(uintptr_t)token;
-  assert(db != NULL && db->cache.db_guid == db_guid &&
-         "an answer's token names the block its request was for");
-  (void)db_guid;
-  return db;
-}
 static inline bool arts_db_token_retired(struct arts_db_s *db,
                                          arts_guid_t db_guid) {
   return arts_shared_tag(db->self_cb) != (uint64_t)db_guid;
-}
-static inline void arts_db_axis_take(struct arts_db_s *db) {
-  (void)arts_shared_copy(db->self_cb);
-}
-/* Drops n counts.  With none to drop it reads nothing: a caller that closed
- * no axis may hold no count on db any more. */
-static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
-  if (n == 0u) {
-    return;
-  }
-  arts_shared_ptr_t cb = db->self_cb;
-  while (n-- != 0u) {
-    arts_shared_ptr_t h = cb;
-    arts_shared_release(&h);
-  }
 }
 #endif /* VAL, INV, EXCL */
 
@@ -476,8 +485,113 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
  * count of `cb`, the descriptor's own cb, would have dropped it with that
  * answer; the rows drop it, one release per such item.  An arm whose open
  * items own none has no row.  A descriptor retired before the sweep is not
- * among them: its open items keep their counts to the process exit. */
+ * among them: its request axes keep their counts to the process exit, and a
+ * home's rounds are the retired-home sweep's (below). */
 void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb);
+
+#if !defined(ARTS_VALIDITY_FLUSH)
+/* The home's rows of the sweep: how many rounds the home started and has not
+ * ended (an armed INV round, a held {VAL,INV}·RETAIN baton, EXCL·RETAIN's
+ * w != 0), each owning one count of the home's descriptor.  0 on a cache-only
+ * stub.  Read relaxed, after every other thread stopped. */
+unsigned int arts_db_home_open_rows(struct arts_db_s *db);
+#endif
+
+/*--- The home's destroy round ----------------------------------------------
+ * The frame whose retire detaches a home (arts_db_destroy_begin, on every
+ * arm, under the count that frame runs under) starts one round on it: it
+ * takes one count of the descriptor for the round, owes one unit for itself
+ * (destroy_round.due := 1), and, for each remote rank of the arm's own roster,
+ * charges one unit (arts_db_destroy_charge) before it sends that rank its
+ * CACHE_DESTROY, which carries the home's token; its own finish
+ * (arts_db_destroy_finish) consumes its unit.  Each rank answers its notice
+ * once, whether its lookup hit or missed, and the answer consumes one unit
+ * through the token.  Only these three steps write due while the runtime runs;
+ * each is an acq_rel RMW, so the one that takes it from 1 to 0 reads every
+ * earlier one, and that step alone drops the round's count, the descriptor's
+ * last use through the round.  A step that leaves due above zero does not
+ * touch the descriptor again: an answer may consume the last unit at once, on
+ * another thread.  A frame that loses the retire starts no round.  The
+ * descriptor's last count, the round's or another's (a dispatch pin, a home
+ * round's), runs its destructor, which releases its buffer.  A run cut with a
+ * round open keeps the descriptor: the teardown's retired-home sweep closes it
+ * once the writes are shut out, and nothing else does.
+ *
+ * Settle counts (ARTS_DEBUG_LANDING_BALANCE): the rounds this rank started,
+ * monotone, and those not yet ended.  A winning begin adds one to the
+ * outstanding count (relaxed) and then one to the started count (release);
+ * the round's end, after its count is dropped, takes one from the outstanding
+ * count (release).  A reader that acquire-loads the started count at a value
+ * it expects and then acquire-loads the outstanding count at zero has seen
+ * those rounds end. */
+bool arts_db_destroy_begin(struct arts_db_s *db);
+uint64_t arts_db_destroy_charge(struct arts_db_s *db);
+void arts_db_destroy_finish(struct arts_db_s *db);
+/* A full home's round fields at construction: no round, no registry node. */
+void arts_db_destroy_round_init(struct arts_db_s *db);
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+uint64_t arts_db_destroy_rounds_started(void);
+int64_t arts_db_destroy_rounds_outstanding(void);
+#endif
+
+/* The retired-home sweep's per-home step, once every other thread stopped and
+ * the writes are shut out: it reads due, the home's rows and its cb first,
+ * then closes a round left open (due > 0: one round, `due` cut units, the
+ * round's count dropped and the outstanding count debited once) and drops
+ * one count for each home row still armed (tenure pins).  Any of those drops
+ * can be the descriptor's last.  Its counts are added to *acc; cut_units sums
+ * the units of every round the rank's sweep closed, each up to the rank
+ * count, so it is 64 bits wide. */
+struct arts_db_retired_sweep_s {
+  unsigned int rounds;
+  uint64_t cut_units;
+  unsigned int tenure_pins;
+};
+void arts_db_retired_home_sweep(struct arts_db_s *db,
+                                struct arts_db_retired_sweep_s *acc);
+
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+/* The retired-home registry: per runtime thread, the homes whose destroy
+ * round that thread started (one node each, linked by the winning frame
+ * before its first notice), so a home a cut run left retired stays reachable:
+ * the teardown's retired-home sweep finds it, and without the teardown a leak
+ * checker sees it reachable.  The descriptor's destructor clears its node (its
+ * last access to it); the list's own thread frees cleared nodes when it next
+ * links one, or at the prune entry.  init allocates the lists before any
+ * runtime thread exists (a harness calls it with one thread). */
+void arts_db_retired_home_registry_init(unsigned int threads);
+/* The destructor's clear of a full home's node, if it has one. */
+void arts_db_retired_home_clear(struct arts_db_s *db);
+/* The calling thread's prune, now. */
+void arts_db_retired_home_prune(void);
+/* Thread `thread`'s list: its nodes, those that read cleared, and those not
+ * cleared that list block `guid`'s home, told by the block's name each node
+ * keeps: the probe never reads a listed descriptor, so its caller needs no
+ * count of one.  A reader other than the list's own thread is ordered after
+ * the links it reads. */
+struct arts_db_retired_home_probe_s {
+  unsigned int nodes;
+  unsigned int cleared;
+  unsigned int named;
+};
+struct arts_db_retired_home_probe_s
+arts_db_retired_home_probe(unsigned int thread, arts_guid_t guid);
+/* The teardown's walk over every list, once every other thread stopped: with
+ * the writes shut out it runs the per-home step on each live node; otherwise
+ * it drops nothing.  It reports the live nodes it found, what the steps
+ * dropped, and the nodes left live (retained). */
+struct arts_db_retired_walk_s {
+  unsigned int live;
+  struct arts_db_retired_sweep_s swept;
+  unsigned int retained;
+};
+void arts_db_retired_home_walk(bool writes_shut_out,
+                               struct arts_db_retired_walk_s *out);
+/* After the transport's reclaim, whose discards may still have ended a
+ * listed descriptor: frees every cleared node, and the lists themselves when
+ * no node is left live. */
+void arts_db_retired_home_registry_reclaim(void);
+#endif
 
 /* Take the EDT's strong buffer ref and return buf->data (NULL when no buffer is
  * installed).  Used by the per-protocol acquire bodies. */
@@ -616,9 +730,9 @@ void arts_db_rw_req_commit(struct arts_db_cache_s *cache);
 void arts_db_rw_req_giveback(struct arts_db_cache_s *cache);
 void arts_db_rw_req_clear(struct arts_db_cache_s *cache);
 
-/* The home's teardown (fan-out and slot return), run by the destroy: it
- * retires the block first and tells the roster only when that retire detached
- * it, so the block's CACHE_DESTROYs leave once. */
+/* The home's teardown, run by the destroy: the slot return, then, when that
+ * return detached the block, the destroy round over the roster, so the
+ * block's CACHE_DESTROYs leave once. */
 void arts_db_home_destroy_now(struct arts_db_s *db);
 
 /* The parked-reader pool (struct arts_db_reader_pool_s, reader_pool.c).

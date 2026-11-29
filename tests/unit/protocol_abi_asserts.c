@@ -131,8 +131,10 @@ _Static_assert(MSG_DB_FLUSH_ACK == 42, "ordinal MSG_DB_FLUSH_ACK drifted");
 _Static_assert(MSG_DB_FLUSH_ANNOUNCE == 43,
                "ordinal MSG_DB_FLUSH_ANNOUNCE drifted");
 _Static_assert(MSG_DB_FLUSH_CTS == 44, "ordinal MSG_DB_FLUSH_CTS drifted");
-_Static_assert(MSG_COUNT == 45,
-               "MSG_COUNT drifted (wire-compat: must be 45 in all configs)");
+_Static_assert(MSG_DB_CACHE_DESTROY_ACK == 45,
+               "ordinal MSG_DB_CACHE_DESTROY_ACK drifted");
+_Static_assert(MSG_COUNT == 46,
+               "MSG_COUNT drifted (wire-compat: must be 46 in all configs)");
 
 /* ===== (1b) the bootstrap address frame is wire too, and its header
  * transfer's size is computed from offsetof(addr) on BOTH sides of the
@@ -376,8 +378,23 @@ _Static_assert(offsetof(struct arts_msg_db_create_coherent_packet_s, pad) ==
 #endif
 _Static_assert(sizeof(struct arts_msg_destroy_packet_s) == 24,
                "destroy sizeof drifted");
-_Static_assert(sizeof(struct arts_msg_cache_destroy_packet_s) == 24,
+/* The home's destroy round: the notice and its answer carry the block and
+ * the home's token, the same two fields at the same offsets. */
+_Static_assert(offsetof(struct arts_msg_cache_destroy_packet_s, db_guid) == 16,
+               "cache_destroy db_guid drifted");
+_Static_assert(offsetof(struct arts_msg_cache_destroy_packet_s, home_token) ==
+                   24,
+               "cache_destroy home_token drifted");
+_Static_assert(sizeof(struct arts_msg_cache_destroy_packet_s) == 32,
                "cache_destroy sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_cache_destroy_ack_packet_s, db_guid) ==
+                   16,
+               "cache_destroy_ack db_guid drifted");
+_Static_assert(offsetof(struct arts_msg_cache_destroy_ack_packet_s,
+                        home_token) == 24,
+               "cache_destroy_ack home_token drifted");
+_Static_assert(sizeof(struct arts_msg_cache_destroy_ack_packet_s) == 32,
+               "cache_destroy_ack sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_rank_version_pair_s) == 16,
                "rank_version_pair sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_grant_return_packet_s) == 32,

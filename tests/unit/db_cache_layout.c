@@ -32,6 +32,10 @@
  *      alone for a coherent DB (whose payload is its coherence buffer), and
  *      sizeof(arts_db_s) + db->cache.db_size for a subtype whose payload is
  *      inline after the struct.
+ *   8. The home's destroy round (its due word and, where the tree defines
+ *      ARTS_RETIRED_HOME_REGISTRY, the back-pointer to its registry node)
+ *      lies wholly in the home region, past the cache-only stub: only the
+ *      home's full descriptor carries it.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -97,6 +101,13 @@ static_assert(offsetof(struct arts_db_s, self_cb) >
 static_assert(offsetof(struct arts_db_s, home_initialized) >
                   offsetof(struct arts_db_s, self_cb),
               "self_cb must precede home_initialized");
+/* (8) the destroy round past the stub, inside the full descriptor. */
+static_assert(offsetof(struct arts_db_s, destroy_round) >= FIRST_HOME_ARM_OFF,
+              "the destroy round must lie past the cache-only stub");
+static_assert(offsetof(struct arts_db_s, destroy_round) +
+                      sizeof(struct arts_db_destroy_round_s) <=
+                  sizeof(struct arts_db_s),
+              "the destroy round must lie inside the full descriptor");
 
 #ifdef __cplusplus
 #define LAYOUT_LANG "cpp"
@@ -116,6 +127,7 @@ typedef struct arts_db_s db_t;
 typedef struct arts_db_buffer_s buffer_t;
 typedef struct arts_db_read_waiter_s read_waiter_t;
 typedef struct arts_db_rw_waiter_s rw_waiter_t;
+typedef struct arts_db_destroy_round_s destroy_round_t;
 #ifndef ARTS_VALIDITY_FLUSH
 typedef struct arts_home_grantreq_node_s grantreq_node_t;
 typedef struct arts_home_grantreq_queue_s grantreq_queue_t;
@@ -311,6 +323,12 @@ static void print_fingerprint(void) {
   MEMBER(db_t, sharers);
   MEMBER(db_t, sharer_words);
 #endif
+  MEMBER(db_t, destroy_round);
+  TYPE(destroy_round_t);
+  MEMBER(destroy_round_t, due);
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  MEMBER(destroy_round_t, registry);
+#endif
 #ifdef ARTS_GPU_LAYOUT
   MEMBER(db_t, gpu_lock);
   MEMBER(db_t, version);
@@ -380,6 +398,33 @@ int main(void) {
                   off_first_home, off_home_init);
     rc = 1;
   }
+  /* (8) the destroy round, every field of it, in the home region. */
+  size_t off_round = offsetof(struct arts_db_s, destroy_round);
+  size_t off_due = off_round + offsetof(struct arts_db_destroy_round_s, due);
+  if (!(off_round >= stub && off_due >= stub &&
+        off_round + sizeof(struct arts_db_destroy_round_s) <=
+            sizeof(struct arts_db_s))) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: the destroy round [%zu, %zu) is not "
+                  "in the home region [%llu, %zu)\n",
+                  off_round, off_round + sizeof(struct arts_db_destroy_round_s),
+                  (unsigned long long)stub, sizeof(struct arts_db_s));
+    rc = 1;
+  }
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  size_t off_registry =
+      off_round + offsetof(struct arts_db_destroy_round_s, registry);
+  if (!(off_registry >= stub &&
+        off_registry + sizeof(((struct arts_db_destroy_round_s *)0)->registry) <=
+            sizeof(struct arts_db_s))) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: the registry back-pointer at %zu is "
+                  "not in the home region [%llu, %zu)\n",
+                  off_registry, (unsigned long long)stub,
+                  sizeof(struct arts_db_s));
+    rc = 1;
+  }
+#endif
 
   /* (7) total_size spans the descriptor allocation, which the subtype decides:
    * the struct alone when the payload lives in the coherence buffer, struct +
@@ -478,8 +523,8 @@ int main(void) {
   }
   print_fingerprint();
   printf("PASS db_cache_layout [%s]: stub=%llu db_type=%zu home_init=%zu "
-         "first_home_arm=%zu data=64 link=0\n",
+         "first_home_arm=%zu destroy_round=%zu data=64 link=0\n",
          LAYOUT_LANG, (unsigned long long)stub, off_db_type, off_home_init,
-         off_first_home);
+         off_first_home, off_round);
   return 0;
 }

@@ -403,15 +403,26 @@ void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held) {
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 
-void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid) {
+void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid,
+                                uint64_t home_token) {
   /* Every roster fan-out skips the home's own rank: the home retires its
    * descriptor itself. */
   assert(sharer_rank != arts_global_rank_id);
   struct arts_msg_cache_destroy_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY);
-  p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
+  p.home_token = home_token;
   arts_transport_send_async((int)sharer_rank, (char *)&p, sizeof(p));
+}
+
+void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
+                                    uint64_t home_token) {
+  assert(home_rank != arts_global_rank_id);
+  struct arts_msg_cache_destroy_ack_packet_s p;
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY_ACK);
+  p.db_guid = db_guid;
+  p.home_token = home_token;
+  arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 
 /* The OWNER-only senders (CONFIRM_ACK, SNAPSHOT_REDIRECT) live in

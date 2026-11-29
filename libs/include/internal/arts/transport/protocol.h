@@ -158,6 +158,10 @@ enum arts_msg_type {
   MSG_DB_FLUSH_ANNOUNCE, /* FLUSH: releaser → home, a release with no credit asks for one */
   MSG_DB_FLUSH_CTS,      /* FLUSH: home → releaser, the credit for an announced release */
 
+  /* Every arm: a caching rank → the home, the answer to a CACHE_DESTROY,
+   * whether its lookup hit or missed, echoing the home's token. */
+  MSG_DB_CACHE_DESTROY_ACK,
+
   MSG_COUNT, /* sentinel — keep last: the number of message types */
 };
 
@@ -259,9 +263,10 @@ struct ARTS_PACKED arts_msg_rdzv_landing_s {
  * resolving the GUID again, the open request holding a count that keeps it
  * valid (coherence.h).  The cookie stays the landing alone.  A round the home
  * itself starts for answers it waits on (the INV invalidation round, the
- * transfer of the write right where the home revokes) names the home's
- * descriptor the same way, as a `home_token` the round's messages carry to
- * the answer, which only the home dereferences. */
+ * transfer of the write right where the home revokes, and on every arm the
+ * destroy round its teardown starts) names the home's descriptor the same
+ * way, as a `home_token` the round's messages carry to the answer, which only
+ * the home dereferences. */
 
 struct ARTS_PACKED arts_msg_grant_request_packet_s {
   struct arts_msg_header_s header;
@@ -518,9 +523,19 @@ struct ARTS_PACKED arts_msg_destroy_packet_s {
   arts_guid_t db_guid;
 };
 
+/* The home's destroy round: its notice to a caching rank, and that rank's
+ * answer, which echoes both fields.  The header names the sender: the home
+ * the answer goes to, and the rank that answers. */
 struct ARTS_PACKED arts_msg_cache_destroy_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
+  uint64_t home_token; /* the round's */
+};
+
+struct ARTS_PACKED arts_msg_cache_destroy_ack_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint64_t home_token; /* the round's, echoed */
 };
 
 /* ===== Wire packets some arms only send ======================================

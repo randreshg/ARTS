@@ -229,8 +229,13 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        ``tests/lsan_suppressions.txt`` (a leak inside the vendored
        libfabric's tcp provider); the leak check at a rank's end reports only
        what is unreachable, so an object still installed in a route table
-       stays reachable and a reference nobody drops goes unreported.  Under
-       ``THREAD`` the audited tests listed in
+       stays reachable and a reference nobody drops goes unreported.  A
+       home whose destroy round a run's end cut stays reachable to the
+       process exit too: every tree built with ``ARTS_DEBUG_TEARDOWN`` or
+       ``ADDRESS`` lists such homes in a registry the top-level build
+       definition ``ARTS_RETIRED_HOME_REGISTRY`` compiles in (derived from
+       those two, never an option of its own), and without the teardown
+       nothing frees them.  Under ``THREAD`` the audited tests listed in
        ``tests/tsan/residue_tests.cmake`` run, in the cells and variants
        each entry names, with one of two suppression files
        (``tests/tsan/residue_send.supp``, ``residue_send_land.supp``),
@@ -280,7 +285,12 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        count is no shutdown verdict: the tests that destroy blocks and then
        wait for every home to be torn down also wait for every rank's count
        to reach zero, and the teardown walk of a tree built with
-       ``ARTS_DEBUG_TEARDOWN`` prints a non-zero count as information.
+       ``ARTS_DEBUG_TEARDOWN`` prints a non-zero count as information.  The
+       option also counts, apart from the landings, the destroy rounds a rank
+       started (monotone) and those not yet ended; the same tests wait until
+       the started count reaches the number of blocks the rank is home of and
+       the outstanding count is zero, and the teardown prints a non-zero
+       outstanding count as ``RETIRED-HOME-INFO``, information too.
    * - ``ARTS_DEBUG_WAKE_GUID``
      - OFF
      - Debug builds only: keep the parked EDT's GUID beside each waiting
@@ -310,7 +320,18 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        release is the first).  The tests that judge the teardown register
        only where this is on; the validation trees and their sanitizer twins
        turn it on.  It also raises the time bound of a rank's end from 10 s to
-       60 s.
+       60 s.  After the quiescence walk the oracle runs the retired-home walk
+       over the homes whose destroy round the run's end cut: once the
+       transport's close shut the fabric's writes out, it closes each open
+       round and drops the counts of the home's other open rounds, so the
+       descriptor ends, and its buffer once that buffer's last holder drops
+       it, and prints one ``RETIRED-HOME-INFO:
+       walk`` line (rounds swept, units cut, tenure counts dropped, homes
+       retained, and with ``ARTS_DEBUG_DB_QUARANTINE`` the descriptors ended)
+       at log level DEBUG; after a failed close it drops nothing and reports
+       the homes it kept.  Without the option no rank frees such a home: it
+       stays to the process exit, listed in the registry under
+       ``ARTS_DEBUG_SANITIZER=ADDRESS``.
    * - ``ARTS_COUNTER_CONFIG``
      - configs/counters_off.cfg
      - Counter configuration file parsed into introspection macros. The default

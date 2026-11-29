@@ -393,8 +393,23 @@ DB torn down, which only such a program produces, is dropped; under
 EXCL·PURGE such a request reaching a home already torn down is refused and
 answered nothing.
 
-FLUSH aggregates nothing: a fetch belongs to one EDT and is answered before
-that EDT runs, so none can trail a legal destroy.
+Every arm answers a destroy the same way.  The home that wins the retire
+owes one answer round: it takes one count of its descriptor for the round,
+charges one unit for each remote rank it notifies before it sends that rank
+its notice, and owes one unit for its own frame.  The notice carries the
+home's token, which only the home interprets; each notified rank echoes it in
+one answer, whether its lookup of the block hit or missed, and the answer, or
+the frame's own last step, consumes one unit.  The unit that takes the count
+to zero ends the round and drops its descriptor count, and no step that leaves
+it above zero touches the descriptor again.  The round's count is independent
+of the arm's other counted items (an invalidation round's acknowledgments,
+a baton or a write grant's confirmation), which keep their own counts and
+can end before or after it.
+
+FLUSH aggregates no fetches: a fetch belongs to one EDT and is answered before
+that EDT runs, so none can trail a legal destroy.  Its destroy, which has no
+request axes, still uses the home token and the round's count for the notice's
+answer, so the home line stays in its buffer until the last answer.
 
 VAL — versioned snapshots, externally ordered updates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -600,10 +615,12 @@ line in place, exactly as they would use a pool.
 
 The home keeps a sharer bitset — ranks that ever fetched the line or were
 told its credential — used only by destroy fan-out; it is lifecycle
-bookkeeping, not coherence state. FLUSH also serves as the no-optimization
-baseline against the OCR-model protocols; it is a different mechanism from
-the CXL store described above, which lives entirely inside
-``EXCL·PURGE·HOME`` and keeps that configuration's own state machine.
+bookkeeping, not coherence state; the destroy's round holds the home's
+descriptor, and so its line, until every sharer notified has answered. FLUSH
+also serves as the no-optimization baseline against the OCR-model protocols;
+it is a different mechanism from the CXL store described above, which lives
+entirely inside ``EXCL·PURGE·HOME`` and keeps that configuration's own state
+machine.
 
 Rejected arms
 ~~~~~~~~~~~~~

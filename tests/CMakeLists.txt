@@ -1510,7 +1510,9 @@ endif()
 # different sites (the grant, or the CONFIRM_ACK), PURGE adds the home's
 # self-served front, and only the publishing cells have a flight.  The home's
 # teardown, which tells the roster only once its retire detached the block,
-# runs here too.
+# and the destroy round it starts, which ends with the last of its frame's
+# finish and the roster's answers, run here too, with the per-home step of the
+# retired-home sweep beside a RETAIN·HOME tenure.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
 endif()
@@ -1535,7 +1537,9 @@ endif()
 # one CXL tree carries it: the EXCL trees but the DIRECT one.  The home's
 # teardown runs here too, at each retention's own point (RETAIN's destroy;
 # PURGE's destroy or last counted release, whichever reaches the marked word
-# with nothing counted): the retire first, then the roster's notices, once.
+# with nothing counted): the retire first, then the roster's notices, once,
+# and the destroy round they start, which ends with the last answer; under
+# RETAIN with the per-home step of the retired-home sweep beside w.
 if(ARTS_VALIDITY STREQUAL "EXCL" AND
    NOT ARTS_CXL_TREE_RESIDENCY STREQUAL "DIRECT")
     arts_grant_home_unit(token_pairing_excl 30)
@@ -1556,10 +1560,22 @@ endif()
 # FLUSH's home teardown through the arm's own source, the route table's retire
 # and the notices' sender stubbed: the destroy returns the slot first, only
 # the destroy whose return detached the block tells the sharers, each once,
-# and a second destroy tells no rank again.  Only this arm compiles that
-# teardown, so the test is built and registered in the FLUSH tree alone.
+# and a second destroy tells no rank again; the destroy round it starts keeps
+# the descriptor and its home line until the last answer.  Only this arm
+# compiles that teardown, so the test is built and registered in the FLUSH
+# tree alone.
 if(ARTS_VALIDITY STREQUAL "FLUSH")
     arts_grant_home_unit(flush_home_teardown 30)
+endif()
+# The destroy round's last decrement under real threads, through the round's
+# own source: two answers let go together on a round's last two units, and
+# frames racing their own answers for the last one.  A decrement that leaves
+# units owed is its frame's last use of the descriptor, which only a
+# ThreadSanitizer tree sees broken whatever the order the threads ran in.
+# Every cell compiles the round the same, so the reference tree and its
+# Release and sanitizer twins run it.
+if(ARTS_TEST_REFERENCE_TREE)
+    arts_grant_home_unit(destroy_round_mt 120)
 endif()
 
 # --- OoO defer/replay engine (ooo.c) ---
@@ -3326,6 +3342,46 @@ foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 
+# db_destroy_reaches_cachers, miss mode: each rank but the block's home, the
+# rank its name says, retires its own descriptor of the block after every
+# reader released, so the home's roster still names it and the notice meets an
+# empty slot, which must be answered all the same.  The balance-enabled
+# settle is the verdict: an empty slot alone would pass without the answer.
+# Registered after arts_destroy_inflight_test.
+#
+# db_destroy_ack_sweep: a destroy round the end cuts (one synthetic peer, never
+# answered) keeps its home registered and its buffer reachable.  It runs the
+# real runtime and the leak check, so it needs the reference cell on the system
+# allocator under AddressSanitizer with the descriptor quarantine and the
+# landing count.  The verdict follows the teardown: with it the oracle's
+# retired-home sweep closes the round and ends the descriptor, which its
+# RETIRED-HOME-INFO line reports beside a clean leak check; that line is the
+# verdict and a DEBUG-level message, so a tree with the teardown builds and
+# registers the test only where ARTS_LOG_LEVEL compiles DEBUG messages.
+# Without the teardown nothing runs after the end and the registry roots the
+# descriptor and its buffer, so the pre-end checks and a clean leak check are
+# the verdict, at every log level.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS" AND
+   ARTS_MALLOC STREQUAL "system" AND ARTS_DEBUG_DB_QUARANTINE AND
+   ARTS_DEBUG_LANDING_BALANCE AND
+   (NOT ARTS_DEBUG_TEARDOWN OR ARTS_LOG_LEVEL GREATER_EQUAL 3))
+    add_arts_test(db_destroy_ack_sweep)
+    register_single_node_test(db_destroy_ack_sweep TIMEOUT 60)
+    set(_sweep_pass "PASS: db_destroy_ack_sweep the round is open and its home listed before the end")
+    if(ARTS_DEBUG_TEARDOWN)
+        set(_sweep_info "[^\n]*RETIRED-HOME-INFO: walk: 1 listed live, rounds swept 1, cut units 1, tenure pins 0, retained 0, descriptors ended 1")
+        set_tests_properties(db_destroy_ack_sweep PROPERTIES
+            PASS_REGULAR_EXPRESSION
+            "${_sweep_pass}.*${_sweep_info}|${_sweep_info}.*${_sweep_pass}"
+            FAIL_REGULAR_EXPRESSION
+            "FAIL:;QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);RETIRED-HOME-INFO: walk after a failed quiesce")
+    else()
+        set_tests_properties(db_destroy_ack_sweep PROPERTIES
+            PASS_REGULAR_EXPRESSION "${_sweep_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endif()
+endif()
+
 # db_destroy_untouched_rank: a block homed on the first rank is destroyed by a
 # task on the last rank that never acquired it; the home polls its route table
 # until the block is no longer installed, so a destroy that never left the
@@ -3392,6 +3448,13 @@ function(arts_destroy_inflight_test name program)
             FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
     endforeach()
 endfunction()
+
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_LANDING_BALANCE)
+    arts_destroy_inflight_test(db_destroy_reaches_cachers_miss
+                               db_destroy_reaches_cachers ARGS miss
+                               VARIANTS 2n_9w_1p 2n_8w_2p TIMEOUT 90
+                               PASS "PASS: db_destroy_reaches_cachers miss 8 rounds x 24 blocks")
+endif()
 
 # db_first_touch_settles: its writers of the first touching rank share that
 # rank's turn unordered, which CDAG excludes, so the FLUSH tree does not

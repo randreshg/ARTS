@@ -102,6 +102,50 @@ static void destroy_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_destroy((arts_guid_t)paramv[0]);
 }
 
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+#define SETTLE_MS 20000L
+
+static long now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* Runs on the home after the destroy.  The home started exactly one round,
+ * for the block it was created with, and the round ends only once the
+ * creator, on its roster, answered: started is read first, then outstanding,
+ * so a zero is the round's end.  paramv = {the event that fires when the round
+ * ended, the clock at the first poll (0 before it)}. */
+static void home_round_edt(uint32_t paramc, const uint64_t *paramv,
+                           uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  uint64_t pv[2] = {paramv[0], paramv[1] ? paramv[1] : (uint64_t)now_ms()};
+  uint64_t started = arts_db_destroy_rounds_started();
+  bool done = false;
+  if (started > 1u) {
+    fail("the home started more than the one destroy round it owes");
+    done = true;
+  } else if (started == 1u && arts_db_destroy_rounds_outstanding() == 0) {
+    if (arts_db_destroy_rounds_started() != 1u) {
+      fail("the home started more than the one destroy round it owes");
+    }
+    done = true;
+  } else if (now_ms() - (long)pv[1] > SETTLE_MS) {
+    fail("the home's destroy round never ended: a roster member's answer is "
+         "missing");
+    done = true;
+  }
+  if (done) {
+    arts_event_satisfy((arts_guid_t)paramv[0], NULL_GUID);
+    return;
+  }
+  (void)arts_edt_create(home_round_edt, 2, pv, 0,
+                        &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+}
+#endif
+
 /* depv[0] = the destroy.  Runs back on the creating rank. */
 static void creator_check_edt(uint32_t paramc, const uint64_t *paramv,
                               uint32_t depc, arts_edt_dep_t depv[]) {
@@ -109,6 +153,11 @@ static void creator_check_edt(uint32_t paramc, const uint64_t *paramv,
   (void)depc;
   (void)depv;
   arts_guid_t g = (arts_guid_t)paramv[0];
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  if (arts_db_destroy_rounds_started() != 0u) {
+    fail("the creator's rank, which homes no block, started a destroy round");
+  }
+#endif
   struct timespec t0;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   for (;;) {
@@ -179,7 +228,16 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t cc = arts_edt_create(creator_check_edt, 1, cpv, 1,
                                    &(arts_edt_hint_t){.rank = creator});
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  arts_guid_t ended = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
+  uint64_t rpv[2] = {(uint64_t)ended, 0u};
+  arts_guid_t hr = arts_edt_create(home_round_edt, 2, rpv, 1,
+                                   &(arts_edt_hint_t){.rank = 0u});
+  arts_add_dependence(gone, hr, 0, DB_MODE_NULL);
+  arts_add_dependence(ended, cc, 0, DB_MODE_NULL);
+#else
   arts_add_dependence(gone, cc, 0, DB_MODE_NULL);
+#endif
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

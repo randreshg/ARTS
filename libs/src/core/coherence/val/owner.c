@@ -271,11 +271,11 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
   arts_db_home_destroy_now(db);
 }
 
-/* The teardown, run by the destroy: the slot return, then the roster
- * fan-out when that return detached the block, so its CACHE_DESTROYs leave
- * once however many destroys arrive; the roster is read after the detach,
- * under the count the destroy runs under, which keeps the descriptor.  A
- * waiter left parked at the destroy (outside the destroy contract) is never
+/* The teardown, run by the destroy: the slot return, then, when that return
+ * detached the block, the destroy round (coherence.h) over the roster, so its
+ * CACHE_DESTROYs leave once however many destroys arrive; the roster is read
+ * after the detach, under the count the destroy runs under, and each rank is
+ * charged before its notice leaves.  A waiter left parked at the destroy (outside the destroy contract) is never
  * woken.  The roster is the cached-ranks bit-set: a creator on another rank
  * that holds the block joins it at home init and every requester when its
  * request arrives, so it names every other rank rw_holder can be and, during
@@ -286,18 +286,20 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * under the destroy contract nothing owed to the home arrives after the
  * destroy. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
-  arts_guid_t guid = db->cache.db_guid;
-  if (!arts_ooo_retire(guid, db->self_cb)) {
+  if (!arts_db_destroy_begin(db)) {
     return;
   }
+  arts_guid_t guid = db->cache.db_guid;
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);
   unsigned int rank;
   while (arts_rank_bitset_next(&c, &rank)) {
     if (rank != arts_global_rank_id) {
-      arts_send_db_cache_destroy(rank, guid);
+      uint64_t token = arts_db_destroy_charge(db);
+      arts_send_db_cache_destroy(rank, guid, token);
     }
   }
+  arts_db_destroy_finish(db);
 }
 
 /* Retract nothing: this arm's readers hold no durable copy claim — every

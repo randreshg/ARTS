@@ -39,6 +39,7 @@
  * PURE test: no arts_rt, no ports, no threads.
  */
 #include "coherence/coherence.c"
+#include "coherence/destroy.c"
 #include "coherence/grant.c"
 #include "coherence/grant_queue.c"
 #include "coherence/grantreq_queue.c"

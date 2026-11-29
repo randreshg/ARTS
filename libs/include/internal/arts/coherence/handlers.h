@@ -46,7 +46,11 @@
  *     which ends a migration) take the home's descriptor from the home token
  *     the same way, under the round's count (on EXCL the home's count, held
  *     while w is above zero), and on a retired one take only the round's
- *     counting step.  The wire and a self-send call the same
+ *     counting step.  CACHE_DESTROY_ACK answers the destroy round the home's
+ *     teardown starts on every arm, FLUSH's included, once its retire
+ *     detached the block: it takes the home's descriptor from the home token
+ *     under the unit it consumes, and takes only that counting step.  The
+ *     wire and a self-send call the same
  *     entry, except that a self-transfer runs the GRANT_RESPONSE body
  *     (arts_db_grant_response_on) directly on the descriptor it holds, an INV
  *     self-serve checks the token's descriptor for a retire itself and runs the
@@ -55,7 +59,7 @@
  *     unpacks the packet into.  Under EXCL·RETAIN the FORWARD that serves the
  *     owner its own read request is such an answer, on the requester's token:
  *     its wire entry and the home's self-send call one answer body.
- *     FLUSH's answers resolve nothing either: a fetch
+ *     FLUSH's own answers resolve nothing either: a fetch
  *     response reaches the block through the parked EDT it names, and an ACK or
  *     a CTS wakes the releaser, which holds its own pin. */
 
@@ -99,9 +103,15 @@ struct arts_db_snapshot_response_args_s {
   uint64_t rdzv_cookie; /* our landing handle, echoed back */
 };
 
-/* arts_handler_db_cache_destroy body args. */
+/* The destroy round's two bodies' args: the notice at a caching rank
+ * (arts_handler_db_cache_destroy) and its answer at the home
+ * (arts_handler_db_cache_destroy_ack).  sender is the header's rank: the home
+ * that sent the notice, which the answer goes to, or the rank that answers;
+ * home_token is the round's, which the answer echoes unchanged. */
 struct arts_db_cache_destroy_args_s {
   arts_guid_t db_guid;
+  uint64_t home_token;
+  unsigned int sender;
 };
 
 /* arts_handler_db_publish_ack args.  Two wake planes coexist: cv != 0 is
@@ -225,7 +235,8 @@ void arts_handler_db_publish(void *item_v, void *args_v);
 void arts_handler_db_destroy(void *item_v, void *args_v);
 /* A coherent block's destroy at its home (each arm's own): the retire of
  * `db`, at once or at the edge the arm waits for, then, when that retire
- * detached it, its roster fan-out.  The caller holds `db`. */
+ * detached it, the destroy round over its roster (arts_db_destroy_begin,
+ * coherence.h).  The caller holds `db`. */
 void arts_db_destroy_arrived(struct arts_db_s *db);
 /* OOO_DB_CREATE body (g_ooo_table): item_v is the GUID's route slot, which
  * the engine found empty and the body installs into; args_v is an
@@ -301,11 +312,17 @@ void arts_handler_db_grant_invalidate(void *item_v, void *args_v);
  * covered-waiter drain, trailing-flight decision), or drops the flight's
  * count on a retired one. */
 void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a);
-/* Cat-C pure body (CACHE_DESTROY): item_v is the db_s the dispatcher acquired
- * (cache is its first member); args_v is an arts_db_cache_destroy_args_s.
- * NOT OoO-deferrable — the dispatcher looks the cache up with a held ref and,
- * on a MISS (already torn down on this rank), SILENTLY DROPS (idempotent). */
+/* Cat-C pure body (CACHE_DESTROY): item_v is the db_s the dispatcher's one
+ * lookup pinned (cache is its first member), or NULL on a MISS; args_v is an
+ * arts_db_cache_destroy_args_s.  NOT OoO-deferrable and never parked: on a HIT
+ * it retires the cache, and on a HIT or a MISS it answers the home once
+ * (CACHE_DESTROY_ACK). */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v);
+/* CACHE_DESTROY_ACK (an answer to the home's destroy round): no lookup; the
+ * home's descriptor is the token's, under the unit the answer consumes
+ * (arts_db_destroy_finish, coherence/destroy.c). */
+void arts_handler_db_cache_destroy_ack(
+    const struct arts_db_cache_destroy_args_s *a);
 
 /* ===== OWNER-only handlers ============================================== */
 
@@ -419,8 +436,14 @@ void arts_send_db_create_coherent(unsigned int home_rank, arts_guid_t db_guid,
  * this rank's descriptor of the block, or NULL; a home on this rank runs the
  * destroy on it while it is live (arts_ooo_dispatch_on).  held is borrowed. */
 void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held);
-/* A home's notice to a caching rank other than its own. */
-void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid);
+/* A home's notice to a caching rank other than its own, carrying the
+ * round's token, which arts_db_destroy_charge returned for this send. */
+void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid,
+                                uint64_t home_token);
+/* A caching rank's answer to the notice of home_rank's destroy round,
+ * echoing the token the notice carried. */
+void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
+                                    uint64_t home_token);
 
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
 /* Send SNAPSHOT_REDIRECT from home to the current owner, asking the owner to
