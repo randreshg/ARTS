@@ -131,8 +131,8 @@ bool arts_route_table_set_destroyed_item(arts_guid_t key,
   (void)cb;
   return false;
 }
-void arts_route_table_delete_unpublished(arts_guid_t key, void *obj) {
-  (void)key;
+void arts_route_table_delete_unpublished(arts_guid_kind_t kind, void *obj) {
+  (void)kind;
   (void)obj;
 }
 
@@ -423,7 +423,7 @@ static uint32_t chain_len(void) {
 
 static int part3_drain_on(void) {
   const uint32_t M = 1000;
-  const arts_guid_t G = (arts_guid_t)0x5a5a;
+  const arts_guid_t G = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, 0x5a5au);
   atomic_store_explicit(&g_slot.key, G, memory_order_relaxed);
   atomic_store_explicit(&g_slot.value, (arts_shared_slot_t){0},
                         memory_order_relaxed);
@@ -557,7 +557,8 @@ static int part4_force_defer_guard(void) {
        * single slot for ever; the alarm ends it as a failure instead. */
       (void)alarm(5);
       uint32_t id = 0;
-      arts_ooo_dispatch_on(NULL, held_back[k], (arts_guid_t)0x77, &id,
+      arts_ooo_dispatch_on(NULL, held_back[k],
+                           ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, 0x77u), &id,
                            sizeof(id));
       _exit(0);
     }

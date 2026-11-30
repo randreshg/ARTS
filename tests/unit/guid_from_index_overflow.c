@@ -85,13 +85,13 @@ static int refused(int index_from, arts_guid_t range_guid, arts_guid_t other) {
 
 int main(void) {
   /* ---- Sanity: a small idx on an EDT range stays in the key. ---- */
-  arts_guid_t base = ARTS_GUID_MAKE(ARTS_GUID_EDT, 2, 1000);
+  arts_guid_t base = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 2, 1000);
   arts_guid_t g5 = arts_guid_from_index(base, 5);
   if (arts_guid_get_rank(g5) != 2) {
     FAIL("small idx changed rank: %u\n", arts_guid_get_rank(g5));
   }
-  if (arts_guid_get_key(g5) != 1005) {
-    FAIL("small idx key wrong: %lu\n", (unsigned long)arts_guid_get_key(g5));
+  if (ARTS_GUID_FLAT_KEY(g5) != 1005) {
+    FAIL("small idx key wrong: %lu\n", (unsigned long)ARTS_GUID_FLAT_KEY(g5));
   }
   if (arts_guid_index_from(base, g5) != 5) {
     FAIL("small idx round-trip broke\n");
@@ -101,8 +101,7 @@ int main(void) {
    * rank-homed and a distributed one. ---- */
   const unsigned int homes[] = {2u, ARTS_DISTRIBUTED_RANK};
   for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
-    arts_guid_t db_range =
-        ARTS_GUID_MAKE(ARTS_GUID_DB, homes[i], ARTS_GUID_DB_KEY(0, 1000));
+    arts_guid_t db_range = ARTS_GUID_DB_MAKE(homes[i], 0, 1000);
     if (refused(0, db_range, NULL_GUID) != 1) {
       FAIL("arts_guid_from_index of a data-block range (home %u) was not "
            "refused\n",
@@ -117,11 +116,12 @@ int main(void) {
 
   /* ---- Flat kinds: the historical unguarded carry stays pinned. ---- */
   unsigned int home = 2;
-  arts_guid_t edge = ARTS_GUID_MAKE(ARTS_GUID_EDT, home, ARTS_GUID_KEY_MASK);
+  arts_guid_t edge =
+      ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, home, ARTS_GUID_KEY_MASK);
   arts_guid_t carried = arts_guid_from_index(edge, 1);
-  if (arts_guid_get_key(carried) != 0) {
+  if (ARTS_GUID_FLAT_KEY(carried) != 0) {
     FAIL("expected key field to wrap to 0 on carry, got %lu\n",
-         (unsigned long)arts_guid_get_key(carried));
+         (unsigned long)ARTS_GUID_FLAT_KEY(carried));
   }
   if (arts_guid_get_rank(carried) == home) {
     FAIL("expected rank to be corrupted by carry (no bound guard); "

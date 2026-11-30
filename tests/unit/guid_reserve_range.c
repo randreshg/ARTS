@@ -125,8 +125,8 @@ static int check_stride(arts_guid_kind_t kind) {
       FAIL("kind %u: home %u's last member does not round-trip\n",
            (unsigned)kind, h);
     }
-    if (ARTS_GUID_GET_KEY(single) <= ARTS_GUID_GET_KEY(last) ||
-        ARTS_GUID_GET_KEY(later) <= ARTS_GUID_GET_KEY(last)) {
+    if (ARTS_GUID_FLAT_KEY(single) <= ARTS_GUID_FLAT_KEY(last) ||
+        ARTS_GUID_FLAT_KEY(later) <= ARTS_GUID_FLAT_KEY(last)) {
       FAIL("kind %u: a later reserve on home %u lies inside the range\n",
            (unsigned)kind, h);
     }
@@ -180,8 +180,11 @@ int main(void) {
   const unsigned int bad[] = {4u,
                               5u,
                               4u + 3u,
-                              16383u,
-                              16384u,
+                              4094u,
+                              4095u,
+                              4096u,
+                              ARTS_GUID_RANK_COUNT_MAX + 1u,
+                              ARTS_GUID_RANK_COUNT_MAX + 2u,
                               ARTS_HINT_ROUND_ROBIN,
                               ARTS_HINT_ANY_RANK};
   const arts_guid_kind_t flat[] = {ARTS_GUID_EDT, ARTS_GUID_EVENT};

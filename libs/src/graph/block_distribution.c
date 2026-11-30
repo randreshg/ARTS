@@ -117,7 +117,7 @@ arts_block_dist_t arts_block_dist_from_params(const uint64_t *paramv) {
       (dist.num_blocks == 0) != (dist.range == NULL_GUID) ||
       (dist.num_blocks > 0 &&
        (ARTS_GUID_GET_RANK(dist.range) != ARTS_DISTRIBUTED_RANK ||
-        ARTS_GUID_GET_TYPE(dist.range) != ARTS_GUID_EVENT))) {
+        arts_guid_get_kind(dist.range) != ARTS_GUID_EVENT))) {
     ARTS_ERROR("arts_block_dist_from_params: the words are not a "
                "distribution (%lu blocks, range %lu)",
                (unsigned long)paramv[3], (unsigned long)dist.range);

@@ -467,7 +467,7 @@ void arts_ooo_free_all(struct arts_route_item_s *slot) {
               payload);
       if (a->size == ARTS_OOO_CREATE_ADOPT) {
         if (payload->kind == OOO_EDT_CREATE) {
-          arts_route_table_delete_unpublished(a->guid, a->descriptor);
+          arts_route_table_delete_unpublished(ARTS_GUID_EDT, a->descriptor);
         } else {
           arts_shared_ptr_t cb = (arts_shared_ptr_t)a->descriptor;
           arts_shared_release(&cb);

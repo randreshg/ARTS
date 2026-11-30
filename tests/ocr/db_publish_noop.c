@@ -5,8 +5,8 @@
  *
  * Nothing to publish: on an RO dependence, on a hold already downgraded, on
  * a hold already released, and on GUIDs the EDT does not hold (NULL_GUID, an
- * event's GUID, a block it never held, a block it created with
- * ARTS_DB_PROP_NO_ACQUIRE).  A slot that carries an event's GUID in
+ * event's GUID that no slot carries, a block it never held, a block it
+ * created with ARTS_DB_PROP_NO_ACQUIRE).  A slot that carries NULL_GUID in
  * DB_MODE_RW holds nothing either and keeps its guid, ptr and mode.
  *
  * On a write hold, each sequence on its own block: two publishes in a row
@@ -59,7 +59,8 @@
 #define SECOND 0x80000000u
 
 /* The blocks D holds (B_CRE it creates) and its dependence slots.  B_ALIAS
- * fills two slots, S_ALIAS_RW and S_ALIAS_RO; S_EVT carries an event.
+ * fills two slots, S_ALIAS_RW and S_ALIAS_RO; S_NULL carries NULL_GUID in
+ * DB_MODE_RW.
  * B_TWICE_OFF, homed on another rank than D's, and its slot S_TWICE_OFF, the
  * last, exist only when there is another rank (NULL_GUID otherwise). */
 enum {
@@ -82,7 +83,7 @@ enum {
   S_CMP,
   S_ALIAS_RW,
   S_ALIAS_RO,
-  S_EVT,
+  S_NULL,
   S_DESTROY,
   S_TWICE_OFF,
   NS
@@ -168,7 +169,7 @@ static void publisher_edt(uint32_t paramc, const uint64_t *paramv,
   arts_edt_dep_t slot[NS] = {{0}};
   for (unsigned int i = 0; i < depc; i++) {
     slot[i] = depv[i];
-    if (i != S_EVT && slot[i].ptr == NULL) {
+    if (i != S_NULL && slot[i].ptr == NULL) {
       fail_and_end("a dependence came without a pointer");
     }
   }
@@ -276,12 +277,14 @@ static void publisher_edt(uint32_t paramc, const uint64_t *paramv,
   arts_db_publish(cre);
 
   /* Nothing held. */
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot");
   arts_db_publish(NULL_GUID);
-  expect_slot(&depv[S_EVT], event, NULL, DB_MODE_RW,
-              "an event's GUID in an RW slot");
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot after a publish");
   arts_db_publish(event);
-  expect_slot(&depv[S_EVT], event, NULL, DB_MODE_RW,
-              "an event's GUID in an RW slot after a publish");
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot after a publish of an event's GUID");
   arts_db_publish(never);
   void *none = NULL;
   arts_guid_t lazy =
@@ -409,7 +412,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t d = arts_edt_create(
       publisher_edt, 3, dparam, n > 1u ? NS : NS - 1u,
       &(arts_edt_hint_t){.rank = dr, .completion_event = d_done});
-  arts_edt_satisfy_slot(d, S_EVT, event, DB_MODE_RW);
+  arts_edt_satisfy_slot(d, S_NULL, NULL_GUID, DB_MODE_RW);
   arts_add_dependence(dep[B_RO], d, S_RO, DB_MODE_RO);
   arts_add_dependence(dep[B_DG], d, S_DG, DB_MODE_RW);
   arts_add_dependence(dep[B_REL], d, S_REL, DB_MODE_RW);

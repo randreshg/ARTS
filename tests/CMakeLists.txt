@@ -2078,25 +2078,30 @@ endforeach()
 
 # --- Event state decider (event_arbiter.c) ---
 # Pure function of the packed event word, so the table is driven directly with
-# no runtime and no link.  Same standalone shape as the SYNC_* tests.
+# no runtime and no link.  Same standalone shape as the SYNC_* tests.  No cell
+# changes event_arbiter.c, so only the reference tree registers it.
+if(ARTS_TEST_REFERENCE_TREE)
 add_executable(event_compute_next unit/event_compute_next.c)
 target_include_directories(event_compute_next PRIVATE
     ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
     ${ARTS_BUILD_INTERNAL_INCLUDE_DIR})
 arts_apply_protocol(event_compute_next ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
 register_pure_unit_test(event_compute_next)
+endif()
 
 # --- Route-table slot reclamation (route_table.c) ---
 # Standalone like the SYNC_* tests: the test TU includes route_table.c, guid.c
 # and shared.c and supplies libc-backed allocator stubs, so no ARTS library
-# link is needed.  route_table.c carries no protocol conditionals, so the run
-# in the tree's own cell covers every arm.  Drives concurrent duplicate destroy
-# against install to assert the slot-return is single-flight: a caller that did
-# not win must not free, drain or unbind a slot that another GUID now owns.
+# link is needed.  route_table.c carries no protocol conditionals, so no cell
+# changes it and only the reference tree registers it.  Drives concurrent
+# duplicate destroy against install to assert the slot-return is single-flight:
+# a caller that did not win must not free, drain or unbind a slot that another
+# GUID now owns.
 # Also drives late re-reservations of destroyed GUIDs against racing lookups —
 # the state in which a freed slot's key word can repeat a key it no longer
 # answers for — pinning that a lookup verifies the object it pinned, not the
 # word.
+if(ARTS_TEST_REFERENCE_TREE)
 add_executable(route_table_reclaim_dupdestroy
     unit/route_table_reclaim_dupdestroy.c)
 target_include_directories(route_table_reclaim_dupdestroy PRIVATE
@@ -2110,7 +2115,8 @@ register_pure_unit_test(route_table_reclaim_dupdestroy TIMEOUT 120)
 # key's first probe slot must end with one published slot, the one holding the
 # object, which never moves; a create of the next generation during the later
 # claim loses to the live one; a retiring slot is waited out (deterministic,
-# via the reservation's after-miss and after-claim injection points).
+# via the reservation's after-miss and after-claim injection points).  Like
+# route_table_reclaim_dupdestroy, only the reference tree registers it.
 add_executable(route_table_dup_reserve unit/route_table_dup_reserve.c)
 target_include_directories(route_table_dup_reserve PRIVATE
     ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
@@ -2120,6 +2126,7 @@ target_link_libraries(route_table_dup_reserve PRIVATE Threads::Threads)
 register_pure_unit_test(route_table_dup_reserve TIMEOUT 30)
 set_tests_properties(route_table_dup_reserve PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS route_table_dup_reserve")
+endif()
 
 # --- Work-stealing deque (deque.c) + array_list (array_list.c) ---
 # Standalone like the SYNC_* tests above: each compiles the target source TU

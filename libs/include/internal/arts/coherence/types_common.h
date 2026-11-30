@@ -84,7 +84,7 @@ extern "C" {
 #include "arts.h"
 
 #include "arts/defs.h"
-#include "arts/gas/guid.h" /* ARTS_GUID_RANK_MASK (INV's roster words) */
+#include "arts/gas/guid.h" /* ARTS_GUID_RANK_COUNT_MAX (rank-sized fields) */
 #include "arts/utils/lockfree_lifo.h"  /* arts_lf_stack_t / arts_lf_link_t */
 #include "arts/utils/shared.h"         /* arts_shared_ptr_t (buffer cb) */
 #include "arts/utils/stdatomic_compat.h"

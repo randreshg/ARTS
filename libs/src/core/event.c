@@ -255,7 +255,8 @@ event_install(arts_guid_t *guid, const arts_event_hint_t *h_in, bool hold) {
   if (rank == arts_global_rank_id) {
     /* The engine installs this very object; its cb is the create's until
      * then. */
-    arts_shared_ptr_t cb = arts_route_table_make_handle(event, *guid);
+    arts_shared_ptr_t cb =
+        arts_route_table_make_handle(event, *guid, ARTS_GUID_EVENT);
     event->self_cb = cb;
     arts_shared_ptr_t held = hold ? arts_shared_copy(cb) : NULL;
     struct arts_ooo_args_create_local_s a = {
@@ -776,7 +777,7 @@ void arts_handler_event_create(void *item_v, void *args_v) {
   }
 
   arts_sched_fuzz_point(); /* widen the empty-seen<->install window */
-  arts_shared_ptr_t cb = arts_route_table_make_handle(e, guid);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(e, guid, ARTS_GUID_EVENT);
   e->self_cb = cb;
   arts_shared_ptr_t mine = arts_shared_copy(cb);
   bool installed = arts_route_table_install_handle_into(slot, cb, guid);

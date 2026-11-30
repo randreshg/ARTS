@@ -97,9 +97,13 @@ here for reference only.
 GUID Layout (``guid.h``)
 ------------------------
 
-The GUID is a 64-bit integer with three fields accessed via shift/mask
-macros (``ARTS_GUID_GET_TYPE``, ``ARTS_GUID_GET_RANK``, ``ARTS_GUID_GET_KEY``,
-``ARTS_GUID_MAKE``).  See :doc:`/programming_model/guids` for the bit layout.
+The GUID is a 64-bit integer with three fields.  The runtime builds a GUID
+with ``ARTS_GUID_MAKE_FLAT`` (an EDT or an event) or ``ARTS_GUID_DB_MAKE`` (a
+data block), reads its home rank with ``ARTS_GUID_GET_RANK``, an EDT's or an
+event's key with ``ARTS_GUID_FLAT_KEY`` and a data block's size hint and
+sequence number with ``ARTS_GUID_DB_GET_SZHINT`` and ``ARTS_GUID_DB_GET_SEQ``,
+and reads its kind only through ``arts_guid_get_kind``.  See
+:doc:`/programming_model/guids` for the bit layout.
 
 
 Utility

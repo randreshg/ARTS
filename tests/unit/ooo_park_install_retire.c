@@ -199,7 +199,8 @@ void arts_handler_event_create(void *item, void *args) {
     error("a create body was handed no slot");
     return;
   }
-  arts_shared_ptr_t cb = arts_route_table_make_handle(g_gen2, g_guid);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(g_gen2, g_guid, ARTS_GUID_EVENT);
   arts_shared_ptr_t pin = arts_shared_copy(cb);
   bool installed = arts_route_table_install_handle_into(slot, cb, g_guid);
   arts_shared_release(&pin);
@@ -292,7 +293,8 @@ static void *worker(void *vp) {
     } else if (id == PARKERS) {
       if (sc == SC_A) {
         t_role = ROLE_INSTALLER;
-        arts_shared_ptr_t cb = arts_route_table_make_handle(g_gen2, g_guid);
+        arts_shared_ptr_t cb =
+            arts_route_table_make_handle(g_gen2, g_guid, ARTS_GUID_EVENT);
         arts_shared_ptr_t pin = arts_shared_copy(cb);
         if (!install_if_absent(cb, g_guid)) {
           arts_shared_release(&pin);
@@ -366,7 +368,8 @@ static int run(enum scenario sc, int rounds, const char *name, tally_t *t) {
     if (sc != SC_A) {
       g_gen1 = (int *)malloc(sizeof(int));
       *g_gen1 = 1;
-      arts_shared_ptr_t cb = arts_route_table_make_handle(g_gen1, g_guid);
+      arts_shared_ptr_t cb =
+          arts_route_table_make_handle(g_gen1, g_guid, ARTS_GUID_EVENT);
       arts_shared_ptr_t pin = arts_shared_copy(cb);
       if (!install_if_absent(cb, g_guid)) {
         arts_shared_release(&pin);

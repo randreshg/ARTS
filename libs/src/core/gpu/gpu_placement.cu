@@ -318,7 +318,7 @@ int hash_on_db_zero(void *edt_packet) {
   uint64_t size = (sizeof(uint64_t) * paramc) +
                   (sizeof(arts_edt_dep_t) * depc) +
                   get_db_size_needed(&edt->wrapper_edt);
-  uint64_t key = (depv[0].guid) ? arts_guid_get_key(depv[0].guid) : 0;
+  uint64_t key = (depv[0].guid) ? arts_guid_route_key(depv[0].guid) : 0;
   int index = (int)(key % (uint64_t)arts_node_info.gpu);
   if ((unsigned int)index >= arts_node_info.gpu) {
     ARTS_ERROR("GPU stream hash failed: index %d >= gpu count %u", index,
@@ -348,7 +348,7 @@ int hash_largest(void *edt_packet) {
   // uint64_t mask = 0;
   uint64_t largest = 0;
   for (unsigned int i = 0; i < depc; ++i) {
-    uint64_t key = (depv[i].guid) ? arts_guid_get_key(depv[i].guid) : 0;
+    uint64_t key = (depv[i].guid) ? arts_guid_route_key(depv[i].guid) : 0;
     largest = (key > largest) ? key : largest;
   }
 

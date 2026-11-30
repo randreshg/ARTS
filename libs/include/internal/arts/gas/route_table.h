@@ -201,11 +201,11 @@ void arts_route_table_node_cleanup(void);
  * cb-based item lifecycle API.
  *
  * The slot holds an atomic shared-ptr cb.  An object is wrapped in its cb
- * (deleter chosen by GUID kind) before its install, and the object's self_cb
- * aliases it; lookups return a caller-owned cb handle the caller releases when
- * done; destroy detaches the cb and drops the install ref (the object's
- * deleter runs once the last reader also releases, so destroy-during-use is a
- * deferred free, never a use-after-free).
+ * (the deleter of the kind its installer names) before its install, and the
+ * object's self_cb aliases it; lookups return a caller-owned cb handle the
+ * caller releases when done; destroy detaches the cb and drops the install
+ * ref (the object's deleter runs once the last reader also releases, so
+ * destroy-during-use is a deferred free, never a use-after-free).
  * --------------------------------------------------------------------------*/
 
 /* Register the cb deleter for a GUID kind.  Each object type calls this once
@@ -216,9 +216,9 @@ void arts_route_table_node_cleanup(void);
 void arts_route_table_register_deleter(arts_guid_kind_t kind,
                                        void (*deleter)(void *));
 
-/* Free an object that was built for `key` but never installed, with the
- * deleter its GUID kind installs with. */
-void arts_route_table_delete_unpublished(arts_guid_t key, void *obj);
+/* Free an object of type `kind` that was built but never installed, with the
+ * deleter it would have been installed with. */
+void arts_route_table_delete_unpublished(arts_guid_kind_t kind, void *obj);
 
 /* The one install rule of the global table: an object is installed only into
  * an EMPTY slot that names its key, decided in one atom with the slot's
@@ -229,11 +229,12 @@ void arts_route_table_delete_unpublished(arts_guid_t key, void *obj);
  * the installed cb (arts_ooo_drain_on): a destroy parked before the install
  * can retire the object inside the install. */
 
-/* The control block an object is installed with: the GUID kind's deleter,
- * tagged with `key`.  One ref, the caller's.  The object's self_cb aliases it
- * from here to the install, so it is made before anything can reference the
- * object through it. */
-arts_shared_ptr_t arts_route_table_make_handle(void *obj, arts_guid_t key);
+/* The control block an object is installed with: the deleter registered for
+ * `kind`, the type of `obj`, tagged with `key`.  One ref, the caller's.  The
+ * object's self_cb aliases it from here to the install, so it is made before
+ * anything can reference the object through it. */
+arts_shared_ptr_t arts_route_table_make_handle(void *obj, arts_guid_t key,
+                                               arts_guid_kind_t kind);
 
 /* Install a control block made by arts_route_table_make_handle into the slot
  * of `key`, a GUID that arts_route_table_reserve_fresh may reserve.  On a win

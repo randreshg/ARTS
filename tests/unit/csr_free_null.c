@@ -94,6 +94,10 @@ arts_guid_t arts_guid_from_index(arts_guid_t range_guid, unsigned int idx) {
   (void)idx;
   return 0;
 }
+arts_guid_kind_t arts_guid_get_kind(arts_guid_t guid) {
+  (void)guid;
+  return ARTS_GUID_RESERVED;
+}
 
 /* Compile the three graph TUs into this test (single TU so the stubs above
  * satisfy their references). */

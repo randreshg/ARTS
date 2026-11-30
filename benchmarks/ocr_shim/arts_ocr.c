@@ -68,7 +68,6 @@
 
 /* --- ARTS headers second --- */
 #include "arts.h"
-#include "arts/gas/guid.h"
 #include "arts/system/identity.h"
 #include "arts/utils/malloc.h"
 #include "arts/utils/stdatomic_compat.h"
@@ -1164,7 +1163,7 @@ u8 ocrAffinityQuery(ocrGuid_t guid, u64 *count, ocrGuid_t *affinities) {
     return 1;
   }
   if (*count >= 1) {
-    affinities[0].guid = (intptr_t)ARTS_GUID_GET_RANK((uint64_t)guid.guid);
+    affinities[0].guid = (intptr_t)arts_guid_get_rank(guid.guid);
     *count = 1;
   }
   return 0;

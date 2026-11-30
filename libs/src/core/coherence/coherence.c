@@ -56,7 +56,7 @@
 #include "arts/cxl/store.h"
 #include "arts/db.h"
 #include "arts/edt.h"
-#include "arts/gas/guid.h" /* GUID kind extraction (quiescence debug check) */
+#include "arts/gas/guid.h" /* arts_guid_table_count (quiescence debug check) */
 #include "arts/gas/route_table.h"
 #include "arts/memory/regpool.h"
 #include "arts/runtime_state.h"
@@ -279,7 +279,8 @@ static arts_shared_ptr_t db_cache_stub_make(arts_guid_t db_guid) {
   stub->db_type = ARTS_DB;
   arts_db_cache_init(&stub->cache, db_guid, /*db_size=*/0, ARTS_DB_INIT_STUB,
                      /*creator_rank=*/0);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(stub, db_guid);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(stub, db_guid, ARTS_GUID_DB);
   stub->self_cb = cb;
   return cb;
 }
@@ -1141,7 +1142,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
     arts_route_table_iterator_reset(&iter, arts_node_info.route_table[t]);
     for (arts_route_item_t *item = arts_route_table_iterate(&iter);
          item != NULL; item = arts_route_table_iterate(&iter)) {
-      if (ARTS_GUID_GET_TYPE(atomic_load_explicit(
+      if (arts_guid_get_kind(atomic_load_explicit(
               &item->key, memory_order_relaxed)) != ARTS_GUID_EDT) {
         continue;
       }
@@ -1163,7 +1164,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
     arts_route_table_iterator_reset(&iter, arts_node_info.route_table[t]);
     for (arts_route_item_t *item = arts_route_table_iterate(&iter);
          item != NULL; item = arts_route_table_iterate(&iter)) {
-      if (ARTS_GUID_GET_TYPE(atomic_load_explicit(
+      if (arts_guid_get_kind(atomic_load_explicit(
               &item->key, memory_order_relaxed)) != ARTS_GUID_DB) {
         continue;
       }

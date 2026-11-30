@@ -282,8 +282,8 @@ static void params_range_not_events(void) {
   arts_block_dist_t d = make_dist(60, 6);
   uint64_t words[ARTS_BLOCK_DIST_PARAMC];
   arts_block_dist_to_params(&d, words);
-  words[4] = ARTS_GUID_MAKE(ARTS_GUID_DB, ARTS_GUID_GET_RANK(d.range),
-                            ARTS_GUID_GET_KEY(d.range));
+  words[4] = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, ARTS_GUID_GET_RANK(d.range),
+                                 ARTS_GUID_FLAT_KEY(d.range));
   (void)arts_block_dist_from_params(words);
 }
 
@@ -406,7 +406,7 @@ static void test_largest_range(void) {
     arts_guid_t later = arts_guid_reserve(ARTS_GUID_EVENT, h);
     CHECK(arts_guid_get_rank(member) == h && arts_guid_get_rank(later) == h,
           "a home's last partition or later reserve is homed elsewhere");
-    CHECK(ARTS_GUID_GET_KEY(later) > ARTS_GUID_GET_KEY(member),
+    CHECK(ARTS_GUID_FLAT_KEY(later) > ARTS_GUID_FLAT_KEY(member),
           "an event reserve made after the largest range lies inside it");
   }
 }

@@ -52,17 +52,17 @@
 #define MSG_TWICE "resolved twice"
 
 /* Another EDT's GUID, which no hand-built EDT carries. */
-#define OTHER_GUID ARTS_GUID_MAKE(ARTS_GUID_EDT, 0u, 0x2B5u)
+#define OTHER_GUID ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 0u, 0x2B5u)
 
 static struct arts_edt_s *hand_edt(unsigned int acquire_remaining) {
   size_t space = sizeof(struct arts_edt_s) + sizeof(arts_edt_dep_t);
   struct arts_edt_s *edt = (struct arts_edt_s *)arts_calloc_aligned(
       1, space, ARTS_CACHE_LINE_SIZE);
-  edt->guid = ARTS_GUID_MAKE(ARTS_GUID_EDT, 0u, 0x51u);
+  edt->guid = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 0u, 0x51u);
   edt->depc = 1u;
   edt->paramc = 0u;
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
-  depv[0].guid = ARTS_GUID_MAKE(ARTS_GUID_DB, 1u, ARTS_GUID_DB_KEY(1u, 42u));
+  depv[0].guid = ARTS_GUID_DB_MAKE(1u, 1u, 42u);
   depv[0].ptr = NULL;
   depv[0].mode = DB_MODE_RO;
   arts_db_acquire_prepare(edt);
@@ -89,7 +89,7 @@ static void real_site(void) {
   arts_global_rank_id = 0u;
   arts_global_rank_count = 2u;
   struct arts_edt_s *edt = hand_edt(2u);
-  arts_guid_t g = ARTS_GUID_MAKE(ARTS_GUID_DB, 1u, ARTS_GUID_DB_KEY(1u, 42u));
+  arts_guid_t g = ARTS_GUID_DB_MAKE(1u, 1u, 42u);
   size_t sz = (sizeof(struct arts_db_s) + alignof(struct arts_db_s) - 1u) /
               alignof(struct arts_db_s) * alignof(struct arts_db_s);
   struct arts_db_s *db =

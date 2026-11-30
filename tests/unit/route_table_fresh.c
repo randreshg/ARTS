@@ -108,7 +108,7 @@ static void hook_hold(gate_t **slot) {
  * install.  A win returns that reference; a loss abandons the control block
  * (the object stays the caller's) and returns NULL. */
 static arts_shared_ptr_t install_obj(void *obj, arts_guid_t key) {
-  arts_shared_ptr_t cb = arts_route_table_make_handle(obj, key);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(obj, key, ARTS_GUID_DB);
   arts_shared_ptr_t mine = arts_shared_copy(cb);
   if (install_if_absent(cb, key)) {
     return mine;
@@ -169,7 +169,7 @@ static void table_fini(void) {
 }
 
 static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_MAKE(ARTS_GUID_DB, 0, seq);
+  return ARTS_GUID_DB_MAKE(0, 0, seq);
 }
 
 static uint64_t g_seq = 5000;

@@ -9,8 +9,8 @@
  * mode first inside a block and ties keeping slot order, then names the first
  * slot of each block's group the OWNER of that block's single acquisition and
  * every later slot naming it an ALIAS, in the slot's acquire record.  Slots
- * that acquire nothing — a NULL GUID, a value slot (DB_MODE_NULL), a non-DB
- * kind, a slot already carrying a pointer — are neither, and must come back
+ * that acquire nothing — a NULL GUID, a value slot (DB_MODE_NULL, whatever its
+ * word), a slot already carrying a pointer — are neither, and must come back
  * exactly as they went in.
  *
  * The function is pure: no runtime state, no allocation, no dispatch.  So this
@@ -21,7 +21,7 @@
 
 #include "arts.h" /* arts_edt_dep_t, DB_MODE_*, NULL_GUID */
 #include "arts/db.h" /* arts_dep_sort_and_classify, struct arts_dep_acq_s */
-#include "arts/gas/guid.h" /* ARTS_GUID_MAKE */
+#include "arts/gas/guid.h" /* ARTS_GUID_DB_MAKE, ARTS_GUID_MAKE_FLAT */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,12 +32,46 @@
 
 static int failures;
 
-static arts_guid_t db_guid(uint64_t key) {
-  return ARTS_GUID_MAKE(ARTS_GUID_DB, 0u, key);
+static arts_guid_t db_guid(uint64_t seq) {
+  return ARTS_GUID_DB_MAKE(0u, 0u, seq);
 }
 
 static arts_guid_t event_guid(uint64_t key) {
-  return ARTS_GUID_MAKE(ARTS_GUID_EVENT, 0u, key);
+  return ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, key);
+}
+
+static unsigned int strength(arts_db_access_mode_t mode) {
+  if (mode == DB_MODE_RW) {
+    return 2u;
+  }
+  return mode == DB_MODE_RO ? 1u : 0u;
+}
+
+/* The visit order from the slot words alone: ascending as signed integers,
+ * the stronger mode first among equal words, slot order among equal modes.
+ * Independent of the word's layout. */
+static void expected_order(const arts_edt_dep_t *depv, uint32_t depc,
+                           uint32_t *out) {
+  bool used[MAX_DEPS] = {false};
+  for (uint32_t k = 0; k < depc; k++) {
+    uint32_t best = depc;
+    for (uint32_t i = 0; i < depc; i++) {
+      if (used[i]) {
+        continue;
+      }
+      if (best == depc) {
+        best = i;
+        continue;
+      }
+      intptr_t wi = (intptr_t)depv[i].guid, wb = (intptr_t)depv[best].guid;
+      if (wi < wb || (wi == wb && strength(depv[i].mode) >
+                                      strength(depv[best].mode))) {
+        best = i;
+      }
+    }
+    used[best] = true;
+    out[k] = best;
+  }
 }
 
 /* Run one case and compare both answers: the visit order and, per slot, the
@@ -142,15 +176,12 @@ int main(void) {
     check("two blocks", d, NULL, 4u, order, alias);
   }
 
-  /* A NULL GUID, a value slot naming a block, and an event slot acquire
-   * nothing: they are neither owner nor alias, and a value slot naming a block
-   * does not open that block's group either — the write below is still the
-   * block's first acquiring slot, hence its owner.
-   *
-   * The order is by GUID as a signed value (arts_guid_t is intptr_t), so a kind
-   * whose tag sets the sign bit — EVENT here — sorts ahead of NULL and of every
-   * DB GUID.  Only DB GUIDs are ever acquired and their tag leaves the sign
-   * clear, so the slots that matter are still in ascending GUID order. */
+  /* A NULL GUID and two value slots (DB_MODE_NULL), one naming a block and one
+   * carrying an event's GUID, acquire nothing: they are neither owner nor
+   * alias, and a value slot naming a block does not open that block's group
+   * either — the write below is still the block's first acquiring slot, hence
+   * its owner.  The visit order is computed from the slot words as signed
+   * integers, then the mode's strength. */
   {
     arts_edt_dep_t d[5];
     memset(d, 0, sizeof(d));
@@ -159,13 +190,14 @@ int main(void) {
     d[1].guid = g1;
     d[1].mode = DB_MODE_NULL;
     d[2].guid = event_guid(0x33u);
-    d[2].mode = DB_MODE_RO;
+    d[2].mode = DB_MODE_NULL;
     d[3].guid = g1;
     d[3].mode = DB_MODE_RW;
     d[4].guid = g1;
     d[4].mode = DB_MODE_RO;
     const bool preset[5] = {true, true, true, true, false};
-    const uint32_t order[5] = {2u, 0u, 3u, 4u, 1u};
+    uint32_t order[5];
+    expected_order(d, 5u, order);
     const int alias[5] = {-1, -1, -1, 0, 1};
     check("unacquired slots", d, preset, 5u, order, alias);
   }

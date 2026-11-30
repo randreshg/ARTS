@@ -90,25 +90,21 @@ extern "C" {
 
 /* ── Extraction macros ─────────────────────────────────────────────────── */
 
-/** Extract the 48-bit key from a GUID (bits 47–0). */
-#define ARTS_GUID_GET_KEY(g) ((uint64_t)(g) & ARTS_GUID_KEY_MASK)
-
 /** Extract the 14-bit rank from a GUID (bits 61–48). */
 #define ARTS_GUID_GET_RANK(g)                                                  \
   (((uint64_t)(g) >> ARTS_GUID_RANK_SHIFT) & ARTS_GUID_RANK_MASK)
 
-/** Extract the 2-bit type tag from a GUID (bits 63–62). */
-#define ARTS_GUID_GET_TYPE(g)                                                  \
-  (((uint64_t)(g) >> ARTS_GUID_TYPE_SHIFT) & ARTS_GUID_TYPE_MASK)
+/** An EDT's or an event's flat key (bits 47–0). */
+#define ARTS_GUID_FLAT_KEY(g) ((uint64_t)(g) & ARTS_GUID_KEY_MASK)
 
 /* ── Construction macro ────────────────────────────────────────────────── */
 
-/** Build a GUID from its three components. */
-#define ARTS_GUID_MAKE(type, rank, key)                                        \
+/** Build an EDT's or an event's GUID from its kind, home rank and flat key. */
+#define ARTS_GUID_MAKE_FLAT(kind, rank, key)                                   \
   ((arts_guid_t)(((uint64_t)(key) & ARTS_GUID_KEY_MASK) |                      \
                  (((uint64_t)(rank) & ARTS_GUID_RANK_MASK)                     \
                   << ARTS_GUID_RANK_SHIFT) |                                   \
-                 (((uint64_t)(type) & ARTS_GUID_TYPE_MASK)                     \
+                 (((uint64_t)(kind) & ARTS_GUID_TYPE_MASK)                     \
                   << ARTS_GUID_TYPE_SHIFT)))
 
 /* ── DB-kind key framing ───────────────────────────────────────────────────
@@ -153,11 +149,14 @@ extern "C" {
 #define ARTS_GUID_DB_GET_SZHINT(g)                                             \
   (((uint64_t)(g) >> ARTS_GUID_DB_SZHINT_SHIFT) & ARTS_GUID_DB_SZHINT_MASK)
 
-/** Compose a DB key from its two fields. */
-#define ARTS_GUID_DB_KEY(szhint, seq)                                          \
-  ((((uint64_t)(szhint) & ARTS_GUID_DB_SZHINT_MASK)                            \
-    << ARTS_GUID_DB_SZHINT_SHIFT) |                                            \
-   ((uint64_t)(seq) & ARTS_GUID_DB_SEQ_MASK))
+/** Build a data block's name from its home rank and its key's two fields. */
+#define ARTS_GUID_DB_MAKE(rank, szhint, seq)                                   \
+  ((arts_guid_t)((((uint64_t)(szhint) & ARTS_GUID_DB_SZHINT_MASK)              \
+                  << ARTS_GUID_DB_SZHINT_SHIFT) |                              \
+                 ((uint64_t)(seq) & ARTS_GUID_DB_SEQ_MASK) |                   \
+                 (((uint64_t)(rank) & ARTS_GUID_RANK_MASK)                     \
+                  << ARTS_GUID_RANK_SHIFT) |                                   \
+                 ((uint64_t)ARTS_GUID_DB << ARTS_GUID_TYPE_SHIFT)))
 
 /** Encode a byte size in [0, ARTS_DB_SIZE_MAX] into the 10-bit szhint field
  *  (ceil — the decoded bound always covers the size).  A Debug build asserts
@@ -182,15 +181,16 @@ static inline uint64_t arts_db_szhint_bound(arts_guid_t guid) {
 arts_guid_t arts_db_guid_mint(uint64_t len);
 
 /**
- * @brief Create a GUID for a given node rank and type.
+ * @brief Mint an EDT's or an event's GUID homed on @p rank.
  *
- * Allocates a new key on @p route and packs it with @p type.
+ * Takes the next key of the calling thread's counter for (@p rank, @p type)
+ * and builds the GUID of kind @p type from it.
  *
- * @param route Target node rank.
- * @param type  Object kind tag (@ref arts_guid_kind_t), passed as unsigned int
- *              for internal flexibility (callers may supply pre-cast values).
- *              A flat kind only: ARTS_GUID_DB ends the run, since a data
- *              block's GUID comes from arts_db_guid_mint.
+ * @param rank  Home rank, a rank of this run.
+ * @param type  Object kind (@ref arts_guid_kind_t), passed as unsigned int
+ *              (callers may supply pre-cast values).  A flat kind only:
+ *              ARTS_GUID_DB ends the run, since a data block's GUID comes
+ *              from arts_db_guid_mint.
  * @return A new GUID.
  */
 arts_guid_t arts_guid_create_for_rank(unsigned int rank, unsigned int type);
@@ -221,19 +221,17 @@ void arts_guid_key_generator_init();
  *  (global cleanup, after the other runtime threads stopped). */
 void arts_guid_generator_cleanup();
 
-/**
- * @brief Extract the 48-bit key portion of a GUID.
- *
- * @param guid GUID to query.
- * @return The node-local key value.
- */
-uint64_t arts_guid_get_key(arts_guid_t guid);
+/** The key the route table places a GUID by, and the GPU placement hashes:
+ *  an EDT's or an event's flat key, a data block's [szhint | seq]. */
+static inline uint64_t arts_guid_route_key(arts_guid_t guid) {
+  return (uint64_t)guid & ARTS_GUID_KEY_MASK;
+}
 
 /**
- * @brief Hash a GUID's key for routing-table lookups.
+ * @brief The GPU a GUID hashes to.
  *
  * @param guid GUID to hash.
- * @return Hash value derived from the key field.
+ * @return Its route key modulo the node's GPU count.
  */
 uint64_t arts_guid_hash_key(arts_guid_t guid);
 
@@ -242,9 +240,14 @@ uint64_t arts_guid_hash_key(arts_guid_t guid);
  *  @c arts_guid_reserve_range(kind, size, ARTS_HINT_ROUND_ROBIN).
  *  @c arts_guid_from_index / @c arts_guid_index_from detect this marker
  *  and place individual GUIDs round-robin across ranks (home = idx % nrank).
- *  A real rank is below it: a run has at most 16382 ranks (0..0x3FFD), and
- *  0x3FFF is reserved as well. */
+ *  A real rank is below it: a run has at most ARTS_GUID_RANK_COUNT_MAX
+ *  ranks. */
 #define ARTS_DISTRIBUTED_RANK 0x3FFE
+
+/** The most ranks a run may have (a larger run is refused before any rank
+ *  starts): every rank of a run fits the rank field, below
+ *  ARTS_DISTRIBUTED_RANK. */
+#define ARTS_GUID_RANK_COUNT_MAX ((unsigned int)(ARTS_GUID_RANK_MASK - 1))
 
 #ifdef __cplusplus
 }

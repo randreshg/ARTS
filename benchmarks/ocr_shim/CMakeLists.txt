@@ -125,6 +125,36 @@ if(ARTS_BUILD_TESTS AND ARTS_TEST_REFERENCE_TREE)
     endforeach()
 endif()
 
+# ocrAffinityQuery answers the rank an object lives on, which a hint made from
+# the answer reaches.  No cell changes it, so it is built and registered in the
+# reference tree only.
+add_executable(ocr_shim_affinity_query EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/tests/shim/affinity_query.c
+    $<TARGET_OBJECTS:ocr_arts_objects>)
+target_include_directories(ocr_shim_affinity_query PRIVATE
+    ${OCR_ROOT}/inc ${SHIM_OCR_OPTIONS_DIR})
+target_compile_definitions(ocr_shim_affinity_query PRIVATE
+    ENABLE_EXTENSION_AFFINITY ${SHIM_OCR_TYPE_DEFINE})
+set_property(TARGET ocr_shim_affinity_query PROPERTY
+    POSITION_INDEPENDENT_CODE OFF)
+target_compile_options(ocr_shim_affinity_query PRIVATE ${ARTS_NON_PIE_COMPILE_OPTIONS})
+target_link_options(ocr_shim_affinity_query PRIVATE ${ARTS_NON_PIE_LINK_OPTIONS})
+target_link_libraries(ocr_shim_affinity_query PRIVATE arts_static)
+if(ARTS_BUILD_TESTS AND ARTS_TEST_REFERENCE_TREE)
+    set_target_properties(ocr_shim_affinity_query PROPERTIES
+        EXCLUDE_FROM_ALL FALSE)
+    register_single_node_test(ocr_shim_affinity_query TIMEOUT 30)
+    register_multinode_test(ocr_shim_affinity_query TIMEOUT 60)
+    foreach(_t ocr_shim_affinity_query ocr_shim_affinity_query_2n_9w_1p
+            ocr_shim_affinity_query_4n_4w_1p
+            ocr_shim_affinity_query_2n_8w_2p)
+        arts_test_properties(${_t} PROPERTIES
+            PASS_REGULAR_EXPRESSION
+            "PASS: ocrAffinityQuery names the rank of a block and of an event"
+            FAIL_REGULAR_EXPRESSION "FAIL")
+    endforeach()
+endif()
+
 # An EW dependence is refused with an abort, a death by a signal the runner
 # cannot be told to expect, so a bash wrapper turns SIGABRT's status (134) into
 # 0 and any other end into a failure; the refusal line is the pass regex.  No

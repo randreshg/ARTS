@@ -118,8 +118,8 @@ bool arts_route_table_set_destroyed_item(arts_guid_t key,
   (void)cb;
   return false;
 }
-void arts_route_table_delete_unpublished(arts_guid_t key, void *obj) {
-  (void)key;
+void arts_route_table_delete_unpublished(arts_guid_kind_t kind, void *obj) {
+  (void)kind;
   (void)obj;
 }
 
@@ -155,8 +155,9 @@ ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 static int g_obj = 0xABCD;
 static void noop_deleter(void *o) { (void)o; }
 
-#define G_CREATE ((arts_guid_t)0x5001u)
-#define G_OTHER ((arts_guid_t)0x5002u)
+#define G_CREATE ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, 0x5001u)
+#define G_OTHER ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, 0x5002u)
+#define G_INSTALLED ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, 0x1234u)
 
 static void after_park_hook(arts_route_item_t *slot) {
   enum hook_mode m =
@@ -337,7 +338,7 @@ static void *installer_fn(void *vp) {
    * install: dispatch verifies the pinned value by its tag, so an unstamped
    * cb is treated as a stranger's and never dispatched. */
   arts_shared_ptr_t cb = arts_shared_make(&g_obj, noop_deleter);
-  arts_shared_set_tag(cb, 0x1234u);
+  arts_shared_set_tag(cb, (uint64_t)G_INSTALLED);
   arts_shared_ptr_t mine = arts_shared_copy(cb);
   arts_shared_slot_store(&g_slot.value, cb);
   arts_shared_set_home(cb, &g_slot);
@@ -357,8 +358,7 @@ int main(void) {
     arts_lf_stack_init(&g_slot.ooo_list);
     /* The slot must carry the key the payloads are deferred for: the dispatch
      * compares them, since a returned slot may belong to another GUID. */
-    atomic_store_explicit(&g_slot.key, (arts_guid_t)0x1234u,
-                          memory_order_relaxed);
+    atomic_store_explicit(&g_slot.key, G_INSTALLED, memory_order_relaxed);
     atomic_store_explicit(&g_dispatched, 0, memory_order_relaxed);
 
     _Atomic(int) gate;

@@ -135,7 +135,7 @@ static arts_guid_t g_fill[COLLISION_RESOLVES];
 static arts_guid_t g_extra[4];
 
 static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_MAKE(ARTS_GUID_DB, 0, seq);
+  return ARTS_GUID_DB_MAKE(0, 0, seq);
 }
 
 /* A one-thread rank whose table is a SHIFT root with window 0 full, and keys

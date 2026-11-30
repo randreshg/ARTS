@@ -83,7 +83,6 @@
 #define ARTS_NOHINT_DB_ROUNDROBIN 0
 #endif
 
-ARTS_TYPE_NAME;
 ARTS_DB_TYPE_NAME;
 DB_MODE_NAME;
 
@@ -563,7 +562,7 @@ static void db_create_install(arts_shared_ptr_t cb, arts_guid_t guid) {
  * pointer handed out is its image, NULL for a create that takes no hold. */
 static void db_create_enter(struct arts_db_s *db, arts_guid_t guid,
                             bool acquires, void **addr) {
-  arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid, ARTS_GUID_DB);
   db->self_cb = cb;
   if (acquires) {
     arts_db_auto_acquire(arts_shared_copy(cb));
@@ -688,7 +687,7 @@ void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p) {
   arts_guid_t guid = arts_db_guid_mint(p->db_size);
   struct arts_db_s *db =
       db_home_descriptor(guid, p->db_size, ARTS_DB, acquires, p);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid, ARTS_GUID_DB);
   db->self_cb = cb;
   /* This body's own reference, for its reads after the install. */
   arts_shared_ptr_t mine = arts_shared_copy(cb);

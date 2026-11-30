@@ -77,8 +77,8 @@ bool arts_route_table_set_destroyed_item(arts_guid_t key,
   (void)cb;
   return false;
 }
-void arts_route_table_delete_unpublished(arts_guid_t key, void *obj) {
-  (void)key;
+void arts_route_table_delete_unpublished(arts_guid_kind_t kind, void *obj) {
+  (void)kind;
   (void)obj;
 }
 

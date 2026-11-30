@@ -52,10 +52,9 @@
 #define FAR 66u
 #define NRANKS 70u
 #define SIZE 64u
-#define GUID_A ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(1u, 0x71u))
-#define GUID_B ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(1u, 0x72u))
-#define GUID_EMPTY                                                             \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(0u, 0x73u))
+#define GUID_A ARTS_GUID_DB_MAKE(HOME, 1u, 0x71u)
+#define GUID_B ARTS_GUID_DB_MAKE(HOME, 1u, 0x72u)
+#define GUID_EMPTY ARTS_GUID_DB_MAKE(HOME, 0u, 0x73u)
 
 unsigned int arts_global_rank_id = HOME;
 unsigned int arts_global_rank_count = 4u;

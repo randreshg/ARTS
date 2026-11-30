@@ -114,7 +114,7 @@ static arts_guid_t g_keys[NCOLLIDE];
 static int collect_colliding_keys(void) {
   int found = 0;
   for (uint64_t k = 1; k < 5000000 && found < NCOLLIDE; k++) {
-    arts_guid_t g = ARTS_GUID_MAKE(ARTS_GUID_DB, 0, k);
+    arts_guid_t g = ARTS_GUID_DB_MAKE(0, 0, k);
     if (get_route_table_key((uint64_t)g, ROOT_SHIFT) == 0) {
       g_keys[found++] = g;
     }
@@ -214,7 +214,7 @@ static const char *largest_segment_refuses_growth(char *out, size_t cap) {
     last->size = 1u << 31;
     int claimed = 0;
     for (uint64_t k = 1; claimed <= COLLISION_RESOLVES; k++) {
-      arts_guid_t g = ARTS_GUID_MAKE(ARTS_GUID_DB, 0, k);
+      arts_guid_t g = ARTS_GUID_DB_MAKE(0, 0, k);
       if (get_route_table_key((uint64_t)g, last->shift) == 0) {
         (void)arts_route_table_search_for_empty(last, g);
         claimed++;

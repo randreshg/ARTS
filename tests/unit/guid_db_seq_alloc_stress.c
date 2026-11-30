@@ -62,7 +62,7 @@ static void *minter(void *arg) {
   out->count = 0;
   for (unsigned i = 0; i < MINTS_PER_THREAD; i++) {
     arts_guid_t g = arts_db_guid_mint((uint64_t)i);
-    out->seqs[out->count++] = ARTS_GUID_DB_GET_SEQ(ARTS_GUID_GET_KEY(g));
+    out->seqs[out->count++] = ARTS_GUID_DB_GET_SEQ(g);
   }
   return NULL;
 }

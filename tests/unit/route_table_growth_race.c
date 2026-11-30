@@ -140,7 +140,7 @@ static void *reserver(void *vp) {
       g_got[r] = slot;
       if (retired_key(k) && r % 2 == 0) {
         arts_shared_ptr_t cb =
-            arts_route_table_make_handle(&g_obj[k], g_keys[k]);
+            arts_route_table_make_handle(&g_obj[k], g_keys[k], ARTS_GUID_DB);
         arts_shared_ptr_t mine = arts_shared_copy(cb);
         if (install_if_absent(cb, g_keys[k])) {
           unsigned i = atomic_fetch_add_explicit(&g_ann_cursor, 1u,
@@ -202,7 +202,7 @@ static uint64_t rnd(void) {
 }
 
 static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_MAKE(ARTS_GUID_DB, 0, seq);
+  return ARTS_GUID_DB_MAKE(0, 0, seq);
 }
 
 static arts_guid_t g_collide[COLLIDE];
@@ -214,7 +214,7 @@ static void prepare_round(arts_route_table_t *root) {
   }
   for (int i = COLLIDE; i < NKEYS;) {
     /* A spread key: any window, any key not already drawn. */
-    arts_guid_t g = db_guid(1 + (rnd() & ((1ull << 36) - 1)));
+    arts_guid_t g = db_guid(1 + rnd() % ((1ull << 36) - 1));
     int dup = 0;
     for (int j = 0; j < i; j++) {
       dup |= g_keys[j] == g;

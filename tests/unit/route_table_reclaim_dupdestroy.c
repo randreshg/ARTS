@@ -69,7 +69,8 @@ void arts_ooo_free_all(struct arts_route_item_s *s) { (void)s; }
  * install.  A win returns that reference; a loss abandons the control block
  * (the object stays the caller's) and returns NULL. */
 static arts_shared_ptr_t install_obj(void *obj, arts_guid_t key) {
-  arts_shared_ptr_t cb = arts_route_table_make_handle(obj, key);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(obj, key, ARTS_GUID_EVENT);
   arts_shared_ptr_t mine = arts_shared_copy(cb);
   if (install_if_absent(cb, key)) {
     return mine;

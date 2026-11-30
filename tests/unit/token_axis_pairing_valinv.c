@@ -164,11 +164,9 @@ static void self_leave(void);
 #define OTHER 2u
 #define SIZE 64u
 /* A block whose GUID bounds its size: a first touch sends a landing. */
-#define GUID_SIZED                                                             \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(1u, 0x51u))
+#define GUID_SIZED ARTS_GUID_DB_MAKE(HOME, 1u, 0x51u)
 /* A zero-size block's: its name bounds its size at 0. */
-#define GUID_EMPTY                                                             \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(0u, 0x53u))
+#define GUID_EMPTY ARTS_GUID_DB_MAKE(HOME, 0u, 0x53u)
 
 unsigned int arts_global_rank_id = REQ;
 unsigned int arts_global_rank_count = 2u;
@@ -259,6 +257,7 @@ bool arts_net_send_held_read(int rank, const char *message,
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
+UNREACHED(arts_guid_kind_t arts_guid_get_kind(arts_guid_t g))
 UNREACHED(void arts_db_free(void *ptr))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
@@ -275,8 +274,8 @@ UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
-UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o,
-                                                         arts_guid_t k))
+UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o, arts_guid_t k,
+                                                         arts_guid_kind_t kind))
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
 UNREACHED(
@@ -1560,8 +1559,7 @@ static void destroy_arrives(void) {
 #define FAR 66u
 #define FAR_RANKS 70u
 /* A second block of the same home, in the scenario that runs two. */
-#define GUID_SECOND                                                            \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(1u, 0x55u))
+#define GUID_SECOND ARTS_GUID_DB_MAKE(HOME, 1u, 0x55u)
 /* A home's token as another rank's notice carries it, opaque here. */
 #define FOREIGN_HOME_TOKEN ((uint64_t)0x40c0ffee00u)
 

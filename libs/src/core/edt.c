@@ -148,8 +148,8 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   /* lifecycle/deleter handled by the route_table cb (deleter-by-kind) on
    * install.  The only per-object shared field is self_cb (a non-owning alias
    * to that cb): zero-initialised here (calloc / left NULL on a caller-provided
-   * buffer) and armed by the create body from its install handle.  Kind comes
-   * from the GUID (bits 63-62); total size from
+   * buffer) and armed by the create body from its install handle.  The kind
+   * is the EDT's, which the create body passes to the install; total size from
    * arts_edt_total_size(paramc/depc) — no per-object header stores them. */
   (void)edt_space;
 
@@ -687,7 +687,7 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
    * and retired meanwhile, or a destroy the drain replays retires it; it is
    * also the reference of the installer's own that the install's drain runs
    * on. */
-  arts_shared_ptr_t cb = arts_route_table_make_handle(edt, guid);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(edt, guid, ARTS_GUID_EDT);
   edt->self_cb = cb;
   arts_shared_ptr_t pin = arts_shared_copy(cb);
   if (!arts_route_table_install_handle_into(slot, cb, guid)) {

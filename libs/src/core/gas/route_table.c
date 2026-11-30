@@ -98,7 +98,7 @@ static void route_div_make(uint64_t d, uint64_t *mul, uint8_t *shift) {
   *shift = (uint8_t)s;
 }
 
-/* A key's table, from its 48-bit key alone: with S keys per rank slice and
+/* A key's table, from its route key alone: with S keys per rank slice and
  * kpt per thread block, r = key / S, t = (key mod S) / kpt and
  * v = (key mod S) mod kpt, and the table is (t + r + (v >> chunk_shift)) mod
  * T.  For a flat key r, t and v are the rank, thread and counter that minted
@@ -108,7 +108,7 @@ static void route_div_make(uint64_t d, uint64_t *mul, uint8_t *shift) {
  * No thread or rank identity and no table state is read, so every thread of
  * the rank finds a key in the one table it was reserved in. */
 static inline arts_route_table_t *arts_get_route_table(arts_guid_t guid) {
-  uint64_t key = ARTS_GUID_GET_KEY(guid);
+  uint64_t key = arts_guid_route_key(guid);
   uint64_t rank =
       route_div(key, route_place.slice_mul, route_place.slice_shift);
   uint64_t off = key - rank * route_place.slice;
@@ -124,10 +124,10 @@ static inline arts_route_table_t *arts_get_route_table(arts_guid_t guid) {
 }
 
 /* ── Per-kind deleter dispatch (registration) ───────────────────────────────
- * Install wraps the object in a shared cb; the cb's deleter is chosen by GUID
- * kind so create call sites keep the (obj, key, ...) signature.  Each object
- * type REGISTERS its deleter here at startup (a constructor in db.c / edt.c /
- * sync/event.c).  route_table does NOT reference the per-type
+ * Install wraps the object in a shared cb whose deleter is the one registered
+ * for the kind its installer passes, the type of the object it installs.
+ * Each object type REGISTERS its deleter here at startup (a constructor in
+ * db.c / edt.c / event.c).  route_table does NOT reference the per-type
  * deleter symbols by name — that would create a backward cross-object-library
  * link dependency (arts_gas → arts_memory/arts_compute) that breaks the CUDA
  * lib's separate-object-library structure.  Registration decouples it: each
@@ -147,8 +147,8 @@ static inline void (*deleter_for_kind(arts_guid_kind_t k))(void *) {
                                                           : NULL;
 }
 
-void arts_route_table_delete_unpublished(arts_guid_t key, void *obj) {
-  void (*deleter)(void *) = deleter_for_kind(arts_guid_get_kind(key));
+void arts_route_table_delete_unpublished(arts_guid_kind_t kind, void *obj) {
+  void (*deleter)(void *) = deleter_for_kind(kind);
   if (deleter != NULL) {
     deleter(obj);
   }
@@ -799,9 +799,9 @@ static route_install_t route_install_empty(arts_route_item_t *slot,
   return ROUTE_INSTALL_WON;
 }
 
-arts_shared_ptr_t arts_route_table_make_handle(void *obj, arts_guid_t key) {
-  arts_shared_ptr_t cb =
-      arts_shared_make(obj, deleter_for_kind(arts_guid_get_kind(key)));
+arts_shared_ptr_t arts_route_table_make_handle(void *obj, arts_guid_t key,
+                                               arts_guid_kind_t kind) {
+  arts_shared_ptr_t cb = arts_shared_make(obj, deleter_for_kind(kind));
   arts_shared_set_tag(cb, (uint64_t)key);
   return cb;
 }

@@ -150,7 +150,8 @@ void arts_ooo_drain_on(struct arts_route_item_s *s,
  * install.  A win returns that reference; a loss abandons the control block
  * (the object stays the caller's) and returns NULL. */
 static arts_shared_ptr_t install_obj(void *obj, arts_guid_t key) {
-  arts_shared_ptr_t cb = arts_route_table_make_handle(obj, key);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(obj, key, ARTS_GUID_EVENT);
   arts_shared_ptr_t mine = arts_shared_copy(cb);
   if (install_if_absent(cb, key)) {
     return mine;
@@ -252,7 +253,7 @@ static int run_a(void) {
   atomic_store_explicit(&g_deletes, 0, memory_order_relaxed);
   g_drains = 0;
   int *obj = new_obj(1);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(obj, g);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(obj, g, ARTS_GUID_EVENT);
   if (arts_route_table_live(NULL, g)) {
     FAIL("A: a NULL handle is live\n");
   }
@@ -319,13 +320,13 @@ static int run_b(void) {
   }
   arts_route_item_t *slot = slot_of(g);
   int *b = new_obj(3);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(b, g);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(b, g, ARTS_GUID_EVENT);
   spent_t s = spent_now();
   if (arts_route_table_install_handle_into(slot, cb, g)) {
     FAIL("B: installed over an occupant\n");
   }
   int *b3 = new_obj(30);
-  arts_shared_ptr_t cb3 = arts_route_table_make_handle(b3, g3);
+  arts_shared_ptr_t cb3 = arts_route_table_make_handle(b3, g3, ARTS_GUID_EVENT);
   if (arts_route_table_install_handle_into(slot, cb3, g3)) {
     FAIL("B: installed into a slot that names another key\n");
   }
@@ -379,7 +380,7 @@ static int run_c(void) {
   }
   arts_route_item_t *slot = slot_of(g);
   int *b = new_obj(5);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(b, g);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(b, g, ARTS_GUID_EVENT);
   spent_t s = spent_now();
   arts_shared_ptr_t ret = arts_route_table_install_or_get(slot, cb, g);
   SPENT("C: install_or_get on an occupant", s, 0, 1);
@@ -404,7 +405,7 @@ static int run_c(void) {
   arts_guid_t g2 = arts_guid_reserve(ARTS_GUID_EVENT, 0);
   arts_route_item_t *s2 = slot_of(g2);
   int *c = new_obj(6);
-  arts_shared_ptr_t cc = arts_route_table_make_handle(c, g2);
+  arts_shared_ptr_t cc = arts_route_table_make_handle(c, g2, ARTS_GUID_EVENT);
   s = spent_now();
   arts_shared_ptr_t r2 = arts_route_table_install_or_get(s2, cc, g2);
   SPENT("C: install_or_get into an empty slot", s, 0, 0);
@@ -430,7 +431,7 @@ static int run_c(void) {
   }
   arts_shared_release(&h0);
   int *d = new_obj(8);
-  arts_shared_ptr_t cd = arts_route_table_make_handle(d, g3);
+  arts_shared_ptr_t cd = arts_route_table_make_handle(d, g3, ARTS_GUID_EVENT);
   s = spent_now();
   arts_shared_ptr_t r3 = arts_route_table_install_or_get(s3, cd, g3);
   SPENT("C: install_or_get on a slot that changed hands", s, 1, 0);
@@ -499,7 +500,7 @@ static int run_d(void) {
   arts_shared_release(&looked);
 
   int *u = new_obj(11);
-  arts_shared_ptr_t cu = arts_route_table_make_handle(u, g);
+  arts_shared_ptr_t cu = arts_route_table_make_handle(u, g, ARTS_GUID_EVENT);
   o = arts_route_table_borrow_or_lookup(cu, g, &looked);
   if (o != a2 || looked != ha2) {
     FAIL("D: an unpublished handle did not resolve to the installed "
@@ -540,7 +541,8 @@ static int run_e(void) {
   g_drains = 0;
 
   arts_guid_t g1 = arts_guid_reserve(ARTS_GUID_EVENT, 0);
-  arts_shared_ptr_t cb1 = arts_route_table_make_handle(new_obj(12), g1);
+  arts_shared_ptr_t cb1 =
+      arts_route_table_make_handle(new_obj(12), g1, ARTS_GUID_EVENT);
   arts_shared_ptr_t h1 = arts_shared_copy(cb1);
   if (!arts_route_table_install_handle_into(slot_of(g1), cb1, g1) ||
       arts_shared_home(h1) != (void *)slot_of(g1) ||
@@ -549,7 +551,8 @@ static int run_e(void) {
   }
 
   arts_guid_t g3 = arts_guid_reserve(ARTS_GUID_EVENT, 0);
-  arts_shared_ptr_t cb3 = arts_route_table_make_handle(new_obj(15), g3);
+  arts_shared_ptr_t cb3 =
+      arts_route_table_make_handle(new_obj(15), g3, ARTS_GUID_EVENT);
   arts_shared_ptr_t h3 = arts_shared_copy(cb3);
   if (!arts_route_table_install_handle_fresh(cb3, g3) ||
       arts_shared_home(h3) != (void *)slot_of(g3) ||
@@ -667,7 +670,8 @@ static int run_g(void) {
   /* A won install: no home before its CAS, the slot after it. */
   arts_guid_t g1 = arts_guid_reserve(ARTS_GUID_EVENT, 0);
   arts_route_item_t *s1 = slot_of(g1);
-  arts_shared_ptr_t c1 = arts_route_table_make_handle(new_obj(19), g1);
+  arts_shared_ptr_t c1 =
+      arts_route_table_make_handle(new_obj(19), g1, ARTS_GUID_EVENT);
   arts_shared_ptr_t h1 = arts_shared_copy(c1);
   g_move_slot = s1;
   g_move_cb = c1;
@@ -686,7 +690,8 @@ static int run_g(void) {
   /* A lost install writes no home. */
   arts_guid_t g = arts_guid_reserve(ARTS_GUID_EVENT, 0);
   arts_route_item_t *slot = slot_of(g);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(new_obj(18), g);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(new_obj(18), g, ARTS_GUID_EVENT);
   g_move_slot = slot;
   g_move_cb = cb;
   g_home_in_window = &g_window_unrun;
@@ -758,7 +763,8 @@ static int run_h(void) {
   atomic_store_explicit(&g_deletes, 0, memory_order_relaxed);
   h_key = arts_guid_reserve(ARTS_GUID_EVENT, 0);
   arts_route_item_t *slot = slot_of(h_key);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(new_obj(20), h_key);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(new_obj(20), h_key, ARTS_GUID_EVENT);
   h_holder = arts_shared_copy(cb);
   h_live_in_window = true;
   h_retired_in_window = false;
@@ -819,7 +825,8 @@ static int run_j(void) {
   arts_route_table_t *table = arts_route_table_new(64, 6);
   arts_guid_t g = arts_guid_reserve(ARTS_GUID_EVENT, 0);
   arts_route_item_t *item = arts_route_table_search_for_empty(table, g);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(new_obj(22), g);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(new_obj(22), g, ARTS_GUID_EVENT);
   arts_shared_ptr_t holder = arts_shared_copy(cb);
   if (!arts_route_table_install_handle_into(item, cb, g) ||
       !arts_route_table_live(holder, g)) {
@@ -873,7 +880,8 @@ static int run_k(void) {
   for (int v = K_HELD; v <= K_KEPT; v++) {
     arts_guid_t g = arts_guid_reserve(ARTS_GUID_EVENT, 0);
     arts_route_item_t *item = arts_route_table_search_for_empty(table, g);
-    arts_shared_ptr_t cb = arts_route_table_make_handle(new_obj(v), g);
+    arts_shared_ptr_t cb =
+        arts_route_table_make_handle(new_obj(v), g, ARTS_GUID_EVENT);
     arts_shared_ptr_t mine = arts_shared_copy(cb);
     if (!arts_route_table_install_handle_into(item, cb, g)) {
       FAIL("K: the install of object %d failed\n", v);
@@ -916,7 +924,8 @@ static int run_k(void) {
 /* ── I: an install with no reference of the caller's own (child) ───────── */
 static void child_unheld_install(void) {
   arts_guid_t g = arts_guid_reserve(ARTS_GUID_EVENT, 0);
-  arts_shared_ptr_t cb = arts_route_table_make_handle(new_obj(21), g);
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(new_obj(21), g, ARTS_GUID_EVENT);
   (void)arts_route_table_install_handle_into(slot_of(g), cb, g);
   (void)fprintf(stderr, "child: the unheld install returned\n");
   _exit(3);

@@ -44,16 +44,6 @@ extern "C" {
 
 #include "arts/runtime_types.h"
 
-/* Indexed by arts_guid_kind_t value (RESERVED=0, DB=1, EVENT=2, EDT=3).
- * Array size == ARTS_GUID_LAST (4); slot 0 is the reserved/NULL sentinel. */
-#define ARTS_TYPE_NAME                                                         \
-  const char *const arts_type_name[] = {"ARTS_GUID_RESERVED", "ARTS_GUID_DB",  \
-                                        "ARTS_GUID_EVENT", "ARTS_GUID_EDT"}
-
-#define GET_TYPE_NAME(x) arts_type_name[x]
-
-extern const char *const arts_type_name[];
-
 /* Internal-only access modes used by GPU dispatch, in the reserved range
  * arts.h anchors with DB_MODE_INTERNAL_BASE.  Each constant is cast to the
  * public type so it can be stored in arts_edt_dep_t.mode and compared

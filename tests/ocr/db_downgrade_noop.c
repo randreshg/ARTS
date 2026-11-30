@@ -3,10 +3,10 @@
  * The calls of arts_db_downgrade_release that change nothing: on a hold already
  * read only (an RO dependence, or a second downgrade), on a hold released
  * before the call, and on GUIDs the EDT does not hold (NULL_GUID, an event's
- * GUID, a block it never held, a block it created with
- * ARTS_DB_PROP_NO_ACQUIRE).  A slot that carries an event's GUID in DB_MODE_RW
- * holds nothing either: a downgrade or a release of that GUID leaves the slot
- * as it is.  One downgrade is made from a function the body calls back through
+ * GUID that no slot carries, a block it never held, a block it created with
+ * ARTS_DB_PROP_NO_ACQUIRE).  A slot that carries NULL_GUID in DB_MODE_RW holds
+ * nothing either: a downgrade or a release of NULL_GUID leaves the slot as it
+ * is.  One downgrade is made from a function the body calls back through
  * qsort, which acts on the running EDT's hold like a call from the body itself.
  *
  * The oracle for the holds is the later writer: an RW acquisition on another
@@ -27,8 +27,8 @@
 #define SZ (WORDS * sizeof(uint64_t))
 
 enum { B_RO, B_RW, B_CMP, B_CRE, NB };
-/* D's fourth slot: an event's GUID in DB_MODE_RW. */
-#define S_EVT 3u
+/* D's fourth slot: NULL_GUID in DB_MODE_RW. */
+#define S_NULL 3u
 static const uint64_t g_base[NB] = {0x1000u, 0x2000u, 0x3000u, 0x4000u};
 
 static void fill(uint64_t *p, uint64_t base) {
@@ -74,7 +74,7 @@ static int downgrading_compare(const void *a, const void *b) {
 }
 
 /* paramv: the next stage, never-held block, event.  depv: B_RO (RO), B_RW
- * (RW), B_CMP (RW), S_EVT (the event, RW). */
+ * (RW), S_NULL (NULL_GUID, RW). */
 static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
                            uint32_t depc, arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -132,15 +132,18 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
   arts_db_downgrade_release(cre);
 
   /* Nothing held. */
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot");
   arts_db_downgrade_release(NULL_GUID);
-  expect_slot(&depv[S_EVT], event, NULL, DB_MODE_RW,
-              "an event's GUID in an RW slot");
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot after a downgrade");
+  arts_db_release(NULL_GUID);
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot after a release");
   arts_db_downgrade_release(event);
-  expect_slot(&depv[S_EVT], event, NULL, DB_MODE_RW,
-              "an event's GUID in an RW slot after a downgrade");
   arts_db_release(event);
-  expect_slot(&depv[S_EVT], event, NULL, DB_MODE_RW,
-              "an event's GUID in an RW slot after a release");
+  expect_slot(&depv[S_NULL], NULL_GUID, NULL, DB_MODE_RW,
+              "NULL_GUID in an RW slot after an event's GUID");
   arts_db_downgrade_release(never);
   void *none = NULL;
   arts_guid_t lazy =
@@ -257,7 +260,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t d = arts_edt_create(
       downgrader_edt, 3, dparam, 4,
       &(arts_edt_hint_t){.rank = dr, .completion_event = d_done});
-  arts_edt_satisfy_slot(d, S_EVT, event, DB_MODE_RW);
+  arts_edt_satisfy_slot(d, S_NULL, NULL_GUID, DB_MODE_RW);
   arts_add_dependence(ro, d, B_RO, DB_MODE_RO);
   arts_add_dependence(rw, d, B_RW, DB_MODE_RW);
   arts_add_dependence(cmp, d, B_CMP, DB_MODE_RW);

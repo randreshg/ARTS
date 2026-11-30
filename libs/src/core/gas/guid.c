@@ -114,9 +114,16 @@ static uint64_t db_seq_mint_one(void) {
   return c->cur++;
 }
 
+/* A thread's counter rows: one per (home, flat kind), the event's then the
+ * EDT's. */
+#define GUID_FLAT_KINDS 2u
+
 uint64_t *arts_guid_generator_get_key(unsigned int rank, unsigned int type) {
-  return &arts_node_info
-              .keys[arts_thread_info.thread_id][(rank * ARTS_GUID_LAST) + type];
+  assert((type == ARTS_GUID_EVENT || type == ARTS_GUID_EDT) &&
+         "only an EDT's or an event's key is counted");
+  return &arts_node_info.keys[arts_thread_info.thread_id]
+                             [(rank * GUID_FLAT_KINDS) +
+                              (type == ARTS_GUID_EDT ? 1u : 0u)];
 }
 
 /* The first key of the calling thread's flat-kind block. */
@@ -125,17 +132,11 @@ static inline uint64_t thread_block_base(void) {
          (arts_guid_keys_per_thread * (uint64_t)arts_thread_info.thread_id);
 }
 
-/* The home a GUID is minted for.  Sentinel rank values
- * (ARTS_HINT_CURRENT_RANK, ARTS_HINT_ROUND_ROBIN) must be resolved to a real
- * rank by the caller before reaching the encoder.  They are stored in 32-bit
- * hint fields and would not fit in the 14-bit GUID rank field (silent
- * truncation).  Guard explicitly so mis-routed sentinels fail loudly. */
+/* The home a GUID is minted for: a rank of this run.  The caller resolves
+ * the hint sentinels (ARTS_HINT_CURRENT_RANK, ARTS_HINT_ROUND_ROBIN) before
+ * the encoder, and a run has at most ARTS_GUID_RANK_COUNT_MAX ranks, so a
+ * home that passes fits the rank field. */
 static void guid_home_check(unsigned int rank) {
-  if (rank > ARTS_GUID_RANK_MASK) {
-    ARTS_ERROR("GUID encode: rank %u exceeds 14-bit field "
-               "(max %lu) — caller must resolve sentinel ranks first",
-               rank, (unsigned long)ARTS_GUID_RANK_MASK);
-  }
   if (rank >= arts_global_rank_count) {
     /* The flat mint indexes each thread's counter row by home, sized to the
      * live rank count — an out-of-range home would be a heap write, not a
@@ -161,7 +162,7 @@ arts_guid_t arts_guid_create_for_rank_internal(unsigned int rank,
   } else {
     ARTS_ERROR("GUID generation failed: out of keys");
   }
-  return ARTS_GUID_MAKE(type, rank, key);
+  return ARTS_GUID_MAKE_FLAT(type, rank, key);
 }
 
 arts_guid_t arts_guid_create_for_rank(unsigned int rank, unsigned int type) {
@@ -169,9 +170,8 @@ arts_guid_t arts_guid_create_for_rank(unsigned int rank, unsigned int type) {
 }
 
 arts_guid_t arts_db_guid_mint(uint64_t len) {
-  return ARTS_GUID_MAKE(
-      ARTS_GUID_DB, arts_global_rank_id,
-      ARTS_GUID_DB_KEY(arts_db_szhint_encode(len), db_seq_mint_one()));
+  return ARTS_GUID_DB_MAKE(arts_global_rank_id, arts_db_szhint_encode(len),
+                           db_seq_mint_one());
 }
 
 void arts_guid_generator_cleanup() {
@@ -210,17 +210,24 @@ void arts_guid_node_geometry_init(void) {
 }
 
 void arts_guid_key_generator_init() {
-  /* One counter per (rank, kind) in this thread's block, owned by this thread
-   * alone. */
+  /* One counter per (rank, flat kind) in this thread's block, owned by this
+   * thread alone. */
   arts_node_info.keys[arts_thread_info.thread_id] = (uint64_t *)arts_malloc(
-      sizeof(uint64_t) * ARTS_GUID_LAST * arts_global_rank_count);
-  for (unsigned int i = 0; i < ARTS_GUID_LAST * arts_global_rank_count; i++) {
+      sizeof(uint64_t) * GUID_FLAT_KINDS * arts_global_rank_count);
+  for (unsigned int i = 0; i < GUID_FLAT_KINDS * arts_global_rank_count; i++) {
     arts_node_info.keys[arts_thread_info.thread_id][i] = 1;
   }
 }
 
+/* The kind decode: arts_guid_get_kind and the range entries read a kind
+ * through it alone. */
+static inline arts_guid_kind_t guid_kind_of(arts_guid_t guid) {
+  return (arts_guid_kind_t)(((uint64_t)guid >> ARTS_GUID_TYPE_SHIFT) &
+                            ARTS_GUID_TYPE_MASK);
+}
+
 arts_guid_kind_t arts_guid_get_kind(arts_guid_t guid) {
-  return (arts_guid_kind_t)ARTS_GUID_GET_TYPE(guid);
+  return guid_kind_of(guid);
 }
 
 unsigned int arts_guid_get_rank(arts_guid_t guid) {
@@ -230,8 +237,6 @@ unsigned int arts_guid_get_rank(arts_guid_t guid) {
 bool arts_guid_is_local(arts_guid_t guid) {
   return (arts_global_rank_id == arts_guid_get_rank(guid));
 }
-
-uint64_t arts_guid_get_key(arts_guid_t guid) { return ARTS_GUID_GET_KEY(guid); }
 
 arts_guid_t arts_guid_reserve(arts_guid_kind_t kind, unsigned int rank) {
   if (kind != ARTS_GUID_EDT && kind != ARTS_GUID_EVENT) {
@@ -280,8 +285,8 @@ arts_guid_t arts_guid_reserve_range(arts_guid_kind_t kind, unsigned int size,
       *arts_guid_generator_get_key(r, (unsigned int)kind) = base_value + stride;
     }
     uint64_t encoded_key = base_value + thread_block_base();
-    return ARTS_GUID_MAKE((unsigned int)kind, ARTS_DISTRIBUTED_RANK,
-                          encoded_key);
+    return ARTS_GUID_MAKE_FLAT((unsigned int)kind, ARTS_DISTRIBUTED_RANK,
+                               encoded_key);
   }
   if (rank == ARTS_HINT_CURRENT_RANK) {
     rank = arts_global_rank_id;
@@ -292,7 +297,7 @@ arts_guid_t arts_guid_reserve_range(arts_guid_kind_t kind, unsigned int size,
 /* A range is a range of EDTs or of events; any other kind, a data block's
  * GUID or NULL_GUID among them, names no range. */
 static inline void range_kind_check(const char *entry, arts_guid_t range_guid) {
-  unsigned int kind = (unsigned int)ARTS_GUID_GET_TYPE(range_guid);
+  unsigned int kind = (unsigned int)guid_kind_of(range_guid);
   if (kind != ARTS_GUID_EDT && kind != ARTS_GUID_EVENT) {
     ARTS_ERROR("%s: GUID %lu is no range of EDTs or events", entry,
                (unsigned long)range_guid);
@@ -306,22 +311,22 @@ arts_guid_t arts_guid_from_index(arts_guid_t range_guid, unsigned int idx) {
      * Same (range, idx) on every rank yields the same GUID. */
     unsigned int nrank = arts_global_rank_count ? arts_global_rank_count : 1;
     unsigned int home = idx % nrank;
-    uint64_t key = ARTS_GUID_GET_KEY(range_guid) + (idx / nrank);
-    return ARTS_GUID_MAKE(ARTS_GUID_GET_TYPE(range_guid), home, key);
+    uint64_t key = ARTS_GUID_FLAT_KEY(range_guid) + (idx / nrank);
+    return ARTS_GUID_MAKE_FLAT(guid_kind_of(range_guid), home, key);
   }
   return range_guid + idx;
 }
 
 int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid) {
   range_kind_check("arts_guid_index_from", range_guid);
-  if (ARTS_GUID_GET_TYPE(range_guid) != ARTS_GUID_GET_TYPE(guid)) {
+  if (guid_kind_of(range_guid) != guid_kind_of(guid)) {
     return -1;
   }
   if (ARTS_GUID_GET_RANK(range_guid) == ARTS_DISTRIBUTED_RANK) {
     /* Inverse of round-robin: idx = key_offset * nrank + home. */
     unsigned int nrank = arts_global_rank_count ? arts_global_rank_count : 1;
-    uint64_t base_key = ARTS_GUID_GET_KEY(range_guid);
-    uint64_t guid_key = ARTS_GUID_GET_KEY(guid);
+    uint64_t base_key = ARTS_GUID_FLAT_KEY(range_guid);
+    uint64_t guid_key = ARTS_GUID_FLAT_KEY(guid);
     if (guid_key < base_key) {
       return -1;
     }
@@ -334,8 +339,8 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid) {
   if (ARTS_GUID_GET_RANK(range_guid) != ARTS_GUID_GET_RANK(guid)) {
     return -1;
   }
-  uint64_t start_key = ARTS_GUID_GET_KEY(range_guid);
-  uint64_t check_key = ARTS_GUID_GET_KEY(guid);
+  uint64_t start_key = ARTS_GUID_FLAT_KEY(range_guid);
+  uint64_t check_key = ARTS_GUID_FLAT_KEY(guid);
   if (check_key < start_key) {
     return -1;
   }
@@ -343,7 +348,7 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid) {
 }
 
 uint64_t arts_guid_hash_key(arts_guid_t guid) {
-  uint64_t key = arts_guid_get_key(guid);
+  uint64_t key = arts_guid_route_key(guid);
   return key % (uint64_t)arts_node_info.gpu;
 }
 

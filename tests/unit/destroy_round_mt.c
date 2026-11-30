@@ -229,8 +229,7 @@ static void rendezvous(unsigned int rounds) {
     spin(&spins);
   }
   for (uint64_t n = 1u; n <= rounds; n++) {
-    arts_guid_t guid =
-        ARTS_GUID_MAKE(ARTS_GUID_DB, 0u, ARTS_GUID_DB_KEY(1u, n));
+    arts_guid_t guid = ARTS_GUID_DB_MAKE(0u, 1u, n);
     arts_shared_ptr_t pin;
     struct arts_db_s *db = home_make(guid, rendezvous_deleter, &pin);
     if (!arts_db_destroy_begin(db)) {
@@ -379,9 +378,8 @@ static void *stress_framer(void *arg) {
   const struct stress_frame_s *f = (const struct stress_frame_s *)arg;
   arts_thread_info.thread_id = f->thread_id;
   for (unsigned int i = 0; i < f->rounds; i++) {
-    arts_guid_t guid = ARTS_GUID_MAKE(
-        ARTS_GUID_DB, 0u,
-        ARTS_GUID_DB_KEY(1u, ((uint64_t)f->thread_id << 32) + i + 1u));
+    arts_guid_t guid =
+        ARTS_GUID_DB_MAKE(0u, 1u, ((uint64_t)f->thread_id << 32) + i + 1u);
     /* The frame's own count, held across its finish. */
     arts_shared_ptr_t pin;
     struct arts_db_s *db = home_make(guid, stress_deleter, &pin);

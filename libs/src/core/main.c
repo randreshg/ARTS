@@ -106,16 +106,13 @@ int arts_rt(int argc, char **argv) {
   arts_config_load(&config);
 
   /* Checks of the run as a whole, made by every process of it before any
-   * rank starts.  GUID layout encodes rank in 14 bits, with the top value
-   * reserved as headroom beside ARTS_DISTRIBUTED_RANK (0x3FFE).  Cap the
-   * usable range at 2^14 - 2 = 16382 so encoded ranks never collide with the
-   * sentinel.  Anything higher than the field width would silently truncate
-   * during encoding. */
-  if (config.table_length > (ARTS_GUID_RANK_MASK - 1U)) {
+   * rank starts.  A GUID's rank field holds ARTS_GUID_RANK_COUNT_MAX ranks
+   * beside the round-robin sentinel ARTS_DISTRIBUTED_RANK; a rank past them
+   * would be truncated or taken for the sentinel at encoding. */
+  if (config.table_length > ARTS_GUID_RANK_COUNT_MAX) {
     ARTS_ERROR("Rank count %u exceeds GUID layout limit %u "
-               "(14-bit rank field, two values reserved). "
-               "Reduce node count or widen ARTS_GUID_RANK_BITS.",
-               config.table_length, ARTS_GUID_RANK_MASK - 1U);
+               "(ARTS_GUID_RANK_COUNT_MAX). Reduce the node count.",
+               config.table_length, ARTS_GUID_RANK_COUNT_MAX);
   }
   (void)arts_end_grace_s();
   arts_startup_check_run(&config);

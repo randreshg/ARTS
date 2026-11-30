@@ -75,8 +75,7 @@ static void self_send_refused(const char *what);
 #define HOME 0u
 #define REQ 1u
 #define SIZE 64u
-#define GUID_SIZED                                                             \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(1u, 0x61u))
+#define GUID_SIZED ARTS_GUID_DB_MAKE(HOME, 1u, 0x61u)
 #define PUBLISH_TXID 0x77u
 #define PATTERN 0x5au
 
@@ -148,6 +147,7 @@ bool arts_net_send_held_read(int rank, const char *message,
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
+UNREACHED(arts_guid_kind_t arts_guid_get_kind(arts_guid_t g))
 UNREACHED(void arts_db_free(void *ptr))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
@@ -163,8 +163,8 @@ UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
-UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o,
-                                                         arts_guid_t k))
+UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o, arts_guid_t k,
+                                                         arts_guid_kind_t kind))
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
 UNREACHED(

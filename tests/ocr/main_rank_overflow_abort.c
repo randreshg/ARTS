@@ -4,11 +4,11 @@
 ******************************************************************************/
 /// @file main_rank_overflow_abort.c
 /// @brief arts_rt aborts (exit 1) when the configured rank count exceeds the
-///        GUID layout limit (ARTS_GUID_RANK_MASK - 1 == 16382).
+///        GUID layout limit (ARTS_GUID_RANK_COUNT_MAX == 16382).
 ///
 /// arts_rt guards config.table_length among its checks of the run as a whole,
 /// BEFORE any transport setup or process launch:
-///   if (table_length > ARTS_GUID_RANK_MASK - 1U) ARTS_ERROR(...);
+///   if (table_length > ARTS_GUID_RANK_COUNT_MAX) ARTS_ERROR(...);
 /// ARTS_ERROR ends the process with status 1.  The check comes first
 /// so an over-limit node count aborts before the spawner would ever fork that
 /// many processes.

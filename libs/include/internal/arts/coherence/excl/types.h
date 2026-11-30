@@ -89,8 +89,9 @@ extern "C" {
  *   owner-bit  = 1 when this node holds data ownership (fast-path RW/RO).
  *   rw_st/ro_st ∈ {IDLE=0, REQ=1, GRANT=2, and for ro_st GRANT_PURGE=3} —
  *                local RW/RO protocol state.
- *   migrate_target = 14-bit rank of the next RW owner (set by home FORWARD);
- *                    ARTS_EXCL_NO_TARGET (0x3FFF) = no pending migration.
+ *   migrate_target = rank of the next RW owner (set by home FORWARD);
+ *                    ARTS_EXCL_NO_TARGET (the field's every bit, above
+ *                    every rank) = no pending migration.
  *   wc         = #RW EDTs on this rank acquired-not-released: parked on the
  *                write request while rw_st is REQ, holders under GRANT.
  *   rc         = #RO EDTs on this rank counted in the word: the readers
@@ -127,7 +128,7 @@ extern "C" {
 /* Field widths and shifts. */
 #define CACHE_OWNER_RC_BITS 22
 #define CACHE_OWNER_WC_BITS 20
-#define CACHE_OWNER_MT_BITS 14 /* migrate_target = ARTS_GUID_RANK_BITS */
+#define CACHE_OWNER_MT_BITS 14 /* migrate_target: a rank or the sentinel */
 #define CACHE_OWNER_ST_BITS 2  /* rw_st / ro_st */
 #define CACHE_OWNER_OW_BITS 1  /* owner bit */
 
@@ -199,6 +200,8 @@ extern "C" {
 /* Sentinel for "no pending migration target". */
 #define ARTS_EXCL_NO_TARGET                                                    \
   ((uint32_t)((1u << CACHE_OWNER_MT_BITS) - 1)) /* 0x3FFF */
+static_assert(ARTS_GUID_RANK_COUNT_MAX <= ARTS_EXCL_NO_TARGET,
+              "migrate_target holds every rank below its sentinel");
 
 /* The fields in place, for the arbiter's transitions of the word.  The
  * sentinel target is the field's every bit. */
@@ -236,12 +239,15 @@ extern "C" {
  *           w:22 (43..22) | r:22 (21..0) ]
  * w and r count the write and read requests the home has taken in whose turn
  * has not come back.  A rank has one request out per axis, and a count runs
- * ahead of the ranks only by releases still on their way, so 22 bits hold
- * the 14-bit rank space. */
+ * ahead of the ranks only by releases still on their way, so each count
+ * holds one request of each of ARTS_GUID_RANK_COUNT_MAX ranks. */
 #define EXCL_STATE_R_BITS 22
 #define EXCL_STATE_W_BITS 22
 #define EXCL_STATE_R_MASK ((uint64_t)0x3fffffULL)
 #define EXCL_STATE_W_MASK ((uint64_t)0x3fffffULL)
+static_assert(EXCL_STATE_R_MASK >= ARTS_GUID_RANK_COUNT_MAX &&
+                  EXCL_STATE_W_MASK >= ARTS_GUID_RANK_COUNT_MAX,
+              "each count holds one request per rank");
 #define EXCL_STATE_R(s) ((uint32_t)((s) & EXCL_STATE_R_MASK))
 #define EXCL_STATE_W(s)                                                        \
   ((uint32_t)(((s) >> EXCL_STATE_R_BITS) & EXCL_STATE_W_MASK))
@@ -282,7 +288,7 @@ extern "C" {
  * frame.
  *
  *   phase  ∈ {IDLE=0, RW=1, RO=2, TORN=3} — current arbitration phase.
- *   owner  = 14-bit rank of the current data-owning node (ARTS_GUID_RANK_BITS).
+ *   owner  = rank of the current data-owning node.
  *            Packing owner here lets CONFIRM set owner+w--+phase in ONE CAS.
  *   w      = count of RW requests whose migration the home has not yet
  *            confirmed (the one migrating plus the queued ones); CONFIRM
@@ -318,7 +324,7 @@ extern "C" {
 #ifdef ARTS_RETENTION_RETAIN
 #define EXCL_STATE_R_BITS 24
 #define EXCL_STATE_W_BITS 24
-#define EXCL_STATE_OWNER_BITS 14 /* = ARTS_GUID_RANK_BITS */
+#define EXCL_STATE_OWNER_BITS 14 /* a rank */
 #define EXCL_STATE_PHASE_BITS 2
 
 #define EXCL_STATE_R_SHIFT 0
@@ -331,6 +337,11 @@ extern "C" {
 #define EXCL_STATE_W_MASK ((uint64_t)((1ULL << EXCL_STATE_W_BITS) - 1))
 #define EXCL_STATE_OWNER_MASK ((uint64_t)((1ULL << EXCL_STATE_OWNER_BITS) - 1))
 #define EXCL_STATE_PHASE_MASK ((uint64_t)0x3ULL)
+static_assert(EXCL_STATE_OWNER_MASK >= ARTS_GUID_RANK_COUNT_MAX - 1u,
+              "owner holds every rank");
+static_assert(EXCL_STATE_R_MASK >= ARTS_GUID_RANK_COUNT_MAX &&
+                  EXCL_STATE_W_MASK >= ARTS_GUID_RANK_COUNT_MAX,
+              "each count holds one request per rank");
 
 /* Phase constants. */
 #define EXCL_PHASE_IDLE 0u

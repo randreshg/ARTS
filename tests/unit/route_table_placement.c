@@ -146,14 +146,14 @@ static void geometry(unsigned nrank, unsigned rank, unsigned threads,
     }
     arts_thread_info.thread_id = 0;
   }
-  g_S = ((uint64_t)1 << 48) / nrank;
+  g_S = (ARTS_GUID_KEY_MASK + 1) / nrank;
   g_kpt = g_S / threads;
   g_T = threads;
   g_c = size + 2;
 }
 
 static unsigned oracle(arts_guid_t g) {
-  uint64_t k = ARTS_GUID_GET_KEY(g);
+  uint64_t k = arts_guid_route_key(g);
   uint64_t r = k / g_S, off = k % g_S, t = off / g_kpt, v = off % g_kpt;
   return (unsigned)((t + r + (v >> g_c)) % g_T);
 }
@@ -167,18 +167,41 @@ static void place_on_placeholders(unsigned size) {
   arts_node_info.route_table = g_ph_slots;
 }
 
+/* A word of `kind` homed on `home` whose route key is `key`. */
+static arts_guid_t word_from_key(arts_guid_kind_t kind, unsigned home,
+                                 uint64_t key) {
+  return kind == ARTS_GUID_DB
+             ? ARTS_GUID_DB_MAKE(home, key >> ARTS_GUID_DB_SZHINT_SHIFT, key)
+             : ARTS_GUID_MAKE_FLAT(kind, home, key);
+}
+
 static unsigned g_check_kind;
-static void check_key(uint64_t key, unsigned nrank) {
-  static const unsigned homes[4] = {0u, 1u, 0x3FFDu, 0x3FFEu};
-  unsigned kind = g_check_kind++ & 3u;
-  (void)nrank;
-  arts_guid_t g = ARTS_GUID_MAKE(kind, homes[(g_check_kind >> 2) & 3u], key);
+static void check_word(arts_guid_t g, uint64_t key) {
   unsigned want = oracle(g);
   long got = arts_get_route_table(g) - g_ph;
   CHECK(want < g_T && got == (long)want,
         "1: key %#llx (S=%llu kpt=%llu T=%llu) took table %ld, want %u\n",
         (unsigned long long)key, (unsigned long long)g_S,
         (unsigned long long)g_kpt, (unsigned long long)g_T, got, want);
+}
+
+static void check_key(uint64_t key, unsigned nrank) {
+  static const unsigned homes[4] = {0u, 1u, ARTS_GUID_RANK_COUNT_MAX - 1u,
+                                    ARTS_DISTRIBUTED_RANK};
+  static const arts_guid_kind_t kinds[3] = {ARTS_GUID_DB, ARTS_GUID_EVENT,
+                                            ARTS_GUID_EDT};
+  unsigned n = g_check_kind++;
+  (void)nrank;
+  check_word(word_from_key(kinds[n % 3u], homes[(n / 3u) & 3u], key), key);
+}
+
+static void check_block(uint64_t szhint, uint64_t seq, unsigned nrank) {
+  static const unsigned homes[4] = {0u, 1u, ARTS_GUID_RANK_COUNT_MAX - 1u,
+                                    ARTS_DISTRIBUTED_RANK};
+  unsigned n = g_check_kind++;
+  (void)nrank;
+  arts_guid_t g = ARTS_GUID_DB_MAKE(homes[n & 3u], szhint, seq);
+  check_word(g, arts_guid_route_key(g));
 }
 
 static uint64_t g_rng = 0x9E3779B97F4A7C15ull;
@@ -212,10 +235,11 @@ static unsigned sample_ranks(unsigned nrank, unsigned *out) {
 /* ── 1. formula and bound ───────────────────────────────────────────────── */
 
 static void item_formula(void) {
-  static const unsigned ns[] = {1, 2, 3, 4, 7, 64, 1000, 16382};
+  static const unsigned ns[] = {1, 2,  3,    4,
+                                7, 64, 1000, ARTS_GUID_RANK_COUNT_MAX};
   static const unsigned ts[] = {1, 2, 3, 5, 8, 10, 20, 64};
   static const unsigned sizes[] = {1, 4, 14, 16, 31};
-  const uint64_t top = ((uint64_t)1 << 48) - 1;
+  const uint64_t top = (ARTS_GUID_KEY_MASK + 1) - 1;
   for (unsigned a = 0; a < sizeof(ns) / sizeof(ns[0]); a++) {
     for (unsigned b = 0; b < sizeof(ts) / sizeof(ts[0]); b++) {
       for (unsigned c = 0; c < sizeof(sizes) / sizeof(sizes[0]); c++) {
@@ -261,12 +285,12 @@ static void item_formula(void) {
           }
           for (unsigned i = 0; i < nr; i++) {
             uint64_t s0 = budget * ranks[i];
-            check_key(ARTS_GUID_DB_KEY(h, s0 + 1), nrank);
-            check_key(ARTS_GUID_DB_KEY(h, s0 + 1 + rnd() % budget), nrank);
-            check_key(ARTS_GUID_DB_KEY(h, s0 + budget - 1), nrank);
+            check_block(h, s0 + 1, nrank);
+            check_block(h, s0 + 1 + rnd() % budget, nrank);
+            check_block(h, s0 + budget - 1, nrank);
           }
-          check_key(ARTS_GUID_DB_KEY(h, budget * nrank), nrank);
-          check_key(ARTS_GUID_DB_KEY(h, ARTS_GUID_DB_SEQ_MASK), nrank);
+          check_block(h, budget * nrank, nrank);
+          check_block(h, ARTS_GUID_DB_SEQ_MASK, nrank);
         }
       }
     }
@@ -276,8 +300,11 @@ static void item_formula(void) {
 /* ── 2. stagger ─────────────────────────────────────────────────────────── */
 
 static void item_stagger(void) {
-  static const unsigned geo[][3] = {
-      {16382, 20, 4}, {16382, 20, 14}, {4240, 63, 16}, {8, 11, 4}, {3, 5, 1}};
+  static const unsigned geo[][3] = {{ARTS_GUID_RANK_COUNT_MAX, 20, 4},
+                                    {ARTS_GUID_RANK_COUNT_MAX, 20, 14},
+                                    {4240, 63, 16},
+                                    {8, 11, 4},
+                                    {3, 5, 1}};
   for (unsigned gi = 0; gi < sizeof(geo) / sizeof(geo[0]); gi++) {
     unsigned nrank = geo[gi][0], threads = geo[gi][1], size = geo[gi][2];
     geometry(nrank, 0, threads, size, 0);
@@ -292,12 +319,12 @@ static void item_stagger(void) {
         for (uint64_t j = 0; j < 6 && ((j + 1) << g_c) <= g_kpt; j++) {
           unsigned want = (unsigned)((t + r + j) % threads);
           uint64_t first = lo + (j << g_c), last = lo + ((j + 1) << g_c) - 1;
-          long a =
-              arts_get_route_table(ARTS_GUID_MAKE(ARTS_GUID_EVENT, 0, first)) -
-              g_ph;
-          long b =
-              arts_get_route_table(ARTS_GUID_MAKE(ARTS_GUID_EDT, 0, last)) -
-              g_ph;
+          long a = arts_get_route_table(
+                       ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, first)) -
+                   g_ph;
+          long b = arts_get_route_table(
+                       ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 0, last)) -
+                   g_ph;
           CHECK(a == (long)want && b == (long)want,
                 "2: N=%u T=%u size=%u rank %llu thread %llu chunk %llu took "
                 "%ld/%ld, want %u\n",
@@ -340,7 +367,8 @@ static void item_threads(void) {
   place_on_placeholders(4);
   for (unsigned i = 0; i < AGREE_KEYS; i++) {
     uint64_t r = i % 3, t = (i / 3) % 8, v = 1 + (i / 24) * 5 + rnd() % 3;
-    g_agree_keys[i] = ARTS_GUID_MAKE(1 + i % 3, 0, g_S * r + g_kpt * t + v);
+    g_agree_keys[i] = word_from_key((arts_guid_kind_t)(1 + i % 3), 0,
+                                    g_S * r + g_kpt * t + v);
   }
   pthread_t tid[AGREE_THREADS];
   for (unsigned id = 0; id < AGREE_THREADS; id++) {
@@ -372,7 +400,7 @@ static void item_rank_ids(void) {
       for (uint64_t t = 0; t < 5; t++) {
         for (uint64_t j = 0; j < 8; j++) {
           uint64_t key = g_S * r + g_kpt * t + (j << g_c) + 1 + j;
-          arts_guid_t g = ARTS_GUID_MAKE(ARTS_GUID_EDT, r, key);
+          arts_guid_t g = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, r, key);
           long got = arts_get_route_table(g) - g_ph;
           CHECK(got == (long)oracle(g),
                 "4: rank id %u took table %ld for rank %llu thread %llu, "
@@ -436,14 +464,16 @@ static int g_objs[16];
 
 static void ep_install_fresh(void *vp) {
   ep_t *e = (ep_t *)vp;
-  arts_shared_ptr_t cb = arts_route_table_make_handle(&g_objs[0], e->key);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(
+      &g_objs[0], e->key, arts_guid_get_kind(e->key));
   e->cb = arts_shared_copy(cb);
   e->ok = arts_route_table_install_handle_fresh(cb, e->key);
 }
 
 static void ep_install(void *vp) {
   ep_t *e = (ep_t *)vp;
-  arts_shared_ptr_t cb = arts_route_table_make_handle(&g_objs[1], e->key);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(
+      &g_objs[1], e->key, arts_guid_get_kind(e->key));
   e->cb = arts_shared_copy(cb);
   e->ok = install_if_absent(cb, e->key);
 }
@@ -466,7 +496,8 @@ static void ep_find(void *vp) {
   arts_shared_ptr_t ht = typed_lookup(e->key);
   arts_route_item_t *slot = NULL;
   arts_route_table_reserve_or_lookup(e->key, &slot);
-  arts_shared_ptr_t other = arts_route_table_make_handle(&g_objs[2], e->key);
+  arts_shared_ptr_t other = arts_route_table_make_handle(
+      &g_objs[2], e->key, arts_guid_get_kind(e->key));
   arts_shared_ptr_t hg = arts_route_table_install_or_get(slot, other, e->key);
   e->ok = h == e->cb && ht == e->cb && hg == e->cb;
   e->slot = slot;
@@ -522,8 +553,8 @@ static void item_entry_points(void) {
   arts_guid_t own = arts_guid_create_for_rank(0, ARTS_GUID_EVENT);
   uint64_t budget = (ARTS_GUID_DB_SEQ_MASK + 1) / 2;
   const arts_guid_t classes[3] = {
-      own, ARTS_GUID_MAKE(ARTS_GUID_EDT, 0, g_S + 2 * g_kpt + 7),
-      ARTS_GUID_MAKE(ARTS_GUID_DB, 0, ARTS_GUID_DB_KEY(37, budget + 5))};
+      own, ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 0, g_S + 2 * g_kpt + 7),
+      ARTS_GUID_DB_MAKE(0, 37, budget + 5)};
   for (unsigned ci = 0; ci < 3; ci++) {
     ep_t k1 = {classes[ci], NULL, NULL, 0};
     ep_t k2 = {classes[ci] + 1, NULL, NULL, 0};
@@ -606,13 +637,13 @@ static void item_reciprocal(void) {
     div_sweep(t, n49);
   }
   static const uint64_t ts[] = {1, 3, 20, 64};
-  for (uint64_t nrank = 1; nrank <= 16382; nrank++) {
-    uint64_t slice = ((uint64_t)1 << 48) / nrank;
+  for (uint64_t nrank = 1; nrank <= ARTS_GUID_RANK_COUNT_MAX; nrank++) {
+    uint64_t slice = (ARTS_GUID_KEY_MASK + 1) / nrank;
     for (unsigned i = 0; i < sizeof(ts) / sizeof(ts[0]); i++) {
       uint64_t kpt = slice / ts[i];
       div_check(slice - 1, kpt);
-      div_check(rnd() & (((uint64_t)1 << 48) - 1), kpt);
-      div_check(rnd() & (((uint64_t)1 << 48) - 1), slice);
+      div_check(rnd() & ((ARTS_GUID_KEY_MASK + 1) - 1), kpt);
+      div_check(rnd() & ((ARTS_GUID_KEY_MASK + 1) - 1), slice);
     }
   }
   for (int i = 0; i < 20000; i++) {
@@ -709,7 +740,7 @@ static int assert_before_node_init(void) {
     close(fds[0]);
     dup2(fds[1], STDERR_FILENO);
     close(fds[1]);
-    (void)arts_get_route_table(ARTS_GUID_MAKE(ARTS_GUID_EVENT, 0, 5));
+    (void)arts_get_route_table(ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, 5));
     _exit(0);
   }
   close(fds[1]);

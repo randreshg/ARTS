@@ -159,7 +159,8 @@ static int collect_keys(arts_guid_kind_t kind, uint64_t first, uint64_t count,
                         arts_guid_t *out) {
   int found = 0;
   for (uint64_t k = first; k < first + count && found < NKEYS; k++) {
-    arts_guid_t g = ARTS_GUID_MAKE(kind, 0, k);
+    arts_guid_t g = kind == ARTS_GUID_DB ? ARTS_GUID_DB_MAKE(0, 0, k)
+                                         : ARTS_GUID_MAKE_FLAT(kind, 0, k);
     if (get_route_table_key((uint64_t)g, ROOT_SHIFT) == 0) {
       out[found++] = g;
     }
@@ -548,7 +549,7 @@ static int window_family(arts_guid_t *fill, arts_guid_t *extra, int nextra) {
   uint64_t first = thread_block_base() + 1;
   for (uint64_t k = first;
        found < COLLISION_RESOLVES + nextra && k < first + (1ull << 30); k++) {
-    arts_guid_t g = ARTS_GUID_MAKE(ARTS_GUID_EVENT, 0, k);
+    arts_guid_t g = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, k);
     if (get_route_table_key((uint64_t)g, C_SHIFT) == 0) {
       if (found < COLLISION_RESOLVES) {
         fill[found] = g;

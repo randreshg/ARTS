@@ -196,12 +196,10 @@ static void self_leave(void);
 #define OTHER 2u
 #define READER 3u
 /* A block whose GUID bounds no bytes: a request sends no landing. */
-#define GUID_SIZED                                                             \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(0u, 0x61u))
+#define GUID_SIZED ARTS_GUID_DB_MAKE(HOME, 0u, 0x61u)
 /* A block of BYTES bytes, whose GUID bounds that size. */
 #define BYTES 64u
-#define GUID_BYTES                                                             \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(1u, 0x63u))
+#define GUID_BYTES ARTS_GUID_DB_MAKE(HOME, 1u, 0x63u)
 /* A requester's token on another rank, opaque to the home. */
 #define FAR_TOKEN ((uint64_t)0xfa400u)
 
@@ -294,6 +292,7 @@ bool arts_net_send_held_read(int rank, const char *message,
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
+UNREACHED(arts_guid_kind_t arts_guid_get_kind(arts_guid_t g))
 UNREACHED(void arts_db_free(void *ptr))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
@@ -304,8 +303,8 @@ UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
-UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o,
-                                                         arts_guid_t k))
+UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o, arts_guid_t k,
+                                                         arts_guid_kind_t kind))
 UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t k))
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
@@ -3671,8 +3670,7 @@ static void self_read_grant(void) {
 #define FAR 66u
 #define FAR_RANKS 70u
 /* A second block of the same home, in the scenario that runs two. */
-#define GUID_SECOND                                                            \
-  ARTS_GUID_MAKE(ARTS_GUID_DB, HOME, ARTS_GUID_DB_KEY(0u, 0x65u))
+#define GUID_SECOND ARTS_GUID_DB_MAKE(HOME, 0u, 0x65u)
 
 /* The home at the edge where a destroy tears it down at once: under PURGE
  * its creator's write turn has come back. */
