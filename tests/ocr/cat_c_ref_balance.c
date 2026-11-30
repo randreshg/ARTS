@@ -42,10 +42,12 @@
 ///
 /// Every Cat-C coherence handler that resolves its block (CACHE_DESTROY /
 /// SNAPSHOT_REDIRECT / GRANT_INVALIDATE, and each arm's own) pins the
-/// home/owner db_s with a ref-counted `arts_route_table_lookup_db` +
-/// `arts_shared_get` and MUST `arts_shared_release` on EVERY path — HIT and
-/// every early-return MISS.  An answer (SNAPSHOT_RESPONSE / PUBLISH_ACK /
-/// GRANT_CONFIRM / GRANT_CONFIRM_ACK) looks nothing up: it acts on the
+/// home/owner db_s with a ref-counted resolution + `arts_shared_get` and MUST
+/// `arts_shared_release` on EVERY path that returns: the HIT, and the two
+/// legal misses (the destroy notice's, answered, and the recall's, dropped).
+/// Any other miss ends the run, so the churn below meets none.  An answer
+/// (SNAPSHOT_RESPONSE / PUBLISH_ACK / GRANT_CONFIRM / GRANT_CONFIRM_ACK) looks
+/// nothing up: it acts on the
 /// descriptor its token names, under the count its open request or round
 /// holds, and drops that count when its request or round ends, a retired
 /// descriptor included.  A path that skips either release leaks a ref: the

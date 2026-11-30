@@ -40,9 +40,7 @@
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/gas/guid.h"
-#include "arts/gas/route_table.h"
 #include "arts/memory/regpool.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/system/identity.h"
 #include "arts/system/print.h" /* ARTS_ERROR */
@@ -518,7 +516,7 @@ static void inv_round_submit(struct arts_db_s *db,
   }
 }
 
-/* ===== wire handler bodies (OoO Cat-B) ================================== */
+/* ===== the home's wire handler bodies ================================== */
 
 #ifdef ARTS_READ_SOURCE_HOME
 /* Commit-leg pairing continuation: the dirty bytes are in the home landing;
@@ -549,8 +547,7 @@ static void inv_pub_landed_discard(void *arg) {
 
 void arts_handler_db_publish(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  struct arts_ooo_args_db_publish_s *a =
-      (struct arts_ooo_args_db_publish_s *)args_v;
+  struct arts_db_publish_args_s *a = (struct arts_db_publish_args_s *)args_v;
   assert((a->returns_grant == 0u || a->rdzv_txid != 0u) &&
          "only a payload commit leg carries a hand-back");
 #ifdef ARTS_READ_SOURCE_HOME
@@ -857,25 +854,14 @@ void arts_send_db_inv_invalidate(struct arts_db_s *db,
   uint64_t home_token = arts_db_token(db);
   if (sharer_rank == arts_global_rank_id) {
     /* Local hit: run the retirement inline, on the home's descriptor, which
-     * is this sharer's cache, while it is live, and on what a lookup finds
-     * otherwise.  Reachable under OWNER, where the home holds no canonical copy
-     * and is therefore an ordinary sharer — its own copy has to be retired
-     * like everyone else's.  A MISS still owes the round its ack, which the
-     * handler body sends.  No count of its own: the body drops no count its
-     * caller runs under. */
-    arts_shared_ptr_t looked = NULL;
-    struct arts_db_s *sharer =
-        (struct arts_db_s *)arts_route_table_borrow_or_lookup(db->self_cb,
-                                                              db_guid, &looked);
-    if (sharer != NULL) {
-      arts_handler_db_inv_invalidate(sharer, home_token);
-    } else {
-      /* The home's descriptor was not live and the lookup missed: a sharer
-       * that misses still owes the round its ack. */
-      arts_send_db_inv_invalidate_ack(arts_guid_get_rank(db_guid), db_guid,
-                                      home_token);
-    }
-    arts_shared_release(&looked);
+     * is this sharer's cache.  Reachable under OWNER, where the home holds no
+     * canonical copy and is therefore an ordinary sharer — its own copy has
+     * to be retired like everyone else's.  The round runs inside a release
+     * that blocks for its acknowledgement, so no destroy inside the contract
+     * retires the home meanwhile; one no longer live ends the run.  No count
+     * of its own: the body drops no count its caller runs under. */
+    arts_db_self_live(db, "MSG_DB_INV_INVALIDATE");
+    arts_handler_db_inv_invalidate(db, home_token);
     return;
   }
   struct arts_msg_inv_invalidate_packet_s p;
@@ -928,22 +914,17 @@ void arts_send_db_inv_request(struct arts_db_cache_s *cache,
   uint64_t token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
     /* Self-send: the requester's cache is the home's descriptor, on which the
-     * request body runs; one not yet installed takes the engine by GUID,
-     * deferred until the home installs and drains, as the wire's does.  The
-     * body can answer the fetch inline, dropping its count, and still run
-     * on: it runs under a count of its own. */
-    struct arts_ooo_args_db_inv_request_s args = {
+     * request body runs.  The body can answer the fetch inline, dropping its
+     * count, and still run on: it runs under a count of its own. */
+    struct arts_db_inv_request_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
         .mode = mode,
         .rdzv = rdzv,
         .token = token,
     };
-    arts_shared_ptr_t held =
-        arts_route_table_copy_live(arts_db_of_cache(cache)->self_cb, db_guid);
-    arts_ooo_dispatch_on(held, OOO_DB_INV_REQUEST, db_guid, &args,
-                         sizeof(args));
-    arts_shared_release(&held);
+    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_INV_REQUEST",
+                    arts_handler_db_inv_request, &args);
     return;
   }
   struct arts_msg_inv_request_packet_s p;

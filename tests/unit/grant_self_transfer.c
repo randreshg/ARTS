@@ -96,13 +96,9 @@ static void fail(const char *what) {
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
-UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t g))
-UNREACHED(void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h,
-                                                  arts_guid_t g,
-                                                  arts_shared_ptr_t *l))
-UNREACHED(arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
-                                                       arts_guid_t g))
-UNREACHED(arts_shared_ptr_t arts_route_table_lookup(arts_guid_t g))
+UNREACHED(void arts_db_on_self(struct arts_db_s *db, const char *what,
+                               void (*body)(void *db, void *args),
+                               void *args))
 UNREACHED(void arts_db_rdzv_discard_landing(uint64_t t, uint64_t s, uint64_t c))
 UNREACHED(void arts_transport_send_payload_async_free(
     int r, char *m, unsigned int n, char *p, unsigned int o, uint64_t s,
@@ -130,8 +126,6 @@ UNREACHED(uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *c))
 UNREACHED(bool arts_db_rw_req_claim(struct arts_db_cache_s *c))
 UNREACHED(void arts_db_rw_req_commit(struct arts_db_cache_s *c))
 UNREACHED(void arts_db_rw_req_giveback(struct arts_db_cache_s *c))
-UNREACHED(void arts_ooo_dispatch_on(arts_shared_ptr_t h, ooo_kind_t k,
-                                    arts_guid_t g, const void *a, uint32_t s))
 UNREACHED(void arts_db_grant_note_ex_holder(struct arts_db_s *db,
                                             unsigned int r))
 UNREACHED(void arts_home_grantreq_queue_push(
@@ -375,7 +369,7 @@ int main(void) {
   setup();
   struct arts_db_cache_s *cache = &g_db->cache;
 
-  struct arts_ooo_args_db_grant_invalidate_s inv = {
+  struct arts_db_grant_invalidate_args_s inv = {
       .db_guid = DB_GUID,
       .new_owner_rank = SELF,
       .new_owner_rdzv = {.addr = 0x1000u,

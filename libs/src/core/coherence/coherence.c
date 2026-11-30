@@ -59,7 +59,6 @@
 #include "arts/gas/guid.h" /* GUID kind extraction (quiescence debug check) */
 #include "arts/gas/route_table.h"
 #include "arts/memory/regpool.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -541,6 +540,36 @@ void arts_db_await_ack(sem_t *cv) {
     if (errno != EINTR) {
       ARTS_ERROR("coherence: a reply wait failed: %s", strerror(errno));
     }
+  }
+}
+
+/* ===== self-sends (shared coherence service) ========================
+ *
+ * The two ways a message this rank sends itself reaches its body
+ * (coherence.h, "Self-sends").  Neither resolves the block's name: a
+ * descriptor the caller holds that is no longer live ends the run. */
+
+/* Brackets the call of a self-sent body: the call itself in the runtime; a
+ * whitebox test that compiles this file defines it first to observe each
+ * self-sent body. */
+#ifndef ARTS_DB_ON_SELF_BODY
+#define ARTS_DB_ON_SELF_BODY(what, call) ((void)(what), (call))
+#endif
+
+void arts_db_on_self(struct arts_db_s *db, const char *what,
+                     void (*body)(void *db, void *args), void *args) {
+  arts_guid_t db_guid = db->cache.db_guid;
+  arts_shared_ptr_t own = arts_route_table_copy_live(db->self_cb, db_guid);
+  if (own == NULL) {
+    arts_db_miss(db_guid, what);
+  }
+  ARTS_DB_ON_SELF_BODY(what, body(db, args));
+  arts_shared_release(&own);
+}
+
+void arts_db_self_live(struct arts_db_s *db, const char *what) {
+  if (!arts_route_table_live(db->self_cb, db->cache.db_guid)) {
+    arts_db_miss(db->cache.db_guid, what);
   }
 }
 

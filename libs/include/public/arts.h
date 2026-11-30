@@ -888,9 +888,8 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
  *
  * Removes the route_table entry via atomic claim-and-NULL.  The same GUID
  * may be re-created afterward (the destroyed slot is indistinguishable
- * from an uninitialized slot — a pattern shared with coherent ARTS_DB
- * DataBlocks). Any in-flight satisfies / add_dependences for this GUID are
- * routed through the OoO queue automatically.
+ * from an uninitialized slot). Any in-flight satisfies / add_dependences for
+ * this GUID are routed through the OoO queue automatically.
  */
 void arts_event_destroy(arts_guid_t guid);
 
@@ -1113,8 +1112,8 @@ void arts_db_publish(arts_guid_t guid);
  * holds the call finds.  A hold released after the destroy is a program error,
  * and so is an acquire still pending when the destroy is issued: the runtime
  * need not serve it, and it may never complete.  A block is destroyed once: a
- * second destroy of it waits for a block of that GUID, which never comes, and
- * is a program error too.
+ * second destroy of it is a program error too, and one that finds the block
+ * gone ends the run with an error naming the block.
  *
  * The destroy is fire-and-forget for its caller: the call returns without
  * waiting for the teardown.  The block's home tears the block down and tells

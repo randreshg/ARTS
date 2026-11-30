@@ -22,6 +22,7 @@
 #include "coherence/grant_owner.c"
 #include "coherence/grant_retain.c"
 #include "coherence/grantreq_queue.c"
+#include "arts/coherence/handlers.h"
 
 #include "arts/system/shutdown.h"
 #include <stdio.h>
@@ -58,11 +59,7 @@ ARTS_THREAD_LOCAL uint8_t arts_db_census_serve;
            __func__);                                                          \
     exit(1);                                                                   \
   }
-UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t g))
 UNREACHED(void arts_db_rdzv_discard_landing(uint64_t t, uint64_t s, uint64_t c))
-UNREACHED(void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h,
-                                                  arts_guid_t g,
-                                                  arts_shared_ptr_t *l))
 UNREACHED(void arts_send_db_grant_confirm(struct arts_db_s *db, uint64_t h))
 UNREACHED(arts_shared_ptr_t arts_shared_copy(arts_shared_ptr_t b))
 UNREACHED(void arts_send_db_grant_invalidate(
@@ -134,7 +131,7 @@ static int scenario(int invalidate_first, unsigned int drained) {
   g_ships = 0;
   g_ship_to = g_ship_word = ~0u;
 
-  struct arts_ooo_args_db_grant_invalidate_s inv;
+  struct arts_db_grant_invalidate_args_s inv;
   memset(&inv, 0, sizeof(inv));
   inv.new_owner_rank = TARGET;
   inv.new_owner_have = ARTS_GRANT_VERSION_NONE;

@@ -43,9 +43,11 @@
 ///
 /// A coherence message whose destination is the local rank does not travel:
 /// the sender runs the handler inline.  The same message from another rank is
-/// decoded and dispatched by the receive path.  The two must decide the same
-/// way (defer or run inline, and what a lookup that finds nothing does), or a
-/// defect shows only on one rank or only across ranks.  Each iteration drives
+/// decoded and dispatched by the receive path.  The two must have the same
+/// effect (the self-send runs the body on the descriptor its caller holds, the
+/// peer's message resolves the name, and a block that is gone ends the run on
+/// both), or a defect shows only on one rank or only across ranks.  Each
+/// iteration drives
 /// every message family through both: a create, a write turn handed off
 /// (publish and ownership transfer), read turns on every rank (rank 0's is
 /// home-local, the others travel), and a destroy fanned out to every cache.

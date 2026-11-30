@@ -37,8 +37,8 @@
 /// stub install.  The DB is destroyed only AFTER the wave's group fires
 /// (every reader has acquired AND released) — destroying a DB with RO
 /// acquires still in flight is undefined in the OCR memory model (a coherence
-/// request that reaches the home after the destroy is deferred forever), so
-/// the destroy is ordered after the readers.
+/// request that reaches the home after the destroy ends the run), so the
+/// destroy is ordered after the readers.
 ///
 /// WHAT IT ASSERTS: (1) no crash / no SIGSEGV on the stub destructor or the
 /// lost-race free; (2) every reader observes the installed value (a leaked /

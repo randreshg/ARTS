@@ -58,7 +58,6 @@
 #include "arts/edt_context.h" /* arts_current_edt + created-DB tracking */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -860,9 +859,10 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t guid);
  * which lives on its creating rank (its home) alone, and hands a coherent
  * block to its arm, which tears it down and notifies every caching rank.  A
  * home on this rank runs the destroy on the descriptor the released hold
- * named while that descriptor is live, and resolves the GUID otherwise: when
- * the EDT held nothing, or held a descriptor already retired.  Storage goes
- * when the last outstanding reference drops.
+ * named, and resolves the GUID when the EDT held nothing; a held descriptor
+ * that is no longer live, or a GUID that resolves to no block, is a second
+ * destroy and ends the run.  Storage goes when the last outstanding reference
+ * drops.
  */
 void arts_db_destroy(arts_guid_t guid) {
   arts_guid_kind_t type = arts_guid_get_kind(guid);
@@ -880,12 +880,24 @@ void arts_db_destroy(arts_guid_t guid) {
   arts_shared_release(&held);
 }
 
+void arts_db_miss(arts_guid_t db_guid, const char *what) {
+  ARTS_ERROR("data block %lu: %s found no block on rank %u",
+             (unsigned long)db_guid, what, arts_global_rank_id);
+}
+
+arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what) {
+  arts_shared_ptr_t h = arts_route_table_lookup_db(db_guid);
+  if (h == NULL) {
+    arts_db_miss(db_guid, what);
+  }
+  return h;
+}
+
 /**********************DB MEMORY MODEL*************************************/
 
 /* One EDT acquisition of a block, counted in the mode its owner slot carries
  * (the strongest any of the EDT's slots names the block in) where the slot is
- * handed to the block's arm, so a deferral counts only when its replay
- * reaches the arm. */
+ * handed to the block's arm. */
 static void db_acquire_census_mode(arts_db_access_mode_t mode) {
   if (mode == DB_MODE_RO) {
     INCREMENT_NUM_DB_ACQUIRE_READ_BY(1);
@@ -925,20 +937,21 @@ void arts_dep_waiter_check(const struct arts_edt_s *edt, arts_guid_t edt_guid,
 }
 #endif
 
-/* The descriptor of depv[i]'s block on this rank, for a slot that holds none
- * yet, from ONE reservation of the block's route slot: the slot's occupant,
- * pinned; for a block homed elsewhere, the first-touch cache this rank
+/* The descriptor of depv[i]'s block on this rank, pinned, never NULL.  A
+ * dependence names the block only after its create returned the GUID, so the
+ * home's descriptor and a creating rank's own are installed by then.  On the
+ * block's home the acquire resolves the installed descriptor by lookup, and a
+ * block found gone was destroyed before this acquire, which ends the run
+ * (arts_db_resolve).  On another rank it takes ONE reservation of the block's
+ * route slot: the slot's occupant, or the first-touch cache this rank
  * installs into that slot (arts_db_cache_stub_install_into, which returns the
- * occupant instead when another install got there first).  A dependence names
- * the block only after its create returned the GUID, so a creating rank's own
- * descriptor is installed by then and a first touch never precedes it.  NULL
- * when the acquire parked on the slot instead, to replay against the
- * descriptor that installs there: a block homed here and not installed
- * yet. */
-static arts_shared_ptr_t acquire_resolve(struct arts_edt_s *edt,
-                                         const arts_edt_dep_t *depv,
+ * occupant instead when another install got there first). */
+static arts_shared_ptr_t acquire_resolve(const arts_edt_dep_t *depv,
                                          uint32_t i) {
   arts_guid_t guid = depv[i].guid;
+  if (arts_guid_get_rank(guid) == arts_global_rank_id) {
+    return arts_db_resolve(guid, "an acquire");
+  }
   arts_route_item_t *slot;
   arts_route_table_reserve_or_lookup(guid, &slot);
   for (;;) {
@@ -962,14 +975,7 @@ static arts_shared_ptr_t acquire_resolve(struct arts_edt_s *edt,
     arts_shared_release(&h);
     arts_route_table_reserve_or_lookup(guid, &slot);
   }
-  if (arts_guid_get_rank(guid) != arts_global_rank_id) {
-    return arts_db_cache_stub_install_into(slot, guid);
-  }
-  ARTS_DEBUG("DB[Guid:%lu] out of order request slot %u", guid, i);
-  struct arts_ooo_args_db_acquire_s a = {
-      .edt = edt, .db_guid = guid, .slot = i};
-  arts_ooo_dispatch_or_defer(slot, NULL, OOO_DB_ACQUIRE, guid, &a, sizeof(a));
-  return NULL;
+  return arts_db_cache_stub_install_into(slot, guid);
 }
 
 /* acquire_one_dep — attempt the single DB dependency depv[i].
@@ -977,15 +983,13 @@ static arts_shared_ptr_t acquire_resolve(struct arts_edt_s *edt,
  * On a synchronous resolve it writes the slot's acquire record (NULL is a
  * valid payload: a zero-size / version-0 / no-payload DB) and self-accounts
  * via arts_db_acquire_resolved;
- * when the EDT must park (remote ownership/data round, or OoO defer of a
- * not-yet-installed local DB) it leaves the slot to its one resolver (the
- * frame a plane's take hands the waiter to) or to its OoO replay, and
- * does NOT account.  The block's descriptor is the one a replay handed the
- * slot (arts_db_acquire_replay_dep) or the one acquire_resolve finds; either
- * way its handle becomes the slot's pin, which the release consumes and an
- * alias copies.  The caller (arts_db_acquire_all / rw_fire_from_cursor) has
- * already filtered NULL_GUID / DB_MODE_NULL / pre-filled slots, so depv[i] is
- * a real, not-yet-acquired DB dependency. */
+ * when the EDT must park (a remote ownership/data round) it leaves the slot to
+ * its one resolver (the frame a plane's take hands the waiter to), and does
+ * NOT account.  The block's descriptor is the one acquire_resolve finds; its
+ * handle becomes the slot's pin, which the release consumes and an alias
+ * copies.  The caller (arts_db_acquire_all / rw_fire_from_cursor) has already
+ * filtered NULL_GUID / DB_MODE_NULL / pre-filled slots, so depv[i] is a real,
+ * not-yet-acquired DB dependency. */
 static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
                             uint32_t i) {
   struct arts_dep_acq_s *rec = &edt->dep_acq[i];
@@ -1002,14 +1006,7 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
             depv[i].guid, guid_type, access_mode, owner, arts_global_rank_id,
             edt->guid, i);
 
-  arts_shared_ptr_t h = rec->pin;
-  rec->pin = NULL;
-  if (h == NULL) {
-    h = acquire_resolve(edt, depv, i);
-    if (h == NULL) {
-      return; /* parked: the replay re-fires this slot */
-    }
-  }
+  arts_shared_ptr_t h = acquire_resolve(depv, i);
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
 
   /* Coherent ARTS_DB path (any protocol, either read source): the arm's
@@ -1023,7 +1020,7 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
       (access_mode == DB_MODE_RO || access_mode == DB_MODE_RW)) {
     rec->subtype = ARTS_DB;
     rec->pin = h;
-    struct arts_ooo_args_db_acquire_s a = {
+    struct arts_db_acquire_args_s a = {
         .edt = edt, .db_guid = depv[i].guid, .slot = i};
     db_acquire_census_mode(access_mode);
     uint8_t census = arts_db_census_deciding();
@@ -1053,54 +1050,6 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
   }
   arts_db_acquire_local_hit(edt, i, arts_db_user_ptr(db));
   arts_db_acquire_resolved(edt, i);
-}
-
-static void rw_fire_from_cursor(struct arts_edt_s *edt);
-static void resume_enqueue(struct arts_edt_s *edt);
-
-/* OOO_DB_ACQUIRE replay table entry — see db.h.  Re-attempts the single
- * deferred dep through acquire_one_dep's subtype-aware path, on the
- * descriptor the replay was dispatched on: for an ARTS_DB this lands in
- * arts_handler_db_acquire (coherent), for a GPU-kind DB in its inline ptr
- * path.  Mapping OOO_DB_ACQUIRE
- * straight to arts_handler_db_acquire would mishandle non-coherent subtypes
- * (their embedded cache is zeroed — its pending_rw queue is uninitialised, so
- * the coherent RW path would push onto a NULL-headed queue and crash). */
-void arts_db_acquire_replay_dep(void *item, void *args) {
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
-  arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(a->edt);
-  /* The slot re-fires on the descriptor this replay was dispatched on, with a
-   * pin of its own (the dispatcher's lasts only for this call), instead of
-   * resolving its GUID again.  The slot is unaccounted and parked, so nothing
-   * else touches its record; the re-fire reads the pin on this thread, inline
-   * or from this thread's resume drain. */
-  a->edt->dep_acq[a->slot].pin =
-      arts_shared_copy(((struct arts_db_s *)item)->self_cb);
-  if (arts_dep_is_serialized(depv, a->slot)) {
-    /* Serialized dep deferred at the cursor: re-drive the acquire loop from the
-     * cursor.  Route through the flat resume trampoline (enqueue + drain) so
-     * the re-drive stays top-level even when this replay runs nested inside
-     * another EDT's acquire loop (an inline OoO drain) — never an inline
-     * rw_fire_from_cursor that would recurse. */
-    /* The entry owes the drain an account like any other.  The walk is parked
-     * at this unaccounted dep, so the count is above zero and the EDT cannot
-     * be scheduled before the drain issues it. */
-    unsigned int owed = atomic_fetch_add_explicit(&a->edt->acquire_remaining,
-                                                  1u, memory_order_acq_rel);
-    assert(owed > 0u); /* the deferred slot is still unpaid */
-    (void)owed;
-    resume_enqueue(a->edt);
-    arts_db_drain_resume_list();
-  } else {
-    /* Non-serialized (Pass-1) dep: re-attempt just this slot; it self-accounts
-     * on a local hit.  The attempt holds no account of its own: the handler
-     * touches the slot and the EDT only until it publishes the slot or
-     * resolves it, so the slot's account may schedule the EDT while the rest
-     * of the handler still runs on the descriptor, which the OoO
-     * dispatcher's pin on the installed object keeps alive. */
-    acquire_one_dep(a->edt, depv, a->slot);
-  }
 }
 
 /* How much of a block a dep asks for: a write acquisition subsumes a read one,
@@ -1219,7 +1168,7 @@ void arts_db_acquire_account(struct arts_edt_s *edt) {
  * rank, no wire) — the running loop already advances to the next dep, so it
  * must NOT re-enter (re-firing would recurse once per dep).  A resume that is
  * NOT for the acquire in progress here (a parked EDT woken by an inter-rank
- * grant, a release grant, or an OoO replay) sees a different (or NULL) value
+ * grant or a release grant) sees a different (or NULL) value
  * and DOES re-enter to drive that EDT.  Execution-context state, not per-EDT
  * state. */
 static ARTS_THREAD_LOCAL struct arts_edt_s *tl_acquiring = NULL;
@@ -1339,9 +1288,8 @@ static void rw_fire_from_cursor(struct arts_edt_s *edt) {
         edt, depv,
         i); /* local hit advances the cursor; remote/contended parks */
     if (!tl_inline_advanced) {
-      /* Parked (or deferred): the serving side owns the continuation — its
-       * arts_db_rw_secure, or for a deferred dep the out-of-order replay,
-       * enqueues the flat resume on its own thread.  Do NOT
+      /* Parked: the serving side owns the continuation — its
+       * arts_db_rw_secure enqueues the flat resume on its own thread.  Do NOT
        * infer "resolved" from cursor movement: a concurrent other-thread serve
        * also advances the cursor, and continuing here would put two threads in
        * the same EDT's loop (double-firing the next dep). */
@@ -1503,11 +1451,12 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot) {
 }
 
 /* A SYNCHRONOUS local resolve (the firing frame wrote the slot's record, in
- * the running acquire loop or an off-walk replay).  For a serialized dep,
- * advance the cursor ONLY — the running rw_fire_from_cursor loop picks up the
- * next dep, so this never re-fires recursively (that is the whole point of the
- * loop: acquire_all is the continuation unit, the loop walks deps, and only an
- * ASYNC resume — arts_db_rw_secure / the OoO replay — re-enters the loop).
+ * the running acquire loop or the acquire phase's first pass).  For a
+ * serialized dep, advance the cursor ONLY — the running rw_fire_from_cursor
+ * loop picks up the next dep, so this never re-fires recursively (that is the
+ * whole point of the loop: acquire_all is the continuation unit, the loop
+ * walks deps, and only an ASYNC resume — arts_db_rw_secure — re-enters the
+ * loop).
  * Then account THIS dep, the frame's last touch: it may be the decrement that
  * schedules the EDT. */
 void arts_db_acquire_resolved(struct arts_edt_s *edt, unsigned int slot) {

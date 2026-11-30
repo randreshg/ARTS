@@ -150,6 +150,17 @@
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
+/* A self-send runs its body inside this bracket, which counts the depth and
+ * refuses every self-send the unit does not list. */
+static void self_enter(const char *what);
+static void self_leave(void);
+#define ARTS_DB_ON_SELF_BODY(what, call)                                       \
+  do {                                                                         \
+    self_enter(what);                                                          \
+    call;                                                                      \
+    self_leave();                                                              \
+  } while (0)
+
 #include "coherence/coherence.c"
 #include "coherence/destroy.c"
 #include "coherence/excl/directory.c"
@@ -288,8 +299,6 @@ UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
-UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
-                                               const void *a, uint32_t s))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -436,12 +445,29 @@ static int count_sent(unsigned int type) {
   return n;
 }
 
-/* Installed: the descriptor's control block names its GUID. */
-arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
-                                             arts_guid_t key) {
+/* Installed: the descriptor's control block names its GUID; a retired one is
+ * answered with NULL, as the route table's. */
+static size_t g_db_bytes;
+static const char *g_miss_what;
+static int g_copy_live_calls;
+static arts_shared_ptr_t live_copy(arts_shared_ptr_t h, arts_guid_t key) {
   return (h != NULL && arts_shared_tag(h) == (uint64_t)key)
              ? arts_shared_copy(h)
              : NULL;
+}
+arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
+                                             arts_guid_t key) {
+  g_copy_live_calls++;
+  arts_shared_ptr_t own = live_copy(h, key);
+  if (own != NULL) {
+    return own;
+  }
+  /* The caller reads nothing of the descriptor once the copy is refused: the
+   * fill stands for its release. */
+  if (h != NULL && g_expect_abort && g_miss_what != NULL) {
+    memset(arts_shared_get(h), 0xA5, g_db_bytes);
+  }
+  return NULL;
 }
 
 /* The owner's lookup of a FORWARD: what the scenario installed, if any. */
@@ -453,8 +479,9 @@ arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t guid) {
   return arts_shared_copy(g_lookup);
 }
 
+#ifdef ARTS_RETENTION_RETAIN
 /* A live handle is borrowed; otherwise the lookup's copy, which the caller
- * releases. */
+ * releases (the recall's). */
 void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h, arts_guid_t guid,
                                         arts_shared_ptr_t *looked) {
   *looked = NULL;
@@ -464,27 +491,72 @@ void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h, arts_guid_t guid,
   *looked = arts_route_table_lookup_db(guid);
   return arts_shared_get(*looked);
 }
+#endif
 
-/* A self-sent request runs its body on the held descriptor, as the engine
- * does for an installed one.  The depth lets the deleter tell whether it runs
- * inside such a body. */
+/* The depth tells the deleter whether it runs inside a self-sent body.  Each
+ * live self-send takes exactly one copy of the live handle, and only the
+ * messages the unit drives are accepted. */
 static int g_dispatch_depth;
+static int g_copy_live_seen;
 
-void arts_ooo_dispatch_on(arts_shared_ptr_t h, ooo_kind_t kind,
-                          arts_guid_t guid, const void *args, uint32_t size) {
-  char copy[256];
-  if (h == NULL || size > sizeof(copy) ||
-      arts_shared_tag(h) != (uint64_t)guid) {
-    fail("a self-send on a descriptor that is not installed");
-  }
-  memcpy(copy, args, size);
-  if (kind != OOO_DB_EXCL_REQUEST) {
+static void self_enter(const char *what) {
+  if (strcmp(what, "MSG_DB_EXCL_REQUEST") != 0
+#ifdef ARTS_RETENTION_RETAIN
+      && strcmp(what, "MSG_DB_EXCL_FORWARD") != 0
+#endif
+  ) {
     fail("an unexpected self-send");
   }
+  if (g_copy_live_calls != g_copy_live_seen + 1) {
+    fail("a self-send did not take exactly one copy of the live handle");
+  }
+  g_copy_live_seen = g_copy_live_calls;
   g_dispatch_depth++;
-  arts_handler_db_excl_request(arts_shared_get(h), copy);
-  g_dispatch_depth--;
 }
+
+static void self_leave(void) { g_dispatch_depth--; }
+
+/* The miss a scenario expects: the block, the message and the copies taken
+ * before it (1 where a self-send ran under its own count, 0 where a wire
+ * entry resolved the name). */
+static arts_guid_t g_miss_guid;
+static int g_miss_copies;
+/* Set by the wire entry's resolution before it ends in the miss: a self-send
+ * never resolves the name. */
+static bool g_in_resolve;
+
+_Noreturn void arts_db_miss(arts_guid_t db_guid, const char *what) {
+  if (!g_expect_abort || g_miss_what == NULL) {
+    fail("a miss no scenario expected");
+  }
+  if (db_guid != g_miss_guid) {
+    fail("the miss named another block");
+  }
+  if (strcmp(what, g_miss_what) != 0) {
+    fail("the miss named another message");
+  }
+  if (g_copy_live_calls - g_copy_live_seen != g_miss_copies) {
+    fail("the miss followed another number of copies than the entry's");
+  }
+  if (g_in_resolve != (g_miss_copies == 0)) {
+    fail("the miss came by another path than the entry's");
+  }
+  g_miss_what = NULL;
+  arts_exit(1, ARTS_EXIT_RUNTIME_ERROR);
+}
+
+#ifdef ARTS_RETENTION_RETAIN
+/* The FORWARD wire entry's resolution: what the scenario installed, else the
+ * miss. */
+arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what) {
+  arts_shared_ptr_t h = arts_route_table_lookup_db(guid);
+  if (h == NULL) {
+    g_in_resolve = true;
+    arts_db_miss(guid, what);
+  }
+  return h;
+}
+#endif
 
 /* ---- the EDT side: a parked waiter's EDT and its one dependence ---- */
 
@@ -580,7 +652,6 @@ static bool g_retired2;
 /* A buffer the scenario's home owns, counted by its own deleter. */
 static int g_buf_deleted;
 static bool g_buf_counted;
-static size_t g_db_bytes;
 /* The deleter fills the descriptor and keeps it (poisoned under the address
  * sanitizer) instead of freeing it, so a frame that writes it afterwards is
  * caught by the fill check, and one that reads it by the sanitizer. */
@@ -913,7 +984,7 @@ static void acquire(arts_db_access_mode_t mode) {
    * dropped. */
   f->acq[0].pin = g_db->self_cb;
   g_edts[g_nedts++] = f;
-  struct arts_ooo_args_db_acquire_s a = {
+  struct arts_db_acquire_args_s a = {
       .edt = &f->edt, .db_guid = g_db->cache.db_guid, .slot = 0u};
   arts_handler_db_acquire(g_db, &a);
 }
@@ -1133,7 +1204,7 @@ static void begin_bytes(const char *name) {
 /* A request from another rank that advertises no landing, as the engine
  * hands it to the home: under the dispatcher's pin. */
 static void bare_request(unsigned int rank, arts_db_access_mode_t mode) {
-  struct arts_ooo_args_db_excl_request_s a;
+  struct arts_db_excl_request_args_s a;
   memset(&a, 0, sizeof(a));
   a.requester = rank;
   a.db_guid = g_db->cache.db_guid;
@@ -1367,7 +1438,7 @@ static uint32_t notice_at_reader(arts_guid_t guid, uint64_t token) {
   struct arts_db_cache_destroy_args_s a = {
       .db_guid = guid, .home_token = token, .sender = HOME};
   arts_shared_ptr_t pin =
-      g_rdeleted == 0 ? arts_route_table_copy_live(g_rdb->self_cb, guid) : NULL;
+      g_rdeleted == 0 ? live_copy(g_rdb->self_cb, guid) : NULL;
   int before = g_nsent;
   arts_handler_db_cache_destroy(arts_shared_get(pin), &a);
   arts_shared_release(&pin);
@@ -1582,9 +1653,9 @@ static void home_teardown_once(void) {
   end_torn_down(&held);
 }
 
-static struct arts_ooo_args_db_excl_request_s far_request(unsigned int rank,
+static struct arts_db_excl_request_args_s far_request(unsigned int rank,
                                                           uint32_t mode) {
-  struct arts_ooo_args_db_excl_request_s a;
+  struct arts_db_excl_request_args_s a;
   memset(&a, 0, sizeof(a));
   a.requester = rank;
   a.db_guid = g_db->cache.db_guid;
@@ -1610,7 +1681,7 @@ static void confirm_from(unsigned int rank) {
 static void read_retained(void) {
   begin("read grant served and retained holds no home count", GUID_SIZED, true,
         OTHER);
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &a);
   const struct arts_msg_excl_forward_packet_s *f = forward(0);
   if (f->mode != DB_MODE_RO || f->target != REQ || f->token != a.token ||
@@ -1628,7 +1699,7 @@ static void write_confirmed(bool retired) {
   begin(retired ? "CONFIRM on a retired home takes w-- and releases"
                 : "w 0->1 takes the home count, its CONFIRM releases it",
         GUID_SIZED, true, OTHER);
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &a);
   const struct arts_msg_excl_forward_packet_s *f = forward(0);
   if (f->mode != DB_MODE_RW || f->target != REQ || f->token != a.token ||
@@ -1651,8 +1722,8 @@ static void write_confirmed(bool retired) {
 
 static void write_chain(void) {
   begin("two migrations in a row hold one home count", GUID_SIZED, true, OTHER);
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
-  struct arts_ooo_args_db_excl_request_s b = far_request(OTHER, DB_MODE_RW);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s b = far_request(OTHER, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &a);
   arts_handler_db_excl_request(g_db, &b);
   confirm_from(REQ);
@@ -1825,9 +1896,9 @@ static bool migration_in_take_window(void) {
 static void take_before_cas(void) {
   begin("home count taken before the CAS that lifts w", GUID_SIZED, true,
         OTHER);
-  struct arts_ooo_args_db_excl_request_s rd = far_request(READER, DB_MODE_RO);
+  struct arts_db_excl_request_args_s rd = far_request(READER, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &rd); /* the read phase, r = 1 */
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RW);
   g_fuzz_hook = migration_in_take_window;
   arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
   arts_handler_db_excl_request(g_db, &a);
@@ -1845,23 +1916,31 @@ static void take_before_cas(void) {
 }
 #endif
 
-static void forward_missed(arts_db_access_mode_t mode) {
-  begin(mode == DB_MODE_RO ? "read FORWARD that finds no block is dropped"
-                           : "write FORWARD that finds no block is dropped",
-        GUID_SIZED, false, HOME);
-  arts_global_rank_id = OTHER;
+/* A FORWARD that finds no block continues a request whose waiters still wait:
+ * it ends the run at the wire entry's resolution. */
+static arts_db_access_mode_t g_forward_mode;
+static void forward_arrives(void) {
   struct arts_msg_excl_forward_packet_s p;
   memset(&p, 0, sizeof(p));
   p.header.rank = HOME;
   p.db_guid = GUID_SIZED;
-  p.mode = mode;
+  p.mode = g_forward_mode;
   p.target = REQ;
   p.token = FAR_TOKEN;
-  p.home_token = mode == DB_MODE_RW ? arts_db_token(g_db) : 0u;
+  p.home_token = g_forward_mode == DB_MODE_RW ? arts_db_token(g_db) : 0u;
   arts_handler_db_excl_forward(&p);
-  if (g_nsent != 0) {
-    fail("a FORWARD that missed sent something");
-  }
+}
+static void forward_missed(arts_db_access_mode_t mode) {
+  begin(mode == DB_MODE_RO ? "read FORWARD that finds no block ends the run"
+                           : "write FORWARD that finds no block ends the run",
+        GUID_SIZED, false, HOME);
+  arts_global_rank_id = OTHER;
+  g_forward_mode = mode;
+  g_miss_guid = GUID_SIZED;
+  g_miss_what = "MSG_DB_EXCL_FORWARD";
+  g_miss_copies = 0;
+  expect_abort(forward_arrives, "a FORWARD that found no block did not end the "
+                                "run at its miss");
   end(0);
 }
 
@@ -1871,10 +1950,10 @@ static void forward_missed(arts_db_access_mode_t mode) {
 static void retired_confirm_serves_nothing(void) {
   begin("CONFIRM on a retired home serves no held read", GUID_SIZED, true,
         OTHER);
-  struct arts_ooo_args_db_excl_request_s w = far_request(OTHER, DB_MODE_RW);
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
-  struct arts_ooo_args_db_excl_request_s r2 = far_request(READER, DB_MODE_RO);
-  struct arts_ooo_args_db_excl_request_s rw = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s w = far_request(OTHER, DB_MODE_RW);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r2 = far_request(READER, DB_MODE_RO);
+  struct arts_db_excl_request_args_s rw = far_request(REQ, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &w);
   arts_handler_db_excl_request(g_db, &r);  /* held behind the write phase */
   arts_handler_db_excl_request(g_db, &r2); /* held too */
@@ -2273,7 +2352,7 @@ static void stray_read_answers(void) {
 static void sweep_home(void) {
   begin("teardown sweep drops the home count of an unconfirmed write request",
         GUID_SIZED, true, OTHER);
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &a);
   arts_db_sweep_open_items(g_db, g_db->self_cb);
   end(0);
@@ -2513,8 +2592,8 @@ static void serves_carry_home_token(bool owner_home) {
   if (!owner_home) {
     begin("the flip's serve FORWARD carries the home's token", GUID_SIZED, true,
           OTHER);
-    struct arts_ooo_args_db_excl_request_s w = far_request(REQ, DB_MODE_RW);
-    struct arts_ooo_args_db_excl_request_s r = far_request(READER, DB_MODE_RO);
+    struct arts_db_excl_request_args_s w = far_request(REQ, DB_MODE_RW);
+    struct arts_db_excl_request_args_s r = far_request(READER, DB_MODE_RO);
     arts_handler_db_excl_request(g_db, &w);
     arts_handler_db_excl_request(g_db, &r); /* held behind the write phase */
     confirm_from(REQ);                      /* the flip serves it */
@@ -2530,7 +2609,7 @@ static void serves_carry_home_token(bool owner_home) {
   begin("the read DELIVER the home sends as the owner carries its token",
         GUID_SIZED, true, HOME);
   arts_db_release_rw(&g_db->cache, NULL); /* the creator's hold: sticky */
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &a);
   const struct arts_msg_excl_deliver_packet_s *d =
       (const struct arts_msg_excl_deliver_packet_s *)g_sent[0].buf;
@@ -2550,10 +2629,10 @@ static void return_by_token(bool writer) {
                  "queued writer"
                : "a return by the home's token ends the read phase",
         GUID_SIZED, true, OTHER);
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r);
   if (writer) {
-    struct arts_ooo_args_db_excl_request_s w = far_request(READER, DB_MODE_RW);
+    struct arts_db_excl_request_args_s w = far_request(READER, DB_MODE_RW);
     arts_handler_db_excl_request(g_db, &w);
     if (count_sent(MSG_DB_EXCL_RECALL) != 1) {
       fail("the writer did not recall the resting read grant");
@@ -2632,7 +2711,7 @@ static void teardown_cancels_remote_grant(bool inside) {
                           "drops the count for the debts"
                         : "a remote grant cancelled after the frames let go "
                           "drops the count for the debts");
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r); /* served, resting at REQ */
   reader_begin(RESTING_GRANT);
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
@@ -2682,7 +2761,7 @@ static int recall_at_reader(void) {
 static void return_trails_teardown(void) {
   begin_teardown("a return sent before the notice trails the teardown: the "
                  "torn word takes it by its token and the home goes with it");
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r);
   reader_begin(RESTING_GRANT);
   int ret = recall_at_reader();
@@ -2783,7 +2862,7 @@ static bool return_before_tear(void) {
 static void count_before_tear(void) {
   begin_teardown("the count for the debts is taken before the torn CAS; a "
                  "return in that window takes the live row");
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r);
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
   arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
@@ -2900,7 +2979,7 @@ static void own_cancel_beside_remote(void) {
   begin_teardown("the home's own cancelled grant is its own answer's, beside "
                  "a remote answer of 1");
   acquire(DB_MODE_RO); /* served by the owner OTHER */
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r); /* served, resting at REQ */
   const struct arts_msg_excl_forward_packet_s *f = forward(0);
   if (f->mode != DB_MODE_RO || f->target != HOME ||
@@ -2936,8 +3015,8 @@ static void own_cancel_beside_remote(void) {
 static void confirm_on_torn_word(void) {
   begin_teardown("a CONFIRM that trails the teardown takes only its counting "
                  "step on the torn word");
-  struct arts_ooo_args_db_excl_request_s w = far_request(REQ, DB_MODE_RW);
-  struct arts_ooo_args_db_excl_request_s r = far_request(READER, DB_MODE_RO);
+  struct arts_db_excl_request_args_s w = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s r = far_request(READER, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &w); /* migrating to REQ */
   arts_handler_db_excl_request(g_db, &r); /* held behind the write phase */
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
@@ -2974,7 +3053,7 @@ static void confirm_on_torn_word(void) {
 static void sweep_drops_debts(void) {
   begin_teardown("the retired-home sweep drops the count for the debts of a "
                  "torn word with a grant owed");
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r);
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
   destroy_arrives();
@@ -3007,7 +3086,7 @@ static void sweep_drops_debts(void) {
 static void second_destroy_takes_nothing(void) {
   begin_teardown("a second destroy of a torn home takes no second count for "
                  "the debts");
-  struct arts_ooo_args_db_excl_request_s r = far_request(REQ, DB_MODE_RO);
+  struct arts_db_excl_request_args_s r = far_request(REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r);
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
   destroy_arrives();
@@ -3053,7 +3132,7 @@ static bool retainer_bit(unsigned int rank) {
 /* A request whose frame took the home before its retire, under that frame's
  * own pin. */
 static void late_request(unsigned int rank, arts_db_access_mode_t mode) {
-  struct arts_ooo_args_db_excl_request_s a = far_request(rank, mode);
+  struct arts_db_excl_request_args_s a = far_request(rank, mode);
   arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
   arts_handler_db_excl_request(g_db, &a);
   arts_shared_release(&pin);
@@ -3071,13 +3150,13 @@ static void torn_word_refuses(bool writing) {
                          : "requests on a torn word are refused, counted "
                            "nowhere and recall nothing");
   unsigned int retainer = writing ? OTHER : REQ;
-  struct arts_ooo_args_db_excl_request_s r =
+  struct arts_db_excl_request_args_s r =
       far_request(writing ? READER : REQ, DB_MODE_RO);
   arts_handler_db_excl_request(g_db, &r); /* served, resting */
   if (writing) {
-    struct arts_ooo_args_db_excl_request_s w = far_request(REQ, DB_MODE_RW);
+    struct arts_db_excl_request_args_s w = far_request(REQ, DB_MODE_RW);
     arts_handler_db_excl_request(g_db, &w); /* waits; recalls READER */
-    struct arts_ooo_args_db_excl_request_s r2 = far_request(OTHER, DB_MODE_RO);
+    struct arts_db_excl_request_args_s r2 = far_request(OTHER, DB_MODE_RO);
     arts_handler_db_excl_request(g_db, &r2); /* joins the read phase */
   }
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
@@ -3155,7 +3234,7 @@ static void self_grant(void) {
     fail("the home's own request left the rank");
   }
   check_wakes(0);
-  struct arts_ooo_args_db_excl_release_s r;
+  struct arts_db_excl_release_args_s r;
   memset(&r, 0, sizeof(r));
   r.releaser = OTHER;
   r.db_guid = g_db->cache.db_guid;
@@ -3178,7 +3257,7 @@ static void self_grant(void) {
 static void self_grant_in_body(void) {
   begin("home's own write request granted inside its self-sent body",
         GUID_SIZED, true, OTHER);
-  struct arts_ooo_args_db_excl_release_s r;
+  struct arts_db_excl_release_args_s r;
   memset(&r, 0, sizeof(r));
   r.releaser = OTHER;
   r.db_guid = g_db->cache.db_guid;
@@ -3201,7 +3280,7 @@ static void self_grant_in_body(void) {
 /* ---- the home's side of requests from other ranks ---- */
 
 static void far_request(unsigned int rank, arts_db_access_mode_t mode) {
-  struct arts_ooo_args_db_excl_request_s a;
+  struct arts_db_excl_request_args_s a;
   memset(&a, 0, sizeof(a));
   a.requester = rank;
   a.db_guid = g_db->cache.db_guid;
@@ -3211,7 +3290,7 @@ static void far_request(unsigned int rank, arts_db_access_mode_t mode) {
 }
 
 static void far_release(unsigned int rank, arts_db_access_mode_t mode) {
-  struct arts_ooo_args_db_excl_release_s r;
+  struct arts_db_excl_release_args_s r;
   memset(&r, 0, sizeof(r));
   r.releaser = rank;
   r.db_guid = g_db->cache.db_guid;
@@ -3575,7 +3654,7 @@ static void self_read_grant(void) {
         OTHER);
   acquire(DB_MODE_RO);
   check_wakes(0);
-  struct arts_ooo_args_db_excl_release_s r;
+  struct arts_db_excl_release_args_s r;
   memset(&r, 0, sizeof(r));
   r.releaser = OTHER;
   r.db_guid = g_db->cache.db_guid;
@@ -3599,7 +3678,7 @@ static void self_read_grant(void) {
  * its creator's write turn has come back. */
 static void creator_released(struct arts_db_s *db) {
 #ifdef ARTS_RETENTION_PURGE
-  struct arts_ooo_args_db_excl_release_s r;
+  struct arts_db_excl_release_args_s r;
   memset(&r, 0, sizeof(r));
   r.releaser = OTHER;
   r.db_guid = db->cache.db_guid;
@@ -3734,7 +3813,7 @@ static void tenure_beside_round(bool answers_first) {
                        "drops the home's count"
                      : "a destroy round outlasting its home's w: the sweep "
                        "cuts the round");
-  struct arts_ooo_args_db_excl_request_s a = far_request(REQ, DB_MODE_RW);
+  struct arts_db_excl_request_args_s a = far_request(REQ, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &a);
   if (LOCK_W(atomic_load_explicit(&g_db->lock_state, memory_order_relaxed)) !=
       1u) {
@@ -3782,6 +3861,36 @@ static void tenure_beside_round(bool answers_first) {
   end_destroyed(0);
 }
 #endif
+
+/* ---- a self-send on a retired home descriptor ends the run ----
+ *
+ * The caller holds the home's descriptor, which a destroy retired: the
+ * self-send reaches arts_db_miss naming the block and its message after the
+ * one copy attempt its own count makes, and neither looks the name up nor runs
+ * the body.  The miss cannot return, so each runs in a child. */
+
+static void miss_excl_request(void) {
+  retire();
+  arts_send_db_excl_request(&g_db->cache, DB_MODE_RW);
+}
+#ifdef ARTS_RETENTION_RETAIN
+static void miss_excl_forward(void) {
+  retire();
+  arts_send_db_excl_forward(g_db, HOME, DB_MODE_RW, REQ, 0u, NULL, FAR_TOKEN,
+                            0u);
+}
+#endif
+
+static void self_send_misses(const char *name, const char *what,
+                             void (*step)(void)) {
+  begin(name, GUID_SIZED, true, HOME);
+  g_miss_guid = GUID_SIZED;
+  g_miss_what = what;
+  g_miss_copies = 1;
+  expect_abort(step, "a self-send on a retired descriptor did not end the run "
+                     "at its miss");
+  end(0);
+}
 
 int main(void) {
 #ifdef ARTS_RETIRED_HOME_REGISTRY
@@ -3880,6 +3989,12 @@ int main(void) {
   second_destroy_takes_nothing();
   torn_word_refuses(false);
   torn_word_refuses(true);
+#endif
+  self_send_misses("an EXCL request on a retired descriptor",
+                   "MSG_DB_EXCL_REQUEST", miss_excl_request);
+#ifdef ARTS_RETENTION_RETAIN
+  self_send_misses("an EXCL forward on a retired descriptor",
+                   "MSG_DB_EXCL_FORWARD", miss_excl_forward);
 #endif
   printf("PASS token_pairing_excl\n");
   return 0;

@@ -105,10 +105,13 @@ struct arts_route_item_s {
   _Atomic(arts_guid_t) key;
   /* value == NULL means "absent" — deliberately NOT distinguishing
    * "never created" from "destroyed".  The OoO engine treats both
-   * uniformly and resolves by kind: a create parks while the slot is
-   * occupied and runs while it is empty; a Cat B request/publish parks while
-   * it is empty until the next install; a Cat C response/ack, which never
-   * enters the engine, is dropped on absent.
+   * uniformly for EDTs and events and resolves by kind: a create parks while
+   * the slot is occupied and runs while it is empty; any other message parks
+   * while it is empty until the next install.  A data block's message never
+   * enters the engine: its block is installed at its home before any rank
+   * learns its name, so a message that finds the slot absent ends the run
+   * (arts_db_miss), the destroy notice (answered) and EXCL·RETAIN's recall
+   * (dropped) excepted.
    *
    * key == 0 means the slot is FREE.  A destroy returns the slot by zeroing
    * the key, so occupancy tracks live objects rather than every object the
@@ -274,8 +277,9 @@ arts_shared_ptr_t arts_route_table_install_or_get(arts_route_item_t *slot,
  * happened before the read: the object a resolution would return, or one a
  * retire is taking at that instant.  Not live does not mean retired: a cb
  * pinned from its slot between the install's CAS and its home store is
- * installed but not yet live.  A handle that is not live (NULL included)
- * takes the GUID path.  The caller holds a ref on `h`. */
+ * installed but not yet live.  For an EDT or an event a handle that is not
+ * live (NULL included) takes the GUID path; for a data block it ends the run
+ * (arts_db_on_self, arts_db_self_live).  The caller holds a ref on `h`. */
 bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t key);
 
 /* Retires, one teardown.  Each detaches an object, drops the install ref, and

@@ -139,58 +139,12 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * once the writes are shut out, as when the shutdown cuts a CONFIRM under HOME
  * that legally trails the home's teardown.
  *
- * Self-sends.  A request whose home is this rank runs inline the body that,
- * from the wire, runs under the pin the dispatcher's lookup takes; here the
- * descriptor is the caller's own.  The body can answer this rank's own request
- * inline too, dropping that request's count and running on after it, and the
- * caller may be running under that very count (VAL's answer that opens the
- * next cohort's request, a flight's relaunch).  So every self-sent request
- * runs its body under a count of its own, released once the body returns,
- * which stands in for that pin and leaves the body depending on nothing its
- * caller holds: a copy of the descriptor's control block while it is live
- * (arts_route_table_copy_live).  A
- * dispatch onto a descriptor that is not live takes the engine's GUID path,
- * which may defer the body to the install's drain, whose handle holds it.
- * EXCL's request to its own home is one (its body can answer the request
- * inline: PURGE's grant, RETAIN's self-grant or the owner's answer to its own
- * read request).  The home's
- * INVALIDATE to its own rank is such a request (its holder body can ship a
- * whole transfer to this rank inline, whose CONFIRM may end the tenure the
- * caller runs under), and so is the EXCL·RETAIN home's FORWARD to itself as
- * owner, a hop whose wire entry pins the block by its lookup (a migrate to this
- * rank can grant the write turn and CONFIRM it inline, dropping the write
- * request's count and, when w returns to zero, the home's); each calls its
- * handler directly and looks the block up when it is not live.  The new owner's
- * CONFIRM to its own rank, an answer to the home's own tenure, takes none: its
- * body is reached through the home token and runs under the tenure's count.
- * Under OWNER the CONFIRM_ACK it sends inline drops the count of the write
- * request its committing caller runs under, so that caller sends the CONFIRM as
- * its last access.  An EXCL_CONFIRM to its own home takes none: its body never
- * drops the write request's count its callers run under (it drops the home's
- * count, and its read drain can forward this rank's own read request back to
- * it, whose answer drops that request's count), and they drop it after it
- * returns.  A self-sent answer (on EXCL also the PURGE home's grant, and the
- * RETAIN home's FORWARD that serves its own read request, which acts on the
- * request's token as its wire entry does) takes none:
- * it drops its count as its last access, and its caller runs under another
- * count: a request's body under such a count, a lookup's or a drain's; an
- * answer frame that reaches it (an INV deliver whose copy a round killed)
- * under its own axis count.  Nor do the self branches whose
- * bodies drop no count their caller runs under: a DESTROY (on the caller's own
- * reference), a snapshot redirect, an INV invalidate and its ack (whose body
- * runs under the round's count and drops it last), EXCL·RETAIN's RECALL and
- * RO_RETURN (whose callers, a request body, a recall body, a read release and
- * the owner's answer to its own read request, run under a pin or a count no
- * body drops; the RO_RETURN's body runs on the descriptor its caller holds,
- * the home's, whatever its state, and can drop only the count for the
- * debts).
- *
  * Orders.  The take is a relaxed increment made before the send, so the
  * deliveries that cause the answer order it before the answer's acq_rel
  * decrement.  The window between the CAS that opens the axis and the take is
- * covered by the count the opener runs under (the slot's pin under a walk's or
- * a drain's account, the dispatcher's pin for a replay off the walk, a grant
- * frame's count for a rearm, the releasing EDT's pin for a flight) and,
+ * covered by the count the opener runs under (the slot's pin under the
+ * acquire phase's or a drain's account, a grant frame's count for a rearm,
+ * the releasing EDT's pin for a flight) and,
  * beneath that count, by the install's hold (the control block's in_slot
  * bit).  The install's only retire is the home's teardown (on another rank,
  * the CACHE_DESTROY that teardown sends).  The request leaves only after the
@@ -217,6 +171,81 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
   return arts_shared_tag(db->self_cb) != (uint64_t)db_guid;
 }
 #endif /* VAL, INV, EXCL */
+
+/*--- Self-sends -------------------------------------------------------------
+ * A message whose target is this rank runs inline the body that, from the
+ * wire, runs under the pin the dispatcher's resolution takes; here the
+ * descriptor is the caller's own, and the block's name is never resolved
+ * again.  On the home rank every descriptor a caller holds is the home's,
+ * installed before any holder knew the name, so one that is no longer live
+ * was retired by a destroy, which the program orders after every hold:
+ * outside the destroy contract, and the self-send ends the run naming the
+ * block and the message (arts_db_miss), as a wire message that finds no block
+ * does.
+ *
+ * A request's body can answer this rank's own request inline too, dropping
+ * that request's count and running on after it, and the caller may be
+ * running under that very count (VAL's answer that opens the next cohort's
+ * request, a flight's relaunch).  So every self-sent request runs its body
+ * under a count of its own, released once the body returns, which stands in
+ * for that pin and leaves the body depending on nothing its caller holds:
+ * arts_db_on_self, a copy of the descriptor's control block while it is live
+ * (arts_route_table_copy_live).  The requests (GRANT_REQUEST,
+ * SNAPSHOT_REQUEST, INV_REQUEST, EXCL_REQUEST, whose body can answer the
+ * request inline: PURGE's grant, RETAIN's self-grant or the owner's answer to
+ * its own read request) and a publish flight (its round can end inline, the
+ * PUBLISH_ACK landing the flight whose count a relaunching caller runs under)
+ * take it.  So do the home's GRANT_INVALIDATE to its own rank (its holder
+ * body can ship a whole transfer to this rank inline, whose CONFIRM may end
+ * the tenure the caller runs under) and the EXCL·RETAIN home's FORWARD to
+ * itself as owner, a hop whose wire entry pins the block by its resolution (a
+ * migrate to this rank can grant the write turn and CONFIRM it inline,
+ * dropping the write request's count and, when w returns to zero, the
+ * home's).
+ *
+ * The new owner's CONFIRM to its own rank, an answer to the home's own
+ * tenure, takes none: its body is reached through the home token and runs
+ * under the tenure's count.  Under OWNER the CONFIRM_ACK it sends inline
+ * drops the count of the write request its committing caller runs under, so
+ * that caller sends the CONFIRM as its last access.  An EXCL_CONFIRM to its
+ * own home takes none: its body never drops the write request's count its
+ * callers run under (it drops the home's count, and its read drain can
+ * forward this rank's own read request back to it, whose answer drops that
+ * request's count), and they drop it after it returns.  A self-sent answer
+ * (on EXCL also the PURGE home's grant, and the RETAIN home's FORWARD that
+ * serves its own read request, which acts on the request's token as its wire
+ * entry does) takes none: it drops its count as its last access, and its
+ * caller runs under another count: a request's body under such a count, a
+ * resolution's or a drain's; an answer frame that reaches it (an INV deliver
+ * whose copy a round killed) under its own axis count.
+ *
+ * The bodies that drop no count their caller runs under borrow the caller's
+ * descriptor once arts_db_self_live found it live: a snapshot redirect and an
+ * INV invalidate.  The invalidate's ack to its own home is an answer through
+ * the home token, whose body runs under the round's count and drops it last.
+ * A DESTROY runs on the destroyer's own reference, checked the same way, and
+ * resolves the name only when the destroyer held nothing
+ * (arts_send_db_destroy).  EXCL·RETAIN's RECALL keeps a miss of its own: it
+ * runs on the descriptor while it is live and on what a lookup finds
+ * otherwise, and drops a miss, since a recall sent for a stale retainer bit
+ * may trail the notice.  Its RO_RETURN runs on the descriptor its caller
+ * holds, the home's, whatever its state (its callers, a recall body, a read
+ * release and the owner's answer to its own read request, run under a pin or
+ * a count no body drops, and its body can drop only the count for the
+ * debts). */
+
+/* Run `body` on `db`, the descriptor the caller holds of a block this rank
+ * sends a message to itself about, under a count of the call's own, released
+ * after the body returns; `db` no longer live ends the run naming the block
+ * and `what` (arts_db_miss).  `args` is the body's args struct.  The body's
+ * call goes through ARTS_DB_ON_SELF_BODY (coherence.c). */
+void arts_db_on_self(struct arts_db_s *db, const char *what,
+                     void (*body)(void *db, void *args), void *args);
+
+/* The check of a self-send whose body borrows the caller's count: returns
+ * when `db` is live, and ends the run naming the block and `what`
+ * (arts_db_miss) otherwise. */
+void arts_db_self_live(struct arts_db_s *db, const char *what);
 
 /*--- Pending RW Treiber-stack lifecycle helpers --------------------------
  * The per-cache RW waiter chain belongs to the shared grant plane, so it
@@ -306,13 +335,12 @@ arts_db_cache_stub_install_into(struct arts_route_item_s *slot,
                                 arts_guid_t db_guid);
 
 /* The coherent acquire of one dep (per model).  item = the installed db_s;
- * args = arts_ooo_args_db_acquire_s {edt, db_guid, slot}.  Attempts the one
- * dep's acquire (mode x ownership dispatch): a local hit records its payload
- * and calls arts_db_acquire_resolved, an in-frame serve resolves the slot
- * through the arm's resolver, anything else parks.  Called only by the
- * driver's acquire_one_dep, which an OOO_DB_ACQUIRE replay reaches too: that
- * kind's table entry is arts_db_acquire_replay_dep, never this body.  The
- * slot's subtype and descriptor pin are in its acquire record before the call.
+ * args = arts_db_acquire_args_s {edt, db_guid, slot} (coherence/handlers.h).
+ * Attempts the one dep's acquire (mode x ownership dispatch): a local hit
+ * records its payload and calls arts_db_acquire_resolved, an in-frame serve
+ * resolves the slot through the arm's resolver, anything else parks.  Called
+ * only by the driver's acquire_one_dep.  The slot's subtype and descriptor
+ * pin are in its acquire record before the call.
  *
  * A handler publishes the slot to its one resolver -- the RMW that links its
  * waiter, its push, or the send that names (edt, slot) -- or resolves it in
@@ -321,17 +349,10 @@ arts_db_cache_stub_install_into(struct arts_route_item_s *slot,
  * slot, and the EDT may have run.  It may keep using the descriptor it was
  * called with.  The frame that called it keeps the descriptor alive: the
  * acquire phase's own frame (its first pass and the walk, under the phase's
- * bias) or a resume drain, through the account it still owes (the EDT cannot
- * run, so the record's pin stays); an off-walk OoO replay through the OoO
- * dispatcher's pin on the installed object, held across every dispatch -- not
- * through the record's pin, which the EDT's release drops.  So the rest of an
- * off-walk replay's handler (the re-check and drain of a home's publication
- * waiters under HOME) may run after the slot's EDT ran, released and the
- * program legally destroyed the block: the caller's pin covers the free, and
- * the destroy's synchronous half touches no state that rest touches.  An
- * off-walk read's request leaves before anything can serve its slot, which
- * only its answer does.  A serialized slot's replay runs under the account
- * its worklist entry owes, so its handler finishes before its EDT can run. */
+ * bias) or a resume drain, through the account it still owes, so the EDT
+ * cannot run, and the record's pin stays, until the handler returns.  A
+ * first-pass read's request leaves before anything can serve its slot, which
+ * only its answer does. */
 void arts_handler_db_acquire(void *item, void *args);
 
 /* Decrement acquire_remaining; schedule the EDT if it reaches 0. Caller must
@@ -370,9 +391,7 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot);
  * waits for can form.  A mode stays off that walk only while its acquire
  * waits for nothing an EDT that is itself waiting for an acquire can hold
  * back: messages in flight; answers a home or a holder gives without waiting
- * for such an EDT; the block's create, when the acquire came before it (the
- * program's duty: nothing the creating EDT waits for is held by an EDT that
- * waits for the block); and, where the home serves reads, the creating EDT's
+ * for such an EDT; and, where the home serves reads, the creating EDT's
  * first publication (its release, downgrade or publish), which an EDT that
  * is already running makes.
  * DB_MODE_NULL acquires nothing and is never serialized.  Defined in each

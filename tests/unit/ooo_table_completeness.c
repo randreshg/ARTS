@@ -12,13 +12,11 @@
  *      run time (and the per-slot mapping below makes it a build-time
  *      symbol-resolution failure too, since each expected handler is named).
  *
- *  (2) EXACT PER-CONFIG KIND SET.  The model-agnostic kinds are always present;
- *      each build's OOO_DB_* arm wires only that protocol's coherence kinds
- *      (per validity, and per retention or read source where that changes
- *      them).  The test asserts each named enum maps to its expected handler
- *      (the OOO_<NAME> == arts_handler_<name> naming invariant) and that
- *      OOO_KIND_COUNT equals the count of kinds that protocol defines —
- *      pinning the per-config table shape.
+ *  (2) EXACT KIND SET.  The engine gates EDT and event kinds only, in every
+ *      build: a data block has no kind.  The test asserts each named enum maps
+ *      to its expected handler (the OOO_<NAME> == arts_handler_<name> naming
+ *      invariant) and that OOO_KIND_COUNT equals the number of kinds named,
+ *      so a kind left in or added to the enum fails here.
  *
  * The g_ooo_table initializer references handler symbols by name, so this TU
  * provides each as a distinct, identifiable stub; the test then checks that the
@@ -53,30 +51,6 @@ MK_HANDLER(arts_handler_edt_satisfy_slot)
 MK_HANDLER(arts_handler_event_add_dependence)
 MK_HANDLER(arts_handler_edt_destroy)
 MK_HANDLER(arts_handler_event_destroy)
-MK_HANDLER(arts_handler_db_destroy)
-MK_HANDLER(arts_db_acquire_replay_dep)
-MK_HANDLER(arts_handler_db_snapshot_request)
-MK_HANDLER(arts_handler_db_publish)
-#if defined(ARTS_VALIDITY_EXCL)
-MK_HANDLER(arts_handler_db_excl_request)
-#ifdef ARTS_RETENTION_PURGE
-MK_HANDLER(arts_handler_db_excl_release)
-#endif
-#elif defined(ARTS_VALIDITY_INV)
-MK_HANDLER(arts_handler_db_grant_request)
-MK_HANDLER(arts_handler_db_inv_request)
-#ifdef ARTS_RETENTION_PURGE
-MK_HANDLER(arts_handler_db_grant_return)
-#endif
-#elif defined(ARTS_VALIDITY_FLUSH)
-MK_HANDLER(arts_handler_db_fetch_request)
-MK_HANDLER(arts_handler_db_flush_announce)
-#elif defined(ARTS_VALIDITY_VAL)
-MK_HANDLER(arts_handler_db_grant_request)
-#ifdef ARTS_RETENTION_PURGE
-MK_HANDLER(arts_handler_db_grant_return)
-#endif
-#endif
 
 /* route_table + allocator shims (ooo.c needs them at link time even though the
  * completeness test never reserves a slot or allocates a payload). */
@@ -133,85 +107,26 @@ static const struct expect_s g_expect[] = {
     E(OOO_EVENT_ADD_DEPENDENCE, arts_handler_event_add_dependence),
     E(OOO_EDT_DESTROY, arts_handler_edt_destroy),
     E(OOO_EVENT_DESTROY, arts_handler_event_destroy),
-    E(OOO_DB_DESTROY, arts_handler_db_destroy),
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
-    E(OOO_DB_ACQUIRE, arts_db_acquire_replay_dep),
-    E(OOO_DB_EXCL_REQUEST, arts_handler_db_excl_request),
-    E(OOO_DB_EXCL_RELEASE, arts_handler_db_excl_release),
-#elif defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-    E(OOO_DB_ACQUIRE, arts_db_acquire_replay_dep),
-    E(OOO_DB_EXCL_REQUEST, arts_handler_db_excl_request),
-#elif defined(ARTS_VALIDITY_INV)
-    E(OOO_DB_ACQUIRE, arts_db_acquire_replay_dep),
-    E(OOO_DB_GRANT_REQUEST, arts_handler_db_grant_request),
-    E(OOO_DB_INV_REQUEST, arts_handler_db_inv_request),
-    E(OOO_DB_PUBLISH, arts_handler_db_publish),
-#ifdef ARTS_RETENTION_PURGE
-    E(OOO_DB_GRANT_RETURN, arts_handler_db_grant_return),
-#endif
-#elif defined(ARTS_VALIDITY_FLUSH)
-    E(OOO_DB_ACQUIRE, arts_db_acquire_replay_dep),
-    E(OOO_DB_FETCH_REQUEST, arts_handler_db_fetch_request),
-    E(OOO_DB_FLUSH_ANNOUNCE, arts_handler_db_flush_announce),
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME)
-    E(OOO_DB_ACQUIRE, arts_db_acquire_replay_dep),
-    E(OOO_DB_SNAPSHOT_REQUEST, arts_handler_db_snapshot_request),
-    E(OOO_DB_GRANT_REQUEST, arts_handler_db_grant_request),
-    E(OOO_DB_PUBLISH, arts_handler_db_publish),
-#ifdef ARTS_RETENTION_PURGE
-    E(OOO_DB_GRANT_RETURN, arts_handler_db_grant_return),
-#endif
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
-    E(OOO_DB_ACQUIRE, arts_db_acquire_replay_dep),
-    E(OOO_DB_SNAPSHOT_REQUEST, arts_handler_db_snapshot_request),
-    E(OOO_DB_GRANT_REQUEST, arts_handler_db_grant_request),
-#endif
 };
 
 #define N_EXPECT ((int)(sizeof(g_expect) / sizeof(g_expect[0])))
 
-/* Compile-time pin: the number of kinds this protocol enumerates (excluding
- * the OOO_KIND_COUNT sentinel) MUST equal the explicit expectation list.  If a
+/* Compile-time pin: the number of kinds the enum holds (excluding the
+ * OOO_KIND_COUNT sentinel) MUST equal the explicit expectation list.  If a
  * kind is added/removed in the enum without updating this test (or the table),
  * the build fails here. */
 _Static_assert(OOO_KIND_COUNT == N_EXPECT,
-               "g_ooo_table per-config kind count drifted from the expected "
-               "per-protocol set");
+               "g_ooo_table kind count drifted from the expected set");
 
 int main(void) {
-  const char *cfg =
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
-      "EXCL+PURGE+HOME"
-#elif defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-      "EXCL+RETAIN+OWNER"
-#elif defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-      "INV+RETAIN+OWNER"
-#elif defined(ARTS_VALIDITY_INV) && defined(ARTS_RETENTION_PURGE)
-      "INV+PURGE+HOME"
-#elif defined(ARTS_VALIDITY_INV)
-      "INV+RETAIN+HOME"
-#elif defined(ARTS_VALIDITY_FLUSH)
-      "FLUSH"
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME) &&          \
-    defined(ARTS_RETENTION_PURGE)
-      "VAL+PURGE+HOME"
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME)
-      "VAL+RETAIN+HOME"
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
-      "VAL+RETAIN+OWNER"
-#else
-      "?"
-#endif
-      ;
-
   /* (1) No NULL slot anywhere in [0, OOO_KIND_COUNT). */
   for (int k = 0; k < OOO_KIND_COUNT; k++) {
     if (g_ooo_table[k] == NULL) {
       (void)fprintf(
           stderr,
-          "FAIL [%s]: g_ooo_table[%d] is NULL — a kind in the enum is "
+          "FAIL: g_ooo_table[%d] is NULL — a kind in the enum is "
           "unwired (call-through-NULL on first defer)\n",
-          cfg, k);
+          k);
       return 1;
     }
   }
@@ -225,18 +140,18 @@ int main(void) {
   for (int e = 0; e < N_EXPECT; e++) {
     ooo_kind_t k = g_expect[e].kind;
     if ((int)k < 0 || (int)k >= OOO_KIND_COUNT) {
-      (void)fprintf(stderr, "FAIL [%s]: expected kind %d out of range (%s)\n",
-                    cfg, (int)k, g_expect[e].name);
+      (void)fprintf(stderr, "FAIL: expected kind %d out of range (%s)\n",
+                    (int)k, g_expect[e].name);
       return 1;
     }
     if (g_ooo_table[k] != g_expect[e].fn) {
-      (void)fprintf(stderr, "FAIL [%s]: %s — table has %p, expected %p\n", cfg,
+      (void)fprintf(stderr, "FAIL: %s — table has %p, expected %p\n",
                     g_expect[e].name, (void *)g_ooo_table[k],
                     (void *)g_expect[e].fn);
       return 1;
     }
     if (covered[k]) {
-      (void)fprintf(stderr, "FAIL [%s]: kind %d expected twice (%s)\n", cfg,
+      (void)fprintf(stderr, "FAIL: kind %d expected twice (%s)\n",
                     (int)k, g_expect[e].name);
       return 1;
     }
@@ -246,14 +161,14 @@ int main(void) {
     if (!covered[k]) {
       (void)fprintf(
           stderr,
-          "FAIL [%s]: g_ooo_table[%d] populated but not pinned by the "
+          "FAIL: g_ooo_table[%d] populated but not pinned by the "
           "expectation list (untested kind)\n",
-          cfg, k);
+          k);
       return 1;
     }
   }
 
-  printf("PASS ooo_table_completeness [%s]: %d kinds, all wired + pinned\n",
-         cfg, OOO_KIND_COUNT);
+  printf("PASS ooo_table_completeness: %d kinds, all wired + pinned\n",
+         OOO_KIND_COUNT);
   return 0;
 }

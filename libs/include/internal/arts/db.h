@@ -95,7 +95,7 @@ extern const char *const arts_db_type_name[];
 
 /* The acquire phase's per-slot state, one record per dependence slot.  The
  * frames of one EDT's acquire phase (its walk, the resolution of a parked
- * slot, an alias fill, an out-of-order replay) meet here and never in the
+ * slot, an alias fill) meet here and never in the
  * public dependence vector, which no frame writes until the phase ends: the
  * frame whose decrement of acquire_remaining reaches zero copies `ptr` into
  * depv[i].ptr for every slot that resolved to a payload before it schedules
@@ -116,12 +116,10 @@ struct arts_dep_acq_s {
   void *ptr;
   /* The descriptor pin the slot holds from its firing to its release, for
    * every storage kind.  An owner's is stored by the frame that fires it,
-   * before the arm's handler can publish the slot (a replay that re-fires a
-   * parked slot stores the descriptor it was dispatched on first, and the
-   * re-fire takes it from here on the same thread); an alias's by its owner's
-   * resolver.  Reaches the resolver through the handler's publication of the
-   * waiter, the release through acquire_remaining's zero edge and the hand-off
-   * to the run. */
+   * from the descriptor its firing resolved, before the arm's handler can
+   * publish the slot; an alias's by its owner's resolver.  Reaches the
+   * resolver through the handler's publication of the waiter, the release
+   * through acquire_remaining's zero edge and the hand-off to the run. */
   arts_shared_ptr_t pin;
   /* The storage kind: written before the handler, or by the alias fill; the
    * release routes on it. */
@@ -242,14 +240,6 @@ void arts_db_drain_resume_list(void);
  * its scheduler loop, when nothing can append to the list any more. */
 void arts_db_resume_list_free(void);
 
-/* OOO_DB_ACQUIRE replay (table entry): re-dispatch the ONE deferred local dep
- * through the per-dep path (subtype-aware — ARTS_DB → arts_handler_db_acquire,
- * a GPU kind → its inline ptr path).  item = the just-installed db_s, whose
- * handle the replay copies into the slot's pin so the re-fire resolves
- * nothing (the OoO dispatcher's pin on it keeps the descriptor alive across
- * the call); args = arts_ooo_args_db_acquire_s {edt, db_guid, slot}.  NOT the
- * coherent handler directly — that would mishandle non-coherent subtypes. */
-void arts_db_acquire_replay_dep(void *item, void *args);
 void arts_release_dbs(struct arts_edt_s *edt, bool gpu);
 void arts_release_created_dbs(void);
 void arts_prep_dbs(struct arts_edt_s *edt, bool gpu);
@@ -305,6 +295,27 @@ void arts_handler_db_create_return(
  * dispatched only once the call returns. */
 extern void (*arts_db_create_answer_hook)(arts_guid_t db_guid);
 #endif
+
+/* A message, a self-send or an acquire on the block's home that names a data
+ * block this rank must hold a descriptor of, and finds none.  Inside the
+ * destroy contract none does: a block's name exists only once its home
+ * installed it, every other rank installs its descriptor before the home can
+ * name it in anything it sends, and a destroy follows the release of every
+ * hold.  So a miss is a block used after its destroy, and it ends the run in
+ * every build (ARTS_ERROR: printed at every log level, status 1, origin
+ * RUNTIME_ERROR), naming the block, `what` (the message or operation) and
+ * this rank.  It does not return. */
+#ifdef __cplusplus
+[[noreturn]]
+#else
+_Noreturn
+#endif
+void arts_db_miss(arts_guid_t db_guid, const char *what);
+
+/* This rank's descriptor of db_guid, for a message or an acquire that names
+ * the block: a handle the caller releases, never NULL; a block found gone is
+ * the miss (arts_db_miss), which does not return. */
+arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what);
 
 /* User-visible payload pointer for a DB: a coherent DB's installed coherence
  * buffer, and the inline payload after the wrapping struct for every other

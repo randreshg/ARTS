@@ -45,9 +45,6 @@
 #include <string.h> /* memcpy (OoO payload alloc) */
 
 #include "arts.h"
-#include "arts/coherence/coherence.h"
-#include "arts/coherence/handlers.h" /* coherence wire handlers + replay */
-#include "arts/db.h"                 /* arts_db_acquire_replay_dep */
 #include "arts/edt.h"   /* arts_handler_edt_satisfy_slot[_ptr], arts_get_depv */
 #include "arts/edt_context.h" /* arts_current_edt (the force-defer check) */
 #include "arts/event.h" /* arts_handler_event_satisfy_slot / add_dependence */
@@ -75,7 +72,7 @@
  *     generation.  Several parked creates of one GUID are the undefined
  *     concurrent-create shape: each destroy admits one of them and the rest
  *     re-park, in no promised order.
- *   - Non-create handler (Cat B/C) receives an already-acquired, valid item
+ *   - Non-create handler receives an already-acquired, valid item
  *     from dispatch_or_defer (or from drain_on, or from a holder through
  *     dispatch_on) and operates on it — no lookup/acquire/push in the
  *     handler body.  The g_ooo_table[kind] entries are these handler bodies,
@@ -107,8 +104,7 @@
  * (drain runs post-install) and takes its inline hit path.  Neither re-enters
  * dispatch_or_defer for the drained GUID — so a replay is one level deep,
  * never recursive.  `item` (the acquired object) is passed through for the
- * pure bodies, and the slot for the create bodies;
- * arts_db_acquire_replay_dep ignores it. */
+ * pure bodies, and the slot for the create bodies. */
 
 /* EDT satisfy + destroy handlers live in edt.c
  * (arts_handler_edt_satisfy_slot[_ptr], arts_handler_edt_destroy) — pure cores
@@ -119,37 +115,13 @@
  * arts_handler_event_destroy) — pure cores that operate on the acquired
  * event. */
 
-/* The OoO replay of a deferred DB→EDT dependency is arts_db_acquire_replay_dep
- * (db.c), not an arm's arts_handler_db_acquire: a serialized dep re-drives the
- * acquire loop from the cursor, and any other dep re-attempts its one slot
- * through the driver's subtype-aware path — a coherent block reaches its
- * arm's arts_handler_db_acquire, a GPU kind takes its local pointer, a
- * block still absent defers again. */
-
-/* The coherence replay bodies are the wire handlers themselves
- * (arts_handler_db_grant_request / _snapshot_request / _publish /
- * _destroy) — pure (item, args) Cat-B bodies defined in the coherence TUs.
- * Each model's enum (and this table) carries only that model's OOO_DB_* kinds,
- * so a build references only the bodies it actually defines:
- *   - GRANT_REQUEST: VAL and INV only (grant.c).
- *   - PUBLISH: the arms that publish at a release (VAL·HOME, INV under both
- *     read sources); VAL·OWNER's enum omits it (VAL·OWNER fatals on the wire).
- *   - GRANT_RETURN: VAL and INV where grants are handed back unasked.
- *   - GRANT_INVALIDATE: no arm defers it.  A revoking home's invalidate
- *     follows a request that names the block, which follows the target
- *     rw_holder's cache install (the creator's included), so the dispatcher
- *     and the self-send call the body directly; a home whose grants come back
- *     unasked sends none. */
-
 /* Event/EDT destroy replay bodies are the wire handlers themselves
  * (arts_handler_event_destroy / arts_handler_edt_destroy) — pure (item, args)
- * Cat-B bodies defined in event.c / edt.c.  The item is installed (drain runs
+ * bodies defined in event.c / edt.c.  The item is installed (drain runs
  * post-install) and held by its caller; the body retires it through its
  * self_cb (arts_ooo_retire). */
 
-/* Mirrors the per-model ooo_kind enum: the model-agnostic slots are always
- * present, and each build's OOO_DB_* arm initializes only that model's kinds
- * (each kind ↔ its handler 1:1). */
+/* Mirrors the ooo_kind enum, each kind ↔ its handler 1:1. */
 static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_EDT_CREATE] = arts_handler_edt_create,
     [OOO_EVENT_CREATE] = arts_handler_event_create,
@@ -158,39 +130,6 @@ static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_EVENT_ADD_DEPENDENCE] = arts_handler_event_add_dependence,
     [OOO_EDT_DESTROY] = arts_handler_edt_destroy,
     [OOO_EVENT_DESTROY] = arts_handler_event_destroy,
-    [OOO_DB_DESTROY] = arts_handler_db_destroy,
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
-    [OOO_DB_ACQUIRE] = arts_db_acquire_replay_dep,
-    [OOO_DB_EXCL_REQUEST] = arts_handler_db_excl_request,
-    [OOO_DB_EXCL_RELEASE] = arts_handler_db_excl_release,
-#elif defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-    [OOO_DB_ACQUIRE] = arts_db_acquire_replay_dep,
-    [OOO_DB_EXCL_REQUEST] = arts_handler_db_excl_request,
-#elif defined(ARTS_VALIDITY_INV)
-    [OOO_DB_ACQUIRE] = arts_db_acquire_replay_dep,
-    [OOO_DB_GRANT_REQUEST] = arts_handler_db_grant_request,
-    [OOO_DB_INV_REQUEST] = arts_handler_db_inv_request,
-    [OOO_DB_PUBLISH] = arts_handler_db_publish,
-#ifdef ARTS_RETENTION_PURGE
-    [OOO_DB_GRANT_RETURN] = arts_handler_db_grant_return,
-#endif
-#elif defined(ARTS_READ_SOURCE_HOME)
-    [OOO_DB_ACQUIRE] = arts_db_acquire_replay_dep,
-    [OOO_DB_SNAPSHOT_REQUEST] = arts_handler_db_snapshot_request,
-    [OOO_DB_GRANT_REQUEST] = arts_handler_db_grant_request,
-    [OOO_DB_PUBLISH] = arts_handler_db_publish,
-#ifdef ARTS_RETENTION_PURGE
-    [OOO_DB_GRANT_RETURN] = arts_handler_db_grant_return,
-#endif
-#elif defined(ARTS_READ_SOURCE_OWNER)
-    [OOO_DB_ACQUIRE] = arts_db_acquire_replay_dep,
-    [OOO_DB_SNAPSHOT_REQUEST] = arts_handler_db_snapshot_request,
-    [OOO_DB_GRANT_REQUEST] = arts_handler_db_grant_request,
-#elif defined(ARTS_VALIDITY_FLUSH)
-    [OOO_DB_ACQUIRE] = arts_db_acquire_replay_dep,
-    [OOO_DB_FETCH_REQUEST] = arts_handler_db_fetch_request,
-    [OOO_DB_FLUSH_ANNOUNCE] = arts_handler_db_flush_announce,
-#endif
 };
 
 /* ===== payload alloc ====================================================== */

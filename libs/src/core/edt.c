@@ -392,7 +392,7 @@ void arts_edt_delete(struct arts_edt_s *edt) {
   (void)arts_ooo_retire(edt->guid, edt->self_cb);
 }
 
-/* Pure Cat-B body (g_ooo_table[OOO_EDT_DESTROY]).  The EDT is installed and
+/* The OoO body of OOO_EDT_DESTROY (g_ooo_table).  The EDT is installed and
  * held by its caller.  OCR restricts ocrEdtDestroy to
  * pre-runnable EDTs (depc_needed > 0); destroying a runnable/queued/running EDT
  * is UB and is skipped.  The retire names the EDT's own cb, so it fails when

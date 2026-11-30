@@ -21,6 +21,15 @@
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
+/* A self-send runs its body inside this bracket: none is expected here but a
+ * grant invalidate, which a live descriptor serves. */
+static void self_send_refused(const char *what);
+#define ARTS_DB_ON_SELF_BODY(what, call)                                       \
+  do {                                                                         \
+    self_send_refused(what);                                                   \
+    call;                                                                      \
+  } while (0)
+
 #include "coherence/coherence.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
@@ -147,9 +156,8 @@ UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
 UNREACHED(void arts_transport_send_payload_async_free(
     int r, char *m, unsigned int n, char *p, unsigned int o, uint64_t s,
     void (*f)(void *)))
-UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
-                                               const void *a, uint32_t s))
-UNREACHED(arts_shared_ptr_t arts_route_table_lookup(arts_guid_t g))
+UNREACHED(void arts_db_miss(arts_guid_t g, const char *what))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -157,7 +165,6 @@ UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o,
                                                          arts_guid_t k))
-UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t k))
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
 UNREACHED(
@@ -307,32 +314,23 @@ static int count_sent(unsigned int type) {
   return n;
 }
 
-/* The scenarios' descriptor is always installed: a self-send borrows or
- * copies it, as the route table does for a live handle. */
-void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h, arts_guid_t g,
-                                        arts_shared_ptr_t *l) {
-  *l = NULL;
-  if (h == NULL || arts_shared_tag(h) != (uint64_t)g) {
-    fail("a borrow of a descriptor that is not installed");
-  }
-  return arts_shared_get(h);
+/* The scenarios' descriptor is always installed: a handle is live while its
+ * tag names the block, and a self-send copies it as the route table does. */
+bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t g) {
+  return h != NULL && arts_shared_tag(h) == (uint64_t)g;
 }
 arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
                                              arts_guid_t g) {
-  if (h == NULL || arts_shared_tag(h) != (uint64_t)g) {
+  if (!arts_route_table_live(h, g)) {
     fail("a copy of a descriptor that is not installed");
   }
   return arts_shared_copy(h);
 }
 
-void arts_ooo_dispatch_on(arts_shared_ptr_t h, ooo_kind_t kind,
-                          arts_guid_t guid, const void *args, uint32_t size) {
-  (void)h;
-  (void)kind;
-  (void)guid;
-  (void)args;
-  (void)size;
-  fail("a self-send");
+static void self_send_refused(const char *what) {
+  if (strcmp(what, "MSG_DB_GRANT_INVALIDATE") != 0) {
+    fail("a self-send");
+  }
 }
 
 /* ---- the EDT side: a parked waiter's EDT and its one dependence ---- */
@@ -499,7 +497,7 @@ static struct fake_edt *acquire_ro(void) {
   f->depv[0].mode = DB_MODE_RO;
   f->acq[0].pin = g_db->self_cb; /* borrowed, as the firing frame's */
   g_edts[g_nedts++] = f;
-  struct arts_ooo_args_db_acquire_s a = {
+  struct arts_db_acquire_args_s a = {
       .edt = &f->edt, .db_guid = g_db->cache.db_guid, .slot = 0u};
   arts_handler_db_acquire(g_db, &a);
   return f;
@@ -525,7 +523,7 @@ static void check_bytes(const struct fake_edt *f) {
 /* The creator's first publication, as the home's publish handler takes its
  * commit leg: the bytes landed in place, the pairing fires. */
 static void first_publication(void) {
-  struct arts_ooo_args_db_publish_s a = {
+  struct arts_db_publish_args_s a = {
       .releaser = REQ,
       .db_guid = GUID_SIZED,
       .version = 1u,

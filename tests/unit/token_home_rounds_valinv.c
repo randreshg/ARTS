@@ -157,20 +157,11 @@ UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
-UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
-                                               const void *a, uint32_t s))
-UNREACHED(void arts_ooo_dispatch_on(arts_shared_ptr_t h, ooo_kind_t kind,
-                                    arts_guid_t guid, const void *args,
-                                    uint32_t size))
+UNREACHED(void arts_db_miss(arts_guid_t g, const char *what))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
 UNREACHED(bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb))
-#if !defined(ARTS_VALIDITY_INV) || !defined(ARTS_READ_SOURCE_OWNER)
-UNREACHED(void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h,
-                                                  arts_guid_t g,
-                                                  arts_shared_ptr_t *l))
-#endif
 UNREACHED(arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
                                                        arts_guid_t g))
-UNREACHED(arts_shared_ptr_t arts_route_table_lookup(arts_guid_t g))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -178,7 +169,9 @@ UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o,
                                                          arts_guid_t k))
+#if !defined(ARTS_VALIDITY_INV) || !defined(ARTS_READ_SOURCE_OWNER)
 UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t k))
+#endif
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
 UNREACHED(
@@ -461,7 +454,7 @@ static void acquire(arts_db_access_mode_t mode) {
   f->depv[0].mode = mode;
   f->acq[0].pin = g_db->self_cb; /* borrowed, as the firing frame's */
   g_edts[g_nedts++] = f;
-  struct arts_ooo_args_db_acquire_s a = {
+  struct arts_db_acquire_args_s a = {
       .edt = &f->edt, .db_guid = g_db->cache.db_guid, .slot = 0u};
   arts_handler_db_acquire(g_db, &a);
 }
@@ -470,20 +463,17 @@ static void acquire(arts_db_access_mode_t mode) {
 /* ===== the invalidation round ========================================== */
 
 #ifdef ARTS_READ_SOURCE_OWNER
-/* The home's own INVALIDATE borrows its descriptor, which stands for an
- * installed one while its tag names the block; a retired one's lookup
- * misses. */
-void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h, arts_guid_t g,
-                                        arts_shared_ptr_t *l) {
-  *l = NULL;
-  return arts_shared_tag(h) == (uint64_t)g ? arts_shared_get(h) : NULL;
+/* The home's own INVALIDATE checks that its descriptor is live, which it is
+ * while its tag names the block. */
+bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t g) {
+  return h != NULL && arts_shared_tag(h) == (uint64_t)g;
 }
 #endif
 
 /* A data-less release of `releaser` reaching the home: the publish body
  * submits its entry to the round. */
 static void release_at_home(unsigned int releaser, uint64_t version) {
-  struct arts_ooo_args_db_publish_s a = {
+  struct arts_db_publish_args_s a = {
       .releaser = releaser,
       .db_guid = GUID_SIZED,
       .version = version,
@@ -842,7 +832,7 @@ static void holder_ships_home_token(void) {
   /* Holding the right, every writer gone: the INVALIDATE's withdrawal is
    * the zero edge. */
   atomic_store_explicit(&g_db->cache.writer_count, 1u, memory_order_relaxed);
-  struct arts_ooo_args_db_grant_invalidate_s inv = {
+  struct arts_db_grant_invalidate_args_s inv = {
       .db_guid = GUID_SIZED,
       .new_owner_rank = 2u,
       .new_owner_rdzv = {0, 0, 0, 0},

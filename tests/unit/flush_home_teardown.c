@@ -26,6 +26,11 @@
  * the home before its first notice, the deleter clears the node, and the
  * thread's prune frees it.
  *
+ * Two checks end the run, each in a forked child that must exit through
+ * arts_exit with status 1 after the plane's own line: the home's announce
+ * handler on a block whose line it cannot name (no CTS leaves), and a
+ * write-back with no credit whose announce is answered with none.
+ *
  * PURE test: no arts_rt, no ports, no threads.
  */
 #include "coherence/destroy.c"
@@ -34,6 +39,8 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define HOME 0u
@@ -68,8 +75,15 @@ static void fail(const char *what) {
   _exit(1);
 }
 
+/* Set in a child a scenario forks to see a fatal check fire. */
+static bool g_expect_abort;
+#define EXPECTED_ABORT 42
+
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   (void)origin;
+  if (g_expect_abort) {
+    _exit(rc == 1 ? EXPECTED_ABORT : 1);
+  }
   printf("FAIL flush_home_teardown: %s: the runtime aborted\n", g_scenario);
   fflush(stdout);
   _exit(rc ? rc : 1);
@@ -103,20 +117,12 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
-UNREACHED(void arts_transport_send_async(int rank, char *message,
-                                         unsigned int length))
-UNREACHED(arts_shared_ptr_t arts_db_buf_acquire(struct arts_db_cache_s *cache))
-UNREACHED(void arts_db_buf_release(arts_shared_ptr_t *h))
-UNREACHED(bool arts_db_buf_ensure(struct arts_db_cache_s *cache,
-                                  uint64_t db_size))
 UNREACHED(struct arts_db_buffer_s *arts_db_buf_install(
     struct arts_db_cache_s *c, uint64_t v, const void *d, uint64_t s))
 UNREACHED(arts_shared_ptr_t arts_db_buf_detached(uint64_t size,
                                                  struct arts_db_buffer_s **out))
 UNREACHED(uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *c))
 UNREACHED(uint64_t arts_net_rdzv_txid_next(void))
-UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
-                                   uint64_t *k))
 UNREACHED(void arts_net_rdzv_expect(uint64_t txid, uint64_t len,
                                     void (*on_data)(void *),
                                     void (*on_discard)(void *), void *arg))
@@ -127,7 +133,6 @@ UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
 UNREACHED(bool arts_net_send_held_read(int rank, const char *message,
                                        unsigned int length))
 #endif
-UNREACHED(void arts_db_await_ack(sem_t *cv))
 UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t k))
 UNREACHED(void arts_db_resolve_slot(struct arts_edt_s *edt, unsigned int slot,
                                     arts_shared_ptr_t buf_h))
@@ -149,6 +154,85 @@ UNREACHED(void arts_dep_waiter_check(const struct arts_edt_s *edt,
 #if ARTS_DB_CENSUS
 ARTS_THREAD_LOCAL uint8_t arts_db_census_serve;
 #endif
+
+/* ---- the calls only the two ending checks reach ----
+ *
+ * Every one is reached from nowhere else, and a child that reaches one
+ * outside its mode fails.  A child sets the mode before it acts. */
+
+enum child_mode {
+  MODE_NONE,
+  MODE_ANNOUNCE, /* the home's handler: nothing may leave */
+  MODE_WRITE_BACK /* a releaser with no credit: its announce is recorded */
+};
+static enum child_mode g_mode;
+
+static void reached(const char *fn) {
+  printf("FAIL flush_home_teardown: %s: %s reached\n", g_scenario, fn);
+  fflush(stdout);
+  _exit(1);
+}
+
+/* The home's line is registered nowhere: the handler cannot name it. */
+bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
+                         uint64_t *k) {
+  (void)p;
+  (void)len;
+  (void)a;
+  (void)k;
+  if (g_mode != MODE_ANNOUNCE) {
+    reached(__func__);
+  }
+  return false;
+}
+bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
+  (void)cache;
+  (void)db_size;
+  if (g_mode != MODE_ANNOUNCE) {
+    reached(__func__);
+  }
+  return false;
+}
+arts_shared_ptr_t arts_db_buf_acquire(struct arts_db_cache_s *cache) {
+  if (g_mode != MODE_ANNOUNCE) {
+    reached(__func__);
+  }
+  return arts_shared_slot_load(&cache->buffer);
+}
+void arts_db_buf_release(arts_shared_ptr_t *h) {
+  if (g_mode != MODE_ANNOUNCE) {
+    reached(__func__);
+  }
+  arts_shared_release(h);
+}
+
+/* The write-back's announce, recorded where the wire sender would build it. */
+static uint64_t g_announce_sem;
+static int g_announces;
+void arts_transport_send_async(int rank, char *message, unsigned int length) {
+  (void)length;
+  if (g_mode != MODE_WRITE_BACK ||
+      ((struct arts_msg_header_s *)message)->message_type !=
+          MSG_DB_FLUSH_ANNOUNCE ||
+      rank != (int)HOME) {
+    reached(__func__);
+  }
+  g_announce_sem = ((struct arts_msg_flush_announce_packet_s *)message)->sem;
+  g_announces++;
+}
+
+/* The wait the announce names answers with no credit: the home's CTS writes a
+ * zero txid into it and posts. */
+void arts_db_await_ack(sem_t *cv) {
+  if (g_mode != MODE_WRITE_BACK || g_announces != 1 ||
+      (uint64_t)(uintptr_t)cv != g_announce_sem) {
+    reached(__func__);
+  }
+  struct flush_wait_s *w = (struct flush_wait_s *)cv;
+  w->line_addr = 0;
+  w->line_rkey = 0;
+  w->txid = 0;
+}
 
 /* ---- the homes, their retire and the notices ---- */
 
@@ -617,6 +701,75 @@ static void cache_only(long allocs, arts_db_init_kind_t kind,
   end(allocs, 0u);
 }
 
+/* In a child: `step` must end the run, and the plane's line `expect` must be
+ * among what it printed. */
+static void expect_ends(void (*step)(void), const char *expect,
+                        const char *what) {
+  int fds[2];
+  if (pipe(fds) != 0) {
+    fail("no pipe");
+  }
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    (void)close(fds[0]);
+    (void)dup2(fds[1], STDOUT_FILENO);
+    (void)dup2(fds[1], STDERR_FILENO);
+    g_expect_abort = true;
+    step();
+    _exit(0);
+  }
+  (void)close(fds[1]);
+  char out[2048];
+  size_t n = 0;
+  ssize_t r;
+  while (n < sizeof(out) - 1u &&
+         (r = read(fds[0], out + n, sizeof(out) - 1u - n)) > 0) {
+    n += (size_t)r;
+  }
+  out[n] = '\0';
+  (void)close(fds[0]);
+  int status = 0;
+  if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+      WEXITSTATUS(status) != EXPECTED_ABORT) {
+    fail(what);
+  }
+  if (strstr(out, expect) == NULL) {
+    fail("the run ended without the plane's own line");
+  }
+}
+
+static void announce_without_line(void) {
+  g_mode = MODE_ANNOUNCE;
+  struct home_s *h = make_home(0, GUID_A, SIZE, CREATOR);
+  struct arts_db_flush_announce_args_s a = {
+      .releaser = CREATOR, .db_guid = GUID_A, .sem = 0u};
+  arts_handler_db_flush_announce(h->db, &a);
+}
+
+static void write_back_without_credit(void) {
+  g_mode = MODE_WRITE_BACK;
+  struct home_s *h = make_home(0, GUID_A, SIZE, HOME);
+  arts_global_rank_id = CREATOR;
+  char payload[SIZE] = {0};
+  arts_db_release_rw(&h->db->cache, payload);
+}
+
+/* The home's announce handler on a block whose line it cannot name ends the
+ * run with the fetch's own error before any CTS leaves, and a write-back
+ * whose announce is answered with no credit ends it in the releaser. */
+static void ending_checks(void) {
+  begin("an announce at a home that cannot name its line ends the run", 4u);
+  expect_ends(announce_without_line,
+              "home line is not fabric-registered",
+              "the announce handler did not end the run before a CTS");
+  begin("a write-back answered with no credit ends the run", 4u);
+  expect_ends(write_back_without_credit,
+              "the home answered a write-back's announce with no credit",
+              "the zero-credit answer did not end the run");
+  printf("ok   %s\n", "the announce and the zero-credit write-back end the run");
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef ARTS_RETIRED_HOME_REGISTRY
@@ -634,6 +787,7 @@ int main(void) {
   cache_only(allocs, ARTS_DB_INIT_CREATOR_REMOTE,
              "a remote creator's cache-only descriptor ends without reading a "
              "home field");
+  ending_checks();
   printf("PASS flush_home_teardown\n");
   return 0;
 }

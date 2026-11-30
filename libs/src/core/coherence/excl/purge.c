@@ -41,8 +41,6 @@
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/cxl/store.h"
-#include "arts/gas/route_table.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/identity.h"
@@ -301,8 +299,8 @@ void arts_send_db_excl_grant(struct arts_db_s *db, unsigned int requester_rank,
 void arts_handler_db_excl_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   struct arts_db_cache_s *cache = &db->cache;
-  struct arts_ooo_args_db_excl_request_s *a =
-      (struct arts_ooo_args_db_excl_request_s *)args_v;
+  struct arts_db_excl_request_args_s *a =
+      (struct arts_db_excl_request_args_s *)args_v;
   unsigned int requester = a->requester;
   arts_db_access_mode_t mode = (arts_db_access_mode_t)a->mode;
 
@@ -470,8 +468,8 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
 void arts_handler_db_excl_release(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   struct arts_db_cache_s *cache = &db->cache;
-  struct arts_ooo_args_db_excl_release_s *a =
-      (struct arts_ooo_args_db_excl_release_s *)args_v;
+  struct arts_db_excl_release_args_s *a =
+      (struct arts_db_excl_release_args_s *)args_v;
   arts_db_access_mode_t mode = (arts_db_access_mode_t)a->mode;
 
 #ifdef ARTS_USE_CXL
@@ -539,8 +537,8 @@ void arts_handler_db_excl_release(void *item_v, void *args_v) {
  * orders the delivery of the release and the destroy: the home may still
  * hold the lock for a holder whose release is in flight, carrying a counter
  * decrement and, outside the CXL store, a one-sided PUT into the home's
- * buffer.  Tearing down first would free that buffer under the PUT and leave
- * the release parked on an empty slot for good.  So the destroy MARKS the
+ * buffer.  Tearing down first would free that buffer under the PUT, and the
+ * release would find no block, which ends the run.  So the destroy MARKS the
  * state word and whichever of it and the last release reaches the zero edge
  * performs the teardown; marking and reading the counts commit in one CAS, so
  * neither can conclude the other will do it.
@@ -580,8 +578,10 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
  * For the creator/home kinds we therefore SEED the cache held in RW
  * (rw_state=GRANT, rw_count=1); the home lock_state is seeded w=1 in
  * arts_db_home_init.  The release path drives both back to 0 — the standard
- * acquire/release pair, no protocol-specific create bookkeeping.  (NO_ACQUIRE
- * resets these to idle in arts_db_create, mirroring the single-owner arms.) */
+ * acquire/release pair, no protocol-specific create bookkeeping.  (A create
+ * that takes no hold has both words reset to idle while its home's descriptor
+ * is built, on the home's own create and in the home's body of another
+ * rank's request alike, mirroring the single-owner arms.) */
 void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
                         uint64_t db_size, arts_db_init_kind_t kind,
                         unsigned int creator_rank) {
@@ -659,9 +659,8 @@ void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
 
 /* ===== arts_send_db_excl_request ========================================
  * Send MSG_DB_EXCL_REQUEST to the home rank.  Self-send (home == this rank)
- * runs the request body on the requester's descriptor (arts_ooo_dispatch_on),
- * or defers by GUID until the home db_s is installed.  Remote send goes via
- * the transport. */
+ * runs the request body on the requester's descriptor, which is the home's
+ * (arts_db_on_self).  Remote send goes via the transport. */
 #ifndef ARTS_USE_CXL
 /* Materialize this rank's stable buffer (EXCL's fixed-address backing store)
  * and advertise it as the grant landing: the grant PUT installs IN PLACE,
@@ -712,25 +711,22 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
   uint64_t token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
     /* Self-send: the requester's cache is the home's descriptor, installed
-     * (an acquire on the home rank parks until the home installs), on which
-     * the request body runs inline.  The home is the canonical store, so its
-     * own grant is data-less and no landing is advertised.  The body can
-     * answer the request inline (its grant), dropping the request's count,
-     * and run on after it: it runs under a count of its own.  A descriptor
-     * no longer live was retired, outside the contract, and the request
-     * takes the engine by GUID, as a message would. */
-    struct arts_ooo_args_db_excl_request_s args = {
+     * before any rank learned the block's name, on which the request body
+     * runs inline.  The home is the canonical store, so its own grant is
+     * data-less and no landing is advertised.  The body can answer the
+     * request inline (its grant), dropping the request's count, and run on
+     * after it: it runs under a count of its own.  A descriptor no longer
+     * live was retired, outside the contract, and the request ends the run,
+     * as a message would. */
+    struct arts_db_excl_request_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
         .mode = (uint32_t)mode,
         .rdzv = ARTS_RDZV_NO_LANDING,
         .token = token,
     };
-    arts_shared_ptr_t held =
-        arts_route_table_copy_live(arts_db_of_cache(cache)->self_cb, db_guid);
-    arts_ooo_dispatch_on(held, OOO_DB_EXCL_REQUEST, db_guid, &args,
-                         sizeof(args));
-    arts_shared_release(&held);
+    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
+                    arts_handler_db_excl_request, &args);
     return;
   }
   /* Zeroed outside every conditional: no arm may reach the send with stack
@@ -971,8 +967,7 @@ static void cxl_purge_body(struct arts_db_cache_s *cache,
  *               never lost. */
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -1399,10 +1394,7 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
      * home's authoritative buffer (its in-place writes have landed) and the
      * caller keeps the descriptor pinned across this call.  There is nothing to
      * ship and no ACK to await — apply the home lock_state commit + onward
-     * grant directly on the pinned cache, rather than through a GUID-keyed
-     * self-send that would re-resolve the DB via its route slot.  A release
-     * provably follows a successful acquire, so it never needs the OoO
-     * before-create deferral that the request path relies on. */
+     * grant directly on the pinned cache. */
     lock_release_commit(arts_db_of_cache(cache), cache, DB_MODE_RW);
     return;
   }

@@ -28,7 +28,6 @@
 #include "arts/counter/Preamble.h"
 #include "arts/db.h"
 #include "arts/memory/regpool.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -413,20 +412,14 @@ void arts_handler_db_grant_confirm_ack(
   arts_db_axis_drop(db, 1u);
 }
 
-/* ===== Per-model wire-handler bodies =============================== */
+/* ===== OWNER GRANT_INVALIDATE handler (pure body) =================== */
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_SNAPSHOT_REQUEST]): the OoO engine
- * has already acquired the home db_s and pinned a ref across this call (cache
- * is its FIRST member), so there is no lookup / NULL-check / defer here. */
-
-/* ===== OWNER GRANT_INVALIDATE handler (pure body, DIRECT-call) ====== */
-
-/* Pure (item, args) body.  INVALIDATE has no OoO kind: the invalidate target
- * is always the rw_holder, whose CACHE the requester installs before it ever
- * sends GRANT_REQUEST, so the wire dispatcher and the self-send call this
- * body directly.  The dispatcher drops a miss (a cache destroyed outside the
- * contract); the self-send asserts it finds the cache.  cache is the FIRST
- * member of arts_db_s (offset 0), so the item_v handed in IS the cache.
+/* Pure (item, args) body.  The invalidate target is always the rw_holder,
+ * whose CACHE the requester installs before it ever sends GRANT_REQUEST (the
+ * creator: before any rank learns the block's name), so the wire dispatcher's
+ * resolution and the self-send find it; a cache destroyed outside the
+ * contract ends the run on either path.  cache is the FIRST member of
+ * arts_db_s (offset 0), so the item_v handed in IS the cache.
  *
  * When this INVALIDATE arrives the ownership sentinel (+1) is already
  * installed: the post-install rw_holder flip is CONFIRM-driven, so home names
@@ -443,8 +436,8 @@ void arts_handler_db_grant_confirm_ack(
  * here, before this decrement. */
 void arts_handler_db_grant_invalidate(void *item_v, void *args_v) {
   struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_ooo_args_db_grant_invalidate_s *a =
-      (struct arts_ooo_args_db_grant_invalidate_s *)args_v;
+  struct arts_db_grant_invalidate_args_s *a =
+      (struct arts_db_grant_invalidate_args_s *)args_v;
   /* Sentinel withdrawal (writer_count -= 1).  The home's baton sends AT MOST
    * ONE GRANT_INVALIDATE to this rank per transfer round, after
    * rw_holder has been advanced to a rank that already holds the sentinel (+1).

@@ -53,8 +53,6 @@
 #include "arts/coherence/directory.h" /* arts_home_grantreq_queue_push */
 #include "arts/db.h"
 #include "arts/edt.h"
-#include "arts/gas/route_table.h" /* copy_live, lookup */
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h" /* ARTS_ERROR */
@@ -475,18 +473,14 @@ void arts_db_grant_ship_pending(struct arts_db_cache_s *cache) {
  * diverge is delegated to the seams in coherence/grant_home.c /
  * grant_owner.c and coherence/grant_retain.c / grant_purge.c. */
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_GRANT_REQUEST]): the OoO engine
- * has already acquired the home db_s for db_guid and pinned a ref across this
- * call, so there is no lookup / NULL-check / defer here.  cache is the FIRST
- * member of arts_db_s (offset 0), so the slot object the engine hands us IS the
- * cache.  The wire dispatcher decodes GRANT_REQUEST into the args struct
- * and routes through the engine via OOO_DB_GRANT_REQUEST; a missing home
- * db_s defers the args and re-issues this body once DB_CREATE installs and
- * drains. */
+/* The home's GRANT_REQUEST body, on the home db_s the dispatcher resolved or
+ * a self-send's count holds, held across this call, so there is no lookup or
+ * NULL-check here.  cache is the FIRST member of arts_db_s (offset 0), so the
+ * object handed in IS the cache. */
 void arts_handler_db_grant_request(void *item_v, void *args_v) {
   struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_ooo_args_db_grant_request_s *a =
-      (struct arts_ooo_args_db_grant_request_s *)args_v;
+  struct arts_db_grant_request_args_s *a =
+      (struct arts_db_grant_request_args_s *)args_v;
   unsigned int requester = a->requester;
 
   struct arts_db_s *db = arts_db_of_cache(cache);
@@ -592,21 +586,17 @@ void arts_send_db_grant_request(struct arts_db_cache_s *cache) {
   p.token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
     /* Self-send: the requester's cache is the home's descriptor, on which the
-     * request body runs, under a count of its own (coherence.h, "Self-sends");
-     * one not yet installed takes the engine by GUID, deferred until the home
-     * installs and drains. */
-    struct arts_ooo_args_db_grant_request_s args = {
+     * request body runs, under a count of its own (coherence.h,
+     * "Self-sends"). */
+    struct arts_db_grant_request_args_s args = {
         .requester = p.header.rank,
         .db_guid = db_guid,
         .rdzv = rdzv,
         .have_version = have_version,
         .token = p.token,
     };
-    arts_shared_ptr_t held =
-        arts_route_table_copy_live(arts_db_of_cache(cache)->self_cb, db_guid);
-    arts_ooo_dispatch_on(held, OOO_DB_GRANT_REQUEST, db_guid, &args,
-                         sizeof(args));
-    arts_shared_release(&held);
+    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_GRANT_REQUEST",
+                    arts_handler_db_grant_request, &args);
     return;
   }
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
@@ -635,7 +625,7 @@ void arts_send_db_grant_invalidate(
   p.home_token = arts_db_token(db);
   if (owner_rank == arts_global_rank_id) {
     /* Self-send: under both read sources the INVALIDATE handler runs
-     * directly.
+     * inline, on the home's descriptor, which is the holder's cache.
      *
      * The home publishes the invalidate target (rw_holder) after that rank's
      * cache install (the post-install CONFIRM owner-swap) or, for the
@@ -643,19 +633,17 @@ void arts_send_db_grant_invalidate(
      * INVALIDATE serves a request that names the block, and the name reaches
      * no requester before the create returned it to the creator, which
      * installs first, so an INVALIDATE always targets an already-installed
-     * cache and never needs deferring through the OoO engine.
+     * cache.
      *
-     * Direct (non-deferred) self-dispatch is also safe in the new_owner==home
-     * self-CONFIRM chain: GRANT_RESPONSE installs a sentinel(+1)+guard(+1)
-     * on writer_count, then self-sends CONFIRM, whose drain loop self-sends
-     * THIS INVALIDATE inline.  Because the guard +1 is still present at that
-     * point, this inline -1 cannot drive writer_count to the 0-edge
-     * (writer_count >= 2 before it) — the commutative signed counter's unique
-     * 0-crossing remains the RESPONSE handler's guard-removal -1, which then
-     * ships exactly one owner→owner transfer.  Inline vs deferred only moves
-     * WHICH actor observes the 0-edge; the guard guarantees it is still exactly
-     * one.  Do not re-introduce a defer here. */
-    struct arts_ooo_args_db_grant_invalidate_s args = {
+     * Inline self-dispatch is safe in the new_owner==home self-CONFIRM chain:
+     * GRANT_RESPONSE installs a sentinel(+1)+guard(+1) on writer_count, then
+     * self-sends CONFIRM, whose drain loop self-sends THIS INVALIDATE inline.
+     * Because the guard +1 is still present at that point, this inline -1
+     * cannot drive writer_count to the 0-edge (writer_count >= 2 before it) —
+     * the commutative signed counter's unique 0-crossing remains the RESPONSE
+     * handler's guard-removal -1, which then ships exactly one owner→owner
+     * transfer. */
+    struct arts_db_grant_invalidate_args_s args = {
         .db_guid = db_guid,
         .new_owner_rank = new_owner_rank,
         .new_owner_rdzv = rdzv,
@@ -663,21 +651,11 @@ void arts_send_db_grant_invalidate(
         .new_owner_token = new_owner_token,
         .home_token = p.home_token,
     };
-    /* The holder's cache is the home's descriptor, which the caller holds.
-     * The body runs under a count of its own (coherence.h, "Self-sends"): its
-     * ship can run a whole transfer to this rank inline, whose CONFIRM may end
-     * the tenure whose count the caller runs under.  A copy while the
-     * descriptor is live, and what a lookup finds otherwise; the target is
-     * rw_holder, published only post-install, so the cache is present either
-     * way. */
-    arts_shared_ptr_t held = arts_route_table_copy_live(db->self_cb, db_guid);
-    if (held == NULL) {
-      held = arts_route_table_lookup(db_guid);
-    }
-    struct arts_db_s *holder = (struct arts_db_s *)arts_shared_get(held);
-    assert(holder != NULL);
-    arts_handler_db_grant_invalidate(holder, &args);
-    arts_shared_release(&held);
+    /* The body runs under a count of its own (coherence.h, "Self-sends"):
+     * its ship can run a whole transfer to this rank inline, whose CONFIRM
+     * may end the tenure whose count the caller runs under. */
+    arts_db_on_self(db, "MSG_DB_GRANT_INVALIDATE",
+                    arts_handler_db_grant_invalidate, &args);
     return;
   }
   arts_transport_send_async((int)owner_rank, (char *)&p, sizeof(p));

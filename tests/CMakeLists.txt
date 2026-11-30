@@ -1610,12 +1610,13 @@ endif()
 # shared.c for the cb shared-ptr slot, and supplies counting handler stubs +
 # a single-slot arts_route_table_reserve_or_lookup + libc malloc shims (no ARTS
 # runtime).  ooo.c pulls the generated counter Preamble.h, hence
-# ARTS_BUILD_INTERNAL_INCLUDE_DIR.  The table's DB arms follow the tree's
-# protocol, so the completeness check runs in every tree; the engine's drain
-# and rescue paths are the same in every tree.
-set(OOO_UNIT_TESTS ooo_table_completeness)
+# ARTS_BUILD_INTERNAL_INCLUDE_DIR.  The engine's kinds are the EDT and event
+# kinds, the same in every cell, so its table, drain and rescue paths are
+# judged in the reference tree and its twins.
+set(OOO_UNIT_TESTS "")
 if(ARTS_TEST_REFERENCE_TREE)
-    list(APPEND OOO_UNIT_TESTS ooo_toctou_rescue ooo_drain_repush)
+    list(APPEND OOO_UNIT_TESTS ooo_table_completeness ooo_toctou_rescue
+         ooo_drain_repush)
 endif()
 foreach(t ${OOO_UNIT_TESTS})
     add_executable(${t} unit/${t}.c
@@ -1629,8 +1630,8 @@ foreach(t ${OOO_UNIT_TESTS})
     arts_apply_protocol(${t} ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
     target_link_libraries(${t} PRIVATE Threads::Threads)
 endforeach()
-register_pure_unit_test(ooo_table_completeness)
 if(ARTS_TEST_REFERENCE_TREE)
+    register_pure_unit_test(ooo_table_completeness)
     register_pure_unit_test(ooo_toctou_rescue TIMEOUT 60)
     register_pure_unit_test(ooo_drain_repush TIMEOUT 60)
 endif()
@@ -3673,6 +3674,62 @@ if(ARTS_TEST_REFERENCE_TREE)
                 "arts_db_create: hint rank [0-9]+ names no rank of this run")
         endforeach()
     endforeach()
+endif()
+
+# db_message_after_destroy: a message for a block already destroyed, which a
+# program outside the destroy contract makes, ends the run on the rank that
+# finds no block, with status 1 and an error naming the message, in every
+# build.  The miss is one shared entry per message, so a shape registers once
+# per message, in a tree whose first touch sends it: the reference tree and
+# its twins (the home's destroy and acquire, the destroys of rank 1, an INV
+# request), and one tree per other request.  The end is the miss's, not a
+# shutdown that left work undone, so the fail list holds no teardown skip.
+function(register_db_message_after_destroy shape message)
+    set(_name db_message_after_destroy_${shape})
+    set(_pass "data block [0-9]+: ${message} found no block on rank 0")
+    if(shape MATCHES "^home_")
+        arts_test_cfg(_cfg 1n_20w)
+        arts_add_test(${_name} STATUS 1
+                      COMMAND db_message_after_destroy ${shape})
+        set_tests_properties(${_name} PROPERTIES
+            LABELS "single_node"
+            TIMEOUT 30
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    else()
+        arts_test_cfg(_cfg 2n_9w_1p)
+        arts_add_multinode_test(${_name}_2n_9w_1p STATUS 1
+                                COMMAND db_message_after_destroy ${shape})
+        arts_test_properties(${_name}_2n_9w_1p PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endif()
+endfunction()
+
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(db_message_after_destroy)
+    register_db_message_after_destroy(home_destroy_twice "arts_db_destroy")
+    register_db_message_after_destroy(home_acquire "an acquire")
+    register_db_message_after_destroy(remote_destroy_twice "MSG_DB_DESTROY")
+    register_db_message_after_destroy(request_ro "MSG_DB_INV_REQUEST")
+elseif(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+       ARTS_READ_SOURCE STREQUAL "HOME")
+    add_arts_test(db_message_after_destroy)
+    register_db_message_after_destroy(request_ro "MSG_DB_SNAPSHOT_REQUEST")
+    register_db_message_after_destroy(request_rw "MSG_DB_GRANT_REQUEST")
+elseif(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE" AND
+       NOT ARTS_USE_CXL)
+    add_arts_test(db_message_after_destroy)
+    register_db_message_after_destroy(request_rw "MSG_DB_EXCL_REQUEST")
+elseif(ARTS_VALIDITY STREQUAL "FLUSH")
+    add_arts_test(db_message_after_destroy)
+    register_db_message_after_destroy(request_rw "MSG_DB_FETCH_REQUEST")
 endif()
 
 # db_destroy_gpu_kind_remote: a GPU-kind block is destroyed by a task on a rank

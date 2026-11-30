@@ -6,25 +6,26 @@
  * The matching arts_send_db_* SENDERS (packet fill + send) live in
  * senders.c.
  *
- * Lookup discipline.  Two handler categories, both lookup-then-operate but
- * differing on the MISS action, and the answers, which look nothing up:
- *   - Cat-B (deferrable bodies, each an OOO_* kind in ooo.h, run at the home
- *     — e.g. GRANT_REQUEST / SNAPSHOT_REQUEST / PUBLISH / DESTROY): the wire
- *     dispatcher routes through the OoO engine, which acquires this rank's db_s
- *     (ref-pinned) and hands a pure (item, args) body the live cache on a
- *     HIT, or DEFERS the args and replays them once DB_CREATE installs.
- *   - Cat-C (non-deferrable, no OOO_* kind — e.g. CACHE_DESTROY /
- *     SNAPSHOT_REDIRECT / GRANT_INVALIDATE / FLUSH_COMMIT):
- *     the wire dispatcher does the ref-pinned lookup-acquire; on a HIT it
- *     calls the pure (item, args) body, and on a MISS it applies that
- *     handler's exact miss-action (a silent drop, or the reply its round
- *     still needs, such as an ACK — see each body).
- * Either way an (item, args) body operates on the already-acquired,
- * ref-pinned cache (the FIRST member of the db_s the caller hands it) and
- * does not look it up to operate on it.  A message handed over as the whole
- * packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry that looks
- * its block up once and a body on the object (a FORWARD that serves this
- * rank its own read request is an answer, below).
+ * Resolution discipline.  A message that names a block (a request, a release
+ * leg, a destroy, a hop, a home's invalidate or redirect — e.g.
+ * GRANT_REQUEST / PUBLISH / DESTROY / GRANT_INVALIDATE / SNAPSHOT_REDIRECT /
+ * FLUSH_COMMIT) reaches a rank that holds the block's descriptor: the home
+ * installs the block before any rank learns its name, and every other rank
+ * installs its descriptor before the request that makes the home name it.
+ * The wire dispatcher resolves the block once (arts_db_resolve), held across
+ * the call, and hands a pure (item, args) body the cache; a block found gone
+ * is a message sent for a block already destroyed, outside the destroy
+ * contract, and ends the run naming the block and the message
+ * (arts_db_miss).  Two messages keep a miss action of their own: a
+ * CACHE_DESTROY that finds no cache is still answered, since the home's round
+ * owes a unit for every notice, and EXCL·RETAIN's RECALL, which a stale
+ * retainer bit may send after the notice, is dropped.  An (item, args) body
+ * operates on the already-resolved, ref-pinned cache (the FIRST member of the
+ * db_s the caller hands it) and does not look it up to operate on it.  A
+ * message handed over as the whole packet (the EXCL·RETAIN FORWARD and
+ * RECALL) has a wire entry that resolves its block once and a body on the
+ * object (a FORWARD that serves this rank its own read request is an answer,
+ * below).  The answers look nothing up:
  *   - Answers to this rank's own requests (VAL, INV; EXCL: EXCL_GRANT,
  *     EXCL_DELIVER, and under RETAIN the EXCL_FORWARD that
  *     serves the owner its own read request): the entry takes the
@@ -47,15 +48,12 @@
  *     reaches the creating worker through the rendezvous its cv names.
  *
  * Self-sends.  On this rank a block has one descriptor, which the sending
- * caller holds, so a sender whose target is this rank acts on it rather than
- * resolving the GUID again: a Cat-B kind through arts_ooo_dispatch_on (the
- * body inline while the descriptor is live, the engine by GUID otherwise; no
- * coherence kind is one of the satisfies the GPU LC holds back, so none needs
- * that check first), a Cat-C body on what arts_route_table_borrow_or_lookup
- * returns (the descriptor while it is live, else a lookup, whose miss is the
- * body's miss action, as on the wire), or under a copy of its own
- * (arts_route_table_copy_live) where the body can drop the count its caller
- * runs under.
+ * caller holds, so a sender whose target is this rank acts on it and never
+ * resolves the GUID again (coherence.h, "Self-sends"): under a count of its
+ * own (arts_db_on_self) where the body can drop the count its caller runs
+ * under, or on the caller's count once arts_db_self_live found it live; a
+ * descriptor no longer live ends the run.  EXCL·RETAIN's RECALL alone runs on
+ * what a lookup finds when its descriptor is not live, and drops a miss.
  *
  * Memory ordering: handlers run concurrently on every progress thread, and a
  * self-send's handler runs inline on the sending thread, a worker included,
@@ -109,8 +107,8 @@
  * (EXCL_RELEASE, RETAIN's owner-to-owner EXCL_DELIVER, FLUSH_COMMIT); none
  * of them sends MSG_DB_PUBLISH, so none defines this body. */
 
-/* The OOO_DB_DESTROY body: a block's destroy at its home, on the descriptor
- * the engine or a holder dispatched it on, either way under a count that
+/* The DESTROY body: a block's destroy at its home, on the descriptor the
+ * dispatcher resolved or the destroyer holds, either way under a count that
  * frame holds.  The storage kind decides.  A GPU kind lives on its creating
  * rank alone and keeps no home protocol: it is retired here, its storage
  * going once the last reference drops.  A coherent block goes to its arm
@@ -125,8 +123,8 @@
  * held for the round. */
 void arts_handler_db_destroy(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  const struct arts_ooo_args_db_destroy_s *a =
-      (const struct arts_ooo_args_db_destroy_s *)args_v;
+  const struct arts_db_destroy_args_s *a =
+      (const struct arts_db_destroy_args_s *)args_v;
   if (db->db_type != ARTS_DB) {
     (void)arts_ooo_retire(a->db_guid, db->self_cb);
     return;
@@ -339,13 +337,14 @@ static inline uint32_t cache_destroy_arm_step(struct arts_db_s *db) {
 #endif
 }
 
-/* Cat-C pure body (CACHE_DESTROY).  The wire dispatcher has already looked
- * the cache up once, with a held ref, and passes the db_s as item_v (cache is
- * its FIRST member, offset 0), or NULL on a miss; a home never sends this to
- * its own rank.  Its home tells each rank on its roster once, from the
- * destroy whose retire detached the block; every such rank installed its
- * cache before the request that put it there, so in a run inside the contract
- * the lookup hits unless that cache is gone already.
+/* CACHE_DESTROY's pure body.  The wire dispatcher has already looked the
+ * cache up once, with a held ref, and passes the db_s as item_v (cache is its
+ * FIRST member, offset 0), or NULL on a miss, which this notice alone answers
+ * rather than ending the run; a home never sends this to its own rank.  Its
+ * home tells each rank on its roster once, from the destroy whose retire
+ * detached the block; every such rank installed its cache before the request
+ * that put it there, so in a run inside the contract the lookup hits unless
+ * that cache is gone already.
  *
  * On a hit the arm's step runs, then the route-slot detach of the object the
  * message was dispatched on (CAS value→NULL + drop the install ref), through

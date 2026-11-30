@@ -92,8 +92,8 @@ extern void (*arts_edt_installed_hook)(struct arts_edt_s *edt);
 void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
                            const void *edt, uint32_t edt_size);
 /* Cross-rank EDT destroy forwarder: forward to the EDT's home rank.  The
- * home-rank RX handler is arts_handler_edt_destroy (declared above as the Cat-B
- * OoO body): the dispatcher decodes the GUID and routes through
+ * home-rank RX handler is arts_handler_edt_destroy (declared above as an OoO
+ * body): the dispatcher decodes the GUID and routes through
  * arts_ooo_dispatch_or_defer_guid(OOO_EDT_DESTROY), so a DESTROY that races
  * ahead of the EDT's CREATE defers and replays on the create handler's drain.
  */

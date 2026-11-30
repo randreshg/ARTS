@@ -27,7 +27,6 @@
 #include "arts/coherence/handlers.h"
 #include "arts/db.h"
 #include "arts/edt.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/system/identity.h"
 #include "arts/system/print.h"
@@ -55,18 +54,15 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
    * acquire-all issues it in the one global GUID order.  A read acquire
    * stays off that walk: its fetch and the reply are messages in flight; the
    * home replies without waiting for any EDT that can itself be waiting for
-   * an acquire; a fetch that reaches the home before the block's create
-   * waits for the create, which the program orders; and a read that finds
-   * the home's buffer unpublished, the home rank's own included, waits for
-   * the creating EDT's first publication (its release, downgrade or publish),
-   * which an EDT already running makes. */
+   * an acquire; and a read that finds the home's buffer unpublished, the home
+   * rank's own included, waits for the creating EDT's first publication (its
+   * release, downgrade or publish), which an EDT already running makes. */
   return mode == DB_MODE_RW;
 }
 
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -317,8 +313,8 @@ static void home_serve_deferred_read(struct arts_db_cache_s *cache,
 
 void arts_handler_db_inv_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  struct arts_ooo_args_db_inv_request_s *a =
-      (struct arts_ooo_args_db_inv_request_s *)args_v;
+  struct arts_db_inv_request_args_s *a =
+      (struct arts_db_inv_request_args_s *)args_v;
   struct arts_db_cache_s *cache = &db->cache;
   arts_rank_bitset_note(&db->cached_ranks, a->requester);
   if (a->rdzv.txid == 0 &&

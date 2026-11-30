@@ -35,7 +35,6 @@
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/handlers.h"
 #include "arts/db.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -273,20 +272,19 @@ void arts_handler_db_grant_confirm(
 /* ===== HOME GRANT_INVALIDATE handler (pure body) =================== */
 
 /* Pure (cache, args) body.  item_v is the holder's db_s (cache is its FIRST
- * member, offset 0), held by the wire dispatcher's lookup or, on a self-send,
- * by a copy of the home's descriptor while it is live, or by what a lookup
- * finds otherwise; the target is rw_holder, published
- * only at the post-install CONFIRM owner-swap, so the cache is provably
- * installed when INVALIDATE arrives.  No OoO defer is needed: rw_holder
- * flips post-install in both read sources, so no INVALIDATE can reach a
- * rank ahead of the GRANT it revokes.  GRANT(+sentinel) strictly precedes
- * INVALIDATE(-1); the install guard (+2) keeps writer_count non-negative even
- * if the next round's INVALIDATE lands mid-install on another progress
- * thread. */
+ * member, offset 0), held by the wire dispatcher's resolution or, on a
+ * self-send, by a copy of the home's descriptor (arts_db_on_self); the target
+ * is rw_holder, which names the creator, installed before any rank can
+ * request the block, or a rank flipped in at the post-install CONFIRM
+ * owner-swap, so the cache is installed when INVALIDATE arrives and no
+ * INVALIDATE can reach a rank ahead of the GRANT it revokes.
+ * GRANT(+sentinel) strictly precedes INVALIDATE(-1); the install guard (+2)
+ * keeps writer_count non-negative even if the next round's INVALIDATE lands
+ * mid-install on another progress thread. */
 void arts_handler_db_grant_invalidate(void *item_v, void *args_v) {
   struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_ooo_args_db_grant_invalidate_s *a =
-      (struct arts_ooo_args_db_grant_invalidate_s *)args_v;
+  struct arts_db_grant_invalidate_args_s *a =
+      (struct arts_db_grant_invalidate_args_s *)args_v;
   /* Publish the transfer target BEFORE withdrawing the sentinel: whichever
    * actor drives writer_count to 0 (this handler, or a concurrent last
    * release_rw) then reads the same new_owner and ships the grant to it.  Same

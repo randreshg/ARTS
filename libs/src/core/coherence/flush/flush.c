@@ -24,7 +24,6 @@
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/memory/regpool.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -190,7 +189,7 @@ static void fetch_send(struct arts_db_cache_s *cache, struct fetch_waiter_s w) {
 
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a = (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -217,8 +216,8 @@ void arts_handler_db_acquire(void *item, void *args) {
 void arts_handler_db_fetch_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   struct arts_db_cache_s *cache = &db->cache;
-  struct arts_ooo_args_db_fetch_request_s *a =
-      (struct arts_ooo_args_db_fetch_request_s *)args_v;
+  struct arts_db_fetch_request_args_s *a =
+      (struct arts_db_fetch_request_args_s *)args_v;
   struct arts_msg_fetch_response_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_FETCH_RESPONSE);
   p.header.rank = arts_global_rank_id;
@@ -409,12 +408,14 @@ static void send_flush_commit(unsigned int home, arts_guid_t db_guid,
 /* The write-back round every non-home RW release or publish runs: the bytes
  * at `payload` into the home's line, then the wait for the home's ACK.  The
  * credit is consumed with one exchange; a write-back that finds none asks for
- * one first.
+ * one first, and the home's CTS always carries one (a home that cannot name
+ * its line ends the run instead of answering).  An ACK whose refill is 0 (a
+ * home not live, or a line it cannot name) leaves no credit, so this rank's
+ * next write-back announces, and that announce ends the run.
  *
  * The source must stay valid for the whole call — the caller's hold on the
  * bytes is what keeps it so, and the call returns only once the home has the
- * bytes.  A home that no longer has the block is a finished round with
- * nothing to write into. */
+ * bytes. */
 static void flush_write_back(struct arts_db_cache_s *cache, void *payload) {
   unsigned int home = arts_guid_get_rank(cache->db_guid);
   struct flush_wait_s w;
@@ -429,12 +430,13 @@ static void flush_write_back(struct arts_db_cache_s *cache, void *payload) {
   } else {
     send_flush_announce(home, cache->db_guid, &w);
     arts_db_await_ack(&w.sem);
-    learn_line(cache, w.line_addr, w.line_rkey, 0);
     if (w.txid == 0) {
-      /* The home no longer has the block: nothing to write back to. */
-      sem_destroy(&w.sem);
-      return;
+      /* The CTS's one sender answers only with a credit. */
+      ARTS_ERROR("flush: guid %lu: the home answered a write-back's announce "
+                 "with no credit",
+                 (unsigned long)cache->db_guid);
     }
+    learn_line(cache, w.line_addr, w.line_rkey, 0);
   }
   arts_net_put_payload(
       (int)home, w.line_addr, w.line_rkey, w.txid, payload,
@@ -546,9 +548,9 @@ static void flush_landed_cb(void *arg) {
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(ctx->db_h);
   uint64_t next = 0;
   uint64_t addr, rkey;
-  /* A home not live (a destroy that overtook a write-back, which the model
-   * leaves undefined, or a descriptor whose install has not yet stored its
-   * home) mints no credit and materializes no line: it is only acked. */
+  /* A home not live (a destroy that overtook the write-back, outside the
+   * destroy contract) mints no credit and materializes no line: it is only
+   * acked, and the releaser's next write-back announces and ends the run. */
   if (arts_route_table_live(ctx->db_h, db->cache.db_guid) &&
       line_credential(&db->cache, &addr, &rkey)) {
     next = arts_net_rdzv_txid_next();
@@ -566,14 +568,11 @@ static void flush_landed_discard(void *arg) {
   arts_free(ctx);
 }
 
+/* The commit's releaser holds the block and blocks for this commit's ACK, so
+ * no destroy inside the contract precedes it: the dispatcher resolved the
+ * installed home. */
 void arts_handler_db_flush_commit(void *item_v, void *args_v) {
   struct arts_db_flush_commit_args_s *a = (struct arts_db_flush_commit_args_s *)args_v;
-  if (item_v == NULL) {
-    /* The block is gone (a destroy overtook a live write acquisition, which
-     * the model leaves undefined); the releaser must still be unblocked. */
-    send_flush_ack(a->releaser, a->db_guid, a->sem, 0);
-    return;
-  }
   struct flush_landed_ctx_s *ctx =
       (struct flush_landed_ctx_s *)arts_malloc(sizeof(*ctx));
   ctx->db_h = arts_shared_copy(((struct arts_db_s *)item_v)->self_cb);
@@ -592,37 +591,35 @@ void arts_handler_db_flush_ack(const struct arts_db_flush_ack_args_s *a) {
   sem_post(&w->sem);
 }
 
-/* The credit-less release's first leg.  It is the one message of this arm a
- * rank can send before the home has installed the block — a creator writes its
- * copy and releases without waiting for the create's return — so it is
- * deferred and replayed on the install's drain.  The engine pins the
- * descriptor, so the announce always finds the block.  A deferred announce for
- * a block that was destroyed first stays deferred — its releaser stays
- * blocked until the process ends, the same way a deferred publish on the
- * validation arms does — which the model leaves undefined (a destroy under a
- * live write acquisition). */
+/* The credit-less write-back's first leg, on the home descriptor the
+ * dispatcher resolved.  Its releaser holds the block (the announce leaves
+ * from inside a release, a downgrade or a publish of a write hold, which came
+ * from a create, whose home installed the block before answering, or from a
+ * fetch, which the installed home answered) and blocks until the commit's
+ * ACK, so no destroy inside the contract precedes it.  The answer always
+ * carries a credit: a zero-size block never announces (its release has no
+ * bytes to move), so the credential fails only when the home cannot name its
+ * line, and that ends the run, as it does at a fetch, before any CTS
+ * leaves. */
 void arts_handler_db_flush_announce(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  struct arts_ooo_args_db_flush_announce_s *a =
-      (struct arts_ooo_args_db_flush_announce_s *)args_v;
+  struct arts_db_flush_announce_args_s *a =
+      (struct arts_db_flush_announce_args_s *)args_v;
+  uint64_t addr = 0, rkey = 0;
+  if (!line_credential(&db->cache, &addr, &rkey)) {
+    ARTS_ERROR("coherence: home line is not fabric-registered — "
+               "one-sided payloads require the registered pool "
+               "(ARTS_MALLOC=mimalloc)");
+  }
+  sharers_mark(db, a->releaser);
   struct arts_msg_flush_cts_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_FLUSH_CTS);
   p.header.rank = arts_global_rank_id;
   p.db_guid = a->db_guid;
   p.sem = a->sem;
-  p.line_addr = 0;
-  p.line_rkey = 0;
-  /* A zero-size block never announces (its release has no bytes to move), so
-   * the credential fails here only if the home cannot allocate or register the
-   * line; the zero txid then releases the waiter instead of stranding it. */
-  p.txid = 0;
-  sharers_mark(db, a->releaser);
-  uint64_t addr = 0, rkey = 0;
-  if (line_credential(&db->cache, &addr, &rkey)) {
-    p.txid = arts_net_rdzv_txid_next();
-  }
   p.line_addr = addr;
   p.line_rkey = rkey;
+  p.txid = arts_net_rdzv_txid_next();
   arts_transport_send_async((int)a->releaser, (char *)&p, sizeof(p));
 }
 

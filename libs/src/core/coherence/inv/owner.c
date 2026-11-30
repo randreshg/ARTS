@@ -33,7 +33,6 @@
 #include "arts/coherence/handlers.h"
 #include "arts/db.h"
 #include "arts/edt.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/system/identity.h"
 #include "arts/system/print.h"
@@ -61,17 +60,14 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
   /* A write acquire can wait for another rank's writers to release, so
    * acquire-all issues it in the one global GUID order.  A read acquire
    * stays off that walk: its fetch, the home's redirect, a holder's bounce
-   * and the reply are messages in flight; the home and the holder answer
-   * without waiting for any EDT that can itself be waiting for an acquire;
-   * and a fetch that reaches the home before the block's create waits for
-   * the create, which the program orders. */
+   * and the reply are messages in flight, and the home and the holder answer
+   * without waiting for any EDT that can itself be waiting for an acquire. */
   return mode == DB_MODE_RW;
 }
 
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -246,8 +242,8 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
  */
 void arts_handler_db_inv_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  struct arts_ooo_args_db_inv_request_s *a =
-      (struct arts_ooo_args_db_inv_request_s *)args_v;
+  struct arts_db_inv_request_args_s *a =
+      (struct arts_db_inv_request_args_s *)args_v;
   struct arts_db_cache_s *cache = &db->cache;
   arts_rank_bitset_note(&db->cached_ranks, a->requester);
   if (a->rdzv.txid == 0 &&
@@ -291,8 +287,8 @@ void arts_handler_db_inv_request(void *item_v, void *args_v) {
  */
 void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  struct arts_ooo_args_db_inv_redirect_s *a =
-      (struct arts_ooo_args_db_inv_redirect_s *)args_v;
+  struct arts_db_inv_redirect_args_s *a =
+      (struct arts_db_inv_redirect_args_s *)args_v;
   struct arts_db_cache_s *cache = &db->cache;
   /* "Do I still hold the bytes?" is a question only a DB that HAS bytes can be
    * asked.  A zero-size block never installs a buffer — NULL is its

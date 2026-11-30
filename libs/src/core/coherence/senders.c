@@ -30,10 +30,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "arts/coherence/coherence.h" /* the handler arg structs */
-#include "arts/db.h" /* struct arts_db_s (the self-send's descriptor) */
-#include "arts/gas/route_table.h" /* arts_route_table_copy_live (self-send) */
-#include "arts/ooo.h" /* arts_ooo_dispatch_on (self-send on the descriptor) */
+#include "arts/coherence/coherence.h" /* the self-send helpers */
+#include "arts/db.h" /* struct arts_db_s, arts_db_resolve */
 #include "arts/system/print.h"
 #include "arts/system/threads.h"
 #include "arts/transport/net.h" /* outbound send helpers */
@@ -64,20 +62,18 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
   p.rdzv_cookie = rdzv_cookie;
   p.flags = return_grant ? ARTS_PUBLISH_FLAG_GRANT_RETURN : 0ULL;
   p.token = arts_db_token(db);
-/* The OoO kind exists only in arms that publish at a release; VAL under OWNER
- * publishes nothing, so its local-hit branch is compiled out with it. */
+/* The publish body exists only in arms that publish at a release; VAL under
+ * OWNER publishes nothing, so its local-hit branch is compiled out with it. */
 #if !defined(ARTS_READ_SOURCE_OWNER) || defined(ARTS_VALIDITY_INV)
   /* Local hit: the home is this rank, whose one descriptor of the block is
-   * the releaser's own, so the publish body runs on it.  A descriptor not yet
-   * installed (or retired) takes the engine by GUID as the wire's publish
-   * does, deferred until the home installs and drains. */
+   * the releaser's own, so the publish body runs on it. */
   if (home_rank == arts_global_rank_id) {
     /* A home-resident releaser's buffer is the canonical copy, so its flight
      * moves no bytes: the args carry the ordering round alone.  The round can
      * end inline, its PUBLISH_ACK landing this flight, whose count a
      * relaunching caller runs under: the body runs under a count of its
      * own. */
-    struct arts_ooo_args_db_publish_s args = {
+    struct arts_db_publish_args_s args = {
         .releaser = p.header.rank,
         .db_guid = db_guid,
         .version = version,
@@ -88,9 +84,7 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
         .returns_grant = return_grant ? 1u : 0u,
         .token = p.token,
     };
-    arts_shared_ptr_t held = arts_route_table_copy_live(db->self_cb, db_guid);
-    arts_ooo_dispatch_on(held, OOO_DB_PUBLISH, db_guid, &args, sizeof(args));
-    arts_shared_release(&held);
+    arts_db_on_self(db, "MSG_DB_PUBLISH", arts_handler_db_publish, &args);
     return;
   }
 #endif
@@ -216,22 +210,18 @@ void arts_send_db_snapshot_request(struct arts_db_cache_s *cache) {
   p.token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
     /* Self-send: the requester's cache is the home's descriptor, on which the
-     * request body runs; one not yet installed takes the engine by GUID,
-     * deferred until the home installs and drains.  The body can answer the
-     * request inline, dropping the read request's count, which the answer
-     * that opened this request for the next cohort runs under, and still run
-     * on: it runs under a count of its own. */
-    struct arts_ooo_args_db_snapshot_request_s args = {
+     * request body runs.  The body can answer the request inline, dropping
+     * the read request's count, which the answer that opened this request for
+     * the next cohort runs under, and still run on: it runs under a count of
+     * its own. */
+    struct arts_db_snapshot_request_args_s args = {
         .requester = p.header.rank,
         .db_guid = db_guid,
         .rdzv = rdzv,
         .token = p.token,
     };
-    arts_shared_ptr_t held =
-        arts_route_table_copy_live(arts_db_of_cache(cache)->self_cb, db_guid);
-    arts_ooo_dispatch_on(held, OOO_DB_SNAPSHOT_REQUEST, db_guid, &args,
-                         sizeof(args));
-    arts_shared_release(&held);
+    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_SNAPSHOT_REQUEST",
+                    arts_handler_db_snapshot_request, &args);
     return;
   }
   if (!arts_net_send_held_read((int)home_rank, (char *)&p, sizeof(p))) {
@@ -307,16 +297,26 @@ void arts_send_db_snapshot_response(unsigned int requester_rank, uint64_t token,
 void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held) {
   unsigned int home_rank = arts_guid_get_rank(db_guid);
   if (home_rank == arts_global_rank_id) {
-    /* The home is this rank: the destroy body runs on the descriptor `held`
-     * names while it is live, and takes the engine by GUID otherwise (no
-     * handle, or a descriptor already retired), deferred until the home
-     * installs and drains.  No count of its own: `held` is the caller's own
-     * reference, which the body never drops. */
-    struct arts_ooo_args_db_destroy_s args = {
+    /* The home is this rank, which installed the block before anyone learned
+     * its name.  The destroy body runs on the descriptor `held` names, with no
+     * count of its own: `held` is the caller's own reference, which the body
+     * never drops; one no longer live was retired by an earlier destroy, and
+     * this second destroy ends the run.  With no handle (the destroyer held
+     * nothing) it runs on the descriptor the name resolves to, and a block
+     * found gone was destroyed before: that ends the run too. */
+    struct arts_db_destroy_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
     };
-    arts_ooo_dispatch_on(held, OOO_DB_DESTROY, db_guid, &args, sizeof(args));
+    if (held != NULL) {
+      struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(held);
+      arts_db_self_live(db, "arts_db_destroy");
+      arts_handler_db_destroy(db, &args);
+      return;
+    }
+    arts_shared_ptr_t h = arts_db_resolve(db_guid, "arts_db_destroy");
+    arts_handler_db_destroy(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     return;
   }
   struct arts_msg_destroy_packet_s p;

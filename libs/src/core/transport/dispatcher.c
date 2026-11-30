@@ -50,7 +50,7 @@
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/event.h"
-#include "arts/gas/route_table.h" /* arts_route_table_lookup_db (Cat-C lookup-acquire) */
+#include "arts/gas/route_table.h" /* the notice's lookup (CACHE_DESTROY) */
 #include "arts/memory/regpool.h" /* push-rendezvous landing alloc */
 #include "arts/ooo.h"
 #include "arts/runtime_state.h"
@@ -150,12 +150,20 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * travel one-sided and pair with their packet by rdzv_txid inside the
    * handler.  Only GRANT_RESPONSE has a trailer, its dedup map.
    *
+   * A message that names a block finds it installed here: the home installs
+   * a block before any rank learns its name, and every other rank installs
+   * its descriptor before the request that makes the home name it.  Each
+   * such entry resolves the block once (arts_db_resolve) and runs the body on
+   * the descriptor, held across the call; a block found gone is a message
+   * the program sent for a block it had destroyed, and arts_db_miss ends the
+   * run naming the block and the message.  CACHE_DESTROY answers a miss and
+   * EXCL·RETAIN's RECALL drops one; the answers resolve nothing.
+   *
    * GRANT_REQUEST: shared by the arms with a migrating grant (VAL, INV)
    * under both read sources, but EXCL has no such concept.  Fatal in
    * EXCL builds to catch binary mode mismatch.
    * GRANT_INVALIDATE is handled in its own block below: a direct call under
-   * both read sources of a RETAIN build, never deferred, and refused by
-   * every other build.
+   * both read sources of a RETAIN build, and refused by every other build.
    */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm has none of these rounds. */
@@ -171,7 +179,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh GRANT_REQUEST Received");
     struct arts_msg_grant_request_packet_s *pack =
         (struct arts_msg_grant_request_packet_s *)(packet);
-    struct arts_ooo_args_db_grant_request_s args = {
+    struct arts_db_grant_request_args_s args = {
         .requester = pack->header.rank,
         .db_guid = pack->db_guid,
         .rdzv = {.addr = pack->rdzv.addr,
@@ -181,8 +189,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .have_version = pack->have_version,
         .token = pack->token,
     };
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_GRANT_REQUEST,
-                                    &args, sizeof(args));
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_REQUEST");
+    arts_handler_db_grant_request(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
 #endif /* model dispatch for MSG_DB_GRANT_REQUEST */
@@ -198,13 +208,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh GRANT_RETURN Received");
     struct arts_msg_grant_return_packet_s *pack =
         (struct arts_msg_grant_return_packet_s *)(packet);
-    struct arts_ooo_args_db_grant_return_s args = {
+    struct arts_db_grant_return_args_s args = {
         .returner = pack->header.rank,
         .db_guid = pack->db_guid,
         .cv = pack->cv,
     };
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_GRANT_RETURN, &args,
-                                    sizeof(args));
+    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_RETURN");
+    arts_handler_db_grant_return(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
 #else
@@ -217,16 +228,15 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
 #endif /* grant-arm PURGE */
   /* GRANT_INVALIDATE — protocol-split.
-   *   VAL, INV under RETAIN (HOME and OWNER): NOT deferred.  Home publishes the
-   *           invalidate target (rw_holder) after that rank's cache install
-   *           (the CONFIRM owner-swap, post-install in both read sources), or,
-   *           for the creator, in the create's request body before the
-   *           creator installs; an INVALIDATE follows a request for the
-   *           block, and the block's name reaches no requester before the
-   *           create returned it to the creator, which installs first, so
-   *           the target's cache is provably already installed when
-   *           INVALIDATE arrives.
-   *           Call the pure handler body directly with the looked-up cache.
+   *   VAL, INV under RETAIN (HOME and OWNER): home publishes the invalidate
+   *           target (rw_holder) after that rank's cache install (the CONFIRM
+   *           owner-swap, post-install in both read sources), or, for the
+   *           creator, in the create's request body before the creator
+   *           installs; an INVALIDATE follows a request for the block, and
+   *           the block's name reaches no requester before the create
+   *           returned it to the creator, which installs first, so the
+   *           target's cache is installed when INVALIDATE arrives.  Call the
+   *           pure handler body with the resolved cache.
    *   EXCL: no migrating grant; PURGE: the holder returns the grant itself.
    *           Both refuse the message below. */
 #if defined(ARTS_VALIDITY_FLUSH)
@@ -252,7 +262,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh GRANT_INVALIDATE Received");
     struct arts_msg_grant_invalidate_packet_s *pack =
         (struct arts_msg_grant_invalidate_packet_s *)(packet);
-    struct arts_ooo_args_db_grant_invalidate_s args = {
+    struct arts_db_grant_invalidate_args_s args = {
         .db_guid = pack->db_guid,
         .new_owner_rank = pack->new_owner_rank,
         .new_owner_rdzv = {.addr = pack->new_owner_rdzv.addr,
@@ -263,24 +273,17 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .new_owner_token = pack->new_owner_token,
         .home_token = pack->home_token,
     };
-    /* Pin the db_s for the handler's duration (the embedded cache is its FIRST
-     * member, offset 0) so a concurrent DESTROY on another progress thread
-     * cannot free it mid-handler.  The home sends an INVALIDATE only for a
-     * request that names the block, which follows the holder's cache install
-     * (above), so the db_s is present for every program within the destroy
-     * contract.  A destroy issued while the requester's acquire was pending
-     * may have NULLed the route slot first;
-     * the teardown frees the waiters, so an orphaned INVALIDATE for a
-     * torn-down DB is simply dropped, and the home, whose teardown sent that
-     * destroy, keeps the count of the tenure the INVALIDATE carried until the
-     * teardown's retired-home sweep, which drops it once the writes are shut
-     * out, or to the process exit (the installed sweep reaches installed
-     * descriptors only). */
-    arts_shared_ptr_t db_h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(db_h);
-    if (db != NULL) {
-      arts_handler_db_grant_invalidate(db, &args);
-    }
+    /* The resolution pins the db_s for the handler's duration (the embedded
+     * cache is its FIRST member, offset 0) so a concurrent DESTROY on another
+     * progress thread cannot free it mid-handler.  The home sends an
+     * INVALIDATE only for a request that names the block, which follows the
+     * holder's cache install (above), so the db_s is present for every
+     * program within the destroy contract; a holder retired since was
+     * destroyed while the requester's acquire was pending, and the miss ends
+     * the run. */
+    arts_shared_ptr_t db_h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_INVALIDATE");
+    arts_handler_db_grant_invalidate(arts_shared_get(db_h), &args);
     arts_shared_release(&db_h);
     break;
   }
@@ -300,7 +303,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh SNAPSHOT_REQUEST Received");
     struct arts_msg_snapshot_request_packet_s *pack =
         (struct arts_msg_snapshot_request_packet_s *)(packet);
-    struct arts_ooo_args_db_snapshot_request_s args = {
+    struct arts_db_snapshot_request_args_s args = {
         .requester = pack->header.rank,
         .db_guid = pack->db_guid,
         .rdzv = {.addr = pack->rdzv.addr,
@@ -309,8 +312,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .cookie = pack->rdzv.cookie},
         .token = pack->token,
     };
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_SNAPSHOT_REQUEST,
-                                    &args, sizeof(args));
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_SNAPSHOT_REQUEST");
+    arts_handler_db_snapshot_request(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_SNAPSHOT_RESPONSE: {
@@ -357,22 +362,26 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh DESTROY_REQ Received");
     struct arts_msg_destroy_packet_s *pack =
         (struct arts_msg_destroy_packet_s *)(packet);
-    struct arts_ooo_args_db_destroy_s args = {
+    struct arts_db_destroy_args_s args = {
         .requester = pack->header.rank,
         .db_guid = pack->db_guid,
     };
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_DESTROY, &args,
-                                    sizeof(args));
+    /* A block is destroyed once: a destroy that finds it gone is a second
+     * destroy, and the miss ends the run. */
+    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_DESTROY");
+    arts_handler_db_destroy(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_CACHE_DESTROY: {
     ARTS_DEBUG("Coh CACHE_DESTROY Received");
     struct arts_msg_cache_destroy_packet_s *pack =
         (struct arts_msg_cache_destroy_packet_s *)(packet);
-    /* Cat-C, one pinned lookup: HIT retires this rank's cache (parked
-     * acquirers are freed with it, never resumed) and answers; MISS answers
-     * all the same, since the home's round owes a unit for every notice.
-     * Never parked, never looked up again. */
+    /* One pinned lookup: a hit retires this rank's cache (parked acquirers
+     * are freed with it, never resumed) and answers; a miss answers all the
+     * same, since the home's round owes a unit for every notice.  With
+     * EXCL·RETAIN's RECALL, the one message that names a block whose miss
+     * does not end the run. */
     struct arts_db_cache_destroy_args_s args = {
         .db_guid = pack->db_guid,
         .home_token = pack->home_token,
@@ -408,7 +417,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   case MSG_DB_FETCH_REQUEST: {
     struct arts_msg_fetch_request_packet_s *pack =
         (struct arts_msg_fetch_request_packet_s *)(packet);
-    struct arts_ooo_args_db_fetch_request_s args = {
+    struct arts_db_fetch_request_args_s args = {
         .requester = pack->header.rank,
         .db_guid = pack->db_guid,
         .edt_cookie = pack->edt_cookie,
@@ -417,8 +426,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .txid = pack->rdzv.txid, .cookie = pack->rdzv.cookie},
     };
     ARTS_DEP_WAITER_COPY(&args, pack);
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_FETCH_REQUEST, &args,
-                                    sizeof(args));
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_FETCH_REQUEST");
+    arts_handler_db_fetch_request(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_FETCH_RESPONSE: {
@@ -440,8 +451,8 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_db_flush_commit_args_s args = {
         .releaser = pack->header.rank, .db_guid = pack->db_guid,
         .txid = pack->txid, .sem = pack->sem};
-    arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-    arts_handler_db_flush_commit(arts_shared_get(h), &args); /* NULL = gone: still ACK */
+    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_FLUSH_COMMIT");
+    arts_handler_db_flush_commit(arts_shared_get(h), &args);
     arts_shared_release(&h);
     break;
   }
@@ -456,13 +467,15 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   case MSG_DB_FLUSH_ANNOUNCE: {
     struct arts_msg_flush_announce_packet_s *pack =
         (struct arts_msg_flush_announce_packet_s *)(packet);
-    struct arts_ooo_args_db_flush_announce_s args = {
+    struct arts_db_flush_announce_args_s args = {
         .releaser = pack->header.rank, .db_guid = pack->db_guid, .sem = pack->sem};
     /* The leg of a write-back that found no credit.  Its sender holds the
-     * block, whose home installed it before any rank learned its name, so the
-     * engine runs the announce at once on the installed block. */
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_FLUSH_ANNOUNCE, &args,
-                                    sizeof(args));
+     * block, whose home installed it before any rank learned its name, and
+     * blocks until the commit's ACK, so it finds the installed block. */
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_FLUSH_ANNOUNCE");
+    arts_handler_db_flush_announce(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_FLUSH_CTS: {
@@ -548,7 +561,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh PUBLISH_CTS Received");
     struct arts_msg_publish_cts_packet_s *pack =
         (struct arts_msg_publish_cts_packet_s *)(packet);
-    /* Cat-C SPECIAL — pointer-identity wake of the blocked releaser's
+    /* An answer by pointer identity — the wake of the blocked releaser's
      * rendezvous (sem first member).  Cache-independent: write the landing
      * fields, THEN post (sem_post is the release/acquire edge), even if the
      * DB is being torn down, and touch the rendezvous no more: the releaser
@@ -586,7 +599,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_publish_packet_s *)(packet);
     /* Control-only in every phase (announce / commit / data-less) — the dirty
      * payload travels one-sided and pairs by rdzv_txid inside the handler. */
-    struct arts_ooo_args_db_publish_s args = {
+    struct arts_db_publish_args_s args = {
         .releaser = pack->header.rank,
         .db_guid = pack->db_guid,
         .version = pack->version,
@@ -598,8 +611,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
             (pack->flags & ARTS_PUBLISH_FLAG_GRANT_RETURN) ? 1u : 0u,
         .token = pack->token,
     };
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_PUBLISH, &args,
-                                    sizeof(args));
+    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_PUBLISH");
+    arts_handler_db_publish(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_PUBLISH_ACK: {
@@ -659,10 +673,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh SNAPSHOT_REDIRECT Received");
     struct arts_msg_snapshot_redirect_packet_s *pack =
         (struct arts_msg_snapshot_redirect_packet_s *)(packet);
-    /* Cat-C lookup-or-drop: HIT serves SNAPSHOT_RESPONSE from the
-     * ref-pinned owner-side db_s; MISS is a block torn down after the home
-     * took the read in (the home names only an installed owner), which only
-     * a destroy issued with the reader's acquire in progress leaves. */
+    /* Serves SNAPSHOT_RESPONSE from the resolved owner-side db_s.  The home
+     * names only an installed owner, so a miss is a block torn down after the
+     * home took the read in, which only a destroy issued with the reader's
+     * acquire in progress leaves, and it ends the run. */
     struct arts_db_snapshot_redirect_args_s args = {
         .db_guid = pack->db_guid,
         .requester_rank = pack->requester_rank,
@@ -672,11 +686,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .cookie = pack->rdzv.cookie},
         .token = pack->token,
     };
-    arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-    if (db != NULL) {
-      arts_handler_db_snapshot_redirect(db, &args);
-    }
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_SNAPSHOT_REDIRECT");
+    arts_handler_db_snapshot_redirect(arts_shared_get(h), &args);
     arts_shared_release(&h);
     break;
   }
@@ -750,14 +762,13 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * grant/release messages.  In an EXCL build each shared grant, snapshot
    * and publish case above is a refusal (guarded there). */
 #ifdef ARTS_VALIDITY_EXCL
-  /* MSG_DB_EXCL_REQUEST is shared: both PURGE and RETAIN home-dispatch via OoO
-   * (a REQUEST can arrive before the home db_s is installed on a remote-create
-   * stub-install path). */
+  /* MSG_DB_EXCL_REQUEST is shared: both PURGE and RETAIN run it at the
+   * home. */
   case MSG_DB_EXCL_REQUEST: {
     ARTS_DEBUG("Coh EXCL_REQUEST Received");
     struct arts_msg_excl_request_packet_s *pack =
         (struct arts_msg_excl_request_packet_s *)(packet);
-    struct arts_ooo_args_db_excl_request_s args = {
+    struct arts_db_excl_request_args_s args = {
         .requester = pack->header.rank,
         .db_guid = pack->db_guid,
         .mode = pack->mode,
@@ -766,8 +777,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .txid = pack->rdzv.txid},
         .token = pack->token,
     };
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_EXCL_REQUEST, &args,
-                                    sizeof(args));
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_EXCL_REQUEST");
+    arts_handler_db_excl_request(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
 #ifdef ARTS_RETENTION_PURGE
@@ -786,7 +799,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_excl_release_packet_s *)(packet);
     /* Control-only: a dirty RW release PUT its bytes into the grant's home
      * landing and pairs by rdzv_txid inside the handler. */
-    struct arts_ooo_args_db_excl_release_s args = {
+    struct arts_db_excl_release_args_s args = {
         .releaser = pack->header.rank,
         .db_guid = pack->db_guid,
         .mode = pack->mode,
@@ -795,27 +808,17 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .rdzv_txid = pack->rdzv_txid,
     };
     /* A release's sender holds the block, whose home installed it before any
-     * rank learned its name, so the home slot is occupied when a release
-     * arrives: the park below is reached by no program that destroys a block
-     * only after every hold's release.
-     *
-     * A release cannot outlive its DB: every release still owed is counted in
-     * the home's lock_state, and a destroy only MARKS that word — the teardown
-     * that detaches the slot runs at the zero edge, after the last owed
-     * release has landed and decremented.  So a release message that arrives
-     * after the destroy (the program released first, but nothing orders the
-     * two deliveries) still finds the marked home.
-     * When the slot is present, run the release inline on the pinned db_s. */
-    arts_shared_ptr_t db_h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(db_h);
-    if (db != NULL) {
-      arts_handler_db_excl_release(db, &args);
-      arts_shared_release(&db_h);
-    } else {
-      arts_shared_release(&db_h);
-      arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_EXCL_RELEASE,
-                                      &args, sizeof(args));
-    }
+     * rank learned its name, and a release cannot outlive its DB: every
+     * release still owed is counted in the home's lock_state, and a destroy
+     * only MARKS that word — the teardown that detaches the slot runs at the
+     * zero edge, after the last owed release has landed and decremented.  So
+     * a release message that arrives after the destroy (the program released
+     * first, but nothing orders the two deliveries) still finds the marked
+     * home, and the release runs on the resolved db_s. */
+    arts_shared_ptr_t db_h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_EXCL_RELEASE");
+    arts_handler_db_excl_release(arts_shared_get(db_h), &args);
+    arts_shared_release(&db_h);
     break;
   }
 
@@ -823,7 +826,8 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #ifdef ARTS_RETENTION_RETAIN
   /* RETAIN-only: async migration/serve protocol, each handler called on the
    * packet.  FORWARD and RECALL resolve the block once where they arrive (a
-   * FORWARD is a hop, a RECALL unsolicited).  DELIVER, CONFIRM, RORET and the
+   * FORWARD is a hop, whose miss ends the run; a RECALL unsolicited, whose
+   * miss is dropped).  DELIVER, CONFIRM, RORET and the
    * FORWARD that serves this rank its own read request are answers and act on
    * the descriptor their token names: the requester's, or for CONFIRM and
    * RORET the home's.  The home's count, held while w is above zero, keeps it
@@ -857,17 +861,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #endif /* ARTS_RETENTION_RETAIN */
 #endif /* ARTS_VALIDITY_EXCL */
 #ifdef ARTS_VALIDITY_INV
-  /* INV wire arm.  REQUEST is Cat-B (a message can reach home before the home
-   * db_s installs on a remote-create stub-install path); the rest are
-   * answers on the descriptor their token names (DELIVER, INVALIDATE_ACK)
-   * or are looked up (INVALIDATE, whose miss still acks, so a round is never
-   * stranded; REDIRECT and a holder's bounce, whose miss is dropped): none
-   * is parked. */
+  /* INV wire arm.  REQUEST (a holder's bounce included), INVALIDATE and
+   * REDIRECT name the block and resolve it; DELIVER and INVALIDATE_ACK are
+   * answers on the descriptor their token names. */
   case MSG_DB_INV_REQUEST: {
     ARTS_DEBUG("Coh INV_REQUEST Received");
     struct arts_msg_inv_request_packet_s *pack =
         (struct arts_msg_inv_request_packet_s *)(packet);
-    struct arts_ooo_args_db_inv_request_s args = {
+    struct arts_db_inv_request_args_s args = {
 #ifdef ARTS_READ_SOURCE_OWNER
         /* The subject, not the sender: a holder that cannot serve re-sends a
          * read request on the reader's behalf. */
@@ -884,21 +885,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .cookie = pack->rdzv.cookie},
         .token = pack->token,
     };
-    if (args.bounce) {
-      /* A holder's re-send of a read its home had already taken in: the home
-       * was installed, so an empty slot is a block torn down since, which
-       * only a destroy issued with the reader's acquire in progress leaves.
-       * Never an early arrival: dropped, never parked. */
-      arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-      struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-      if (db != NULL) {
-        arts_handler_db_inv_request(db, &args);
-      }
-      arts_shared_release(&h);
-      break;
-    }
-    arts_ooo_dispatch_or_defer_guid(pack->db_guid, OOO_DB_INV_REQUEST, &args,
-                                    sizeof(args));
+    /* A holder's bounce re-sends a read its home had already taken in: a
+     * block torn down since was destroyed with the reader's acquire in
+     * progress, and the miss ends the run as any request's does. */
+    arts_shared_ptr_t h = arts_db_resolve(
+        pack->db_guid,
+        args.bounce ? "MSG_DB_INV_REQUEST (bounce)" : "MSG_DB_INV_REQUEST");
+    arts_handler_db_inv_request(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_INV_DELIVER: {
@@ -912,19 +906,15 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh INV_INVALIDATE Received");
     struct arts_msg_inv_invalidate_packet_s *pack =
         (struct arts_msg_inv_invalidate_packet_s *)(packet);
-    /* Cat-C; MISS (cache already destroyed) MUST still ack, echoing the
-     * round's home token — the round's close is gated on every roster member
-     * answering. */
-    arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-    if (db != NULL) {
-      arts_handler_db_inv_invalidate(db, pack->home_token);
-      arts_shared_release(&h);
-    } else {
-      arts_shared_release(&h);
-      arts_send_db_inv_invalidate_ack(pack->header.rank, pack->db_guid,
-                                      pack->home_token);
-    }
+    /* The round runs inside a release that blocks for its acknowledgement,
+     * and every roster rank installed its descriptor before the request that
+     * put it on the roster, so inside the destroy contract the sharer's cache
+     * is installed; a miss ends the run. */
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_INV_INVALIDATE");
+    arts_handler_db_inv_invalidate((struct arts_db_s *)arts_shared_get(h),
+                                   pack->home_token);
+    arts_shared_release(&h);
     break;
   }
   case MSG_DB_INV_INVALIDATE_ACK: {
@@ -944,7 +934,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh INV_REDIRECT Received");
     struct arts_msg_inv_redirect_packet_s *pack =
         (struct arts_msg_inv_redirect_packet_s *)(packet);
-    struct arts_ooo_args_db_inv_redirect_s args = {
+    struct arts_db_inv_redirect_args_s args = {
         .requester = pack->requester,
         .db_guid = pack->db_guid,
         .rdzv = {.addr = pack->rdzv.addr,
@@ -956,17 +946,13 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     /* The home names a holder after that holder's install (its CONFIRM), or
      * names the creator before it installs, and a redirect follows a request
      * that names the block, which reaches no reader before the creator
-     * installed its descriptor, so an empty slot here is a cache destroyed
-     * since, which only a destroy issued with the reader's acquire in
-     * progress leaves.  Never an early arrival: dropped, never parked. */
-    {
-      arts_shared_ptr_t h = arts_route_table_lookup_db(pack->db_guid);
-      struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-      if (db != NULL) {
-        arts_handler_db_inv_redirect(db, &args);
-      }
-      arts_shared_release(&h);
-    }
+     * installed its descriptor, so a miss is a cache destroyed since, which
+     * only a destroy issued with the reader's acquire in progress leaves, and
+     * it ends the run. */
+    arts_shared_ptr_t h =
+        arts_db_resolve(pack->db_guid, "MSG_DB_INV_REDIRECT");
+    arts_handler_db_inv_redirect(arts_shared_get(h), &args);
+    arts_shared_release(&h);
     break;
   }
 #else

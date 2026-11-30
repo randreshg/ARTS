@@ -80,13 +80,30 @@
  *               and landed inside the relaunched publish (INV: by its own
  *               round's ACK, which arrives while the round is still
  *               sending);
- *   the teardown sweep: one count per open axis.
+ *   the teardown sweep: one count per open axis;
+ *   a self-send on a retired home descriptor (the grant request, the
+ *               publish, the snapshot or INV request, the grant invalidate,
+ *               the INV invalidate and VAL·OWNER's snapshot redirect, as the
+ *               cell compiles them): the run ends at arts_db_miss naming the
+ *               block and the message, after the one copy its own count takes
+ *               or none for a liveness check, with no lookup of the name.
  * Wherever the last reference goes inside a frame, nothing may touch the
  * descriptor once its deleter ran, and a deleter may run only once every
  * self-sent body around it returned.
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
+/* The self-sends the scenarios drive run their bodies inside this bracket,
+ * which counts the depth and refuses every self-send the unit does not list. */
+static void self_enter(const char *what);
+static void self_leave(void);
+#define ARTS_DB_ON_SELF_BODY(what, call)                                       \
+  do {                                                                         \
+    self_enter(what);                                                          \
+    call;                                                                      \
+    self_leave();                                                              \
+  } while (0)
+
 #include "coherence/coherence.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
@@ -252,9 +269,7 @@ UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
 UNREACHED(void arts_transport_send_payload_async_free(
     int r, char *m, unsigned int n, char *p, unsigned int o, uint64_t s,
     void (*f)(void *)))
-UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
-                                               const void *a, uint32_t s))
-UNREACHED(arts_shared_ptr_t arts_route_table_lookup(arts_guid_t g))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -262,7 +277,6 @@ UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o,
                                                          arts_guid_t k))
-UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t k))
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
 UNREACHED(
@@ -446,62 +460,80 @@ static int count_sent(unsigned int type) {
   return n;
 }
 
-/* The scenarios' descriptor is always installed: a self-send borrows or
- * copies it, as the route table does for a live handle. */
-void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h, arts_guid_t g,
-                                        arts_shared_ptr_t *l) {
-  *l = NULL;
-  if (h == NULL || arts_shared_tag(h) != (uint64_t)g) {
-    fail("a borrow of a descriptor that is not installed");
-  }
-  return arts_shared_get(h);
+/* The route table's liveness: a handle is live while its control block's tag
+ * names the block, and a retire clears it. */
+bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t g) {
+  return h != NULL && arts_shared_tag(h) == (uint64_t)g;
 }
+
+/* A copy of the live handle, and NULL for a retired one, as the route
+ * table's. */
+static size_t g_db_bytes;
+static int g_copy_live_calls;
 arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
                                              arts_guid_t g) {
-  if (h == NULL || arts_shared_tag(h) != (uint64_t)g) {
-    fail("a copy of a descriptor that is not installed");
+  g_copy_live_calls++;
+  if (!arts_route_table_live(h, g)) {
+    /* The caller reads nothing of the descriptor once the copy is refused:
+     * the fill stands for its release. */
+    if (g_expect_abort) {
+      memset(arts_shared_get(h), 0xA5, g_db_bytes);
+    }
+    return NULL;
   }
   return arts_shared_copy(h);
 }
 
-/* A self-send runs the body on the descriptor, as the engine does for an
- * installed one.  The depth lets the deleter tell whether it runs inside such
- * a body. */
+/* The depth tells the deleter whether it runs inside a self-sent body.  Each
+ * live self-send takes exactly one copy, and only the messages the unit
+ * drives are accepted. */
 static int g_dispatch_depth;
+static int g_copy_live_seen;
 
-void arts_ooo_dispatch_on(arts_shared_ptr_t h, ooo_kind_t kind,
-                          arts_guid_t guid, const void *args, uint32_t size) {
-  char copy[256];
-  if (size > sizeof(copy) || arts_shared_tag(h) != (uint64_t)guid) {
-    fail("a self-send on a descriptor that is not installed");
-  }
-  memcpy(copy, args, size);
-  void *obj = arts_shared_get(h);
-  g_dispatch_depth++;
-  switch (kind) {
-  case OOO_DB_GRANT_REQUEST:
-    arts_handler_db_grant_request(obj, copy);
-    break;
+static void self_enter(const char *what) {
+  if (strcmp(what, "MSG_DB_GRANT_REQUEST") != 0 &&
 #if PUBLISHES
-  case OOO_DB_PUBLISH:
-    arts_handler_db_publish(obj, copy);
-    break;
+      strcmp(what, "MSG_DB_PUBLISH") != 0 &&
 #endif
 #ifdef ARTS_VALIDITY_VAL
-  case OOO_DB_SNAPSHOT_REQUEST:
+      strcmp(what, "MSG_DB_SNAPSHOT_REQUEST") != 0 &&
 #else
-  case OOO_DB_INV_REQUEST:
+      strcmp(what, "MSG_DB_INV_REQUEST") != 0 &&
 #endif
-#ifdef ARTS_VALIDITY_VAL
-    arts_handler_db_snapshot_request(obj, copy);
-#else
-    arts_handler_db_inv_request(obj, copy);
-#endif
-    break;
-  default:
+      strcmp(what, "MSG_DB_GRANT_INVALIDATE") != 0) {
     fail("an unexpected self-send");
   }
-  g_dispatch_depth--;
+  if (g_copy_live_calls != g_copy_live_seen + 1) {
+    fail("a self-send did not take exactly one copy of the live handle");
+  }
+  g_copy_live_seen = g_copy_live_calls;
+  g_dispatch_depth++;
+}
+
+static void self_leave(void) { g_dispatch_depth--; }
+
+/* The miss a scenario expects: the block, the message and the copies taken
+ * (1 where the self-send runs under its own count, 0 where it checks
+ * liveness). */
+static arts_guid_t g_miss_guid;
+static const char *g_miss_what;
+static int g_miss_copies;
+
+_Noreturn void arts_db_miss(arts_guid_t db_guid, const char *what) {
+  if (!g_expect_abort || g_miss_what == NULL) {
+    fail("a miss no scenario expected");
+  }
+  if (db_guid != g_miss_guid) {
+    fail("the miss named another block");
+  }
+  if (strcmp(what, g_miss_what) != 0) {
+    fail("the miss named another message");
+  }
+  if (g_copy_live_calls - g_copy_live_seen != g_miss_copies) {
+    fail("the miss followed another number of copies than the self-send's");
+  }
+  g_miss_what = NULL;
+  arts_exit(1, ARTS_EXIT_RUNTIME_ERROR);
 }
 
 /* ---- the EDT side: a parked waiter's EDT and its one dependence ---- */
@@ -589,7 +621,6 @@ static int g_deleted2;
 static bool g_retired2;
 /* Retires that found the block retired already. */
 static int g_retire_misses;
-static size_t g_db_bytes;
 /* The deleter fills the descriptor and keeps it (poisoned under the address
  * sanitizer) instead of freeing it, so a frame that touches it afterwards is
  * caught: a write by the fill check, a read by the sanitizer, or by the fill
@@ -816,7 +847,7 @@ static struct fake_edt *new_edt(arts_db_access_mode_t mode) {
 /* An EDT acquiring the block in `mode` through the arm's acquire body. */
 static void acquire(arts_db_access_mode_t mode) {
   struct fake_edt *f = new_edt(mode);
-  struct arts_ooo_args_db_acquire_s a = {
+  struct arts_db_acquire_args_s a = {
       .edt = &f->edt, .db_guid = g_db->cache.db_guid, .slot = 0u};
   arts_handler_db_acquire(g_db, &a);
 }
@@ -1362,7 +1393,7 @@ static void ack_hand_back(void) {
  * holds the right: it names this rank the next owner too. */
 static void revoked_for_own_request(int nth) {
   const struct arts_msg_grant_request_packet_s *r = write_request(nth);
-  struct arts_ooo_args_db_grant_invalidate_s a = {
+  struct arts_db_grant_invalidate_args_s a = {
       .db_guid = r->db_guid,
       .new_owner_rank = REQ,
       .new_owner_rdzv = {.addr = r->rdzv.addr,
@@ -1503,7 +1534,7 @@ static void home_request_served_in_body(void) {
  * engine hands it to the home: under the dispatcher's pin. */
 #define FAR_TOKEN ((uint64_t)0x6b6b00u)
 static void write_request_in(unsigned int from) {
-  struct arts_ooo_args_db_grant_request_s a = {
+  struct arts_db_grant_request_args_s a = {
       .requester = from,
       .db_guid = g_db->cache.db_guid,
       .have_version = ARTS_GRANT_VERSION_NONE,
@@ -1964,14 +1995,14 @@ static void notice_at_cache(void) {
  * hands it to the home: under the dispatcher's pin. */
 static void read_request_bare(unsigned int from) {
 #ifdef ARTS_VALIDITY_VAL
-  struct arts_ooo_args_db_snapshot_request_s a = {
+  struct arts_db_snapshot_request_args_s a = {
       .requester = from,
       .db_guid = g_db->cache.db_guid,
       .rdzv = ARTS_RDZV_NO_LANDING,
       .token = FAR_TOKEN,
   };
 #else
-  struct arts_ooo_args_db_inv_request_s a = {
+  struct arts_db_inv_request_args_s a = {
       .requester = from,
       .db_guid = g_db->cache.db_guid,
       .mode = DB_MODE_RO,
@@ -2449,6 +2480,64 @@ static void sweep_rows(void) {
   end(0);
 }
 
+/* ---- a self-send on a retired home descriptor ends the run ----
+ *
+ * The caller holds the home's descriptor, which a destroy retired: the
+ * self-send reaches arts_db_miss naming the block and its message, after the
+ * copy its own count takes (arts_db_on_self) or with none (arts_db_self_live),
+ * and neither looks the name up nor runs the body.  The miss cannot return, so
+ * each runs in a child. */
+
+static void miss_grant_request(void) {
+  retire();
+  arts_send_db_grant_request(&g_db->cache);
+}
+#ifdef ARTS_VALIDITY_VAL
+static void miss_snapshot_request(void) {
+  retire();
+  arts_send_db_snapshot_request(&g_db->cache);
+}
+#else
+static void miss_inv_request(void) {
+  retire();
+  arts_send_db_inv_request(&g_db->cache, DB_MODE_RO);
+}
+static void miss_inv_invalidate(void) {
+  retire();
+  arts_send_db_inv_invalidate(g_db, HOME);
+}
+#endif
+#if PUBLISHES
+static void miss_publish(void) {
+  retire();
+  arts_send_db_publish(g_db, 1u, 0u, 0u, 0u, 0u, false);
+}
+#endif
+#ifndef ARTS_RETENTION_PURGE
+static void miss_grant_invalidate(void) {
+  retire();
+  arts_send_db_grant_invalidate(g_db, HOME, REQ, NULL,
+                                ARTS_GRANT_VERSION_NONE, 0u);
+}
+#endif
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
+static void miss_snapshot_redirect(void) {
+  retire();
+  arts_send_db_snapshot_redirect(g_db, HOME, REQ, NULL, 0u);
+}
+#endif
+
+static void self_send_misses(const char *name, const char *what, int copies,
+                             void (*step)(void)) {
+  begin(name, GUID_SIZED, true);
+  g_miss_guid = GUID_SIZED;
+  g_miss_what = what;
+  g_miss_copies = copies;
+  expect_fatal(step, "a self-send on a retired descriptor did not end the run "
+                     "at its miss");
+  end(0);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef ARTS_RETIRED_HOME_REGISTRY
@@ -2515,6 +2604,29 @@ int main(void) {
   flight_retired();
 #endif
   sweep_rows();
+  self_send_misses("a grant request on a retired descriptor",
+                   "MSG_DB_GRANT_REQUEST", 1, miss_grant_request);
+#ifdef ARTS_VALIDITY_VAL
+  self_send_misses("a snapshot request on a retired descriptor",
+                   "MSG_DB_SNAPSHOT_REQUEST", 1, miss_snapshot_request);
+#else
+  self_send_misses("an INV request on a retired descriptor",
+                   "MSG_DB_INV_REQUEST", 1, miss_inv_request);
+  self_send_misses("an INV invalidate on a retired descriptor",
+                   "MSG_DB_INV_INVALIDATE", 0, miss_inv_invalidate);
+#endif
+#if PUBLISHES
+  self_send_misses("a publish on a retired descriptor", "MSG_DB_PUBLISH", 1,
+                   miss_publish);
+#endif
+#ifndef ARTS_RETENTION_PURGE
+  self_send_misses("a grant invalidate on a retired descriptor",
+                   "MSG_DB_GRANT_INVALIDATE", 1, miss_grant_invalidate);
+#endif
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
+  self_send_misses("a snapshot redirect on a retired descriptor",
+                   "MSG_DB_SNAPSHOT_REDIRECT", 0, miss_snapshot_redirect);
+#endif
   printf("PASS token_axis_pairing_valinv\n");
   return 0;
 }

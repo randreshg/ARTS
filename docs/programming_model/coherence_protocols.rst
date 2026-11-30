@@ -390,9 +390,10 @@ request's writers are still parked until its answer, and a destroy issued
 while an acquire is pending is a program error.
 A hop of a request the home took in — under ``OWNER`` a redirect or a
 holder's bounce, under EXCL·RETAIN a forward to the owner — that finds the
-DB torn down, which only such a program produces, is dropped; under
-EXCL·PURGE such a request reaching a home already torn down is refused and
-answered nothing.
+DB torn down, which only such a program produces, ends the run with an error
+naming the block.  Under EXCL·PURGE a request that reaches the home's marked
+lock word before the retire is refused and answered nothing, and one that
+arrives after the retire finds no block and ends the run.
 
 Every arm answers a destroy the same way.  The home that wins the retire
 owes one answer round: it takes one count of its descriptor for the round,
@@ -617,6 +618,16 @@ No versions, no per-rank ledger, no header-only replies, no request
 combining, no write combining, no grant, and no counters that gate anything:
 every remote acquire moves the payload and every remote RW release or publish
 moves it back, one round trip each.
+
+A write-back writes through a credential for the home's line that its rank
+holds, which the home's ACK of the previous write-back refills.  A write-back
+that finds no credit first sends the home an announce and waits for the home's
+CTS, which always carries one; the announce's sender holds the block, so its
+home is installed, and a home that cannot name its line ends the run rather
+than answer without a credit.  A write-back whose CTS arrives with no credit
+is a runtime defect and ends the run.  An ACK whose refill is 0 (a home not
+live, or a line it cannot name) leaves no credit, so the rank's next
+write-back sends the announce.
 
 A private copy per EDT, rather than one shared line per rank, closes a
 lost-update window: with a single shared line, an RO fetch issued before a

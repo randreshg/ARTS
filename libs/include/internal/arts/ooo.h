@@ -44,11 +44,11 @@ extern "C" {
 
 #include "arts/defs.h"
 #include "arts/gas/route_table.h" /* struct arts_route_item_s (ooo_list slot) */
-#include "arts/runtime_types.h"   /* struct arts_edt_s / arts_db_s (OoO args) */
+#include "arts/runtime_types.h"   /* arts_db_access_mode_t / arts_guid_kind_t */
 #include "arts/utils/lockfree_lifo.h" /* arts_lf_link_t (payload link) */
 
 /* ===========================================================================
- * Out-of-order (OoO) deferred-op engine.
+ * Out-of-order (OoO) deferred-op engine, for EDTs and events.
  *
  * The OoO engine owns no data structure of its own: it operates on the
  * arts_route_item_s.ooo_list Treiber stack declared in route_table.h.  A slot
@@ -57,6 +57,11 @@ extern "C" {
  * engine depends one-way on the route-table slot API (it reaches a slot's
  * ooo_list via arts_route_table_reserve_or_lookup), so it lives in its own
  * module while the GUID directory it replays against stays in route_table.
+ *
+ * A data block has no kind here: its name is issued by its create once its
+ * home has installed it, so no message that names it reaches a rank before
+ * that rank's descriptor; one that finds no block ends the run (db.h,
+ * arts_db_miss).
  * ===========================================================================*/
 
 /* OoO replay kind — dispatch tag for the handlers the engine gates on a slot's
@@ -67,27 +72,18 @@ extern "C" {
  *     generation of the GUID;
  *   - every other kind runs while the slot is OCCUPIED, against the occupant,
  *     and is parked until an install while it is empty.
- * Silent-drop and state-less handlers have NO kind here: the wire
- * dispatcher's MSG_* mapping reaches them, and for a self-send the sender
- * calls the body directly.
+ * State-less handlers have NO kind here: the wire dispatcher's MSG_* mapping
+ * reaches them, and for a self-send the sender calls the body directly.
  *
  * Naming invariant: OOO_<NAME> == the handler arts_handler_<name> with the
  * arts_handler_ prefix stripped and upper-cased (kind ↔ handler 1:1), e.g.
- * arts_handler_event_add_dependence → OOO_EVENT_ADD_DEPENDENCE.
- *
- * The model-specific DB-coherence kinds are preprocessor-selected: VAL builds
- * define ARTS_VALIDITY_VAL plus exactly one of ARTS_READ_SOURCE_{HOME,OWNER}.
- * FLUSH builds define ARTS_VALIDITY_FLUSH alone — FLUSH has neither a
- * retention nor a read source — and carry OOO_DB_ACQUIRE, OOO_DB_FETCH_REQUEST
- * and OOO_DB_FLUSH_ANNOUNCE.
- * Each build's enum (and the mirroring g_ooo_table) carries only that model's OOO_DB_* kinds.
- * OOO_KIND_COUNT is therefore per-model — sound because every TU in one build
- * sees the same model define. */
+ * arts_handler_event_add_dependence → OOO_EVENT_ADD_DEPENDENCE.  The enum is
+ * the same in every build. */
 enum arts_ooo_kind {
-  /* ===== Model-agnostic creates — the inverted polarity ===== */
+  /* ===== Creates — the inverted polarity ===== */
   OOO_EDT_CREATE,   /* → arts_handler_edt_create */
   OOO_EVENT_CREATE, /* → arts_handler_event_create */
-  /* ===== Model-agnostic — always active (all Cat B) ===== */
+  /* ===== Operations on the occupant ===== */
   OOO_EVENT_SATISFY_SLOT, /* → arts_handler_event_satisfy_slot */
   OOO_EDT_SATISFY_SLOT,     /* → arts_handler_edt_satisfy_slot */
   OOO_EVENT_ADD_DEPENDENCE, /* → arts_handler_event_add_dependence */
@@ -96,106 +92,8 @@ enum arts_ooo_kind {
    * create handler installs+drains. */
   OOO_EDT_DESTROY,   /* → arts_handler_edt_destroy */
   OOO_EVENT_DESTROY, /* → arts_handler_event_destroy */
-  OOO_DB_DESTROY, /* → arts_handler_db_destroy — no dep/stub_install gate, so a
-                     create/destroy reorder can land DESTROY before home CREATE
-                   */
 
-/* ===== Model-specific DB coherence — exactly one model active =====
- * Re-issue the wire handler once the home db_s/cache is installed: a
- * remote-created DB's stub_install cache can fire a request/publish before
- * that DB's home CREATE arrives, so the message reaches home with db_s not yet
- * installed ⇒ OoO push, replayed on the CREATE handler's drain. */
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
-  OOO_DB_ACQUIRE, /* → arts_db_acquire_replay_dep (re-attempts the one deferred
-                     local dep; pushed by the acquire's resolution on the slot
-                     its one reservation found) */
-  OOO_DB_EXCL_REQUEST, /* → arts_handler_db_excl_request @ home */
-  OOO_DB_EXCL_RELEASE, /* → arts_handler_db_excl_release @ home */
-#elif defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-  OOO_DB_ACQUIRE, /* → arts_db_acquire_replay_dep (re-attempts the one deferred
-                     local dep; pushed by the acquire's resolution on the slot
-                     its one reservation found) */
-  OOO_DB_EXCL_REQUEST, /* → arts_handler_db_excl_request @ home */
-/* NO OOO_DB_EXCL_RELEASE: RETAIN has no synchronous publish
- * release.  DELIVER, CONFIRM and RO_RETURN are answers that act on the
- * descriptor their token names (an RO_RETURN that trails the teardown acts on
- * the torn home, which the count for the debts keeps); FORWARD and RECALL are
- * whole-packet entries that look the block up once, never deferred. */
-#elif defined(ARTS_VALIDITY_INV)
-  OOO_DB_ACQUIRE, /* → arts_db_acquire_replay_dep (re-attempts the one deferred
-                     local dep; pushed by the acquire's resolution on the slot
-                     its one reservation found) */
-  /* The migrating grant, shared with every other grant-bearing arm. */
-  OOO_DB_GRANT_REQUEST, /* → arts_handler_db_grant_request @ home */
-  /* INV's own: the reader fetch, and (HOME read source only) the release that
-   * carries payload to the home. */
-  OOO_DB_INV_REQUEST, /* → arts_handler_db_inv_request @ home (RO fetch) */
-  /* On a run of several ranks every release asks the home for its
-   * invalidation round (one rank has no copy to retire).  Under HOME the
-   * release's payload lands in place in the home's stable buffer, which the
-   * home serves readers from; under OWNER the request is pure control.  That is
-   * the ONLY difference between the two read sources' releases. */
-  OOO_DB_PUBLISH, /* → arts_handler_db_publish @ home */
-#ifdef ARTS_RETENTION_PURGE
-  /* The voluntary return.  It can overtake the block's home CREATE, and the
-   * home fields it touches do not exist on a cache-only stub, so it defers
-   * and replays on the install's drain like any other home-side body. */
-  OOO_DB_GRANT_RETURN, /* → arts_handler_db_grant_return @ home */
-#endif
-/* GRANT_INVALIDATE, INVALIDATE and REDIRECT are Cat-C: their targets are
- * provably installed (each follows a request that names the block, which
- * follows the holder's install, the creator's included) or the MISS has an
- * action of its own (an INVALIDATE's still acks; a REDIRECT's is
- * dropped).  GRANT_RESPONSE, DELIVER and
- * CONFIRM_ACK answer this rank's own request through its token, and CONFIRM
- * and INV_ACK answer the home's round through the home token; none is looked
- * up or deferred.  A home whose grants come back unasked sends no
- * GRANT_INVALIDATE and receives no CONFIRM. */
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME)
-  OOO_DB_ACQUIRE, /* → arts_db_acquire_replay_dep (re-attempts the one deferred
-                     local dep; pushed by the acquire's resolution on the slot
-                     its one reservation found) */
-  OOO_DB_SNAPSHOT_REQUEST,  /* → arts_handler_db_snapshot_request @ home */
-  OOO_DB_GRANT_REQUEST, /* → arts_handler_db_grant_request @ home */
-  /* NO OOO_DB_GRANT_INVALIDATE — where the home revokes, rw_holder names
-   * the creator or is flipped at the post-install CONFIRM (same as OWNER),
-   * and an INVALIDATE follows a request that names the block, which follows
-   * the creator's install, so the target is provably installed when
-   * INVALIDATE arrives and the dispatcher/self-send call the body directly;
-   * where grants come back unasked, the home sends none. */
-  OOO_DB_PUBLISH, /* → arts_handler_db_publish @ home */
-#ifdef ARTS_RETENTION_PURGE
-  /* The voluntary return.  It can overtake the block's home CREATE, and the
-   * home fields it touches do not exist on a cache-only stub, so it defers
-   * and replays on the install's drain like any other home-side body. */
-  OOO_DB_GRANT_RETURN, /* → arts_handler_db_grant_return @ home */
-#endif
-#elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
-  OOO_DB_ACQUIRE, /* → arts_db_acquire_replay_dep (re-attempts the one deferred
-                     local dep; pushed by the acquire's resolution on the slot
-                     its one reservation found) */
-  OOO_DB_SNAPSHOT_REQUEST,  /* → arts_handler_db_snapshot_request @ home */
-  OOO_DB_GRANT_REQUEST, /* → arts_handler_db_grant_request @ home */
-/* NO OOO_DB_GRANT_INVALIDATE — the OWNER read source never defers INVALIDATE
- * (an INVALIDATE follows a request that names the block, which follows the
- * target rw_holder's cache install, the creator's included, so the target is
- * provably installed; the dispatcher/self-send call the body directly).
- * NO OOO_DB_PUBLISH — VAL·OWNER publishes nothing at a release (the
- * dispatcher fatals on the PUBLISH wire message). */
-#elif defined(ARTS_VALIDITY_FLUSH)
-  OOO_DB_ACQUIRE,       /* → arts_db_acquire_replay_dep */
-  OOO_DB_FETCH_REQUEST, /* → arts_handler_db_fetch_request @ home; a first
-                           touch can overtake the home's CREATE, so it defers */
-  OOO_DB_FLUSH_ANNOUNCE, /* → arts_handler_db_flush_announce @ home; a remote
-                            creator's release can announce before the home's
-                            CREATE lands, so it defers and replays on the
-                            install's drain */
-#else
-#error                                                                         \
-    "exactly one of ARTS_VALIDITY_EXCL+ARTS_RETENTION_{PURGE,RETAIN}, ARTS_VALIDITY_INV+ARTS_READ_SOURCE_{HOME,OWNER}, ARTS_VALIDITY_VAL+ARTS_READ_SOURCE_{HOME,OWNER}, or ARTS_VALIDITY_FLUSH must be defined"
-#endif
-
-  OOO_KIND_COUNT /* sentinel — g_ooo_table size (per-model) */
+  OOO_KIND_COUNT /* sentinel — g_ooo_table size */
 };
 typedef enum arts_ooo_kind ooo_kind_t;
 
@@ -290,136 +188,6 @@ struct arts_ooo_args_event_add_dep_s {
   arts_guid_kind_t kind; /* what `destination` is: an EDT or an event */
 };
 
-struct arts_ooo_args_db_acquire_s {
-  struct arts_edt_s *edt;
-  arts_guid_t db_guid;
-  uint32_t slot;
-};
-
-/* Coherence replay args — re-issue the wire handler once the home db_s/cache
- * is installed.  First-class fields are reconstructed into a stack packet by
- * the handler.  The home FIFO records only the requester rank (VAL
- * orders ownership rank-by-rank). */
-struct arts_ooo_args_db_grant_request_s {
-  unsigned int requester;
-  arts_guid_t db_guid;
-  struct arts_rdzv_landing_s rdzv; /* requester's transfer landing */
-  uint64_t have_version;           /* version the requester already holds */
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  uint64_t token; /* the requester's answer token */
-#endif
-};
-
-/* The voluntary return carries nothing but who is giving the right back. */
-struct arts_ooo_args_db_grant_return_s {
-  unsigned int returner;
-  arts_guid_t db_guid;
-  uint64_t cv;
-};
-
-struct arts_ooo_args_db_snapshot_request_s {
-  unsigned int requester;
-  arts_guid_t db_guid;
-  struct arts_rdzv_landing_s rdzv; /* requester's snapshot landing */
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  uint64_t token; /* the requester's answer token */
-#endif
-};
-
-struct arts_ooo_args_db_fetch_request_s {
-  unsigned int requester;
-  arts_guid_t db_guid;
-  uint64_t edt_cookie; /* echoed uninterpreted (protocol.h) */
-#ifdef ARTS_DEBUG_WAKE_GUID
-  arts_guid_t edt_guid;
-#endif
-  uint32_t slot;
-  struct arts_rdzv_landing_s rdzv; /* the requester's private copy, advertised */
-};
-
-/* The credit-less release's announce: the releaser's identity and the heap
- * rendezvous the home's CTS must post. */
-struct arts_ooo_args_db_flush_announce_s {
-  unsigned int releaser;
-  arts_guid_t db_guid;
-  uint64_t sem;
-};
-
-struct arts_ooo_args_db_destroy_s {
-  unsigned int requester;
-  arts_guid_t db_guid;
-};
-
-/* DB publish.  The shapes that share this args struct (see the PUBLISH wire
- * doc in protocol.h); no shape carries payload bytes:
- *   rdzv_txid == 0, data_size != 0: announce leg — home advertises its
- *       stable buffer as the landing and replies PUBLISH_CTS (nothing is
- *       published yet);
- *   rdzv_txid != 0: commit leg — the payload was PUT in place into home's
- *       stable buffer; home pairs {args, write completion}, either order,
- *       before the version is stamped;
- *   data_size == 0: data-less round — install nothing, ACK. */
-struct arts_ooo_args_db_publish_s {
-  unsigned int releaser;
-  arts_guid_t db_guid;
-  uint64_t version;
-  uint64_t cv; /* announce only: the releaser's rendezvous, echoed in the
-                * PUBLISH_CTS; 0 on every other leg */
-  uint64_t data_size;
-  uint64_t rdzv_txid;
-  uint64_t rdzv_cookie;
-  /* The releaser gave the write right back with this publish; the home
-   * owes it the same acceptance a standalone hand-back would ask for. */
-  uint32_t returns_grant;
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  uint64_t token; /* the releaser's flight's answer token */
-#endif
-};
-
-/* DB ownership invalidate: the fields the wire
- * arts_msg_grant_invalidate_packet_s delivers.  Under both read sources the
- * holder ships its GRANT_RESPONSE to new_owner_rank, into its landing, echoing
- * its token and the home's. */
-struct arts_ooo_args_db_grant_invalidate_s {
-  arts_guid_t db_guid;
-  unsigned int new_owner_rank;
-  struct arts_rdzv_landing_s new_owner_rdzv; /* transfer landing at new owner */
-  uint64_t new_owner_have; /* version the new owner reported holding */
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  uint64_t new_owner_token; /* the new owner's request's answer token */
-  uint64_t home_token;      /* the transfer's, for the new owner's CONFIRM */
-#endif
-};
-
-/* INV protocol OoO args (OOO_DB_INV_REQUEST / OOO_DB_PUBLISH). */
-struct arts_ooo_args_db_inv_request_s {
-  unsigned int requester; /* subject of the request — NOT the wire sender: a
-                             holder may re-send a read request on the reader's
-                             behalf */
-  arts_guid_t db_guid;
-  arts_db_access_mode_t mode;      /* DB_MODE_RO or DB_MODE_RW */
-  bool bounce;                     /* re-sent by a holder that had no bytes */
-  struct arts_rdzv_landing_s rdzv; /* deliver/grant landing; txid==0 = no
-                                      payload moves here (a zero-size block,
-                                      a one-rank run) */
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  uint64_t token; /* the subject's answer token */
-#endif
-};
-
-#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-/* The home forwarding a read it cannot answer to the current grant holder.
- * The requester is the subject, never the sender: the holder replies to it
- * directly, or bounces the request back to the home if the bytes have already
- * moved on. */
-struct arts_ooo_args_db_inv_redirect_s {
-  unsigned int requester;
-  arts_guid_t db_guid;
-  struct arts_rdzv_landing_s rdzv;
-  uint64_t token; /* the requester's answer token */
-};
-#endif /* ARTS_VALIDITY_INV && ARTS_READ_SOURCE_OWNER */
-
 /* Event / EDT destroy replay (before-create reorder): the guid is enough to
  * re-issue the destroy once the object installs. */
 struct arts_ooo_args_event_destroy_s {
@@ -427,31 +195,6 @@ struct arts_ooo_args_event_destroy_s {
 };
 struct arts_ooo_args_edt_destroy_s {
   arts_guid_t guid;
-};
-
-/* EXCL protocol OoO args (OOO_DB_EXCL_REQUEST / OOO_DB_EXCL_RELEASE). */
-struct arts_ooo_args_db_excl_request_s {
-  unsigned int requester; /* rank that sent MSG_DB_EXCL_REQUEST */
-  arts_guid_t db_guid;
-  arts_db_access_mode_t mode;      /* DB_MODE_RO or DB_MODE_RW */
-  struct arts_rdzv_landing_s rdzv; /* requester's grant/deliver landing */
-  uint64_t token;                  /* the requester's answer token */
-};
-/* EXCL_RELEASE: data_size is an RW release's byte count (0 for RO releases).
- * cv: nonzero only on an RW release's landing-less announce — the address of
- * the releaser's rendezvous, forwarded verbatim in the PUBLISH_CTS so
- * the releaser wakes by pointer identity.  No acknowledgement answers a
- * release. */
-struct arts_ooo_args_db_excl_release_s {
-  unsigned int releaser; /* rank that sent MSG_DB_EXCL_RELEASE */
-  arts_guid_t db_guid;
-  arts_db_access_mode_t mode; /* DB_MODE_RO or DB_MODE_RW */
-  uint64_t data_size;         /* 0 for RO; >0 for RW publish */
-  uint64_t cv;                /* RW announce: rendezvous address; else 0 */
-  /* An RW release's payload was PUT into its landing (the grant's pub, or the
-   * one a PUBLISH_CTS named), the home's stable buffer; rdzv_txid echoes it
-   * and the home pairs the packet with the write completion by it. */
-  uint64_t rdzv_txid;
 };
 
 /* g_ooo_table handler, both polarities.  A non-create handler operates on an

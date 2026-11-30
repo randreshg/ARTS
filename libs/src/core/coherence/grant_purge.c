@@ -45,7 +45,6 @@
 #include "arts/coherence/handlers.h"
 #include "arts/db.h"
 #include "arts/gas/route_table.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -152,7 +151,7 @@ serve: {
       }
       /* The drain takes the waiters, then releases the coalescing flag.  A
        * waiter pushed after the take re-requests from inside that drain: the
-       * request reaches this very tail through the engine, finds the baton
+       * request reaches this very tail through its self-send, finds the baton
        * held, and its claim is counted. */
       uint8_t census = arts_db_census_serving(false);
       arts_db_drain_pending_rw_after_grant(cache);
@@ -321,19 +320,18 @@ done:
 
 /* ===== Home handler: a return arrived ==================================== */
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_GRANT_RETURN]): the engine has
- * acquired the home db_s and pinned a ref across this call.  A return is
- * never rejected — it is accepted now, or parked for the thread that holds
- * the baton, whose put-down meets this arrival's claim — so the slot is
- * published before the claim and consumed by CAS: exactly one baton holder
- * takes any given return. */
+/* The home's side of a hand-back, however it travelled, on the home db_s
+ * that the dispatcher's resolution of a GRANT_RETURN, or the publish it rode,
+ * holds across this call.  A return is never rejected — it is accepted now,
+ * or parked for the thread that holds the baton, whose put-down meets this
+ * arrival's claim — so the slot is published before the claim and consumed
+ * by CAS: exactly one baton holder takes any given return. */
 void arts_db_grant_return_arrived(
     struct arts_db_s *db, unsigned int returner,
     const struct arts_db_grant_return_reply_s *reply) {
-  /* The latch is a home field, past the size of a cache-only stub.  A return
-   * that overtook the block's home CREATE is deferred by the engine and
-   * replayed on the install's drain, so reaching this body with no home
-   * directory would be a lost return — a wedge, never a drop. */
+  /* The latch is a home field, past the size of a cache-only stub.  The
+   * returner held the block, whose home installed it before any rank learned
+   * its name, so the descriptor here is the home's. */
   assert(db->home_initialized &&
          "a return reaches the block's home, which owns the directory");
 
@@ -391,8 +389,8 @@ void arts_db_grant_return_arrived(
  * one acceptance, and the vehicle is not part of it.  cv 0 is a return nobody
  * waits on, so it is owed no reply. */
 void arts_handler_db_grant_return(void *item_v, void *args_v) {
-  struct arts_ooo_args_db_grant_return_s *a =
-      (struct arts_ooo_args_db_grant_return_s *)args_v;
+  struct arts_db_grant_return_args_s *a =
+      (struct arts_db_grant_return_args_s *)args_v;
   struct arts_db_grant_return_reply_s reply = {.cv = a->cv,
                                                .token = 0u,
                                                .version = 0u,

@@ -313,7 +313,7 @@ arts_guid_t arts_event_create(const arts_event_hint_t *hint) {
 
 /* ── Event destroy ──────────────────────────────────────────────────── */
 
-/* Pure Cat-B body (g_ooo_table[OOO_EVENT_DESTROY]).  The event is installed and
+/* The OoO body of OOO_EVENT_DESTROY (g_ooo_table).  The event is installed and
  * held by its caller; the destroy retires that event — the generation the
  * dispatch chose — through its own cb, and the deleter runs once outstanding
  * refs drain.  A duplicate or late replay finds its event already retired and

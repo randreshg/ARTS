@@ -19,8 +19,6 @@
 #include "arts/counter/Preamble.h"
 #include "arts/db.h"
 #include "arts/edt.h"             /* arts_edt_dep_t (acquire body) */
-#include "arts/gas/route_table.h" /* arts_route_table_borrow_or_lookup */
-#include "arts/ooo.h"             /* OOO_DB_* args (handler bodies) */
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -37,8 +35,7 @@
  * to the owner via SNAPSHOT_REDIRECT). */
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -92,10 +89,8 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
    * stays off that walk: a window's request, the home's redirect and the
    * answer are messages in flight, and a reader parked for the next window
    * waits for the open window's answer and the request that answer sends;
-   * the home and the holder answer without waiting for any EDT that can
-   * itself be waiting for an acquire; and a request that reaches the home
-   * before the block's create waits for the create, which the program
-   * orders. */
+   * and the home and the holder answer without waiting for any EDT that can
+   * itself be waiting for an acquire. */
   return mode == DB_MODE_RW;
 }
 
@@ -232,8 +227,8 @@ void arts_db_home_teardown(struct arts_db_s *db) {
 
 void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
   struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_ooo_args_db_snapshot_request_s *a =
-      (struct arts_ooo_args_db_snapshot_request_s *)args_v;
+  struct arts_db_snapshot_request_args_s *a =
+      (struct arts_db_snapshot_request_args_s *)args_v;
   unsigned int requester = a->requester;
 
   /* OWNER home-side RO routing.
@@ -400,24 +395,17 @@ void arts_send_db_snapshot_redirect(struct arts_db_s *db,
   p.token = token;
   if (owner_rank == arts_global_rank_id) {
     /* Self-send: the owner's cache is the home's descriptor, which the caller
-     * holds.  The body serves SNAPSHOT_RESPONSE from it while it is live, and
-     * from what a lookup finds otherwise; a miss is dropped, as on the wire
-     * path.  No count of its own: the body drops no count its caller runs
-     * under. */
+     * holds, and the body serves SNAPSHOT_RESPONSE from it; one no longer
+     * live ends the run, as a redirect that finds no block on the wire does.
+     * No count of its own: the body drops no count its caller runs under. */
     struct arts_db_snapshot_redirect_args_s args = {
         .db_guid = db_guid,
         .requester_rank = requester_rank,
         .rdzv = fwd,
         .token = token,
     };
-    arts_shared_ptr_t looked = NULL;
-    struct arts_db_s *owner =
-        (struct arts_db_s *)arts_route_table_borrow_or_lookup(db->self_cb,
-                                                              db_guid, &looked);
-    if (owner != NULL) {
-      arts_handler_db_snapshot_redirect(owner, &args);
-    }
-    arts_shared_release(&looked);
+    arts_db_self_live(db, "MSG_DB_SNAPSHOT_REDIRECT");
+    arts_handler_db_snapshot_redirect(db, &args);
     return;
   }
   arts_transport_send_async((int)owner_rank, (char *)&p, sizeof(p));

@@ -61,9 +61,8 @@ static void recorder(void *item, void *args) {
 }
 
 /* The g_ooo_table static initializer in ooo.c references these handler symbols
- * by name (the model-agnostic set + the active model's OOO_DB_* set).  Provide
- * every one as the same recorder so any build links.  Signatures must match
- * arts_ooo_handler_fn_t exactly. */
+ * by name.  Provide every one as the same recorder so any build links.
+ * Signatures must match arts_ooo_handler_fn_t exactly. */
 void arts_handler_edt_create(void *i, void *a) { recorder(i, a); }
 /* The create polarity's body: counted apart from the non-create recorder. */
 static _Atomic(uint64_t) g_creates;
@@ -77,28 +76,6 @@ void arts_handler_edt_satisfy_slot(void *i, void *a) { recorder(i, a); }
 void arts_handler_event_add_dependence(void *i, void *a) { recorder(i, a); }
 void arts_handler_edt_destroy(void *i, void *a) { recorder(i, a); }
 void arts_handler_event_destroy(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_destroy(void *i, void *a) { recorder(i, a); }
-void arts_db_acquire_replay_dep(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_snapshot_request(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_publish(void *i, void *a) { recorder(i, a); }
-#if defined(ARTS_VALIDITY_EXCL)
-void arts_handler_db_excl_request(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_excl_release(void *i, void *a) { recorder(i, a); }
-#elif defined(ARTS_VALIDITY_INV)
-void arts_handler_db_grant_request(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_inv_request(void *i, void *a) { recorder(i, a); }
-#ifdef ARTS_RETENTION_PURGE
-void arts_handler_db_grant_return(void *i, void *a) { recorder(i, a); }
-#endif
-#elif defined(ARTS_VALIDITY_FLUSH)
-void arts_handler_db_fetch_request(void *i, void *a) { recorder(i, a); }
-void arts_handler_db_flush_announce(void *i, void *a) { recorder(i, a); }
-#elif defined(ARTS_VALIDITY_VAL)
-void arts_handler_db_grant_request(void *i, void *a) { recorder(i, a); }
-#ifdef ARTS_RETENTION_PURGE
-void arts_handler_db_grant_return(void *i, void *a) { recorder(i, a); }
-#endif
-#endif
 
 /* ── A few slots the test fully controls ──────────────────────────────────
  * The OoO engine reaches a slot's ooo_list / value through

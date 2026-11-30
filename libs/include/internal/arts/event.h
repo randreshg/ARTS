@@ -112,7 +112,7 @@ void arts_event_create_enter(const struct arts_msg_object_blob_packet_s *packet,
                              const void *event);
 /* Cross-rank arts_event_destroy forwarder: serializes the GUID into
  * MSG_EVENT_DESTROY.  The home-rank RX handler is arts_handler_event_destroy
- * (declared above as the Cat-B OoO body): the dispatcher decodes the GUID and
+ * (declared above as an OoO body): the dispatcher decodes the GUID and
  * routes through arts_ooo_dispatch_or_defer_guid(OOO_EVENT_DESTROY), so a
  * DESTROY that races ahead of the event's CREATE defers and replays on the
  * create handler's drain.  The body retires the event through its own cb

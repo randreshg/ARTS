@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * Coherence protocol wire-message handlers: the per-message bodies the wire
- * dispatcher, the OoO engine and the self-send shortcuts call.
+ * dispatcher and the self-send shortcuts call.
  *
  * Handlers run concurrently on every progress thread, and a self-send's
  * handler runs inline on the sending thread, a worker included, so no thread
@@ -10,30 +10,32 @@
  * a release read-modify-write on a count or state word that its reader
  * acquires first.
  *
- * Drop discipline — two categories, and the answers:
- *   Cat-B (deferrable bodies, each an OOO_* kind in ooo.h, run at the home
- *     — e.g. GRANT_REQUEST / SNAPSHOT_REQUEST / PUBLISH / DESTROY): the wire
- *     dispatcher routes through arts_ooo_dispatch_or_defer_guid, which
- *     acquires this rank's db_s ref-pinned and hands the pure (item, args) body
- *     a live cache on HIT, or defers the args for replay once DB_CREATE
- *     installs.
- *   Cat-C (non-deferrable, no OOO_* kind — e.g. CACHE_DESTROY /
- *     SNAPSHOT_REDIRECT / GRANT_INVALIDATE / FLUSH_COMMIT):
- *     the wire dispatcher does a ref-pinned lookup via
- *     arts_route_table_lookup_db; on HIT it calls the pure (item, args)
- *     body, on MISS it applies the handler's exact miss-action (a silent
- *     drop, or the reply its round still needs, such as an ACK — see each
- *     body).
- *   Either way an (item, args) body is handed its block already acquired
- *   and ref-pinned and does not look it up to operate on it.  A message
- *   handed over as the whole packet (the EXCL·RETAIN FORWARD and RECALL) has
- *   a wire entry that looks its block up once and a body on the object (a
- *   FORWARD that serves this rank its own read request is an answer, below).
- *   A self-send acts on the descriptor its caller holds (a
- *   Cat-B kind through arts_ooo_dispatch_on, a Cat-C body through
- *   arts_route_table_borrow_or_lookup, or under a copy of its own,
- *   arts_route_table_copy_live, where the body can drop the count its caller
- *   runs under), resolving the GUID only when that descriptor is not live.
+ * Resolution — the messages that name a block, and the answers:
+ *   A message that names a block by its GUID (a request, a release leg, a
+ *     destroy, a hop, a home's invalidate or redirect — e.g. GRANT_REQUEST /
+ *     PUBLISH / DESTROY / GRANT_INVALIDATE / SNAPSHOT_REDIRECT /
+ *     FLUSH_COMMIT) reaches a rank that holds the block's descriptor: the
+ *     home installed the block before any rank learned its name, and every
+ *     other rank installed its descriptor before the request that made the
+ *     home name it.  The wire dispatcher resolves the block once
+ *     (arts_db_resolve, db.h) and calls the pure (item, args) body on the
+ *     descriptor, held across the call.  A block found gone is a message the
+ *     program sent for a block it had destroyed, outside the destroy
+ *     contract: arts_db_miss ends the run with an error naming the block and
+ *     the message, in every build.  Two messages keep a miss of their own:
+ *     CACHE_DESTROY answers it (the home's round owes a unit for every
+ *     notice), and EXCL·RETAIN's RECALL, which a stale retainer bit may send
+ *     after the notice, drops it.
+ *   An (item, args) body is handed its block already resolved and held and
+ *   does not look it up to operate on it.  A message handed over as the
+ *   whole packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry that
+ *   resolves its block once and a body on the object (a FORWARD that serves
+ *   this rank its own read request is an answer, below).
+ *   A self-send acts on the descriptor its caller holds and never resolves
+ *   the name (coherence.h, "Self-sends"): arts_db_on_self runs the body under
+ *   a count of its own, and a body that drops no count its caller runs under
+ *   borrows the caller's once arts_db_self_live found it live; a descriptor
+ *   no longer live ends the run as a wire miss does.
  *   Answers (VAL, INV: SNAPSHOT_RESPONSE, GRANT_RESPONSE,
  *     GRANT_CONFIRM_ACK, PUBLISH_ACK, INV_DELIVER; EXCL: EXCL_GRANT,
  *     EXCL_DELIVER): no lookup.  The entry takes the requester's
@@ -86,18 +88,93 @@ extern "C" {
 /* Forward declaration for OWNER handler parameters. */
 struct arts_db_cache_s;
 
-/* ===== Cat-C and answer handler args ==================================
- * Neither kind is OoO-deferrable: they carry no OOO_* kind and are never
- * enqueued on a slot's ooo_list.  For a Cat-C body the wire dispatcher does
- * the ref-pinned lookup-acquire (a self-send borrows its caller's descriptor
- * while it is live, or takes a copy of its own where the body can drop the
- * count its caller runs under); on a HIT it calls the pure (item, args) body,
- * and on a MISS it applies that handler's exact miss-action (a silent drop,
- * or the reply its round still needs — see each handler's contract).
- * An answer's args carry the token and GUID its entry acts on.  These args
- * structs are stack-built by the dispatcher (or a self-send) from the decoded
- * wire packet and passed by pointer to the body; unlike the OoO Cat-B args they
- * are never copied into a heap payload. */
+/* ===== Body args =======================================================
+ * Each body's args are stack-built by the wire dispatcher (or a self-send)
+ * from the decoded packet and passed by pointer to the body, which copies
+ * what it keeps.  A by-name body's args name its block; an answer's carry the
+ * token and GUID its entry acts on. */
+
+/* arts_handler_db_acquire: the one dependence slot of `edt` an arm acquires.
+ * edt is the acquiring EDT, which cannot run before the slot's account. */
+struct arts_db_acquire_args_s {
+  struct arts_edt_s *edt;
+  arts_guid_t db_guid;
+  uint32_t slot;
+};
+
+/* The home FIFO records only the requester rank (VAL orders ownership
+ * rank-by-rank). */
+struct arts_db_grant_request_args_s {
+  unsigned int requester;
+  arts_guid_t db_guid;
+  struct arts_rdzv_landing_s rdzv; /* requester's transfer landing */
+  uint64_t have_version;           /* version the requester already holds */
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  uint64_t token; /* the requester's answer token */
+#endif
+};
+
+/* The voluntary return carries nothing but who is giving the right back. */
+struct arts_db_grant_return_args_s {
+  unsigned int returner;
+  arts_guid_t db_guid;
+  uint64_t cv;
+};
+
+struct arts_db_snapshot_request_args_s {
+  unsigned int requester;
+  arts_guid_t db_guid;
+  struct arts_rdzv_landing_s rdzv; /* requester's snapshot landing */
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  uint64_t token; /* the requester's answer token */
+#endif
+};
+
+struct arts_db_destroy_args_s {
+  unsigned int requester;
+  arts_guid_t db_guid;
+};
+
+/* DB publish.  The shapes that share this args struct (see the PUBLISH wire
+ * doc in protocol.h); no shape carries payload bytes:
+ *   rdzv_txid == 0, data_size != 0: announce leg — home advertises its
+ *       stable buffer as the landing and replies PUBLISH_CTS (nothing is
+ *       published yet);
+ *   rdzv_txid != 0: commit leg — the payload was PUT in place into home's
+ *       stable buffer; home pairs {args, write completion}, either order,
+ *       before the version is stamped;
+ *   data_size == 0: data-less round — install nothing, ACK. */
+struct arts_db_publish_args_s {
+  unsigned int releaser;
+  arts_guid_t db_guid;
+  uint64_t version;
+  uint64_t cv; /* announce only: the releaser's rendezvous, echoed in the
+                * PUBLISH_CTS; 0 on every other leg */
+  uint64_t data_size;
+  uint64_t rdzv_txid;
+  uint64_t rdzv_cookie;
+  /* The releaser gave the write right back with this publish; the home
+   * owes it the same acceptance a standalone hand-back would ask for. */
+  uint32_t returns_grant;
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  uint64_t token; /* the releaser's flight's answer token */
+#endif
+};
+
+/* DB ownership invalidate: the fields the wire
+ * arts_msg_grant_invalidate_packet_s delivers.  Under both read sources the
+ * holder ships its GRANT_RESPONSE to new_owner_rank, into its landing, echoing
+ * its token and the home's. */
+struct arts_db_grant_invalidate_args_s {
+  arts_guid_t db_guid;
+  unsigned int new_owner_rank;
+  struct arts_rdzv_landing_s new_owner_rdzv; /* transfer landing at new owner */
+  uint64_t new_owner_have; /* version the new owner reported holding */
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  uint64_t new_owner_token; /* the new owner's request's answer token */
+  uint64_t home_token;      /* the transfer's, for the new owner's CONFIRM */
+#endif
+};
 
 /* arts_handler_db_snapshot_response body args.  data_present mirrors the wire
  * packet's (0 = no data moved, 1 = data; any other value is refused).  A
@@ -179,23 +256,37 @@ struct arts_db_flush_cts_args_s {
   uint64_t line_rkey;
   uint64_t txid;
 };
-/* Cat-B bodies (OoO): the engine pinned the home descriptor.  Both are
- * messages a rank can send before the home has installed the block — a first
- * touch ahead of the CREATE, and a creator's release ahead of its own CREATE's
- * return — which a route-table miss cannot tell from a destroy.  Their args
- * are the arts_ooo_args_db_* structs in ooo.h, like every other OoO kind. */
+struct arts_db_fetch_request_args_s {
+  unsigned int requester;
+  arts_guid_t db_guid;
+  uint64_t edt_cookie; /* echoed uninterpreted (protocol.h) */
+#ifdef ARTS_DEBUG_WAKE_GUID
+  arts_guid_t edt_guid;
+#endif
+  uint32_t slot;
+  struct arts_rdzv_landing_s rdzv; /* the requester's private copy, advertised */
+};
+/* The credit-less write-back's announce: the releaser's identity and the
+ * wait in its frame the home's CTS posts. */
+struct arts_db_flush_announce_args_s {
+  unsigned int releaser;
+  arts_guid_t db_guid;
+  uint64_t sem;
+};
+/* The home's bodies of a fetch, of a write-back's announce and of its
+ * commit, on the home descriptor the dispatcher resolved.  The announce's
+ * sender holds the block (it is the leg of a write-back that found no
+ * credit), and so does the commit's, whose write-back blocks for the ACK, so
+ * inside the destroy contract each finds the block installed. */
 void arts_handler_db_fetch_request(void *item_v, void *args_v);
 void arts_handler_db_flush_announce(void *item_v, void *args_v);
-/* A release at the home (Cat-C): the dispatcher looked the descriptor up, and
- * item_v may be NULL — a torn-down block must never strand a blocked
- * releaser, so the commit is acknowledged on a MISS as well as on a HIT. */
 void arts_handler_db_flush_commit(void *item_v, void *args_v);
 /* Answers to this rank's own rounds, which resolve nothing.  A fetch response
  * reaches the block through the parked EDT its cookie names (that slot's
  * descriptor pin).  An ACK or a CTS writes into the releaser's wait and posts
  * it; the woken releaser, which holds its pin, carries the credit and the
- * line into the cache.  A CTS's txid, zero or not, is what tells the releaser
- * whether to PUT. */
+ * line into the cache.  A CTS always carries a credit: a home that cannot
+ * name its line ends the run instead of answering. */
 void arts_handler_db_fetch_response(
     const struct arts_db_fetch_response_args_s *a);
 void arts_handler_db_flush_ack(const struct arts_db_flush_ack_args_s *a);
@@ -214,39 +305,29 @@ struct arts_db_snapshot_redirect_args_s {
 
 /* ===== Home-side handlers ============================================ */
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_GRANT_REQUEST]): item_v is the
- * home db_s the engine acquired (cache is its first member); args_v is an
- * arts_ooo_args_db_grant_request_s.  The wire dispatcher decodes
- * GRANT_REQUEST into those args and routes through
- * arts_ooo_dispatch_or_defer_guid.  Defined for the arms that link
- * coherence/grant.c (VAL, INV), where GRANT_REQUEST exists. */
+/* The home's bodies of the requests and release legs: item_v is the home
+ * db_s (cache is its first member), held across the call by the dispatcher's
+ * resolution or by a self-send's count (arts_db_on_self); args_v is the
+ * body's arts_db_<name>_args_s.
+ *
+ * GRANT_REQUEST, defined for the arms that link coherence/grant.c (VAL,
+ * INV), where GRANT_REQUEST exists. */
 void arts_handler_db_grant_request(void *item_v, void *args_v);
 #ifdef ARTS_RETENTION_PURGE
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_GRANT_RETURN]): item_v is the home
- * db_s the engine acquired; args_v is an arts_ooo_args_db_grant_return_s.
- * Accepts the returned write right, or parks it in the home's single-slot
- * latch for the thread already inside the serving tail.  Defined in
- * coherence/grant_purge.c. */
+/* GRANT_RETURN: accepts the returned write right, or parks it in the home's
+ * single-slot latch for the thread already inside the serving tail.  Defined
+ * in coherence/grant_purge.c. */
 void arts_handler_db_grant_return(void *item_v, void *args_v);
 #endif
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_SNAPSHOT_REQUEST]): item_v is the
- * home db_s the engine acquired (cache is its first member); args_v is an
- * arts_ooo_args_db_snapshot_request_s.  The wire dispatcher decodes the packet
- * into those args and routes through arts_ooo_dispatch_or_defer_guid. */
+/* SNAPSHOT_REQUEST. */
 void arts_handler_db_snapshot_request(void *item_v, void *args_v);
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_PUBLISH]): item_v is the home db_s
- * the engine acquired (cache is its first member); args_v is an
- * arts_ooo_args_db_publish_s and nothing trails it: a payload lands one-sided
- * in the home's stable buffer (arts_send_db_publish).  The wire dispatcher
- * decodes the packet into those args and routes through
- * arts_ooo_dispatch_or_defer_guid. */
+/* PUBLISH: nothing trails the args; a payload lands one-sided in the home's
+ * stable buffer (arts_send_db_publish). */
 void arts_handler_db_publish(void *item_v, void *args_v);
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_DESTROY]): item_v is the home's
- * descriptor of the block, held by the engine or by the holder that
- * dispatched on it (arts_send_db_destroy); args_v is an
- * arts_ooo_args_db_destroy_s.  The wire dispatcher decodes DESTROY_REQ into
- * those args and routes through arts_ooo_dispatch_or_defer_guid.  A GPU kind
- * is retired here; a coherent block goes to arts_db_destroy_arrived. */
+/* DESTROY: item_v is the home's descriptor of the block, held by the
+ * dispatcher's resolution or by the destroyer's own hold
+ * (arts_send_db_destroy); args_v is an arts_db_destroy_args_s.  A GPU kind is
+ * retired here; a coherent block goes to arts_db_destroy_arrived. */
 void arts_handler_db_destroy(void *item_v, void *args_v);
 /* A coherent block's destroy at its home (each arm's own): the retire of
  * `db`, at once or at the edge the arm waits for, then, when that retire
@@ -300,13 +381,14 @@ void arts_handler_db_snapshot_response(
 void arts_db_rdzv_discard_landing(uint64_t txid, uint64_t len,
                                   uint64_t cookie);
 #endif
-/* Pure (cache, args) body: item_v is the db_s (cache is its first member);
- * args_v is an arts_ooo_args_db_grant_invalidate_s.  The wire dispatcher (a
- * lookup) and the self-send (the home's descriptor, or a lookup when it is
- * not live) call this body DIRECTLY — no OoO defer.  In
- * both read sources the revoking home publishes the invalidate target
- * (rw_holder) only at the post-install CONFIRM owner-swap, so the cache is
- * provably installed when INVALIDATE arrives.  HOME/OWNER define the real body
+/* GRANT_INVALIDATE at the holder: item_v is the holder's db_s (cache is its
+ * first member), resolved by the wire dispatcher or, on the home rank, the
+ * home's own descriptor under a self-send's count (arts_db_on_self); args_v
+ * is an arts_db_grant_invalidate_args_s.  In both read sources the revoking
+ * home names as the invalidate target (rw_holder) a rank whose cache is
+ * installed (the post-install CONFIRM owner-swap) or the creator, which
+ * installs before any rank can request the block, so the holder's cache is
+ * installed when INVALIDATE arrives.  HOME/OWNER define the real body
  * (sentinel withdrawal / transfer trigger); a home whose grants come back
  * unasked sends no INVALIDATE at all. */
 void arts_handler_db_grant_invalidate(void *item_v, void *args_v);
@@ -316,12 +398,13 @@ void arts_handler_db_grant_invalidate(void *item_v, void *args_v);
  * covered-waiter drain, trailing-flight decision), or drops the flight's
  * count on a retired one. */
 void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a);
-/* Cat-C pure body (CACHE_DESTROY): item_v is the db_s the dispatcher's one
- * lookup pinned (cache is its first member), or NULL on a MISS; args_v is an
- * arts_db_cache_destroy_args_s.  NOT OoO-deferrable and never parked: on a HIT
- * it takes the arm's step (EXCL·RETAIN cancels a read grant this rank holds)
- * and retires the cache, and on a HIT or a MISS it answers the home once
- * (CACHE_DESTROY_ACK), with the count of grants it cancelled. */
+/* CACHE_DESTROY's body: item_v is the db_s the dispatcher's one lookup pinned
+ * (cache is its first member), or NULL on a miss, which this notice alone
+ * answers rather than ending the run; args_v is an
+ * arts_db_cache_destroy_args_s.  On a hit it takes the arm's step
+ * (EXCL·RETAIN cancels a read grant this rank holds) and retires the cache,
+ * and on a hit or a miss it answers the home once (CACHE_DESTROY_ACK), with
+ * the count of grants it cancelled. */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v);
 /* CACHE_DESTROY_ACK (an answer to the home's destroy round): no lookup; the
  * home's descriptor is the token's, under the unit the answer consumes.  The
@@ -334,12 +417,13 @@ void arts_handler_db_cache_destroy_ack(
 /* ===== OWNER-only handlers ============================================== */
 
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
-/* Cat-C pure body (SNAPSHOT_REDIRECT, owner side): item_v is the db_s the
- * dispatcher acquired (cache is its first member); args_v is an
- * arts_db_snapshot_redirect_args_s.  NOT OoO-deferrable — a redirect continues
- * a request the home already took in, whose readers are still parked, so a
- * block torn down since is a destroy the program issued with an acquire in
- * progress: the dispatcher (and the self-send) drops a MISS, never parks it. */
+/* SNAPSHOT_REDIRECT at the owner: item_v is the owner's db_s (cache is its
+ * first member), resolved by the dispatcher or, on the home rank, the home's
+ * own descriptor once arts_db_self_live found it live; args_v is an
+ * arts_db_snapshot_redirect_args_s.  A redirect continues a request the home
+ * already took in, whose readers are still parked, so a block torn down
+ * since is a destroy the program issued with an acquire in progress, and the
+ * redirect ends the run (arts_db_miss). */
 void arts_handler_db_snapshot_redirect(void *item_v, void *args_v);
 #endif /* VAL·OWNER */
 
@@ -431,7 +515,9 @@ void arts_send_db_snapshot_response(unsigned int requester_rank, uint64_t token,
                                     arts_shared_ptr_t src_h);
 /* The destroy of db_guid, to its home.  held is a handle the caller holds on
  * this rank's descriptor of the block, or NULL; a home on this rank runs the
- * destroy on it while it is live (arts_ooo_dispatch_on).  held is borrowed. */
+ * destroy on it, and ends the run when it is no longer live (a second
+ * destroy), or, with no handle, on the descriptor it resolves
+ * (arts_db_resolve).  held is borrowed. */
 void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held);
 /* A home's notice to a caching rank other than its own, carrying the
  * round's token, which arts_db_destroy_charge returned for this send. */
@@ -520,15 +606,44 @@ uint64_t arts_db_grant_serve_version(struct arts_db_s *db);
 
 struct arts_msg_inv_invalidate_ack_packet_s;
 
-/* Cat-B bodies @home.  Both read sources run the same set; what differs is
- * what a read request is answered WITH (the home's own bytes, or a redirect to
- * the current grant holder) and whether a publish carries payload. */
+struct arts_db_inv_request_args_s {
+  unsigned int requester; /* subject of the request — NOT the wire sender: a
+                             holder may re-send a read request on the reader's
+                             behalf */
+  arts_guid_t db_guid;
+  arts_db_access_mode_t mode;      /* DB_MODE_RO or DB_MODE_RW */
+  bool bounce;                     /* re-sent by a holder that had no bytes */
+  struct arts_rdzv_landing_s rdzv; /* deliver/grant landing; txid==0 = no
+                                      payload moves here (a zero-size block,
+                                      a one-rank run) */
+  uint64_t token;                  /* the subject's answer token */
+};
+
+#ifdef ARTS_READ_SOURCE_OWNER
+/* The home forwarding a read it cannot answer to the current grant holder.
+ * The requester is the subject, never the sender: the holder replies to it
+ * directly, or bounces the request back to the home if the bytes have already
+ * moved on. */
+struct arts_db_inv_redirect_args_s {
+  unsigned int requester;
+  arts_guid_t db_guid;
+  struct arts_rdzv_landing_s rdzv;
+  uint64_t token; /* the requester's answer token */
+};
+#endif
+
+/* The home's bodies (the request on the descriptor the dispatcher resolved or
+ * a self-send's count holds).  Both read sources run the same set; what
+ * differs is what a read request is answered WITH (the home's own bytes, or a
+ * redirect to the current grant holder) and whether a publish carries
+ * payload. */
 void arts_handler_db_inv_request(void *item_v, void *args_v);
 void arts_handler_db_publish(void *item_v, void *args_v);
 void arts_handler_db_inv_deliver(void *payload, size_t size);
 /* INVALIDATE at a sharer (resolved by GUID, or the home's descriptor on a
- * self-send); home_token is the round's, which the ack echoes or, when the
- * ack is owed to a kill-marked fetch, the cache keeps until it is sent. */
+ * self-send, once arts_db_self_live found it live); home_token is the
+ * round's, which the ack echoes or, when the ack is owed to a kill-marked
+ * fetch, the cache keeps until it is sent. */
 void arts_handler_db_inv_invalidate(struct arts_db_s *db, uint64_t home_token);
 /* INVALIDATE_ACK at the home (an answer to its round) on the descriptor the
  * home token names, under the round's count: the decrement that ends the
@@ -541,8 +656,8 @@ void arts_handler_db_inv_invalidate_ack(
  * holder that no longer has the bytes bounces it back rather than queueing.
  * A redirect or a bounce continues a request the home already took in, whose
  * readers are still parked, so a block torn down since is a destroy the
- * program issued with an acquire in progress: the dispatcher drops a MISS
- * and never parks it. */
+ * program issued with an acquire in progress, and the message ends the run
+ * (arts_db_miss). */
 void arts_handler_db_inv_redirect(void *item_v, void *args_v);
 /* Never a self-send: the home serves a reader itself when it holds the grant,
  * and a holder that bounces is never the home. */
@@ -581,19 +696,43 @@ void arts_send_db_inv_invalidate_ack(unsigned int home_rank,
 #ifdef ARTS_VALIDITY_EXCL
 /* ===== EXCL protocol handlers ======================================== */
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_EXCL_REQUEST]) @home: item_v is the
- * home db_s the engine acquired (cache is its first member); args_v is an
- * arts_ooo_args_db_excl_request_s.  A write request queues on rw_waiters and
+struct arts_db_excl_request_args_s {
+  unsigned int requester; /* rank that sent MSG_DB_EXCL_REQUEST */
+  arts_guid_t db_guid;
+  arts_db_access_mode_t mode;      /* DB_MODE_RO or DB_MODE_RW */
+  struct arts_rdzv_landing_s rdzv; /* requester's grant/deliver landing */
+  uint64_t token;                  /* the requester's answer token */
+};
+/* EXCL_RELEASE: data_size is an RW release's byte count (0 for RO releases).
+ * cv: nonzero only on an RW release's landing-less announce — the address of
+ * the releaser's rendezvous, forwarded verbatim in the PUBLISH_CTS so
+ * the releaser wakes by pointer identity.  No acknowledgement answers a
+ * release. */
+struct arts_db_excl_release_args_s {
+  unsigned int releaser; /* rank that sent MSG_DB_EXCL_RELEASE */
+  arts_guid_t db_guid;
+  arts_db_access_mode_t mode; /* DB_MODE_RO or DB_MODE_RW */
+  uint64_t data_size;         /* 0 for RO; >0 for RW publish */
+  uint64_t cv;                /* RW announce: rendezvous address; else 0 */
+  /* An RW release's payload was PUT into its landing (the grant's pub, or the
+   * one a PUBLISH_CTS named), the home's stable buffer; rdzv_txid echoes it
+   * and the home pairs the packet with the write completion by it. */
+  uint64_t rdzv_txid;
+};
+
+/* EXCL_REQUEST @home: item_v is the home db_s (cache is its first member),
+ * held by the dispatcher's resolution or a self-send's count; args_v is an
+ * arts_db_excl_request_args_s.  A write request queues on rw_waiters and
  * then counts with one lock_state CAS; a read request counts first and then
  * queues on ro_waiters.  Grants follow the transition. */
 void arts_handler_db_excl_request(void *item_v, void *args_v);
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_EXCL_RELEASE]) @home: same item_v
- * shape; args_v is an arts_ooo_args_db_excl_release_s.  No bytes trail it: a
- * remote RW release PUT them into the home's stable buffer, the home's own
- * release wrote them in place, and in a CXL build they are already in the
- * store.  The bytes are in place before it transitions lock_state, then
- * grant-sends the next holder(s). */
+/* EXCL_RELEASE @home (PURGE): same item_v shape; args_v is an
+ * arts_db_excl_release_args_s.  No bytes trail it: a remote RW release PUT
+ * them into the home's stable buffer, the home's own release wrote them in
+ * place, and in a CXL build they are already in the store.  The bytes are in
+ * place before it transitions lock_state, then grant-sends the next
+ * holder(s). */
 void arts_handler_db_excl_release(void *item_v, void *args_v);
 
 /* An answer @requester (the wire and the home's self-grant alike): payload =
@@ -608,8 +747,7 @@ void arts_handler_db_excl_grant(void *payload, size_t size);
 /* NOTE: arts_handler_db_acquire is NOT re-declared here.  It is already
  * declared protocol-agnostically in coherence.h as void
  * arts_handler_db_acquire(void *item, void *args), the coherent body the
- * driver's acquire_one_dep calls (an OOO_DB_ACQUIRE replay reaches it through
- * arts_db_acquire_replay_dep).  EXCL only *defines* it
+ * driver's acquire_one_dep calls.  EXCL only *defines* it
  * (coherence/excl/purge.c and coherence/excl/retain.c). */
 
 /* ===== EXCL senders =================================================== */
@@ -646,16 +784,16 @@ void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
                                uint64_t data_size, uint64_t rdzv_txid);
 
 #ifdef ARTS_RETENTION_RETAIN
-/* ===== EXCL·RETAIN handlers (Cat-C direct dispatch) = */
+/* ===== EXCL·RETAIN handlers (whole-packet entries) = */
 
-/* arts_handler_db_excl_forward: Cat-C @owner.  item_v is the full wire packet
+/* arts_handler_db_excl_forward @owner.  item_v is the full wire packet
  * (arts_msg_excl_forward_packet_s *); the wire entry resolves the db_s by
- * ->db_guid once.  Handles home→owner forward: either migrate RW to a new
- * owner or serve one RO reader directly from the owner's buffer.  A FORWARD
- * that finds no block is dropped.  A reader that is this rank itself makes
- * it the answer to its own read request, given in place on the descriptor
- * the token names, with no lookup; on a retired one it commits nothing and
- * drops the request's count. */
+ * ->db_guid once (arts_db_resolve).  Handles home→owner forward: either
+ * migrate RW to a new owner or serve one RO reader directly from the owner's
+ * buffer.  A FORWARD that finds no block ends the run.  A reader that is this
+ * rank itself makes it the answer to its own read request, given in place on
+ * the descriptor the token names, with no lookup; on a retired one it commits
+ * nothing and drops the request's count. */
 void arts_handler_db_excl_forward(void *item_v);
 
 /* arts_handler_db_excl_deliver: an answer @target.  payload is the full wire
@@ -698,13 +836,14 @@ extern void (*arts_excl_own_read_return_hook)(arts_guid_t db_guid);
 /* ===== EXCL·RETAIN senders ========================= */
 
 /* recall, forward and roret take the descriptor of the block the caller
- * holds (the home's, or the sender's own cache).  A recall's or a forward's
- * self-send runs the body on it while it is live, and on what a lookup finds
- * otherwise; a roret's runs the body on it whatever its state, never by
- * name.  confirm takes the new owner's descriptor and the home token its
- * migration carried, and a self-send runs the answer on the descriptor the
- * token names; deliver never self-sends and takes the target's rank and the
- * GUID. */
+ * holds (the home's, or the sender's own cache).  A forward's self-send runs
+ * the body on it under a count of its own (arts_db_on_self), and ends the run
+ * when it is no longer live; a recall's runs the body on it while it is live,
+ * and on what a lookup finds otherwise, dropping a miss; a roret's runs the
+ * body on it whatever its state, never by name.  confirm takes the new
+ * owner's descriptor and the home token its migration carried, and a
+ * self-send runs the answer on the descriptor the token names; deliver never
+ * self-sends and takes the target's rank and the GUID. */
 /* arts_send_db_excl_forward: home → current owner.  mode=DB_MODE_RW requests
  * migration to target rank; mode=DB_MODE_RO requests serving one RO reader. */
 /* arts_send_db_excl_recall: home → a rank holding an unmarked RO grant.

@@ -21,7 +21,6 @@
 #include "arts/db.h"
 #include "arts/edt.h"             /* arts_edt_dep_t (acquire body) */
 #include "arts/gas/guid.h"
-#include "arts/ooo.h"             /* OOO_DB_* args (handler bodies) */
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"       /* ARTS_ERROR */
@@ -38,8 +37,7 @@
  * (coherence/coherence.c / coherence/grant.c). */
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -137,11 +135,9 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
    * flight, and a reader parked for the next window waits for the open
    * window's answer and the request that answer sends; the home answers
    * without waiting for any EDT that can itself be waiting for an acquire;
-   * a request that reaches the home before the block's create waits for the
-   * create, which the program orders; and a read that finds the home's
-   * buffer unpublished, the home rank's own included, waits for the creating
-   * EDT's first publication (its release, downgrade or publish), which an
-   * EDT that is already running makes. */
+   * and a read that finds the home's buffer unpublished, the home rank's own
+   * included, waits for the creating EDT's first publication (its release,
+   * downgrade or publish), which an EDT that is already running makes. */
   return mode == DB_MODE_RW;
 }
 
@@ -385,14 +381,14 @@ static void home_serve_deferred_read(struct arts_db_cache_s *cache,
 
 /* ===== Per-protocol wire-handler bodies =============================== */
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_SNAPSHOT_REQUEST]): the OoO engine
- * has already acquired the home db_s for db_guid and pinned a ref across this
- * call (cache is its FIRST member), so there is no lookup / NULL-check / defer
- * here.  HOME serves from home's canonical buffer with cached_version dedup. */
+/* The home's SNAPSHOT_REQUEST body, on the home db_s the dispatcher resolved
+ * or a self-send's count holds, held across this call (cache is its FIRST
+ * member), so there is no lookup or NULL-check here.  HOME serves from home's
+ * canonical buffer with cached_version dedup. */
 void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
   struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_ooo_args_db_snapshot_request_s *a =
-      (struct arts_ooo_args_db_snapshot_request_s *)args_v;
+  struct arts_db_snapshot_request_args_s *a =
+      (struct arts_db_snapshot_request_args_s *)args_v;
   unsigned int requester = a->requester;
   /* A reader holds a cache of the block from here on, so the destroy must
    * reach it (a size-0 block's reply credits no version to the ledger). */
@@ -481,19 +477,17 @@ void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
                             a->token);
 }
 
-/* Cat-B pure body (OoO g_ooo_table[OOO_DB_PUBLISH]): the OoO engine has
- * already acquired the home db_s and pinned a ref across this call (cache is
- * its FIRST member).  A PUBLISH carries no payload: the bytes travel one-sided
- * into the stable buffer.  A PUBLISH that races ahead of DB_CREATE MISSes the
- * engine, which defers the args and re-issues this body on the install's
- * drain.
+/* The home's PUBLISH body, on the home db_s the dispatcher resolved or a
+ * self-send's count holds, held across this call (cache is its FIRST member).
+ * A PUBLISH carries no payload: the bytes travel one-sided into the stable
+ * buffer.  Its releaser holds the block, whose home installed it before any
+ * rank learned its name, so it finds the block installed.
  *
- * ACK-exactly-once: the body answers only when it runs (cache live) — the
- * announce with its PUBLISH_CTS, every other leg with its PUBLISH_ACK.  A
- * deferred PUBLISH does NOT ack on the defer — the single PUBLISH_ACK is
- * sent on the drain replay.  It stamps the version of the bytes already in
- * place and acks; ownership moves on the grant plane (under PURGE a commit
- * may carry the hand-back, accepted once the stamp is in place). */
+ * ACK-exactly-once: the body answers each leg once — the announce with its
+ * PUBLISH_CTS, every other leg with its PUBLISH_ACK.  It stamps the version
+ * of the bytes already in place and acks; ownership moves on the grant plane
+ * (under PURGE a commit may carry the hand-back, accepted once the stamp is
+ * in place). */
 /* Rendezvous continuation for a committed publish: the dirty bytes have
  * fully landed IN PLACE in the stable home buffer; publication is the version
  * stamp alone (release-store, sequenced after the {commit packet, write
@@ -550,8 +544,7 @@ static void pub_landed_discard(void *arg) {
 
 void arts_handler_db_publish(void *item_v, void *args_v) {
   struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_ooo_args_db_publish_s *a =
-      (struct arts_ooo_args_db_publish_s *)args_v;
+  struct arts_db_publish_args_s *a = (struct arts_db_publish_args_s *)args_v;
 
   if (a->data_size == 0) {
     /* Data-less ordering round (a zero-size block): install nothing, ACK.  A

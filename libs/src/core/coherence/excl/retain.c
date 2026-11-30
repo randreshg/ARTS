@@ -43,7 +43,6 @@
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/gas/route_table.h"
-#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/identity.h"
@@ -79,9 +78,9 @@ struct arts_lock_ro_serve_node_s {
 /* The bodies of the messages a rank can send itself, on the descriptor the
  * caller resolved or holds (the wire entries resolve the block once and call
  * them; a self-send calls them on the sender's descriptor).  Each borrows
- * `db` under the caller's count. */
-static void excl_forward_on(struct arts_db_s *db,
-                            const struct arts_msg_excl_forward_packet_s *p);
+ * `db` under the caller's count.  The FORWARD's body takes its descriptor and
+ * its packet as a self-sent body's (item, args). */
+static void excl_forward_on(void *item_v, void *args_v);
 static void excl_recall_on(struct arts_db_s *db);
 /* EXCL_RORET, a read grant's return to the home, on the descriptor the home
  * token names (the wire) or the home's own rank holds (a self-send): the
@@ -563,10 +562,8 @@ static void owner_serve_readers(struct arts_db_cache_s *cache) {
 
 /* ===== arts_send_db_excl_request ========================================
  * Send MSG_DB_EXCL_REQUEST to the home rank.  Self-send (home == this rank)
- * runs the request body on the requester's descriptor (arts_ooo_dispatch_on),
- * or defers by GUID until the home db_s is installed — a REQUEST can race the
- * home CREATE on a cross-rank stub-install path.  Remote send goes via the
- * transport. */
+ * runs the request body on the requester's descriptor, which is the home's
+ * (arts_db_on_self).  Remote send goes via the transport. */
 /* This rank's deliver landing is its stable buffer (the fixed-address
  * backing store), installed IN PLACE by the DELIVER for either mode.  A
  * read answer's PUT lands only while this rank holds no write permission and
@@ -635,26 +632,23 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
      * the home draws one for the buffer placed above as it forwards (see
      * forward_target_landing), and when the owner is this rank no payload
      * moves at all. */
-    struct arts_ooo_args_db_excl_request_s args = {
+    struct arts_db_excl_request_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
         .mode = mode,
         .rdzv = ARTS_RDZV_NO_LANDING,
         .token = token,
     };
-    /* The requester's cache is the home's descriptor, installed (an acquire
-     * on the home rank parks until the home installs), on which the request
-     * body runs inline.  The body can answer the request inline (the write
-     * turn this rank grants itself as the owner, or the answer it gives its
-     * own read request as the owner), dropping the request's count, and run
-     * on after it: it runs under a count of its own.  A descriptor no longer
-     * live was retired, outside the contract, and the request takes the
-     * engine by GUID, as a message would. */
-    arts_shared_ptr_t held =
-        arts_route_table_copy_live(arts_db_of_cache(cache)->self_cb, db_guid);
-    arts_ooo_dispatch_on(held, OOO_DB_EXCL_REQUEST, db_guid, &args,
-                         sizeof(args));
-    arts_shared_release(&held);
+    /* The requester's cache is the home's descriptor, installed before any
+     * rank learned the block's name, on which the request body runs inline.
+     * The body can answer the request inline (the write turn this rank grants
+     * itself as the owner, or the answer it gives its own read request as the
+     * owner), dropping the request's count, and run on after it: it runs
+     * under a count of its own.  A descriptor no longer live was retired,
+     * outside the contract, and the request ends the run, as a message
+     * would. */
+    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
+                    arts_handler_db_excl_request, &args);
     return;
   }
   struct arts_rdzv_landing_s rdzv;
@@ -675,14 +669,14 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
 }
 
 /* ===== arts_send_db_excl_forward ========================================
- * home → current owner.  Direct send (Cat-C): inside the destroy contract the
- * owner's cache is installed (it became owner via DELIVER, or is the creator);
- * a FORWARD that finds none is dropped.  Self-send (owner == home) runs the
- * body on the home's descriptor, which the caller holds (local hit, no
- * wire), or, for a serve of the home rank's own read request, the answer on
- * the descriptor the token names.  Every FORWARD carries the target's token
- * and the home's: a migration's for its CONFIRM, a serve's for the read
- * grant's return. */
+ * home → current owner.  Inside the destroy contract the owner's cache is
+ * installed (it became owner via DELIVER, or is the creator, which installs
+ * before any rank can request the block); a FORWARD that finds none ends the
+ * run.  Self-send (owner == home) runs the body on the home's descriptor,
+ * which the caller holds (local hit, no wire), or, for a serve of the home
+ * rank's own read request, the answer on the descriptor the token names.
+ * Every FORWARD carries the target's token and the home's: a migration's for
+ * its CONFIRM, a serve's for the read grant's return. */
 void arts_send_db_excl_forward(struct arts_db_s *db, unsigned int owner_rank,
                                uint32_t mode, uint32_t target, uint32_t tag,
                                const struct arts_rdzv_landing_s *target_rdzv,
@@ -714,22 +708,13 @@ void arts_send_db_excl_forward(struct arts_db_s *db, unsigned int owner_rank,
                            home_token);
       return;
     }
-    /* The body the wire entry runs under its lookup's pin runs here on the
-     * home's descriptor, the caller's own, while it is live, and on what a
-     * lookup finds otherwise; a miss is dropped as on the wire.  A migrate
-     * to this rank can grant the write turn and CONFIRM it inline, dropping
-     * the write request's count and, when w returns to zero, the home's.  The
-     * copy stands in for the wire's pin, so the body depends on nothing its
-     * caller holds. */
-    arts_shared_ptr_t held = arts_route_table_copy_live(db->self_cb, db_guid);
-    if (held == NULL) {
-      held = arts_route_table_lookup_db(db_guid);
-    }
-    struct arts_db_s *owner = (struct arts_db_s *)arts_shared_get(held);
-    if (owner != NULL) {
-      excl_forward_on(owner, &p);
-    }
-    arts_shared_release(&held);
+    /* The body the wire entry runs under its resolution's pin runs here on
+     * the home's descriptor, the caller's own, under a count of its own
+     * (arts_db_on_self), which stands in for the wire's pin, so the body
+     * depends on nothing its caller holds: a migrate to this rank can grant
+     * the write turn and CONFIRM it inline, dropping the write request's count
+     * and, when w returns to zero, the home's. */
+    arts_db_on_self(db, "MSG_DB_EXCL_FORWARD", excl_forward_on, &p);
     return;
   }
   arts_transport_send_async((int)owner_rank, (char *)&p, sizeof(p));
@@ -826,9 +811,10 @@ void arts_send_db_excl_recall(struct arts_db_s *db, unsigned int target_rank) {
   if (target_rank == arts_global_rank_id) {
     /* The holder's cache is the home's descriptor, which the caller holds:
      * the body runs on it while it is live and on what a lookup finds
-     * otherwise; a miss drops, as on the wire.  No count of its own: the one
-     * caller is a request body, which runs under the engine's pin, a drain's
-     * handle or its self-send's own count, and no body drops those. */
+     * otherwise; a miss drops, as on the wire, since a recall sent for a
+     * stale retainer bit may trail the notice.  No count of its own: the one
+     * caller is a request body, which runs under the dispatcher's resolution
+     * or its self-send's own count, and no body drops those. */
     arts_shared_ptr_t looked = NULL;
     struct arts_db_s *holder =
         (struct arts_db_s *)arts_route_table_borrow_or_lookup(db->self_cb,
@@ -846,7 +832,8 @@ void arts_send_db_excl_recall(struct arts_db_s *db, unsigned int target_rank) {
 }
 
 /* ===== arts_handler_db_excl_recall ======================================
- * Cat-C: the wire entry resolves the block once; a miss drops. */
+ * The wire entry resolves the block once; a miss drops: a recall sent for a
+ * stale retainer bit may trail the notice, and nobody waits for it. */
 void arts_handler_db_excl_recall(void *item_v) {
   struct arts_msg_excl_recall_packet_s *p =
       (struct arts_msg_excl_recall_packet_s *)item_v;
@@ -967,8 +954,7 @@ void arts_send_db_excl_roret(struct arts_db_s *db, uint64_t home_token) {
  *               a push that trails it, so it is awaited, never lost. */
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
-  struct arts_ooo_args_db_acquire_s *a =
-      (struct arts_ooo_args_db_acquire_s *)args;
+  struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
   struct arts_edt_s *edt = a->edt;
   unsigned int slot = a->slot;
   struct arts_db_cache_s *cache = &db->cache;
@@ -1041,18 +1027,17 @@ void arts_handler_db_acquire(void *item, void *args) {
 }
 
 /* ===== arts_handler_db_excl_forward ====================================
- * Cat-C @owner.  item_v is the full wire packet (arts_msg_excl_forward_packet_s
- * *).  RW(mode) → install migrate_target (CAS into cache_state); RO(mode) →
- * push the reader rank onto ro_serve.  Then owner_try_execute drives the ship
+ * @owner.  item_v is the full wire packet (arts_msg_excl_forward_packet_s *).
+ * RW(mode) → install migrate_target (CAS into cache_state); RO(mode) → push
+ * the reader rank onto ro_serve.  Then owner_try_execute drives the ship
  * (immediate if wc==0; otherwise the eventual release 0-edge does it).
  *
  * A read FORWARD whose reader is this rank serves it its own read request:
  * an answer, which acts on the descriptor the request's token names.  Any
- * other is Cat-C: the wire entry resolves the block once and runs
- * excl_forward_on.  A FORWARD that finds no block is dropped: its request's
- * waiters still wait, so it continues an acquire that was in progress at the
- * destroy, which the contract excludes, and its count stays with the
- * requester's descriptor, the cost of that program's error. */
+ * other is a hop: the wire entry resolves the block once and runs
+ * excl_forward_on.  A FORWARD that finds no block continues a request whose
+ * waiters still wait, so the block was destroyed with an acquire in
+ * progress, outside the contract: it ends the run (arts_db_resolve). */
 void arts_handler_db_excl_forward(void *item_v) {
   struct arts_msg_excl_forward_packet_s *p =
       (struct arts_msg_excl_forward_packet_s *)item_v;
@@ -1062,11 +1047,8 @@ void arts_handler_db_excl_forward(void *item_v) {
                          p->home_token);
     return;
   }
-  arts_shared_ptr_t db_h = arts_route_table_lookup_db(p->db_guid);
-  if (db_h == NULL) {
-    return;
-  }
-  excl_forward_on((struct arts_db_s *)arts_shared_get(db_h), p);
+  arts_shared_ptr_t db_h = arts_db_resolve(p->db_guid, "MSG_DB_EXCL_FORWARD");
+  excl_forward_on(arts_shared_get(db_h), p);
   arts_shared_release(&db_h);
 }
 
@@ -1130,8 +1112,10 @@ static void lock_answer_own_read(struct arts_db_s *db, arts_guid_t db_guid,
   arts_db_axis_drop(db, 1u);
 }
 
-static void excl_forward_on(struct arts_db_s *db,
-                            const struct arts_msg_excl_forward_packet_s *p) {
+static void excl_forward_on(void *item_v, void *args_v) {
+  struct arts_db_s *db = (struct arts_db_s *)item_v;
+  const struct arts_msg_excl_forward_packet_s *p =
+      (const struct arts_msg_excl_forward_packet_s *)args_v;
   struct arts_db_cache_s *cache = &db->cache;
 
   if ((arts_db_access_mode_t)p->mode == DB_MODE_RW) {
@@ -1733,8 +1717,8 @@ static void lock_owner_home_forward(struct arts_db_s *db, uint32_t action,
 }
 
 /* ===== arts_handler_db_excl_request ====================================
- * Cat-B @home (OoO OOO_DB_EXCL_REQUEST).  item_v is the pre-pinned home db_s;
- * args_v is {requester, db_guid, mode}.
+ * @home.  item_v is the home db_s, held by the dispatcher's resolution or a
+ * self-send's count; args_v is an arts_db_excl_request_args_s.
  *
  * A write request pushes onto its queue BEFORE the CAS, so "queued ⟹ counted"
  * holds and any transition that observes w also finds the node; a read request
@@ -1745,8 +1729,8 @@ static void lock_owner_home_forward(struct arts_db_s *db, uint32_t action,
  * or idle phase and otherwise held for the eventual flip. */
 void arts_handler_db_excl_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
-  struct arts_ooo_args_db_excl_request_s *a =
-      (struct arts_ooo_args_db_excl_request_s *)args_v;
+  struct arts_db_excl_request_args_s *a =
+      (struct arts_db_excl_request_args_s *)args_v;
   unsigned int requester = a->requester;
   arts_db_access_mode_t mode = (arts_db_access_mode_t)a->mode;
 

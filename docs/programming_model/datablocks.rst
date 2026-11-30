@@ -282,8 +282,9 @@ hands the block only to work whose destroyer is ordered after that hold's
 release, for instance through the EDT's completion event.  A hold released
 after the destroy is a program error, and so is an acquisition still pending
 when the destroy is issued: the runtime need not serve it, and it may never
-complete.  A block is destroyed once: a second destroy of it waits for a block
-of that GUID, which never comes, and is a program error too.
+complete, and one issued after the destroy finds no block.  A block is
+destroyed once: a second destroy of it is a program error too, and one that
+finds the block gone ends the run with an error naming the block.
 
 The destroy is fire-and-forget for its caller: the call returns without
 waiting for the block's teardown, and nothing the caller does afterwards

@@ -73,8 +73,8 @@ enum arts_msg_type {
    * no gaps. */
   MSG_EVENT_DESTROY,
   /* Cross-rank arts_edt_destroy → home-rank destroy (symmetric with
-   * MSG_EVENT_DESTROY / MSG_DB_DESTROY; OoO-deferred on before-create
-   * reorder).  Sequential append, no gaps. */
+   * MSG_EVENT_DESTROY; OoO-deferred on before-create reorder).  Sequential
+   * append, no gaps. */
   MSG_EDT_DESTROY,
   /* VAL·OWNER only: the home points a snapshot request at the current owner.
    * Sequential append, no gaps. */
@@ -806,7 +806,9 @@ struct ARTS_PACKED arts_msg_flush_ack_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t sem;
-  uint64_t next_txid; /* the refilled credit (0 when the home is gone) */
+  uint64_t next_txid; /* the refilled credit; 0 (a home not live, or a line
+                         it cannot name) leaves none: the releaser's next
+                         write-back announces, which ends the run */
 };
 struct ARTS_PACKED arts_msg_flush_announce_packet_s {
   struct arts_msg_header_s header;
@@ -819,7 +821,8 @@ struct ARTS_PACKED arts_msg_flush_cts_packet_s {
   uint64_t sem;
   uint64_t line_addr;
   uint64_t line_rkey;
-  uint64_t txid; /* 0 = the home no longer has the block; skip the PUT */
+  uint64_t txid; /* never 0: a home that cannot name its line ends the run
+                    instead of answering */
 };
 #endif /* ARTS_VALIDITY_FLUSH */
 

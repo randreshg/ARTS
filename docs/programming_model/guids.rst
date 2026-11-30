@@ -234,9 +234,13 @@ of an event or an EDT; a data-block create whose home is another rank waits
 for the home's answer; that create, a release (an explicit one, the one a
 destroy runs on its caller's own hold, or the EDT's end), a downgrade and a
 publish are the only points where a coherence protocol may wait, so no task's
-time includes a round trip it does not need; a message that arrives before its
-object exists waits on the home's out-of-order queue until the object is
-installed.  Labeled GUIDs, and
+time includes a round trip it does not need; a message for an EDT or an event
+that arrives before the object exists waits on the home's out-of-order queue
+until the object is installed, while a message that names a data block reaches
+a rank that already holds the block (the home installs it before any rank
+learns its name, and a caching rank before the request that makes the home
+name it), and one that finds no block ends the run with an error naming the
+block.  Labeled GUIDs, and
 destroying and creating one GUID again, are there to run OCR programs that use
 them; they exist for events and EDTs only, since a data block's GUID comes
 from its create and names one block.
