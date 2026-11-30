@@ -97,8 +97,10 @@ error naming the EDT and its dependence count.
 
 For a value computed after the consumer is created, connect an event to its
 slot with ``DB_MODE_NULL`` and later satisfy that event with the value.
-``arts_add_dependence`` interprets its source as an object and ends the run on
-a source that is none of ``NULL_GUID``, a DataBlock or an event; direct value
+``arts_add_dependence`` reads its source by the lowest bit of the word: a
+source whose lowest bit is clear (``NULL_GUID``, a DataBlock's name or any
+other even word) is delivered at once as a value, and one whose lowest bit is
+set must be an event, or the run ends with a fatal error.  Direct value
 delivery uses ``arts_edt_satisfy_slot`` or ``arts_event_satisfy``.
 
 Creation Hint Fields

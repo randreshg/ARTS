@@ -7,11 +7,14 @@
  * arts_guid_from_index and arts_guid_index_from refuse it, and this test
  * forks each call and asserts the refusal (status 1, never a GUID).
  *
- * The flat kinds keep the flat 48-bit key and the historical plain-add
- * contract with NO bound check: a key near 2^48 plus a carrying idx still
- * silently bumps the rank field.  That surprising behavior stays pinned
- * here (as before) so any future guard on those kinds is a deliberate,
- * reviewed change.
+ * The flat kinds keep the flat 50-bit key above the tag, and a range homed
+ * on one rank gives member i as the start word plus i << 2 with NO bound
+ * check: a key at 2^50 - 1 plus a carrying idx wraps the key field to 0,
+ * keeps the tag and raises the rank field.  That behavior stays pinned here
+ * so any future guard on those kinds is a deliberate, reviewed change.  The
+ * oracle builds every word from its own field positions, [F | key | tag]
+ * with F the home rank plus one in bits 63-52, the key in bits 51-2 and the
+ * tag in bits 1-0 (01 an event, 11 an EDT).
  *
  * No runtime: guid.c is #include'd with libc-backed shims.
  */
@@ -83,25 +86,40 @@ static int refused(int index_from, arts_guid_t range_guid, arts_guid_t other) {
   return WEXITSTATUS(st) == 1 ? 1 : (WEXITSTATUS(st) == 0 ? 0 : -1);
 }
 
+static uint64_t word(unsigned int rank, uint64_t key, unsigned int tag) {
+  return ((uint64_t)(rank + 1u) << 52) | (key << 2) | (uint64_t)tag;
+}
+
+static uint64_t key_of(uint64_t w) {
+  return (w >> 2) & (((uint64_t)1 << 50) - 1u);
+}
+
 int main(void) {
-  /* ---- Sanity: a small idx on an EDT range stays in the key. ---- */
-  arts_guid_t base = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 2, 1000);
+  /* ---- Sanity: a small idx on an EDT range stays in the key, with the
+   * tag. ---- */
+  arts_guid_t base = (arts_guid_t)word(2, 1000, 3);
   arts_guid_t g5 = arts_guid_from_index(base, 5);
-  if (arts_guid_get_rank(g5) != 2) {
-    FAIL("small idx changed rank: %u\n", arts_guid_get_rank(g5));
+  if ((uint64_t)g5 != word(2, 1005, 3)) {
+    FAIL("small idx word %lx, not %lx\n", (unsigned long)g5,
+         (unsigned long)word(2, 1005, 3));
   }
-  if (ARTS_GUID_FLAT_KEY(g5) != 1005) {
-    FAIL("small idx key wrong: %lu\n", (unsigned long)ARTS_GUID_FLAT_KEY(g5));
+  if (arts_guid_get_rank(g5) != 2 || arts_guid_get_kind(g5) != ARTS_GUID_EDT) {
+    FAIL("small idx changed rank or kind\n");
   }
   if (arts_guid_index_from(base, g5) != 5) {
     FAIL("small idx round-trip broke\n");
   }
+  arts_guid_t ev = (arts_guid_t)word(2, 1000, 1);
+  if ((uint64_t)arts_guid_from_index(ev, 5) != word(2, 1005, 1)) {
+    FAIL("an event range's member 5 is not the start word plus 5 << 2\n");
+  }
 
   /* ---- A data-block kind names no range: both entries refuse it, for a
    * rank-homed and a distributed one. ---- */
-  const unsigned int homes[] = {2u, ARTS_DISTRIBUTED_RANK};
+  const unsigned int homes[] = {2u, 4094u};
   for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
-    arts_guid_t db_range = ARTS_GUID_DB_MAKE(homes[i], 0, 1000);
+    arts_guid_t db_range =
+        (arts_guid_t)(((uint64_t)(homes[i] + 1u) << 52) | ((uint64_t)1000 << 6));
     if (refused(0, db_range, NULL_GUID) != 1) {
       FAIL("arts_guid_from_index of a data-block range (home %u) was not "
            "refused\n",
@@ -114,28 +132,51 @@ int main(void) {
     }
   }
 
-  /* ---- Flat kinds: the historical unguarded carry stays pinned. ---- */
-  unsigned int home = 2;
-  arts_guid_t edge =
-      ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, home, ARTS_GUID_KEY_MASK);
-  arts_guid_t carried = arts_guid_from_index(edge, 1);
-  if (ARTS_GUID_FLAT_KEY(carried) != 0) {
-    FAIL("expected key field to wrap to 0 on carry, got %lu\n",
-         (unsigned long)ARTS_GUID_FLAT_KEY(carried));
+  /* ---- Flat kinds: the carry at 2^50 - 1 + 1 stays pinned, for both tags
+   * and from the wider shapes of rank. ---- */
+  const unsigned int tags[] = {1u, 3u};
+  const unsigned int carry_homes[] = {0u, 2u, 2047u, 4092u};
+  for (unsigned ti = 0; ti < 2; ti++) {
+    for (unsigned hi = 0; hi < 4; hi++) {
+      unsigned int home = carry_homes[hi];
+      uint64_t top = ((uint64_t)1 << 50) - 1u;
+      arts_guid_t edge = (arts_guid_t)word(home, top, tags[ti]);
+      arts_guid_t carried = arts_guid_from_index(edge, 1);
+      if ((uint64_t)carried != word(home + 1u, 0, tags[ti])) {
+        FAIL("the carry at key 2^50 - 1 gave %lx, not key 0 of home %u with "
+             "tag %u (%lx)\n",
+             (unsigned long)carried, home + 1u, tags[ti],
+             (unsigned long)word(home + 1u, 0, tags[ti]));
+      }
+      if (key_of((uint64_t)carried) != 0 ||
+          arts_guid_get_rank(carried) != home + 1u ||
+          ((uint64_t)carried & 3u) != tags[ti]) {
+        FAIL("the carried word has key %lu, rank %u, tag %u\n",
+             (unsigned long)key_of((uint64_t)carried),
+             arts_guid_get_rank(carried), (unsigned)((uint64_t)carried & 3u));
+      }
+      /* idx is a 32-bit unsigned: it steps in units of the key in 64-bit
+       * arithmetic, whatever its top bit. */
+      arts_guid_t far = arts_guid_from_index((arts_guid_t)word(home, 0, tags[ti]),
+                                             0x80000000u);
+      if ((uint64_t)far != word(home, 0x80000000u, tags[ti])) {
+        FAIL("idx 2^31 gave %lx\n", (unsigned long)far);
+      }
+    }
   }
-  if (arts_guid_get_rank(carried) == home) {
-    FAIL("expected rank to be corrupted by carry (no bound guard); "
-         "rank stayed %u — has from_index gained a guard for flat kinds?\n",
-         home);
-  }
-  if (arts_guid_get_rank(carried) != home + 1) {
-    FAIL("carry produced unexpected rank %u (want %u)\n",
-         arts_guid_get_rank(carried), home + 1);
+  /* A range at rank field 2,048 (rank 2,047) has bit 63 set: it steps in
+   * uint64_t, never signed. */
+  {
+    arts_guid_t start = (arts_guid_t)word(2047, 0, 3);
+    arts_guid_t m = arts_guid_from_index(start, 0xFFFFFFFFu);
+    if ((uint64_t)m != word(2047, 0xFFFFFFFFu, 3)) {
+      FAIL("idx 2^32 - 1 on a range at rank field 2,048 gave %lx\n",
+           (unsigned long)m);
+    }
   }
 
   printf("PASS guid_from_index_overflow: a data-block range is refused by both "
-         "entries; flat-kind "
-         "unguarded carry stays pinned (key 2^48-1 + 1 -> rank %u, key 0)\n",
-         arts_guid_get_rank(carried));
+         "entries; the flat-kind carry stays pinned (key 2^50-1 + 1 -> "
+         "rank field + 1, key 0, tag kept)\n");
   return 0;
 }

@@ -4,9 +4,9 @@
 ******************************************************************************/
 
 /* create_guid_kind_refused — an event or an EDT is created under a
- * caller-given GUID of its own kind only: the route table picks an object's
- * deleter by its key's kind.  An event created under an EDT GUID and an EDT
- * created under an event GUID each end the run with status 1 and the
+ * caller-given GUID of its own kind only: the create checks the kind of the
+ * GUID it is given.  An event created under an EDT GUID and an EDT created
+ * under an event GUID each end the run with status 1 and the
  * refusal's message, which is this test's expected verdict.  A create that is
  * let through, or a case name the program does not know, prints a FAIL line
  * and the run ends 0: the status is then not the refusal's.

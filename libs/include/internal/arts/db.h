@@ -191,8 +191,8 @@ bool arts_dep_is_serialized(const arts_edt_dep_t *depv, uint32_t i);
  * within a block, ties keeping slot order.  `acq[].alias` receives the
  * classification: the first slot of each block's group owns that block's single
  * acquisition, every later slot naming it is an alias on that acquisition.
- * Slots that acquire nothing — NULL GUID, DB_MODE_NULL, a non-DB kind, a slot
- * already carrying a pointer — are neither, and are left untouched.
+ * Slots that acquire nothing — NULL GUID, DB_MODE_NULL, a slot already
+ * carrying a pointer — are neither, and are left untouched.
  *
  * A pure function of depv, with no runtime state behind it: the classification
  * every later frame reads is decided here and nowhere else. */

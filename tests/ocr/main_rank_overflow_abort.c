@@ -4,7 +4,7 @@
 ******************************************************************************/
 /// @file main_rank_overflow_abort.c
 /// @brief arts_rt aborts (exit 1) when the configured rank count exceeds the
-///        GUID layout limit (ARTS_GUID_RANK_COUNT_MAX == 16382).
+///        GUID layout limit (ARTS_GUID_RANK_COUNT_MAX == 4094).
 ///
 /// arts_rt guards config.table_length among its checks of the run as a whole,
 /// BEFORE any transport setup or process launch:
@@ -15,7 +15,7 @@
 ///
 /// ARTS reads each config variable from the environment when present
 /// (arts_config_find_variable does getenv(name)), so this test sets
-/// node_count=16383 in its own main() before calling arts_rt: the first count
+/// node_count=4095 in its own main() before calling arts_rt: the first count
 /// the guard refuses, so a guard that admits one count too many fails the
 /// test.  The guard runs before transport setup and before the spawner of a
 /// local run starts any rank, so it guarantees that no process is launched.  A
@@ -65,8 +65,9 @@ int main(int argc, char **argv) {
   setenv("ARTS_STARTUP_TIMEOUT_S", "10", 1);
 
   /* Force an over-limit configured rank count via the env override path.  The
-   * GUID rank field is 14 bits (max usable 16382); 16383 is one past it. */
-  setenv("node_count", "16383", 1);
+   * GUID rank field holds the rank plus one in 12 bits, so 4094 ranks are the
+   * most a run has; 4095 is one past it. */
+  setenv("node_count", "4095", 1);
 
   return arts_rt(argc, argv);
 }

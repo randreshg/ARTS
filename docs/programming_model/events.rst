@@ -48,7 +48,7 @@ selects between the two event kinds and their parameters:
        Whether and how an event is reclaimed is the program's choice.
    * - ``guid``
      - Pre-reserved GUID from :c:func:`arts_guid_reserve`
-       (``NULL_GUID`` = auto-allocate).  The GUID's rank field then
+       (``NULL_GUID`` = auto-allocate).  The GUID's home rank then
        overrides ``rank``.  A create of a GUID whose event is live
        waits, parked at the home, until that event is destroyed, and
        then installs as the GUID's next event (see :doc:`guids`).
@@ -136,13 +136,15 @@ the run with a fatal error naming both GUIDs (a reserved GUID of the right
 kind passes before its object exists).
 
 :c:func:`arts_add_dependence` is OCR's polymorphic entry over the four typed
-ones.  It reads what ``source`` and ``destination`` are from their GUIDs: an
-event source is registered as by the typed entry that matches the
-destination, and a ``NULL_GUID`` or DataBlock source satisfies the destination
-at once through :c:func:`arts_edt_satisfy_slot` or
-:c:func:`arts_event_satisfy_slot`.  A destination that is neither an EDT nor
-an event, or a source that is neither ``NULL_GUID``, a DataBlock nor an event,
-is a program error that ends the run with a fatal error naming both GUIDs.
+ones.  It reads what ``destination`` is from its GUID and what ``source`` is
+from the lowest bit of its word: a source whose lowest bit is set must be an
+event, and is registered as by the typed entry that matches the destination;
+a source whose lowest bit is clear (``NULL_GUID``, a DataBlock's name or any
+other even word) satisfies the destination at once with that value, through
+:c:func:`arts_edt_satisfy_slot` or :c:func:`arts_event_satisfy_slot`, whether
+or not it names a block.  A destination that is neither an EDT nor an event,
+or a source whose lowest bit is set and that is not an event, is a program
+error that ends the run with a fatal error naming both GUIDs.
 
 Channel Events
 --------------

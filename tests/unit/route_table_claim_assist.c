@@ -31,6 +31,18 @@
  *   (f) A killed claim's LOST word is taken by a claimer of another key
  *       before its owner frees it: the owner's free CAS fails and the other
  *       key's publication stays.
+ *   (g) The key markers are words with a zero rank field: BUSY, RETIRING,
+ *       CLAIM(v) = 2 << 50 | v and LOST(v) = 1 << 50 | v, asserted below at
+ *       compile time against the layout, and no name (rank field F from 1
+ *       to 4094, whatever its bits 51-50) reads as a claim or a lost claim:
+ *       names of F in 0x100-0x1FF, 0x200, 0x400, 0x800 and 0xFFE, flat and
+ *       block-shaped, bits 51-50 of each of 00, 01, 10 and 11, reserve,
+ *       publish, share a window with a plain name, are found by lookup and
+ *       retire, and leave no claim word.
+ *   (h) A Debug build ends a reservation, a fresh reservation and a lookup
+ *       of a word with a zero rank field on the precondition's assertion,
+ *       each in a forked child that allocates its own table (the parent has
+ *       allocated nothing when it forks).
  *
  * No runtime: route_table.c + guid.c + shared.c #include'd; the OoO engine is
  * stubbed.
@@ -40,10 +52,13 @@
 #include "arts/utils/stdatomic_compat.h"
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -132,6 +147,36 @@ static arts_shared_ptr_t install_obj(void *obj, arts_guid_t key) {
 
 struct arts_runtime_shared_s arts_node_info;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
+
+/* The marker layout under test: the rank field (bits 63-52) is zero in every
+ * marker; a claim's tag is 2 and a lost claim's 1, in bits 51-50, above the
+ * version in bits 49-0; a name's rank field is its home rank plus one. */
+#define L_TAG_SHIFT 50
+#define L_VERSION_MAX (((uint64_t)1 << L_TAG_SHIFT) - 1)
+_Static_assert(
+    (uint64_t)ROUTE_KEY_CLAIM(7) == (((uint64_t)2 << L_TAG_SHIFT) | 7) &&
+        (uint64_t)ROUTE_KEY_LOST(7) == (((uint64_t)1 << L_TAG_SHIFT) | 7) &&
+        (uint64_t)ROUTE_KEY_CLAIM(L_VERSION_MAX) >> 52 == 0 &&
+        (uint64_t)ROUTE_KEY_LOST(L_VERSION_MAX) >> 52 == 0 &&
+        ROUTE_KEY_VERSION_MASK == L_VERSION_MAX &&
+        (uint64_t)ROUTE_KEY_BUSY == 2 && (uint64_t)ARTS_ROUTE_KEY_RETIRING == 1,
+    "the key markers have a zero rank field, tags at bits 51-50 "
+    "and a 50-bit version");
+#define L_NAME_PROBE(f, t) (((uint64_t)(f) << 52) | ((uint64_t)(t) << 50))
+#define L_NO_MARKER(f, t)                                                      \
+  (!ROUTE_KEY_IS_CLAIM(L_NAME_PROBE(f, t)) &&                                  \
+   !ROUTE_KEY_IS_LOST(L_NAME_PROBE(f, t)) &&                                   \
+   L_NAME_PROBE(f, t) != (uint64_t)ROUTE_KEY_BUSY &&                           \
+   L_NAME_PROBE(f, t) != (uint64_t)ARTS_ROUTE_KEY_RETIRING)
+#define L_NO_MARKER_AT(f)                                                      \
+  (L_NO_MARKER(f, 0) && L_NO_MARKER(f, 1) && L_NO_MARKER(f, 2) &&              \
+   L_NO_MARKER(f, 3))
+_Static_assert(L_NO_MARKER_AT(0x001) && L_NO_MARKER_AT(0x100) &&
+                   L_NO_MARKER_AT(0x1FF) && L_NO_MARKER_AT(0x200) &&
+                   L_NO_MARKER_AT(0x400) && L_NO_MARKER_AT(0x800) &&
+                   L_NO_MARKER_AT(0xFFE) && L_NO_MARKER_AT(0xFFF),
+               "no word with a non-zero rank field reads as a claim or a "
+               "lost claim, whatever its bits 51-50");
 
 static int g_failed;
 #define CHECK(cond, ...)                                                       \
@@ -633,7 +678,175 @@ static void case_f(void) {
   case_end();
 }
 
+/* ── (g) names with a high rank field or bits 51-50 set are no marker ──── */
+
+static uint64_t nm_flat(uint64_t field, uint64_t key, unsigned tag) {
+  return (field << 52) | (key << 2) | tag;
+}
+
+static uint64_t nm_block(uint64_t field, uint64_t szhint, uint64_t seq) {
+  return (field << 52) | (szhint << 42) | (seq << 6);
+}
+
+/* Whether `w` is a marker by the test's own reading. */
+static int is_marker(uint64_t w) {
+  return w == 2 || w == 1 || (w >> 50) == 2 || (w >> 50) == 1;
+}
+
+static unsigned marker_words(arts_guid_t k) {
+  unsigned n = 0;
+  for (int i = 0; i < COLLISION_RESOLVES; i++) {
+    n += is_marker((uint64_t)word(window(k) + i));
+  }
+  return n;
+}
+
+/* A plain event name of the rank field 1 that shares `name`'s window. */
+static arts_guid_t same_window_partner(arts_guid_t name) {
+  uint64_t w = get_route_table_key((uint64_t)name, SHIFT);
+  for (uint64_t key = 1;; key++) {
+    arts_guid_t g = (arts_guid_t)nm_flat(1, key, 1);
+    if (get_route_table_key((uint64_t)g, SHIFT) == w) {
+      return g;
+    }
+  }
+}
+
+static int g_obj_n1 = 11, g_obj_n2 = 12;
+
+static void name_cycle(arts_guid_t name) {
+  case_begin();
+  arts_guid_t partner = same_window_partner(name);
+  CHECK(!ROUTE_KEY_IS_CLAIM(name) && !ROUTE_KEY_IS_LOST(name) &&
+            !is_marker((uint64_t)name),
+        "g: name %lx reads as a marker\n", (unsigned long)name);
+  arts_route_item_t *s0 = reserve_here(name);
+  CHECK(s0 == window(name) && word(s0) == name,
+        "g: name %lx was not published in its window's first slot\n",
+        (unsigned long)name);
+  /* The plain name of the same window must take another slot: this one is
+   * published, not a claim and not a lost claim. */
+  arts_route_item_t *s1 = reserve_here(partner);
+  CHECK(s1 == s0 + 1 && word(s1) == partner && word(s0) == name,
+        "g: the partner of name %lx did not take the next slot\n",
+        (unsigned long)name);
+  arts_shared_ptr_t c1 = install_obj(&g_obj_n1, name);
+  arts_shared_ptr_t c2 = install_obj(&g_obj_n2, partner);
+  CHECK(c1 != NULL && c2 != NULL, "g: name %lx did not install\n",
+        (unsigned long)name);
+  arts_shared_ptr_t h1 = arts_route_table_lookup(name);
+  arts_shared_ptr_t h2 = arts_route_table_lookup(partner);
+  CHECK(h1 != NULL && arts_shared_get(h1) == &g_obj_n1 && h2 != NULL &&
+            arts_shared_get(h2) == &g_obj_n2,
+        "g: lookup of name %lx or its partner failed\n", (unsigned long)name);
+  arts_shared_release(&h1);
+  arts_shared_release(&h2);
+  CHECK(published(name, name) == 1 && published(name, partner) == 1 &&
+            marker_words(name) == 0,
+        "g: name %lx: %u slots publish it, %u marker words in its window\n",
+        (unsigned long)name, published(name, name), marker_words(name));
+  CHECK(c1 != NULL && arts_route_table_set_destroyed_if(name, c1) &&
+            word(s0) == 0,
+        "g: name %lx did not retire\n", (unsigned long)name);
+  CHECK(c2 != NULL && arts_route_table_set_destroyed_if(partner, c2) &&
+            word(s1) == 0,
+        "g: the partner of name %lx did not retire\n", (unsigned long)name);
+  arts_shared_release(&c1);
+  arts_shared_release(&c2);
+  CHECK(arts_route_table_lookup(name) == NULL,
+        "g: name %lx is found after its retire\n", (unsigned long)name);
+  case_end();
+}
+
+static void case_g(void) {
+  static const uint64_t fields[] = {0x2,   0x100, 0x155, 0x1FF,
+                                    0x200, 0x400, 0x800, 0xFFE};
+  for (unsigned fi = 0; fi < sizeof(fields) / sizeof(fields[0]); fi++) {
+    for (uint64_t t = 0; t < 4; t++) {
+      /* flat: key bits 49-48 are the word's bits 51-50 */
+      name_cycle((arts_guid_t)nm_flat(fields[fi], (t << 48) | 0x35, 3));
+      name_cycle((arts_guid_t)nm_flat(fields[fi], (t << 48) | 0x35, 1));
+      /* block-shaped: szhint bits 9-8 are the word's bits 51-50 */
+      name_cycle((arts_guid_t)nm_block(fields[fi], (t << 8) | 0x25, 77));
+    }
+  }
+}
+
+#ifndef NDEBUG
+/* ── (h) the precondition on a word with a zero rank field ──────────────── */
+
+enum { PRE_RESERVE, PRE_FRESH, PRE_LOOKUP };
+
+static int precondition_ends(int site, uint64_t word_value) {
+  int fds[2];
+  if (pipe(fds) != 0) {
+    return 0;
+  }
+  pid_t pid = fork();
+  if (pid == 0) {
+    struct rlimit no_core = {0, 0};
+    (void)setrlimit(RLIMIT_CORE, &no_core);
+    close(fds[0]);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    rt_init();
+    case_begin();
+    arts_route_item_t *s = NULL;
+    if (site == PRE_RESERVE) {
+      arts_route_table_reserve_or_lookup((arts_guid_t)word_value, &s);
+    } else if (site == PRE_FRESH) {
+      arts_route_table_reserve_fresh((arts_guid_t)word_value, &s);
+    } else {
+      (void)arts_route_table_lookup((arts_guid_t)word_value);
+    }
+    _exit(0);
+  }
+  close(fds[1]);
+  char out[4096];
+  size_t len = 0;
+  ssize_t n;
+  while ((n = read(fds[0], out + len, sizeof(out) - 1 - len)) > 0) {
+    len += (size_t)n;
+    if (len == sizeof(out) - 1) {
+      break;
+    }
+  }
+  out[len] = '\0';
+  close(fds[0]);
+  int status = 0;
+  if (pid < 0 || waitpid(pid, &status, 0) != pid) {
+    return 0;
+  }
+  int ok = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT &&
+           strstr(out, "a word with a zero rank field names nothing and keys "
+                       "no slot") != NULL;
+  if (!ok) {
+    (void)fprintf(stderr,
+                  "FAIL route_table_claim_assist: h: site %d, word %#lx ended "
+                  "with status %#x, stderr: %s\n",
+                  site, (unsigned long)word_value, status, out);
+  }
+  return ok;
+}
+
+static void case_h(void) {
+  static const uint64_t words[] = {0x5001, 42, 0, 1, 2};
+  for (int site = PRE_RESERVE; site <= PRE_LOOKUP; site++) {
+    for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+      /* lookup of NULL_GUID and of the markers' words is a lookup of nothing
+       * too: the precondition ends it the same way */
+      CHECK(precondition_ends(site, words[i]),
+            "h: site %d did not end on word %#lx\n", site,
+            (unsigned long)words[i]);
+    }
+  }
+}
+#endif
+
 int main(void) {
+#ifndef NDEBUG
+  case_h(); /* forks first: the parent has allocated nothing */
+#endif
   rt_init();
   case_a();
   case_b();
@@ -642,14 +855,17 @@ int main(void) {
   case_e();
   case_e2();
   case_f();
+  case_g();
   arts_route_table_node_cleanup();
   arts_guid_generator_cleanup();
   if (g_failed) {
     return 1;
   }
-  (void)printf("PASS route_table_claim_assist: a later claim was killed, an "
-               "earlier one helped while its owner was held, a stale help "
-               "failed, a retired key's owner wrote nothing, a RETIRING "
-               "window was waited out, a taken LOST word stayed taken\n");
+  (void)printf(
+      "PASS route_table_claim_assist: a later claim was killed, an "
+      "earlier one helped while its owner was held, a stale help "
+      "failed, a retired key's owner wrote nothing, a RETIRING "
+      "window was waited out, a taken LOST word stayed taken, names of every "
+      "rank field and bits 51-50 are no marker\n");
   return 0;
 }

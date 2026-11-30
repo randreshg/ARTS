@@ -62,12 +62,20 @@
 #include "arts/utils/shared.h"
 
 /* An odd multiplier near 2^64 / phi.  A segment's window for a GUID is the top
- * `shift` bits of the GUID times it, so the windows of a run of consecutive
- * keys spread nearly evenly at every shift (the three-distance theorem), and
- * every table's keys arrive as such runs. */
+ * `shift` bits of x times it, so the windows of a run of consecutive x spread
+ * nearly evenly at every shift (the three-distance theorem), and every
+ * table's keys arrive as such runs.  x is the GUID without the low bits its
+ * form holds constant, the rank field kept: shifted right by 1 when bit 0 is
+ * set (an EDT's or an event's word; bit 1 tells the two apart) and by 6 when
+ * it is clear (a block's name, whose bits 5-0 are clear).  x is one-to-one on
+ * the names of each form, so two names of one form share a window only
+ * through the multiplier's spread. */
 #define ROUTE_WINDOW_MIX 0x9E3779B97F4A7C15ull
 
-static inline uint64_t get_route_table_key(uint64_t x, unsigned int shift) {
+static inline uint64_t get_route_table_key(uint64_t guid, unsigned int shift) {
+  uint64_t x =
+      guid >>
+      (ARTS_GUID_IS_FLAT(guid) ? 1u : (unsigned int)ARTS_GUID_DB_SEQ_SHIFT);
   return ((x * ROUTE_WINDOW_MIX) >> (64 - shift)) * COLLISION_RESOLVES;
 }
 
@@ -243,7 +251,7 @@ arts_route_table_t *arts_route_table_new(unsigned int windows,
 /* The placement for this rank's GUID geometry and roots of 2^shift windows. */
 static void route_place_init(unsigned int shift) {
   /* A rank has a worker thread (the configuration refuses a rank with none),
-   * and a slice of at least 2^34 keys holds a block for each thread. */
+   * and a slice of at least 2^38 keys holds a block for each thread. */
   assert(arts_guid_table_count >= 1 && arts_guid_keys_per_thread >= 1);
   route_place.slice = arts_guid_flat_slice;
   route_place.block = arts_guid_keys_per_thread;
@@ -416,19 +424,22 @@ arts_route_table_search_for_empty(arts_route_table_t *route_table,
 }
 
 /* Claim states of the key word, beside 0 (free), a GUID (published) and
- * ARTS_ROUTE_KEY_RETIRING.  Bits 63-60 carry a tag no GUID has (a GUID's kind
- * bits 63-62 are never 0), so none equals a GUID and no key search matches
- * one.  The predicates compare the whole tag: one bit of it alone can be set
- * in a GUID's rank field.
+ * ARTS_ROUTE_KEY_RETIRING.  Every one has a zero rank field, which no GUID
+ * has, so none equals a GUID and no key search matches one.  A claim's tag
+ * sits at bits 51-50, below the rank field, and its version below the tag.
+ * The predicates compare bits 63-50 whole: bits 51-50 alone can be set in a
+ * GUID, whose rank field is not zero.
  *   BUSY      a claimer owns the slot and is filling claim_key;
  *   CLAIM(v)  claim v of the key in claim_key is live;
  *   LOST(v)   claim v lost and never publishes.
  * v numbers the slot's claims (claim_ver) and never recurs in a slot, so a
- * CAS that names v acts on that claim alone. */
+ * CAS that names v acts on that claim alone: v has 50 bits, and a slot is
+ * not claimed 2^50 times within a run. */
 #define ROUTE_KEY_BUSY ((arts_guid_t)2)
-#define ROUTE_KEY_VERSION_MASK (((uint64_t)1 << 60) - 1)
-#define ROUTE_KEY_CLAIM_TAG ((uint64_t)2 << 60)
-#define ROUTE_KEY_LOST_TAG ((uint64_t)1 << 60)
+#define ROUTE_KEY_TAG_SHIFT (ARTS_GUID_RANK_SHIFT - 2) /* 50 */
+#define ROUTE_KEY_VERSION_MASK (((uint64_t)1 << ROUTE_KEY_TAG_SHIFT) - 1)
+#define ROUTE_KEY_CLAIM_TAG ((uint64_t)2 << ROUTE_KEY_TAG_SHIFT)
+#define ROUTE_KEY_LOST_TAG ((uint64_t)1 << ROUTE_KEY_TAG_SHIFT)
 #define ROUTE_KEY_CLAIM(v) ((arts_guid_t)(ROUTE_KEY_CLAIM_TAG | (uint64_t)(v)))
 #define ROUTE_KEY_LOST(v) ((arts_guid_t)(ROUTE_KEY_LOST_TAG | (uint64_t)(v)))
 #define ROUTE_KEY_IS_CLAIM(w)                                                  \
@@ -437,18 +448,42 @@ arts_route_table_search_for_empty(arts_route_table_t *route_table,
   (((uint64_t)(w) & ~ROUTE_KEY_VERSION_MASK) == ROUTE_KEY_LOST_TAG)
 #define ROUTE_KEY_VERSION(w) ((uint64_t)(w) & ROUTE_KEY_VERSION_MASK)
 
-_Static_assert((ROUTE_KEY_CLAIM_TAG >> ARTS_GUID_TYPE_SHIFT) ==
-                       ARTS_GUID_RESERVED &&
-                   (ROUTE_KEY_LOST_TAG >> ARTS_GUID_TYPE_SHIFT) ==
-                       ARTS_GUID_RESERVED,
-               "a claim word carries kind ARTS_GUID_RESERVED");
+_Static_assert(
+    ARTS_GUID_RANK_FIELD(ROUTE_KEY_CLAIM(ROUTE_KEY_VERSION_MASK)) == 0 &&
+        ARTS_GUID_RANK_FIELD(ROUTE_KEY_LOST(ROUTE_KEY_VERSION_MASK)) == 0 &&
+        ARTS_GUID_RANK_FIELD(ROUTE_KEY_BUSY) == 0 &&
+        ARTS_GUID_RANK_FIELD(ARTS_ROUTE_KEY_RETIRING) == 0,
+    "every key marker has a zero rank field, which no GUID has");
 _Static_assert(ROUTE_KEY_CLAIM_TAG != ROUTE_KEY_LOST_TAG,
                "a live claim and a lost one carry different tags");
-_Static_assert(((uint64_t)ARTS_ROUTE_KEY_RETIRING & ~ROUTE_KEY_VERSION_MASK) ==
-                       0 &&
-                   ((uint64_t)ROUTE_KEY_BUSY & ~ROUTE_KEY_VERSION_MASK) == 0 &&
+_Static_assert(!ROUTE_KEY_IS_CLAIM(ROUTE_KEY_BUSY) &&
+                   !ROUTE_KEY_IS_LOST(ROUTE_KEY_BUSY) &&
+                   !ROUTE_KEY_IS_CLAIM(ARTS_ROUTE_KEY_RETIRING) &&
+                   !ROUTE_KEY_IS_LOST(ARTS_ROUTE_KEY_RETIRING) &&
                    ROUTE_KEY_BUSY != ARTS_ROUTE_KEY_RETIRING,
                "RETIRING and BUSY match neither claim tag");
+_Static_assert((~ROUTE_KEY_VERSION_MASK >> ARTS_GUID_RANK_SHIFT) ==
+                       ARTS_GUID_RANK_MASK &&
+                   ((ROUTE_KEY_CLAIM_TAG | ROUTE_KEY_LOST_TAG) >>
+                    ARTS_GUID_RANK_SHIFT) == 0,
+               "the marker predicates read the whole rank field, and both tags "
+               "leave it zero");
+/* A word with rank field f and bits 51-50 t, the bits the predicates read. */
+#define ROUTE_KEY_PROBE(f, t)                                                  \
+  (((uint64_t)(f) << ARTS_GUID_RANK_SHIFT) |                                   \
+   ((uint64_t)(t) << ROUTE_KEY_TAG_SHIFT))
+#define ROUTE_KEY_NO_MARKER(f, t)                                              \
+  (!ROUTE_KEY_IS_CLAIM(ROUTE_KEY_PROBE(f, t)) &&                               \
+   !ROUTE_KEY_IS_LOST(ROUTE_KEY_PROBE(f, t)))
+#define ROUTE_KEY_NO_MARKER_AT(f)                                              \
+  (ROUTE_KEY_NO_MARKER(f, 0) && ROUTE_KEY_NO_MARKER(f, 1) &&                   \
+   ROUTE_KEY_NO_MARKER(f, 2) && ROUTE_KEY_NO_MARKER(f, 3))
+_Static_assert(ROUTE_KEY_NO_MARKER_AT(0x001) && ROUTE_KEY_NO_MARKER_AT(0x100) &&
+                   ROUTE_KEY_NO_MARKER_AT(0x200) &&
+                   ROUTE_KEY_NO_MARKER_AT(0xFFE) &&
+                   ROUTE_KEY_NO_MARKER_AT(0xFFF),
+               "a word with a non-zero rank field reads as no claim and no "
+               "lost claim, whatever its bits 51-50");
 
 /* An RMW of a slot's key word, on the exact word it leaves. */
 static inline bool route_key_cas(_Atomic(arts_guid_t) *word,
@@ -597,6 +632,8 @@ settle:;
  * sequence is waited out, since its hand-back re-publishes the key there. */
 void arts_route_table_reserve_or_lookup(arts_guid_t key,
                                         arts_route_item_t **out) {
+  assert(ARTS_GUID_RANK_FIELD(key) != 0 &&
+         "a word with a zero rank field names nothing and keys no slot");
   arts_route_table_t *table = arts_get_route_table(key);
   for (;;) {
     arts_route_item_t *item = arts_route_table_search_for_key(table, key);
@@ -672,6 +709,8 @@ static void route_table_fresh_check(arts_route_table_t *table, arts_guid_t key,
 #endif
 
 void arts_route_table_reserve_fresh(arts_guid_t key, arts_route_item_t **out) {
+  assert(ARTS_GUID_RANK_FIELD(key) != 0 &&
+         "a word with a zero rank field names nothing and keys no slot");
   INCREMENT_NUM_ROUTE_PROBE_BY(1);
   arts_route_table_t *table = arts_get_route_table(key);
   for (arts_route_table_t *t = table;; t = route_table_next_or_grow(t, key)) {
@@ -1002,6 +1041,8 @@ arts_route_table_lookup_typed(arts_guid_t guid, arts_guid_kind_t expected) {
 }
 
 arts_shared_ptr_t arts_route_table_lookup(arts_guid_t key) {
+  assert(ARTS_GUID_RANK_FIELD(key) != 0 &&
+         "a word with a zero rank field names nothing and keys no slot");
   arts_route_table_t *route_table = arts_get_route_table(key);
   arts_route_item_t *item = arts_route_table_search_for_key(route_table, key);
   if (item == NULL) {

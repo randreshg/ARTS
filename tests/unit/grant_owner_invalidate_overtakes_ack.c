@@ -72,7 +72,7 @@ UNREACHED(void *arts_shared_get(arts_shared_ptr_t h))
 
 /* The new owner's descriptor: installed under DB_GUID, and its write request
  * (the one this CONFIRM_ACK answers) holds one count, which the ack drops. */
-#define DB_GUID ((arts_guid_t)0x77u)
+#define DB_GUID ARTS_GUID_DB_MAKE(0u, 0u, 0x77u)
 static struct arts_shared_s *const g_cb = (struct arts_shared_s *)0x1000;
 static int g_releases;
 uint64_t arts_shared_tag(arts_shared_ptr_t p) {

@@ -97,7 +97,9 @@ here for reference only.
 GUID Layout (``guid.h``)
 ------------------------
 
-The GUID is a 64-bit integer with three fields.  The runtime builds a GUID
+The GUID is a 64-bit integer: the home rank plus one in its top 12 bits, then
+an EDT's or an event's key and tag, or a data block's size hint and sequence
+number.  No bit is a kind.  The runtime builds a GUID
 with ``ARTS_GUID_MAKE_FLAT`` (an EDT or an event) or ``ARTS_GUID_DB_MAKE`` (a
 data block), reads its home rank with ``ARTS_GUID_GET_RANK``, an EDT's or an
 event's key with ``ARTS_GUID_FLAT_KEY`` and a data block's size hint and

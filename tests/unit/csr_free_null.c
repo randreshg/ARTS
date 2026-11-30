@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "arts/gas/guid.h"
 #include "arts/graph.h"
 
 /* --- allocator contract (mirrors libs/src/core/utils/malloc.c) -------------
@@ -70,7 +71,7 @@ arts_guid_t arts_db_create(void **ptr, uint64_t len, arts_db_types_t db_type,
 void arts_db_release(arts_guid_t guid) { (void)guid; }
 arts_guid_t arts_event_create(const arts_event_hint_t *hint) {
   (void)hint;
-  return (arts_guid_t)1;
+  return ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, 1u);
 }
 void arts_event_satisfy(arts_guid_t event_guid, arts_guid_t data_guid) {
   (void)event_guid;
@@ -120,12 +121,12 @@ static int g_fail = 0;
 static void test_nonnull_free_reaches_destroy(void) {
   arts_csr_graph_t csr;
   memset(&csr, 0, sizeof(csr));
-  csr.partGuid = (arts_guid_t)0x1234567ULL;
+  csr.partGuid = ARTS_GUID_DB_MAKE(0u, 0u, 0x1234567u);
   g_destroy_calls = 0;
   g_last_destroyed = 0;
   arts_csr_free(&csr);
   CHECK(g_destroy_calls == 1, "non-NULL free calls arts_db_destroy once");
-  CHECK(g_last_destroyed == (arts_guid_t)0x1234567ULL,
+  CHECK(g_last_destroyed == ARTS_GUID_DB_MAKE(0u, 0u, 0x1234567u),
         "free passes csr->partGuid to arts_db_destroy");
 }
 

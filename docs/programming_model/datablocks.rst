@@ -19,10 +19,11 @@ movement transparently.
 DB Types
 --------
 
-All DataBlocks use a single GUID kind (``ARTS_GUID_DB``).  The storage
-**subtype** is set at creation time via :c:enum:`arts_db_types_t` and
-determines the allocation strategy and whether the runtime manages
-coherence for the DB:
+All DataBlocks use a single GUID kind (``ARTS_GUID_DB``): a block's name has
+its six lowest bits clear, and no bit of any GUID is a kind field (see
+:doc:`guids`).  The storage **subtype** is set at creation time via
+:c:enum:`arts_db_types_t` and determines the allocation strategy and whether
+the runtime manages coherence for the DB:
 
 .. list-table::
    :header-rows: 1

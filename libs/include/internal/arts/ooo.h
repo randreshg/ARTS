@@ -138,7 +138,7 @@ static inline void *arts_ooo_payload_args(struct arts_ooo_payload_s *p) {
  *     already holds the built object: the body installs that object itself,
  *     without a copy.  The payload owns the object until the install; a lost
  *     install re-parks the same object, and a payload freed without dispatch
- *     (teardown) frees it with the GUID kind's deleter.  An event's
+ *     (teardown) frees it with the deleter of the object's type.  An event's
  *     descriptor is named by its control block (an arts_shared_ptr_t made
  *     before the install, which the object's self_cb aliases) instead,
  *     because its creator can keep a reference to it while the create is

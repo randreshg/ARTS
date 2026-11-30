@@ -53,11 +53,11 @@ uint64_t arts_guid_keys_per_thread = 0;
 uint64_t arts_guid_flat_base = 0;
 uint64_t arts_guid_flat_slice = 0;
 
-/* ── DB-kind seq allocator ──────────────────────────────────────────────────
- * DB keys are [szhint:10 | seq:38] (see guid.h).  A rank mints the seqs of
- * the blocks it homes, and only those, from ONE counter shared by its runtime
- * threads, workers and progress threads alike: a thread claims chunks of it
- * and consumes each through a private cursor — the fast path is a plain
+/* ── Data-block seq allocator ───────────────────────────────────────────────
+ * A block's name carries [szhint:10 | seq:36] (see guid.h).  A rank mints the
+ * seqs of the blocks it homes, and only those, from ONE counter shared by its
+ * runtime threads, workers and progress threads alike: a thread claims chunks
+ * of it and consumes each through a private cursor — the fast path is a plain
  * thread-local increment, the shared counter is touched once per chunk.  Seq
  * 0 is never minted. */
 #define ARTS_GUID_DB_CHUNK ((uint64_t)1 << 14)
@@ -191,7 +191,7 @@ void arts_guid_node_geometry_init(void) {
   /* Every key a thread mints lies in a range only it draws from, fixed by
    * values every rank shares (the key widths, the rank count) and its own
    * rank and thread ids.  Flat keys: rank r owns [r*S, (r+1)*S) with
-   * S = 2^48 / N, and its thread t the block of arts_guid_keys_per_thread keys
+   * S = 2^50 / N, and its thread t the block of arts_guid_keys_per_thread keys
    * from arts_guid_flat_base + t * arts_guid_keys_per_thread, so no rank's
    * thread count matters to another's.  DB seqs: a rank mints only the seqs
    * of the blocks it homes, so its whole seq space is its own. */
@@ -220,10 +220,18 @@ void arts_guid_key_generator_init() {
 }
 
 /* The kind decode: arts_guid_get_kind and the range entries read a kind
- * through it alone. */
+ * through it alone.  A word with a zero rank field names nothing; otherwise a
+ * clear lowest bit is a block's name and the tag tells an EDT from an event.
+ * It answers for an object's own name, never for a value. */
 static inline arts_guid_kind_t guid_kind_of(arts_guid_t guid) {
-  return (arts_guid_kind_t)(((uint64_t)guid >> ARTS_GUID_TYPE_SHIFT) &
-                            ARTS_GUID_TYPE_MASK);
+  if (ARTS_GUID_RANK_FIELD(guid) == 0) {
+    return ARTS_GUID_RESERVED;
+  }
+  if (!ARTS_GUID_IS_FLAT(guid)) {
+    return ARTS_GUID_DB;
+  }
+  return ARTS_GUID_TAG(guid) == ARTS_GUID_TAG_EDT ? ARTS_GUID_EDT
+                                                  : ARTS_GUID_EVENT;
 }
 
 arts_guid_kind_t arts_guid_get_kind(arts_guid_t guid) {
@@ -314,7 +322,11 @@ arts_guid_t arts_guid_from_index(arts_guid_t range_guid, unsigned int idx) {
     uint64_t key = ARTS_GUID_FLAT_KEY(range_guid) + (idx / nrank);
     return ARTS_GUID_MAKE_FLAT(guid_kind_of(range_guid), home, key);
   }
-  return range_guid + idx;
+  /* idx steps the key, above the tag.  An idx inside the range keeps it in
+   * the key field (the caller's bound; nothing checks it), and past the key
+   * field the carry reaches the rank field. */
+  return (arts_guid_t)((uint64_t)range_guid +
+                       ((uint64_t)idx << ARTS_GUID_KEY_SHIFT));
 }
 
 int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid) {

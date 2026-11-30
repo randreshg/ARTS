@@ -308,7 +308,7 @@ arts_guid_t arts_edt_create(arts_edt_t func_ptr, uint32_t paramc,
 
   /* Snapshot hint (NULL = ARTS_EDT_HINT_DEFAULTS).  After this all optional
    * fields are well-defined and follow the documented precedence:
-   *   - if .guid != NULL_GUID, the GUID's rank field overrides .rank
+   *   - if .guid != NULL_GUID, the GUID's home overrides .rank
    *   - if .rank == ARTS_HINT_ANY_RANK (or hint itself is NULL), the rank is
    *     selected below by the creator's depth rather than taken from .rank
    *   - if .group == NULL_GUID, the EDT inherits the caller's current
@@ -433,11 +433,15 @@ void arts_send_edt_destroy(unsigned int home_rank, arts_guid_t guid) {
 }
 
 /* arts_edt_destroy — API: destroy an EDT by GUID.
+ *   NULL_GUID    → nothing: it names no EDT, and nothing is routed by it;
  *   home != self → MSG_EDT_DESTROY wire (handler runs on the home rank);
  *   home == self → dispatch_or_defer (run the destroy body on the live EDT, or
  *                  defer on the slot until the EDT installs — symmetric with
  * the RX path and the satisfy path's local-home branch). */
 void arts_edt_destroy(arts_guid_t guid) {
+  if (guid == NULL_GUID) {
+    return;
+  }
   /* A GUID's home rank is authoritative; an EDT homed elsewhere is destroyed
    * at its home (the route_table entry + group accounting live there).
    */
@@ -550,6 +554,8 @@ void arts_handler_edt_satisfy_slot(void *item, void *vargs) {
 }
 
 /* arts_edt_satisfy_slot — OCR-standard API: supply depv[slot] on an EDT.
+ *   NULL_GUID as the EDT → nothing, before any count: it names no EDT, and
+ *                  nothing is routed by it;
  *   home == self → dispatch_or_defer (acquire the EDT → run the handler, or
  *                  defer on the slot until the EDT installs);
  *   home != self → MSG_EDT_SATISFY_SLOT wire (handler runs on the home rank);
@@ -559,6 +565,9 @@ void arts_handler_edt_satisfy_slot(void *item, void *vargs) {
  * this entry only routes. */
 void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
                            arts_guid_t data_guid, arts_db_access_mode_t mode) {
+  if (edt_guid == NULL_GUID) {
+    return;
+  }
   TIME_EDT_SIGNAL_START();
   INCREMENT_NUM_EDT_SIGNAL_BY(1);
 

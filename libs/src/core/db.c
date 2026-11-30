@@ -621,8 +621,8 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
   sem_destroy(&rv.sem);
   arts_guid_t guid = rv.db_guid;
 #ifndef NDEBUG
-  if (arts_guid_get_kind(guid) != ARTS_GUID_DB ||
-      arts_guid_get_rank(guid) != home || arts_db_szhint_bound(guid) < len) {
+  if (ARTS_GUID_DB_LOW_BITS(guid) != 0 || arts_guid_get_rank(guid) != home ||
+      arts_db_szhint_bound(guid) < len) {
     ARTS_ERROR("arts_db_create: rank %u answered a create of %llu bytes with "
                "GUID %lu",
                home, (unsigned long long)len, (unsigned long)guid);
@@ -861,14 +861,19 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t guid);
  * named, and resolves the GUID when the EDT held nothing; a held descriptor
  * that is no longer live, or a GUID that resolves to no block, is a second
  * destroy and ends the run.  Storage goes when the last outstanding reference
- * drops.
+ * drops.  NULL_GUID names nothing and is warned of; any other word whose home
+ * is no rank of this run names no block and ends the run here, before any
+ * hold or table is searched.
  */
 void arts_db_destroy(arts_guid_t guid) {
-  arts_guid_kind_t type = arts_guid_get_kind(guid);
-  if (type != ARTS_GUID_DB) {
-    ARTS_WARN("arts_db_destroy called with non-DB type %u (GUID %lu)", type,
-              guid);
+  if (guid == NULL_GUID) {
+    ARTS_WARN("arts_db_destroy called with NULL_GUID");
     return;
+  }
+  if (arts_guid_get_rank(guid) >= arts_global_rank_count) {
+    ARTS_ERROR("arts_db_destroy: %lu names no data block (its home is no "
+               "rank of this run)",
+               (unsigned long)guid);
   }
   INCREMENT_NUM_DB_DESTROY_BY(1);
 
@@ -987,23 +992,29 @@ static arts_shared_ptr_t acquire_resolve(const arts_edt_dep_t *depv,
  * NOT account.  The block's descriptor is the one acquire_resolve finds; its
  * handle becomes the slot's pin, which the release consumes and an alias
  * copies.  The caller (arts_db_acquire_all / rw_fire_from_cursor) has already
- * filtered NULL_GUID / DB_MODE_NULL / pre-filled slots, so depv[i] is a real,
- * not-yet-acquired DB dependency. */
+ * filtered NULL_GUID / DB_MODE_NULL / pre-filled slots, so depv[i] is a
+ * not-yet-acquired slot whose mode says its word is a block's name. */
 static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
                             uint32_t i) {
   struct arts_dep_acq_s *rec = &edt->dep_acq[i];
   arts_db_access_mode_t access_mode = depv[i].mode;
   unsigned int owner = arts_guid_get_rank(depv[i].guid);
-  arts_guid_kind_t guid_type = arts_guid_get_kind(depv[i].guid);
 
-  if (guid_type != ARTS_GUID_DB) {
-    return; /* not a DB GUID — nothing to acquire */
+  /* A word whose home is no rank of this run cannot be routed, and one with
+   * a zero rank field can equal a route-table marker: it names no block, and
+   * the run ends here, before any table is touched.  Any other word goes to
+   * its home, where a word of no block misses. */
+  if (owner >= arts_global_rank_count) {
+    ARTS_ERROR("EDT %lu slot %u: %lu in mode %u names no data block (its "
+               "home is no rank of this run)",
+               (unsigned long)edt->guid, i, (unsigned long)depv[i].guid,
+               (unsigned int)access_mode);
   }
 
-  ARTS_INFO("Acquiring DB[Guid:%lu, GuidType:%u, AccessMode:%u, Owner:%u, "
-            "Rank:%u] in EDT[Guid:%lu, Slot:%u]",
-            depv[i].guid, guid_type, access_mode, owner, arts_global_rank_id,
-            edt->guid, i);
+  ARTS_INFO("Acquiring DB[Guid:%lu, AccessMode:%u, Owner:%u, Rank:%u] in "
+            "EDT[Guid:%lu, Slot:%u]",
+            depv[i].guid, access_mode, owner, arts_global_rank_id, edt->guid,
+            i);
 
   arts_shared_ptr_t h = acquire_resolve(depv, i);
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
@@ -1069,13 +1080,15 @@ static bool dep_order_after(const arts_edt_dep_t *depv, uint32_t a,
   return dep_mode_strength(depv[a].mode) < dep_mode_strength(depv[b].mode);
 }
 
-/* A real DB dep the acquire phase resolves (not NULL / not a raw value / not
- * already carrying a pointer / actually a DB GUID).  A pure function of depv,
- * which no frame writes until the acquire phase ends. */
+/* A dep the acquire phase resolves: a slot whose mode says its word is a
+ * block's name (any mode but DB_MODE_NULL, whose word is an opaque value),
+ * naming a word other than NULL_GUID and carrying no pointer yet.  The mode
+ * alone decides; a word that names no block ends the run at its acquire
+ * (acquire_one_dep) or at its home.  A pure function of depv, which no frame
+ * writes until the acquire phase ends. */
 static bool dep_needs_acquire(const arts_edt_dep_t *depv, uint32_t i) {
   return depv[i].guid != NULL_GUID && depv[i].mode != DB_MODE_NULL &&
-         depv[i].ptr == NULL &&
-         arts_guid_get_kind(depv[i].guid) == ARTS_GUID_DB;
+         depv[i].ptr == NULL;
 }
 
 /* Visit order AND owner/alias classification for one EDT's whole dependence
@@ -1098,9 +1111,9 @@ static bool dep_needs_acquire(const arts_edt_dep_t *depv, uint32_t i) {
  *
  * Only the slots that share a block's coherence acquisition are classified —
  * DB_MODE_RO and DB_MODE_RW.  A NULL GUID, a value slot (DB_MODE_NULL), a
- * non-DB kind, a slot already carrying a pointer and a device-side internal
- * mode (DB_MODE_LC_SYNC / MEMSET and the like, which the coherence protocol
- * does not acquire and which resolve on their own per-mode terms) are neither
+ * slot already carrying a pointer and a device-side internal mode
+ * (DB_MODE_LC_SYNC / MEMSET and the like, which the coherence protocol does
+ * not acquire and which resolve on their own per-mode terms) are neither
  * owner nor alias and are left exactly as they are.
  *
  * A pure function of depv, which is fixed once the EDT is ready — so the answer
@@ -1649,10 +1662,10 @@ static arts_shared_ptr_t dep_release_pin(const struct arts_edt_s *edt,
 static arts_shared_ptr_t release_one_dep(const struct arts_dep_release_s *dep,
                                          arts_shared_ptr_t db_pin, bool gpu) {
   arts_db_access_mode_t access_mode = dep->mode;
-  /* A slot that names no data block (NULL_GUID or another kind) was never
-   * acquired, whatever its mode: dep_needs_acquire skips it. */
-  if (access_mode == DB_MODE_NULL ||
-      arts_guid_get_kind(dep->guid) != ARTS_GUID_DB) {
+  /* A NULL_GUID slot was never acquired, whatever its mode: dep_needs_acquire
+   * skips it.  Every other word in a read or write slot was acquired, or
+   * ended the run at its acquire. */
+  if (access_mode == DB_MODE_NULL || dep->guid == NULL_GUID) {
     return db_pin; /* NULL for such a slot */
   }
 
@@ -1679,7 +1692,7 @@ static arts_shared_ptr_t release_one_dep(const struct arts_dep_release_s *dep,
      * that nulls the owning slot's GUID cannot make an alias masquerade as the
      * owner.  Still drop the alias's own pin. */
     if (!dep->alias) {
-      /* A DB-kind RO/RW owner whose subtype is ARTS_DB went through
+      /* An RO/RW owner whose subtype is ARTS_DB went through
        * acquire_one_dep's coherent branch, which stored the pin before the
        * handler ran. */
       assert(db_pin != NULL);
@@ -1847,9 +1860,10 @@ static uint64_t db_created_index(arts_vector_t *list, arts_guid_t guid) {
 static uint32_t db_dep_owner(const struct arts_edt_s *edt,
                              const arts_edt_dep_t *depv, arts_guid_t guid) {
   uint32_t depc = edt->depc;
-  /* A slot may carry a GUID of another kind, or none, in a mode it never
-   * acquired: such a slot holds nothing. */
-  if (arts_guid_get_kind(guid) != ARTS_GUID_DB) {
+  /* NULL_GUID names nothing: a slot carrying it, in any mode, was never
+   * acquired and holds nothing.  Any other word is compared with the slots'
+   * own words, and one the EDT holds no block of matches no hold. */
+  if (guid == NULL_GUID) {
     return depc;
   }
   uint32_t unclassified = depc;

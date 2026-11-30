@@ -99,6 +99,8 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     event_chain
     event_typed_dependence
     add_dependence_refused
+    add_dependence_value_source
+    null_guid_names_nothing
     edt_null_guid_db_mode
     event_channel_lifetime
     multinode_edt
@@ -1056,8 +1058,8 @@ foreach(_t edt_dep_slot_handoff edt_dep_slot_handoff_2n_9w_1p
 endforeach()
 
 # A dependence satisfied with NULL_GUID keeps its read or write mode: the
-# acquire phase skips the slot, and so does the EDT's release, which routes on
-# the GUID's kind.  No cell sees such a slot, so the reference tree runs it; on
+# acquire phase skips the slot, and so does the EDT's release, which tests
+# for NULL_GUID.  No cell sees such a slot, so the reference tree runs it; on
 # several ranks the NULL_GUID satisfies arrive from another rank.
 if(ARTS_TEST_REFERENCE_TREE)
 register_single_node_test(edt_null_guid_db_mode TIMEOUT 30)
@@ -1091,10 +1093,11 @@ endforeach()
 
 # The dependence entries end the run on a pair they cannot serve, each with
 # its own line: the polymorphic entry on a destination that is neither an EDT
-# nor an event, under each kind of source, and on a source that is an EDT; a
-# typed entry on a source that is no event and on a destination that is not
-# what the entry names.  The check runs in the caller, before anything is
-# satisfied or sent, so one rank states it.
+# nor an event, under each kind of source, and on an odd source that is no
+# event (an EDT's GUID, an odd value); a typed entry on a source that is no
+# event and on a destination that is not what the entry names.  The check
+# runs in the caller, before anything is satisfied or sent, so one rank states
+# it.
 # arts_add_dependence_refusals(<entry> <error clause> <source>-<destination>...)
 function(arts_add_dependence_refusals entry clause)
     arts_test_cfg(_cfg 1n_20w)
@@ -1121,8 +1124,8 @@ arts_add_dependence_refusals(polymorphic
     "the destination is neither an EDT nor an event"
     null-null null-db db-null db-db event-null event-db)
 arts_add_dependence_refusals(polymorphic
-    "the source is neither NULL_GUID, a data block nor an event"
-    edt-edt edt-event)
+    "the source is an odd word that names no event"
+    oddvalue-edt edt-edt edt-event)
 arts_add_dependence_refusals(to_edt "the source is not an event"
     null-edt db-edt edt-edt)
 arts_add_dependence_refusals(to_edt "the destination is not an EDT"
@@ -1131,6 +1134,73 @@ arts_add_dependence_refusals(to_event "the source is not an event"
     null-event db-event edt-event)
 arts_add_dependence_refusals(to_event "the destination is not an event"
     event-null event-db event-edt)
+
+# A source with its lowest bit clear is a value for arts_add_dependence, to an
+# EDT's slot and to an event whose dependent reads it, whatever its other bits.
+register_single_node_test(add_dependence_value_source TIMEOUT 30)
+register_multinode_test(add_dependence_value_source TIMEOUT 60
+                        VARIANTS 2n_9w_1p)
+foreach(_t add_dependence_value_source add_dependence_value_source_2n_9w_1p)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: add_dependence_value_source"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+
+# NULL_GUID names no EDT and no event: every entry that takes one returns
+# without routing, sending or parking anything, on every rank, and the run
+# ends quiescent.  A call that reached the transport is refused there.
+register_single_node_test(null_guid_names_nothing TIMEOUT 30)
+register_multinode_test(null_guid_names_nothing TIMEOUT 60 VARIANTS 2n_9w_1p)
+foreach(_t null_guid_names_nothing null_guid_names_nothing_2n_9w_1p)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: null_guid_names_nothing"
+        FAIL_REGULAR_EXPRESSION
+        "FAIL:;QUIESCENCE-DEBUG:;Cannot send to rank")
+endforeach()
+endif()
+
+# db_word_names_no_block: a word that names no data block, in a slot that takes
+# a block's name and as the argument of a destroy.  A word whose home is no
+# rank of the run ends the run at the acquire or the destroy with a line naming
+# the word; a word homed on a rank of the run is a miss there; a destroy of
+# NULL_GUID warns and the run goes on.  The shared acquire and destroy code is
+# the same in every cell, so the reference tree runs it.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(db_word_names_no_block)
+    arts_test_cfg(_cfg 1n_20w)
+    set(_no_home "names no data block \\(its home is no rank of this run\\)")
+    set(_shapes
+        "slot_value_ro_1|1|slot_value_ro 1|EDT [0-9]+ slot 0: 1 in mode 1 ${_no_home}"
+        "slot_value_ro_2|1|slot_value_ro 2|EDT [0-9]+ slot 0: 2 in mode 1 ${_no_home}"
+        "slot_value_ro_42|1|slot_value_ro 42|EDT [0-9]+ slot 0: 42 in mode 1 ${_no_home}"
+        "slot_past_run_rw|1|slot_past_run_rw|EDT [0-9]+ slot 0: [0-9]+ in mode 2 ${_no_home}"
+        "slot_event_home_rw|1|slot_event_home_rw|data block [0-9]+: an acquire found no block on rank 0"
+        "destroy_value|1|destroy_value|arts_db_destroy: 42 ${_no_home}"
+        "destroy_event_home|1|destroy_event_home|data block [0-9]+: arts_db_destroy found no block on rank 0"
+        "destroy_null|0|destroy_null|arts_db_destroy called with NULL_GUID.*PASS: db_word_names_no_block destroy_null")
+    foreach(_row IN LISTS _shapes)
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _case)
+        list(GET _parts 1 _status)
+        list(GET _parts 2 _args)
+        list(GET _parts 3 _pass)
+        separate_arguments(_args)
+        set(_fail "FAIL:")
+        if(_case STREQUAL "destroy_null")
+            set(_fail "FAIL:;QUIESCENCE-DEBUG:;Cannot send to rank")
+        endif()
+        arts_add_test(db_word_names_no_block_${_case} STATUS ${_status}
+                      COMMAND db_word_names_no_block ${_args})
+        set_tests_properties(db_word_names_no_block_${_case} PROPERTIES
+            LABELS "single_node"
+            TIMEOUT 30
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "${_fail}")
+    endforeach()
+    unset(_shapes)
+    unset(_no_home)
 endif()
 
 # The no-hint EDT placement by creation depth: judged creations of N EDTs at

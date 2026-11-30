@@ -1,17 +1,22 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * route_table_placement — a key's route table is a pure function of its
- * 48-bit key and of the rank's node-init geometry: with S keys per rank slice
- * and kpt per thread block, r = key / S, t = (key mod S) / kpt,
+ * dense key and of the rank's node-init geometry: with S = 2^50 / N keys per
+ * rank slice and kpt per thread block, r = key / S, t = (key mod S) / kpt,
  * v = (key mod S) mod kpt and table = (t + r + v / 2^(size + 2)) mod T.  The
  * oracle below computes that with plain division, independently of the
- * runtime's reciprocal multiplies.
+ * runtime's reciprocal multiplies, and from the dense key the test derives
+ * from its own field values, never from arts_guid_route_key.  The layout
+ * under test: an EDT's or an event's word is [F : 12 | key : 50 | tag : 2]
+ * (tag 11 an EDT, 01 an event), a block's name [F : 12 | szhint : 10 |
+ * seq : 36 | 000000], F the home rank plus one; the dense key is the flat key,
+ * or szhint << 36 | seq (below 2^46).
  *
  *   1. Formula and bound: over rank counts, thread counts and table sizes,
  *      every key class (block edges and chunk edges of every sampled rank and
  *      thread, slack keys, the top of the key space, data-block keys of every
  *      sampled size hint and seq range and the never-minted seqs, keys 0
- *      and 2^48 - 1, every kind and several home fields) resolves to the
+ *      and 2^50 - 1, every kind and several home fields) resolves to the
  *      oracle's table, which is below T.
  *   2. Stagger: chunk j of rank r's thread-t block lands in (t + r + j) mod T
  *      at geometries where dividing the key by kpt alone would not.
@@ -32,6 +37,13 @@
  *      mints take 4 consecutive tables.
  *   8. Node init builds the tables and node cleanup clears the placement; in
  *      a Debug build a placement before node init stops on its assert.
+ *   9. Window input: for the i-th EDT and the i-th event of one home and for
+ *      the block names of every size class, the window get_route_table_key
+ *      gives at shifts 10, 16 and 20 equals the test's own
+ *      ((x * MIX) >> (64 - shift)) * 8, x the word without its constant low
+ *      bits (>> 1 when bit 0 is set, >> 6 when clear) built from the fields,
+ *      the EDT and the event of one key lie in different windows, and
+ *      consecutive seqs lie in different windows.
  *
  * No runtime: guid.c, route_table.c and shared.c are #include'd; the OoO
  * engine is a stub whose drain records the chain it takes.
@@ -115,6 +127,36 @@ void arts_ooo_free_all(struct arts_route_item_s *s) { (void)s; }
 
 /* ── geometry and oracle ─────────────────────────────────────────────────── */
 
+#define L_KEY_BITS 50
+#define L_SEQ_BITS 36
+#define L_BLOCK_KEY_BITS 46
+#define L_RANK_MAX 4094u
+#define L_DIST_RANK 4094u
+#define L_MIX 0x9E3779B97F4A7C15ull
+
+static uint64_t l_flat(unsigned int rank, uint64_t key, unsigned int tag) {
+  return ((uint64_t)(rank + 1u) << 52) | (key << 2) | (uint64_t)tag;
+}
+
+static uint64_t l_block(unsigned int rank, uint64_t szhint, uint64_t seq) {
+  return ((uint64_t)(rank + 1u) << 52) | (szhint << 42) | (seq << 6);
+}
+
+/* The window the test expects: x is the word without the low bits its form
+ * holds constant, F kept. */
+static uint64_t l_window_flat(unsigned int rank, uint64_t key, unsigned int tag,
+                              unsigned shift) {
+  uint64_t x =
+      ((uint64_t)(rank + 1u) << 51) | (key << 1) | (uint64_t)(tag >> 1);
+  return ((x * L_MIX) >> (64 - shift)) * 8u;
+}
+
+static uint64_t l_window_block(unsigned int rank, uint64_t szhint, uint64_t seq,
+                               unsigned shift) {
+  uint64_t x = ((uint64_t)(rank + 1u) << 46) | (szhint << 36) | seq;
+  return ((x * L_MIX) >> (64 - shift)) * 8u;
+}
+
 #define MAXT 64u
 static uint64_t g_S, g_kpt, g_T, g_c;
 
@@ -146,14 +188,14 @@ static void geometry(unsigned nrank, unsigned rank, unsigned threads,
     }
     arts_thread_info.thread_id = 0;
   }
-  g_S = (ARTS_GUID_KEY_MASK + 1) / nrank;
+  g_S = ((uint64_t)1 << L_KEY_BITS) / nrank;
   g_kpt = g_S / threads;
   g_T = threads;
   g_c = size + 2;
 }
 
-static unsigned oracle(arts_guid_t g) {
-  uint64_t k = arts_guid_route_key(g);
+/* The table of the dense key k. */
+static unsigned oracle(uint64_t k) {
   uint64_t r = k / g_S, off = k % g_S, t = off / g_kpt, v = off % g_kpt;
   return (unsigned)((t + r + (v >> g_c)) % g_T);
 }
@@ -167,17 +209,28 @@ static void place_on_placeholders(unsigned size) {
   arts_node_info.route_table = g_ph_slots;
 }
 
-/* A word of `kind` homed on `home` whose route key is `key`. */
+/* A word of `kind` homed on `home` whose dense key is `key`; a block's
+ * dense key has 46 bits, so a longer one is cut to them.  *dense is the
+ * dense key the word has. */
 static arts_guid_t word_from_key(arts_guid_kind_t kind, unsigned home,
-                                 uint64_t key) {
-  return kind == ARTS_GUID_DB
-             ? ARTS_GUID_DB_MAKE(home, key >> ARTS_GUID_DB_SZHINT_SHIFT, key)
-             : ARTS_GUID_MAKE_FLAT(kind, home, key);
+                                 uint64_t key, uint64_t *dense) {
+  if (kind == ARTS_GUID_DB) {
+    key &= ((uint64_t)1 << L_BLOCK_KEY_BITS) - 1u;
+    if (dense != NULL) {
+      *dense = key;
+    }
+    return (arts_guid_t)l_block(home, key >> L_SEQ_BITS,
+                                key & (((uint64_t)1 << L_SEQ_BITS) - 1u));
+  }
+  if (dense != NULL) {
+    *dense = key;
+  }
+  return (arts_guid_t)l_flat(home, key, kind == ARTS_GUID_EDT ? 3u : 1u);
 }
 
 static unsigned g_check_kind;
 static void check_word(arts_guid_t g, uint64_t key) {
-  unsigned want = oracle(g);
+  unsigned want = oracle(key);
   long got = arts_get_route_table(g) - g_ph;
   CHECK(want < g_T && got == (long)want,
         "1: key %#llx (S=%llu kpt=%llu T=%llu) took table %ld, want %u\n",
@@ -186,22 +239,24 @@ static void check_word(arts_guid_t g, uint64_t key) {
 }
 
 static void check_key(uint64_t key, unsigned nrank) {
-  static const unsigned homes[4] = {0u, 1u, ARTS_GUID_RANK_COUNT_MAX - 1u,
-                                    ARTS_DISTRIBUTED_RANK};
+  static const unsigned homes[4] = {0u, 1u, L_RANK_MAX - 1u, L_DIST_RANK};
   static const arts_guid_kind_t kinds[3] = {ARTS_GUID_DB, ARTS_GUID_EVENT,
                                             ARTS_GUID_EDT};
   unsigned n = g_check_kind++;
   (void)nrank;
-  check_word(word_from_key(kinds[n % 3u], homes[(n / 3u) & 3u], key), key);
+  uint64_t dense;
+  arts_guid_t g =
+      word_from_key(kinds[n % 3u], homes[(n / 3u) & 3u], key, &dense);
+  check_word(g, dense);
 }
 
 static void check_block(uint64_t szhint, uint64_t seq, unsigned nrank) {
-  static const unsigned homes[4] = {0u, 1u, ARTS_GUID_RANK_COUNT_MAX - 1u,
-                                    ARTS_DISTRIBUTED_RANK};
+  static const unsigned homes[4] = {0u, 1u, L_RANK_MAX - 1u, L_DIST_RANK};
   unsigned n = g_check_kind++;
   (void)nrank;
-  arts_guid_t g = ARTS_GUID_DB_MAKE(homes[n & 3u], szhint, seq);
-  check_word(g, arts_guid_route_key(g));
+  seq &= ((uint64_t)1 << L_SEQ_BITS) - 1u;
+  arts_guid_t g = (arts_guid_t)l_block(homes[n & 3u], szhint, seq);
+  check_word(g, (szhint << L_SEQ_BITS) | seq);
 }
 
 static uint64_t g_rng = 0x9E3779B97F4A7C15ull;
@@ -235,11 +290,10 @@ static unsigned sample_ranks(unsigned nrank, unsigned *out) {
 /* ── 1. formula and bound ───────────────────────────────────────────────── */
 
 static void item_formula(void) {
-  static const unsigned ns[] = {1, 2,  3,    4,
-                                7, 64, 1000, ARTS_GUID_RANK_COUNT_MAX};
+  static const unsigned ns[] = {1, 2, 3, 4, 7, 64, 1000, L_RANK_MAX};
   static const unsigned ts[] = {1, 2, 3, 5, 8, 10, 20, 64};
   static const unsigned sizes[] = {1, 4, 14, 16, 31};
-  const uint64_t top = (ARTS_GUID_KEY_MASK + 1) - 1;
+  const uint64_t top = ((uint64_t)1 << L_KEY_BITS) - 1;
   for (unsigned a = 0; a < sizeof(ns) / sizeof(ns[0]); a++) {
     for (unsigned b = 0; b < sizeof(ts) / sizeof(ts[0]); b++) {
       for (unsigned c = 0; c < sizeof(sizes) / sizeof(sizes[0]); c++) {
@@ -277,7 +331,7 @@ static void item_formula(void) {
         for (uint64_t k = g_S * nrank, n = 0; k <= top && n < 64; k++, n++) {
           check_key(k, nrank); /* the top of the key space */
         }
-        uint64_t budget = (ARTS_GUID_DB_SEQ_MASK + 1) / nrank;
+        uint64_t budget = ((uint64_t)1 << L_SEQ_BITS) / nrank;
         for (uint64_t h = 0; h < 1024; h++) {
           if (!(h < 3 || h == 31 || h == 32 || h == 127 || h == 128 ||
                 h >= 1022 || h % 37 == 0)) {
@@ -290,7 +344,7 @@ static void item_formula(void) {
             check_block(h, s0 + budget - 1, nrank);
           }
           check_block(h, budget * nrank, nrank);
-          check_block(h, ARTS_GUID_DB_SEQ_MASK, nrank);
+          check_block(h, ((uint64_t)1 << L_SEQ_BITS) - 1u, nrank);
         }
       }
     }
@@ -300,11 +354,13 @@ static void item_formula(void) {
 /* ── 2. stagger ─────────────────────────────────────────────────────────── */
 
 static void item_stagger(void) {
-  static const unsigned geo[][3] = {{ARTS_GUID_RANK_COUNT_MAX, 20, 4},
-                                    {ARTS_GUID_RANK_COUNT_MAX, 20, 14},
-                                    {4240, 63, 16},
-                                    {8, 11, 4},
-                                    {3, 5, 1}};
+  /* {N, T, size, whether the shortcut separates}: dividing the key by kpt
+   * alone drifts from the exact block by (rank * (S mod T)) >> (size + 2)
+   * chunks, so the geometries marked 1 have an S that T does not divide and
+   * a rank count that makes the drift reach a chunk. */
+  static const unsigned geo[][4] = {
+      {L_RANK_MAX, 63, 4, 1}, {L_RANK_MAX, 63, 14, 1}, {4093, 64, 4, 1},
+      {L_RANK_MAX, 20, 4, 0}, {8, 11, 4, 0},           {3, 5, 1, 0}};
   for (unsigned gi = 0; gi < sizeof(geo) / sizeof(geo[0]); gi++) {
     unsigned nrank = geo[gi][0], threads = geo[gi][1], size = geo[gi][2];
     geometry(nrank, 0, threads, size, 0);
@@ -319,12 +375,10 @@ static void item_stagger(void) {
         for (uint64_t j = 0; j < 6 && ((j + 1) << g_c) <= g_kpt; j++) {
           unsigned want = (unsigned)((t + r + j) % threads);
           uint64_t first = lo + (j << g_c), last = lo + ((j + 1) << g_c) - 1;
-          long a = arts_get_route_table(
-                       ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, first)) -
-                   g_ph;
-          long b = arts_get_route_table(
-                       ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 0, last)) -
-                   g_ph;
+          long a =
+              arts_get_route_table((arts_guid_t)l_flat(0, first, 1u)) - g_ph;
+          long b =
+              arts_get_route_table((arts_guid_t)l_flat(0, last, 3u)) - g_ph;
           CHECK(a == (long)want && b == (long)want,
                 "2: N=%u T=%u size=%u rank %llu thread %llu chunk %llu took "
                 "%ld/%ld, want %u\n",
@@ -336,7 +390,7 @@ static void item_stagger(void) {
         }
       }
     }
-    if (nrank > 1000) {
+    if (geo[gi][3] != 0) {
       CHECK(shortcut_off > 0,
             "2: N=%u T=%u size=%u does not separate the exact block from "
             "key / kpt\n",
@@ -350,6 +404,7 @@ static void item_stagger(void) {
 #define AGREE_KEYS 65536u
 #define AGREE_THREADS 8u
 static arts_guid_t g_agree_keys[AGREE_KEYS];
+static uint64_t g_agree_dense[AGREE_KEYS];
 static unsigned char g_agree_got[AGREE_THREADS][AGREE_KEYS];
 
 static void *agree_worker(void *vp) {
@@ -368,7 +423,7 @@ static void item_threads(void) {
   for (unsigned i = 0; i < AGREE_KEYS; i++) {
     uint64_t r = i % 3, t = (i / 3) % 8, v = 1 + (i / 24) * 5 + rnd() % 3;
     g_agree_keys[i] = word_from_key((arts_guid_kind_t)(1 + i % 3), 0,
-                                    g_S * r + g_kpt * t + v);
+                                    g_S * r + g_kpt * t + v, &g_agree_dense[i]);
   }
   pthread_t tid[AGREE_THREADS];
   for (unsigned id = 0; id < AGREE_THREADS; id++) {
@@ -379,7 +434,7 @@ static void item_threads(void) {
   }
   for (unsigned id = 0; id < AGREE_THREADS; id++) {
     for (unsigned i = 0; i < AGREE_KEYS; i++) {
-      unsigned want = oracle(g_agree_keys[i]);
+      unsigned want = oracle(g_agree_dense[i]);
       CHECK(g_agree_got[id][i] == want,
             "3: thread %u took table %u for key %u, want %u\n", id,
             g_agree_got[id][i], i, want);
@@ -400,13 +455,13 @@ static void item_rank_ids(void) {
       for (uint64_t t = 0; t < 5; t++) {
         for (uint64_t j = 0; j < 8; j++) {
           uint64_t key = g_S * r + g_kpt * t + (j << g_c) + 1 + j;
-          arts_guid_t g = ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, r, key);
+          arts_guid_t g = (arts_guid_t)l_flat((unsigned)r, key, 3u);
           long got = arts_get_route_table(g) - g_ph;
-          CHECK(got == (long)oracle(g),
+          CHECK(got == (long)oracle(key),
                 "4: rank id %u took table %ld for rank %llu thread %llu, "
                 "want %u\n",
                 rank_ids[ri], got, (unsigned long long)r, (unsigned long long)t,
-                oracle(g));
+                oracle(key));
         }
       }
     }
@@ -458,7 +513,20 @@ typedef struct {
   arts_shared_ptr_t cb; /* the installer's own reference */
   arts_route_item_t *slot;
   int ok;
+  uint64_t dense; /* the key's dense key, from its fields */
 } ep_t;
+
+typedef struct {
+  arts_guid_kind_t kind;
+  unsigned home;
+  uint64_t dense;
+} ep_class_t;
+
+static ep_t ep_make(const ep_class_t *c, uint64_t offset) {
+  ep_t e = {NULL_GUID, NULL, NULL, 0, 0};
+  e.key = word_from_key(c->kind, c->home, c->dense + offset, &e.dense);
+  return e;
+}
 
 static int g_objs[16];
 
@@ -551,14 +619,17 @@ static void item_entry_points(void) {
   arts_route_table_node_init(1u << 6, 6);
   arts_thread_info.thread_id = 0;
   arts_guid_t own = arts_guid_create_for_rank(0, ARTS_GUID_EVENT);
-  uint64_t budget = (ARTS_GUID_DB_SEQ_MASK + 1) / 2;
-  const arts_guid_t classes[3] = {
-      own, ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, 0, g_S + 2 * g_kpt + 7),
-      ARTS_GUID_DB_MAKE(0, 37, budget + 5)};
+  CHECK((uint64_t)own == l_flat(0, arts_guid_flat_base + 1, 1u),
+        "5: the rank's first event is not key 1 of its block\n");
+  uint64_t budget = ((uint64_t)1 << L_SEQ_BITS) / 2;
+  const ep_class_t classes[3] = {
+      {ARTS_GUID_EVENT, 0, arts_guid_flat_base + 1},
+      {ARTS_GUID_EDT, 0, g_S + 2 * g_kpt + 7},
+      {ARTS_GUID_DB, 0, ((uint64_t)37 << L_SEQ_BITS) | (budget + 5)}};
   for (unsigned ci = 0; ci < 3; ci++) {
-    ep_t k1 = {classes[ci], NULL, NULL, 0};
-    ep_t k2 = {classes[ci] + 1, NULL, NULL, 0};
-    ep_t k3 = {classes[ci] + 2, NULL, NULL, 0};
+    ep_t k1 = ep_make(&classes[ci], 0);
+    ep_t k2 = ep_make(&classes[ci], 1);
+    ep_t k3 = ep_make(&classes[ci], 2);
 
     run_on(0, ep_install_fresh, &k1);
     CHECK(k1.ok, "5: class %u: the fresh install lost\n", ci);
@@ -566,9 +637,9 @@ static void item_entry_points(void) {
     run_on(1, ep_find, &f);
     CHECK(f.ok, "5: class %u: another thread did not find the object\n", ci);
     CHECK(f.slot == arts_shared_home(k1.cb) &&
-              table_of_slot(f.slot) == (int)oracle(k1.key),
+              table_of_slot(f.slot) == (int)oracle(k1.dense),
           "5: class %u: k1's slot is in table %d, want %u only\n", ci,
-          table_of_slot(f.slot), oracle(k1.key));
+          table_of_slot(f.slot), oracle(k1.dense));
 
     g_hook_key = k2.key;
     g_hook_home_null = g_hook_retired = 0;
@@ -576,9 +647,9 @@ static void item_entry_points(void) {
     CHECK(k2.ok && g_hook_home_null && g_hook_retired,
           "5: class %u: install %d, home unset %d, home-less retire %d\n", ci,
           k2.ok, g_hook_home_null, g_hook_retired);
-    CHECK(table_of_slot(arts_shared_home(k2.cb)) == (int)oracle(k2.key),
+    CHECK(table_of_slot(arts_shared_home(k2.cb)) == (int)oracle(k2.dense),
           "5: class %u: k2's slot is in table %d, want %u only\n", ci,
-          table_of_slot(arts_shared_home(k2.cb)), oracle(k2.key));
+          table_of_slot(arts_shared_home(k2.cb)), oracle(k2.dense));
     arts_shared_release(&k2.cb);
 
     g_drain_slot = NULL;
@@ -588,9 +659,9 @@ static void item_entry_points(void) {
     CHECK(k3.ok && g_drained == &g_park.link && g_drain_slot == k3.slot &&
               arts_shared_home(k3.cb) == k3.slot,
           "5: class %u: the drain did not take the park on its slot\n", ci);
-    CHECK(table_of_slot(k3.slot) == (int)oracle(k3.key),
+    CHECK(table_of_slot(k3.slot) == (int)oracle(k3.dense),
           "5: class %u: k3's slot is in table %d, want %u only\n", ci,
-          table_of_slot(k3.slot), oracle(k3.key));
+          table_of_slot(k3.slot), oracle(k3.dense));
 
     run_on(3, ep_retire, &k1);
     run_on(3, ep_retire, &k3);
@@ -632,18 +703,18 @@ static void div_sweep(uint64_t d, uint64_t nmax) {
 }
 
 static void item_reciprocal(void) {
-  const uint64_t n49 = ((uint64_t)1 << 49) - 1;
+  const uint64_t n50 = ((uint64_t)1 << L_KEY_BITS) - 1;
   for (uint64_t t = 1; t <= 65536; t++) {
-    div_sweep(t, n49);
+    div_sweep(t, n50);
   }
   static const uint64_t ts[] = {1, 3, 20, 64};
-  for (uint64_t nrank = 1; nrank <= ARTS_GUID_RANK_COUNT_MAX; nrank++) {
-    uint64_t slice = (ARTS_GUID_KEY_MASK + 1) / nrank;
+  for (uint64_t nrank = 1; nrank <= L_RANK_MAX; nrank++) {
+    uint64_t slice = ((uint64_t)1 << L_KEY_BITS) / nrank;
     for (unsigned i = 0; i < sizeof(ts) / sizeof(ts[0]); i++) {
       uint64_t kpt = slice / ts[i];
       div_check(slice - 1, kpt);
-      div_check(rnd() & ((ARTS_GUID_KEY_MASK + 1) - 1), kpt);
-      div_check(rnd() & ((ARTS_GUID_KEY_MASK + 1) - 1), slice);
+      div_check(rnd() & (((uint64_t)1 << L_KEY_BITS) - 1), kpt);
+      div_check(rnd() & (((uint64_t)1 << L_KEY_BITS) - 1), slice);
     }
   }
   for (int i = 0; i < 20000; i++) {
@@ -674,9 +745,13 @@ static void item_spread(void) {
   for (unsigned i = 0; i < T * CHUNK; i++) {
     arts_route_item_t *slot = NULL;
     arts_guid_t g = arts_guid_from_index(range, i);
+    uint64_t gk =
+        (((uint64_t)range >> 2) & (((uint64_t)1 << L_KEY_BITS) - 1)) + i;
+    CHECK((uint64_t)g == l_flat(0, gk, 1u),
+          "7: member %u is not the start word plus i << 2\n", i);
     arts_route_table_reserve_or_lookup(g, &slot);
     unsigned want = (1 + i / CHUNK) % T;
-    CHECK(table_of_slot(slot) == (int)want && oracle(g) == want,
+    CHECK(table_of_slot(slot) == (int)want && oracle(gk) == want,
           "7: member %u is in table %d, want %u\n", i, table_of_slot(slot),
           want);
   }
@@ -740,7 +815,7 @@ static int assert_before_node_init(void) {
     close(fds[0]);
     dup2(fds[1], STDERR_FILENO);
     close(fds[1]);
-    (void)arts_get_route_table(ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, 5));
+    (void)arts_get_route_table((arts_guid_t)l_flat(0, 5, 1u));
     _exit(0);
   }
   close(fds[1]);
@@ -771,6 +846,41 @@ static int assert_before_node_init(void) {
 }
 #endif
 
+/* ── 9. window input ────────────────────────────────────────────────────── */
+
+static void item_window(void) {
+  static const unsigned shifts[3] = {10, 16, 20};
+  const unsigned homes[3] = {0u, 1u, L_RANK_MAX - 1u};
+  for (unsigned si = 0; si < 3; si++) {
+    unsigned sh = shifts[si];
+    for (unsigned hi = 0; hi < 3; hi++) {
+      unsigned home = homes[hi];
+      for (uint64_t k = 1; k <= 100000u; k++) {
+        uint64_t we = get_route_table_key(l_flat(home, k, 1u), sh);
+        uint64_t wd = get_route_table_key(l_flat(home, k, 3u), sh);
+        CHECK(we == l_window_flat(home, k, 1u, sh) &&
+                  wd == l_window_flat(home, k, 3u, sh) && we != wd,
+              "9: shift %u home %u key %llu: event window %llu, EDT %llu\n", sh,
+              home, (unsigned long long)k, (unsigned long long)we,
+              (unsigned long long)wd);
+      }
+      /* Every size class, a short run of seqs; three classes the long run. */
+      for (uint64_t h = 0; h < 1023u; h++) {
+        uint64_t seqs = (h == 0 || h == 37 || h == 1022) ? 100000u : 200u;
+        uint64_t prev = ~(uint64_t)0;
+        for (uint64_t q = 1; q <= seqs; q++) {
+          uint64_t w = get_route_table_key(l_block(home, h, q), sh);
+          CHECK(w == l_window_block(home, h, q, sh) && w != prev,
+                "9: shift %u home %u szhint %llu seq %llu: window %llu\n", sh,
+                home, (unsigned long long)h, (unsigned long long)q,
+                (unsigned long long)w);
+          prev = w;
+        }
+      }
+    }
+  }
+}
+
 int main(void) {
 #ifndef NDEBUG
   if (!assert_before_node_init()) {
@@ -788,6 +898,7 @@ int main(void) {
   item_reciprocal();
   item_spread();
   item_node_init();
+  item_window();
   free_keys();
   arts_guid_generator_cleanup();
   if (g_failures != 0) {
@@ -797,6 +908,6 @@ int main(void) {
   printf("PASS route_table_placement: the oracle's table for every key "
          "class, the stagger, thread and rank-id agreement, entry-point "
          "agreement, exact reciprocals, a spread single-source set, node "
-         "init and cleanup\n");
+         "init and cleanup, the window input of both forms\n");
   return 0;
 }

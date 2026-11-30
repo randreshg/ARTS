@@ -62,8 +62,8 @@ extern "C" {
  * (0) or handing the key back when it found another object; only the retirer
  * knows which, so a reservation whose probe sequence covers the slot, and a
  * retire of the same object, wait that window out.  It is not 0, so a claim
- * skips the slot, and it carries kind ARTS_GUID_RESERVED (never a valid
- * object), so it equals no real GUID and a key search stops matching at once
+ * skips the slot, and its rank field is zero, which no GUID has, so it
+ * equals no real GUID and a key search stops matching at once
  * — a request arriving mid-teardown resolves to a new reservation of the key,
  * which publishes only after the retire settles. */
 #define ARTS_ROUTE_KEY_RETIRING ((arts_guid_t)1)
@@ -98,8 +98,9 @@ struct arts_route_item_s {
    *   a mirror table's claim (arts_route_table_search_for_empty: acq_rel CAS
    *     0 -> GUID) and a mirror slot's teardown (relaxed store of 0 after the
    *     teardown's stop).
-   * BUSY, CLAIM(v) and LOST(v) carry kind ARTS_GUID_RESERVED and equal no
-   * GUID.  Every load that decides on the word is acquire, so what a writer
+   * BUSY, CLAIM(v) and LOST(v) have a zero rank field and equal no GUID; no
+   * word with a zero rank field is ever reserved, published or looked up.
+   * Every load that decides on the word is acquire, so what a writer
    * did to the slot before its write is visible to a reader that sees the
    * write; loads once the other runtime threads have stopped are relaxed. */
   _Atomic(arts_guid_t) key;
@@ -317,13 +318,15 @@ bool arts_route_table_set_destroyed_if(arts_guid_t key, arts_shared_ptr_t cb);
 bool arts_route_table_set_destroyed_item(arts_guid_t key, arts_shared_ptr_t cb);
 
 /* Type-aware safe lookups: return a caller-owned cb handle (strong ref held)
- * or NULL if the slot is absent / destroyed / a kind mismatch.  Use
+ * or NULL if the slot is absent / destroyed / a kind mismatch (a word with a
+ * zero rank field is of no kind and is refused before any search).  Use
  * arts_shared_get(h) for the object and arts_shared_release(&h) when done. */
 arts_shared_ptr_t arts_route_table_lookup_event(arts_guid_t guid);
 arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t guid);
 arts_shared_ptr_t arts_route_table_lookup_edt(arts_guid_t guid);
 
-/* Kind-agnostic handle lookup (no kind validation). */
+/* Kind-agnostic handle lookup (no kind validation).  `key`'s rank field is
+ * not zero (a Debug build asserts it, as the two reservations below do). */
 arts_shared_ptr_t arts_route_table_lookup(arts_guid_t key);
 
 /* `key`'s object for a flow that may already hold it: when `h` is live it is
@@ -371,7 +374,7 @@ bool arts_route_item_install_data(arts_route_item_t *item, void *obj,
 /* Slot reserve or lookup — returns the route_item that publishes `key`,
  * reserving one (value == NULL) if none does.  No reservation waits on
  * another; the one wait is a retire's window.  The OoO engine (arts/ooo.h)
- * uses this to reach a slot's ooo_list. */
+ * uses this to reach a slot's ooo_list.  `key`'s rank field is not zero. */
 void arts_route_table_reserve_or_lookup(arts_guid_t key,
                                         arts_route_item_t **out);
 
@@ -383,7 +386,8 @@ void arts_route_table_reserve_or_lookup(arts_guid_t key,
  * probe sequence publishes it at once, with no claim, fence or settle, and the
  * reservation never waits.  The caller must not name the GUID anywhere (a
  * message, a parameter, a shared word) before this returns; a Debug build
- * ends the process when another reservation of it is visible. */
+ * ends the process when another reservation of it is visible.  `key`'s rank
+ * field is not zero. */
 void arts_route_table_reserve_fresh(arts_guid_t key, arts_route_item_t **out);
 
 void arts_route_table_iterator_reset(arts_route_table_iterator_t *iter,

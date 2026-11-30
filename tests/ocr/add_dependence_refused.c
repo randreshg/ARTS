@@ -6,17 +6,21 @@
  * both GUIDs (ARTS_ERROR: exit status 1) before anything is satisfied,
  * registered or sent:
  *   - arts_add_dependence, the polymorphic entry: a destination that is
- *     neither an EDT nor an event, whatever the source, or a source that is
- *     neither NULL_GUID, a data block nor an event;
+ *     neither an EDT nor an event, whatever the source, or a source whose
+ *     lowest bit is set (so it is no value) and that is no event: an EDT's
+ *     GUID or an odd word that names nothing.  A source with its lowest bit
+ *     clear is delivered as a value and is never refused;
  *   - arts_event_add_dependence_to_edt: a source that is not an event, or a
  *     destination that is not an EDT;
  *   - arts_event_add_dependence_to_event: a source or a destination that is
  *     not an event.
  *
  * argv[1] names the entry (polymorphic, to_edt, to_event) and argv[2] the pair
- * as "<source>-<destination>", each of null, db, event or edt.  Every word
- * but null is a live object the test made: a data block it created and
- * released, an event, an EDT that waits for a dependence nothing satisfies.
+ * as "<source>-<destination>", each of null, db, event, edt or oddvalue.  Every
+ * word but null and oddvalue is a live object the test made: a data block it
+ * created and released, an event, an EDT that waits for a dependence nothing
+ * satisfies; oddvalue is the word 5, which has its lowest bit set and names
+ * no object.
  * A call that is let through returns, and the run then ends with status 0 and
  * without the error line.
  */
@@ -57,8 +61,11 @@ static arts_guid_t guid_of(const char *word, size_t length) {
   if (is_word(word, length, "edt")) {
     return arts_edt_create(never_runs, 0, NULL, 1, NULL);
   }
+  if (is_word(word, length, "oddvalue")) {
+    return (arts_guid_t)5;
+  }
   arts_printf("FAIL: add_dependence_refused: '%.*s' is none of null, db, "
-              "event, edt\n",
+              "event, edt, oddvalue\n",
               (int)length, word);
   arts_abort(2);
   return NULL_GUID;

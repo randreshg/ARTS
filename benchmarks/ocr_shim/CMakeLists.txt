@@ -155,6 +155,30 @@ if(ARTS_BUILD_TESTS AND ARTS_TEST_REFERENCE_TREE)
     endforeach()
 endif()
 
+# ocrDbRelease(NULL_GUID) releases nothing and answers success, so the hold
+# keeps its slot and bytes and the program goes on to a normal end.  No cell
+# changes it, so it is built and registered in the reference tree only.
+add_executable(ocr_shim_db_release_null EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/tests/shim/db_release_null.c
+    $<TARGET_OBJECTS:ocr_arts_objects>)
+target_include_directories(ocr_shim_db_release_null PRIVATE
+    ${OCR_ROOT}/inc ${SHIM_OCR_OPTIONS_DIR})
+target_compile_definitions(ocr_shim_db_release_null PRIVATE
+    ${SHIM_OCR_TYPE_DEFINE})
+set_property(TARGET ocr_shim_db_release_null PROPERTY
+    POSITION_INDEPENDENT_CODE OFF)
+target_compile_options(ocr_shim_db_release_null PRIVATE ${ARTS_NON_PIE_COMPILE_OPTIONS})
+target_link_options(ocr_shim_db_release_null PRIVATE ${ARTS_NON_PIE_LINK_OPTIONS})
+target_link_libraries(ocr_shim_db_release_null PRIVATE arts_static)
+if(ARTS_BUILD_TESTS AND ARTS_TEST_REFERENCE_TREE)
+    set_target_properties(ocr_shim_db_release_null PROPERTIES
+        EXCLUDE_FROM_ALL FALSE)
+    register_single_node_test(ocr_shim_db_release_null TIMEOUT 30)
+    set_tests_properties(ocr_shim_db_release_null PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: ocrDbRelease\\(NULL_GUID\\) changes nothing"
+        FAIL_REGULAR_EXPRESSION "FAIL")
+endif()
+
 # An EW dependence is refused with an abort, a death by a signal the runner
 # cannot be told to expect, so a bash wrapper turns SIGABRT's status (134) into
 # 0 and any other end into a failure; the refusal line is the pass regex.  No

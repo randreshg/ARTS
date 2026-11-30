@@ -62,8 +62,10 @@ extern "C" {
  *  Fundamental typedefs shared by the entire runtime.
  *  @{ */
 
-/** Globally Unique Identifier — 64-bit bitfield encoding type, rank, and key.
- */
+/** Globally Unique Identifier — a 64-bit word: the home rank plus one in its
+ *  top 12 bits, then an EDT's or an event's key and 2-bit tag, or a data
+ *  block's size hint and sequence number above six clear bits.  No bit is a
+ *  kind; a word whose top 12 bits are zero names nothing. */
 typedef intptr_t arts_guid_t;
 
 /** Sentinel value representing an invalid or absent GUID. */
@@ -73,27 +75,28 @@ typedef intptr_t arts_guid_t;
 
 /* ========================================================================= */
 /** @defgroup type_enum Type / Access-Mode Enumeration
- *  Every GUID carries a kind tag from this enum.
+ *  Object kinds, access modes and storage subtypes.
  *  @{ */
 
 /**
- * @brief GUID object kind tag.
+ * @brief GUID object kind.
  *
- * Identifies what kind of object a GUID refers to.  Encoded in the
- * GUID's 2-bit kind field (ARTS_GUID_TYPE_BITS = 2 → 4 valid values
- * + sentinel).  Bit encoding: RESERVED=00, DB=01, EVENT=10, EDT=11.
- * Zero-initialized GUIDs decode to RESERVED (never a valid object).
+ * What kind of object a GUID names, as @c arts_guid_get_kind decodes it from
+ * the object's own name: a word whose rank field (its top 12 bits) is zero
+ * is RESERVED (NULL_GUID among them); otherwise a clear lowest bit is a
+ * DataBlock's name, and the two lowest bits 01 an event's GUID and 11 an
+ * EDT's.  No bit of a GUID is a kind field.
  *
- * All datablocks share the single ARTS_GUID_DB tag; the DB storage
+ * All datablocks share the single ARTS_GUID_DB kind; the DB storage
  * subtype is specified via arts_db_types_t at creation time.
  * Access modes (read/write) are separate — see arts_db_access_mode_t.
  */
 typedef enum {
-  ARTS_GUID_RESERVED = 0, /**< Reserved sentinel; never produced.  NULL = 0. */
-  ARTS_GUID_DB = 1,       /**< DataBlock (kind bits 01). */
-  ARTS_GUID_EVENT = 2, /**< Latch-based synchronization event (kind bits 10). */
-  ARTS_GUID_EDT = 3,   /**< Event-Driven Task (kind bits 11). */
-  ARTS_GUID_LAST = 4   /**< Sentinel — first invalid kind value (= 4). */
+  ARTS_GUID_RESERVED = 0, /**< Names nothing: a zero rank field (NULL_GUID). */
+  ARTS_GUID_DB = 1,       /**< DataBlock (lowest bit clear). */
+  ARTS_GUID_EVENT = 2,    /**< Latch-based synchronization event (tag 01). */
+  ARTS_GUID_EDT = 3,      /**< Event-Driven Task (tag 11). */
+  ARTS_GUID_LAST = 4      /**< Sentinel — first invalid kind value (= 4). */
 } arts_guid_kind_t;
 
 /**
@@ -121,7 +124,7 @@ typedef enum {
  * @brief DataBlock subtype (stored in @c arts_db_s.db_type, NOT in the GUID).
  *
  * Specifies the storage class of a DataBlock.  All subtypes share the same
- * @c ARTS_GUID_DB kind tag; the subtype is carried inside the DB descriptor.
+ * @c ARTS_GUID_DB kind; the subtype is carried inside the DB descriptor.
  * Naming convention: ARTS_DB_<storage>.  For ARTS_DB, consistency is
  * governed by the build-time memory model and coherence protocol; the GPU
  * subtypes carry no DB-level coherence (hardware coherence only).
@@ -161,7 +164,7 @@ typedef enum {
 /**
  * @brief EDT subtype (stored in @c arts_edt_s.edt_type, NOT in the GUID).
  *
- * All EDTs share the single @c ARTS_GUID_EDT kind tag in the GUID; the subtype
+ * All EDTs share the single @c ARTS_GUID_EDT kind and tag; the subtype
  * is carried inside the EDT descriptor.  CPU and GPU EDTs differ in scheduling
  * and execution but share the same GUID kind.
  */
@@ -419,7 +422,7 @@ typedef struct {
   bool channel;
   /** Pre-reserved GUID.  NULL_GUID = auto-allocate (default).  When non-zero,
    *  it is an event GUID (@c ARTS_GUID_EVENT); a GUID of another kind ends
-   *  the run with an error.  The GUID's rank field is authoritative and
+   *  the run with an error.  The GUID's home rank is authoritative and
    *  overrides @c rank above.  A create of a GUID whose event is live waits,
    *  parked at the home, until that event is destroyed, and then installs as
    *  the GUID's next event.  Two creates of one GUID with no destroy between
@@ -590,12 +593,18 @@ arts_guid_t arts_guid_reserve(arts_guid_kind_t kind, unsigned int rank);
  * @brief Check whether @p guid is local to this node.
  *
  * @param guid GUID to test.
- * @return @c true if the GUID belongs to this node, @c false otherwise.
+ * @return @c true if the GUID's home is this node (@c arts_guid_get_rank),
+ *         @c false otherwise, NULL_GUID included.
  */
 bool arts_guid_is_local(arts_guid_t guid);
 
 /**
  * @brief Return the rank of the node that owns @p guid.
+ *
+ * The GUID's top 12 bits hold its home rank plus one, so a run has at most
+ * 4094 ranks.  A word whose top 12 bits are zero (NULL_GUID among them)
+ * decodes to 4095 and a round-robin range's start word to 4094; neither is a
+ * rank of any run.
  *
  * @param guid GUID to query.
  * @return Node rank.
@@ -603,10 +612,15 @@ bool arts_guid_is_local(arts_guid_t guid);
 unsigned int arts_guid_get_rank(arts_guid_t guid);
 
 /**
- * @brief Return the kind tag encoded in @p guid.
+ * @brief Return the kind of the object @p guid names (see arts_guid_kind_t).
+ *
+ * It answers for an object's own name: an EDT's or an event's GUID, a
+ * DataBlock's name, NULL_GUID (@c ARTS_GUID_RESERVED).  It cannot tell a
+ * value from a name: a value whose top 12 bits are not zero decodes to the
+ * kind its low bits spell.
  *
  * @param guid GUID to query.
- * @return The arts_guid_kind_t stored in the GUID.
+ * @return The kind its bits decode to.
  */
 arts_guid_kind_t arts_guid_get_kind(arts_guid_t guid);
 
@@ -766,6 +780,7 @@ void arts_edt_set_result(arts_guid_t result_guid);
  *
  * A completed EDT needs no destroy: its completion retires its GUID, and a
  * destroy that reaches the home after that waits for the GUID's next install.
+ * @c NULL_GUID names no EDT: the call does nothing and sends nothing.
  *
  * @param guid GUID of the EDT to cancel.
  */
@@ -820,7 +835,9 @@ void arts_event_satisfy(arts_guid_t event_guid, arts_guid_t data_guid);
  *
  * Cross-rank: the call is forwarded to the event's home rank via
  * MSG_EVENT_SATISFY_SLOT.  Callers MUST NOT attempt to
- * inspect fire state locally (no public API exposes it).
+ * inspect fire state locally (no public API exposes it).  @c NULL_GUID as
+ * @p event_guid names no event: the call does nothing and sends nothing (and
+ * so does arts_event_satisfy).
  */
 void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
                              uint32_t slot);
@@ -841,7 +858,8 @@ void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
  * An EDT takes exactly @c depc satisfies, control dependences included.  A
  * satisfy that reaches the EDT, while it is still installed, after all of them
  * is the same kind of program error: that rank ends the process with a fatal
- * error naming the EDT and its dependence count.
+ * error naming the EDT and its dependence count.  @c NULL_GUID as
+ * @p edt_guid names no EDT: the call does nothing and sends nothing.
  */
 void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
                            arts_guid_t data_guid, arts_db_access_mode_t mode);
@@ -889,7 +907,8 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
  * Removes the route_table entry via atomic claim-and-NULL.  The same GUID
  * may be re-created afterward (the destroyed slot is indistinguishable
  * from an uninitialized slot). Any in-flight satisfies / add_dependences for
- * this GUID are routed through the OoO queue automatically.
+ * this GUID are routed through the OoO queue automatically.  @c NULL_GUID
+ * names no event: the call does nothing and sends nothing.
  */
 void arts_event_destroy(arts_guid_t guid);
 
@@ -905,30 +924,33 @@ void arts_event_destroy(arts_guid_t guid);
 arts_guid_t arts_current_group(void);
 
 /**
- * @brief Wire a source (event or DB) to a destination (EDT or event).
+ * @brief Wire a source (event, DB or value) to a destination (EDT or event).
  *
- * OCR's polymorphic entry: it reads the kinds of @p source and
- * @p destination from their GUIDs and acts as one of the four typed entries —
+ * OCR's polymorphic entry: it reads the kind of @p destination from its GUID
+ * and the lowest bit of @p source, and acts as one of the four typed entries —
  * no own wire or handler:
  *   - @c source is an event, @c destination is an EDT
  *                            → as @c arts_event_add_dependence_to_edt;
  *   - @c source is an event, @c destination is an event
  *                            → as @c arts_event_add_dependence_to_event
  *                              (@p mode is not used);
- *   - @c source is NULL / DB, @c destination is an EDT
+ *   - @c source's lowest bit is clear, @c destination is an EDT
  *                            → @c arts_edt_satisfy_slot;
- *   - @c source is NULL / DB, @c destination is an event
+ *   - @c source's lowest bit is clear, @c destination is an event
  *                            → @c arts_event_satisfy_slot
  *                              (@p mode is not used).
- * Any other pair is a program error: a @p destination that is neither an EDT
- * nor an event, or a @p source that is neither @c NULL_GUID, a DataBlock nor
- * an event, ends the run with a fatal error naming both GUIDs.
+ * A source whose lowest bit is clear (NULL_GUID, a DataBlock's name or any
+ * other even word) is delivered at once as a value, whether or not it names a
+ * block; @p mode says what it is, and a read or write slot whose word names
+ * no block ends the run when the EDT acquires it.  Any other pair is a program
+ * error: a @p destination that is neither an EDT nor an event, or a
+ * @p source whose lowest bit is set and that names no event (an EDT's GUID
+ * among them), ends the run with a fatal error naming both GUIDs.
  * The dep mode rides on the satisfy at fire time (stored in the event's
  * waiter metadata), so there is no separate up-front mode-set message.
- * To deliver a raw value directly, use arts_edt_satisfy_slot or
- * arts_event_satisfy_slot; @p source here always denotes an object or NULL.
  *
- * @param source      Source event or DB GUID (or @c NULL_GUID).
+ * @param source      Source event GUID, or a value (@c NULL_GUID, a DB's
+ *                    name, any even word).
  * @param destination Destination EDT or event GUID.
  * @param slot        Dependency slot on the destination.
  * @param mode        Access mode for DB data (@c DB_MODE_RO, @c DB_MODE_RW,
@@ -1123,6 +1145,12 @@ void arts_db_publish(arts_guid_t guid);
  * nothing orders the delivery of the two messages; the runtime absorbs it.
  * Storage is freed when that round has ended and the last outstanding
  * reference drops.
+ *
+ * @c NULL_GUID names no block: the call prints a warning and returns.  Any
+ * other word whose home is no rank of this run names no block either, and
+ * ends the run with an error naming it before anything is sent; a word whose
+ * home is a rank of the run goes there, and one that names no block of that
+ * home ends the run there.
  *
  * @param guid DataBlock GUID.
  */

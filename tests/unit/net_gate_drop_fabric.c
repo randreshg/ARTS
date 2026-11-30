@@ -517,7 +517,7 @@ static void send_answer(uint64_t token) {
   struct arts_msg_cache_destroy_ack_packet_s p;
   memset(&p, 0, sizeof(p));
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY_ACK);
-  p.db_guid = (arts_guid_t)0x5eed;
+  p.db_guid = ARTS_GUID_DB_MAKE(0u, 0u, 0x5eedu);
   p.home_token = token;
   arts_net_send_core(0, (char *)&p, sizeof(p), NULL, 0, 0, NULL);
 }

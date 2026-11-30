@@ -13,18 +13,41 @@ Bitfield Layout
 
 .. code-block:: text
 
-   ┌──────────┬──────────────────┬────────────────────────────────────────┐
-   │ kind (2) │   rank (14)      │              key (48)                  │
-   └──────────┴──────────────────┴────────────────────────────────────────┘
-    Bits 63–62    Bits 61–48                   Bits 47–0
+An EDT's or an event's GUID:
 
-- **kind** (2 bits): Object kind from :c:enum:`arts_guid_kind_t`
-  (``ARTS_GUID_DB`` / ``ARTS_GUID_EVENT`` / ``ARTS_GUID_EDT``; the
-  all-zero pattern is the reserved/NULL sentinel).
-- **rank** (14 bits): Node that owns the object (up to 16 382 nodes).
-- **key** (48 bits): Node-local unique key, stored in the
-  least-significant bits so that GUID-range arithmetic reduces to plain
-  integer addition.
+.. code-block:: text
+
+   ┌───────────────┬──────────────────────────────────────────┬─────────┐
+   │ rank + 1 (12) │                 key (50)                 │ tag (2) │
+   └───────────────┴──────────────────────────────────────────┴─────────┘
+    Bits 63–52              Bits 51–2                          Bits 1–0
+
+A data block's name:
+
+.. code-block:: text
+
+   ┌───────────────┬─────────────┬───────────────┬────────────────────┐
+   │ rank + 1 (12) │ szhint (10) │    seq (36)   │  six clear bits    │
+   └───────────────┴─────────────┴───────────────┴────────────────────┘
+    Bits 63–52       Bits 51–42     Bits 41–6        Bits 5–0
+
+- **rank + 1** (12 bits): the home node of the object plus one, so a run has
+  at most 4 094 nodes.  A word whose rank field is zero names nothing:
+  ``NULL_GUID`` and every small value have it.  The field 4 095 appears only
+  in the start word of a round-robin range.
+- **key** (50 bits) of an EDT or an event: node-local unique key.  GUID-range
+  arithmetic steps in units of the key, so a range's *i*-th member on one
+  rank is its start word plus ``i << 2``, which never reaches the tag.
+- **tag** (2 bits) of an EDT or an event: the lowest bit is set, and bit 1
+  tells an EDT (``11``) from an event (``01``).
+- **szhint** and **seq** of a data block: a bound on the block's size and a
+  sequence number of its home; the six lowest bits of a block's name are
+  clear.
+
+No bit of a GUID is a kind.  :c:func:`arts_guid_get_kind` decodes the kind of
+an object's own name: the reserved kind for a word whose rank field is zero,
+a data block when the lowest bit is clear, otherwise an event (tag ``01``) or
+an EDT (tag ``11``).  It cannot tell a value from a name.
 
 Inspecting GUIDs
 ----------------
@@ -36,6 +59,9 @@ Inspecting GUIDs
    unsigned int rank = arts_guid_get_rank(guid);
    arts_guid_kind_t kind = arts_guid_get_kind(guid);
    bool local = arts_guid_is_local(guid);
+
+``arts_guid_get_rank(NULL_GUID)`` is 4 095, which is no rank of any run, and
+``arts_guid_is_local(NULL_GUID)`` is false.
 
 GUID Ranges
 -----------
@@ -57,7 +83,8 @@ Round-Robin Allocation
 ~~~~~~~~~~~~~~~~~~~~~~
 
 To distribute the homes of a range evenly across nodes, pass the
-``ARTS_HINT_ROUND_ROBIN`` sentinel rank (``home = idx % nrank``); every
+``ARTS_HINT_ROUND_ROBIN`` sentinel rank (member ``idx`` is homed on rank
+``idx % nrank`` and takes the key ``base + idx / nrank``); every
 rank that derives members needs the range GUID, which one EDT passes on
 (see `Names shared across ranks`_):
 
@@ -122,6 +149,12 @@ GUID.  Always check against it before dereferencing:
    if (guid != NULL_GUID) {
        /* safe to use */
    }
+
+``NULL_GUID`` names no EDT and no event: :c:func:`arts_edt_destroy`,
+:c:func:`arts_edt_satisfy_slot`, :c:func:`arts_event_destroy`,
+:c:func:`arts_event_satisfy` and :c:func:`arts_event_satisfy_slot` called
+with it as their object do nothing and send nothing.
+:c:func:`arts_db_destroy` of it prints a warning and returns.
 
 .. _labeled-guid-reuse:
 

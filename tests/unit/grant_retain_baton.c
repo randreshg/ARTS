@@ -139,7 +139,7 @@ static void fail(const char *what) {
 
 /* The home descriptor's control block: the counts the tenures take on it,
  * beyond the install's, which this test does not model. */
-#define DB_GUID ((arts_guid_t)0x6b6bu)
+#define DB_GUID ARTS_GUID_DB_MAKE(0u, 0u, 0x6b6bu)
 static struct arts_shared_s *const g_cb = (struct arts_shared_s *)0x2000;
 static _Atomic(int64_t) g_counts;
 arts_shared_ptr_t arts_shared_copy(arts_shared_ptr_t b) {

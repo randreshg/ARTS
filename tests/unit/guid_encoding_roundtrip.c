@@ -12,12 +12,26 @@
  * arts_global_rank_id/count, arts_abort, arts_malloc/calloc/free) are
  * shimmed with libc-backed definitions.
  *
+ * The layout under test, restated here once so no oracle reads a field
+ * through the macro or function it judges (F is the rank field, bits 63-52,
+ * the home rank plus one):
+ *
+ *   EDT or event  [ F : 12 | key : 50 | tag : 2 ]   tag 11 an EDT, 01 an event
+ *   data block    [ F : 12 | szhint : 10 | seq : 36 | 000000 ]
+ *   no name       a word with F = 0 (NULL_GUID, the route table's markers,
+ *                 values); F = 4095 only in a round-robin range's start word
+ *   dense key     an EDT's or an event's key; a block's [szhint | seq]
+ *
  * Properties asserted (all single-threaded — pure encoding contracts):
  *
- *   1. Field round-trip: ARTS_GUID_MAKE_FLAT(kind, rank, key) decodes back
- *      via get_kind / get_rank / ARTS_GUID_FLAT_KEY, and ARTS_GUID_DB_MAKE
- *      (rank, szhint, seq) via get_kind / get_rank / ARTS_GUID_DB_GET_SZHINT
- *      / ARTS_GUID_DB_GET_SEQ, with no cross-field bleed.
+ *   1. Field round-trip: ARTS_GUID_MAKE_FLAT(kind, rank, key) and
+ *      ARTS_GUID_DB_MAKE(rank, szhint, seq) equal the words the test builds
+ *      from its own field values and decode back by get_kind / get_rank /
+ *      the field extractors; the dense route key equals the key (a flat
+ *      word) or szhint << 36 | seq (a block name), consecutive keys and
+ *      seqs give consecutive dense keys; every name is 2^52 or more and no
+ *      name is -1 or -2; the decodes of NULL_GUID, the marker words and a
+ *      word with F = 0 (RESERVED, rank 4095), and of every F.
  *   2. is_local matches arts_global_rank_id.
  *   3. A contiguous reserve_range of events mints `size` distinct GUIDs;
  *      from_index / index_from are exact inverses over [0,size); index_from
@@ -37,7 +51,7 @@
  *   7. Node init alone fixes the geometry, from the rank, the rank count and
  *      the rank's thread count.  Over simulated ranks of 2-5 threads each,
  *      every thread block lies in its rank's slice [r*S, (r+1)*S),
- *      S = 2^48 / N, no two blocks overlap, each thread's mints stay in its
+ *      S = 2^50 / N, no two blocks overlap, each thread's mints stay in its
  *      block, and each rank's data-block mints name that rank.
  *   8. Two ranks that run the same sequence (arts_guid_reserve and an
  *      explicit-rank arts_guid_reserve_range for EDTs and events, creates'
@@ -49,8 +63,8 @@
  *   9. The rank's one DB seq counter starts at 1 after node init and is 0
  *      before it; seq 0 is never minted; a thread's consecutive mints are
  *      consecutive inside its chunk of 2^14 seqs and the next chunk is the
- *      counter's next span; the last chunk of the 2^38 seq space is leased
- *      whole and the one after it is a hard error; a mint before node init
+ *      counter's next span; the last chunk of the 2^36 seq space is leased
+ *      whole and the mint after it is a hard error; a mint before node init
  *      is a hard error.
  */
 
@@ -95,6 +109,49 @@ ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #define MAX_THREADS 5u
 
+/* The layout under test, from the table above. */
+#define L_RANK_SHIFT 52
+#define L_KEY_SHIFT 2
+#define L_KEY_BITS 50
+#define L_SZ_SHIFT 42
+#define L_SEQ_SHIFT 6
+#define L_SEQ_BITS 36
+#define L_TAG_EVENT 1u
+#define L_TAG_EDT 3u
+#define L_RANK_MAX 4094u  /* ranks in a run; rank r is stored as r + 1 */
+#define L_DIST_RANK 4094u /* the round-robin range's home; its F is 4095 */
+_Static_assert(ARTS_GUID_RANK_COUNT_MAX == L_RANK_MAX,
+               "a run has exactly the ranks the rank field holds below its "
+               "sentinel");
+_Static_assert(ARTS_DISTRIBUTED_RANK == L_DIST_RANK,
+               "the round-robin range's home is the first value past the "
+               "ranks");
+
+static uint64_t l_flat(unsigned int rank, uint64_t key, unsigned int tag) {
+  return ((uint64_t)(rank + 1u) << L_RANK_SHIFT) | (key << L_KEY_SHIFT) |
+         (uint64_t)tag;
+}
+
+static uint64_t l_block(unsigned int rank, uint64_t szhint, uint64_t seq) {
+  return ((uint64_t)(rank + 1u) << L_RANK_SHIFT) | (szhint << L_SZ_SHIFT) |
+         (seq << L_SEQ_SHIFT);
+}
+
+static uint64_t l_field(uint64_t w) { return w >> L_RANK_SHIFT; }
+
+static uint64_t l_seq(uint64_t w) {
+  return (w >> L_SEQ_SHIFT) & (((uint64_t)1 << L_SEQ_BITS) - 1);
+}
+
+static uint64_t l_key(uint64_t w) {
+  return (w >> L_KEY_SHIFT) & (((uint64_t)1 << L_KEY_BITS) - 1);
+}
+
+/* The rank a field names: F - 1, with F = 0 (no name) wrapping to 4095. */
+static unsigned int l_rank_of_field(uint64_t f) {
+  return (unsigned int)((f + 4095u) & 4095u);
+}
+
 static void node_fini(void) {
   if (arts_node_info.keys != NULL) {
     for (unsigned int t = 0; t < arts_node_info.total_thread_count; t++) {
@@ -127,7 +184,7 @@ static void node_init(unsigned int rank, unsigned int nrank,
  * NULL when it does. */
 static const char *geometry_mismatch(unsigned int r, unsigned int n,
                                      unsigned int t) {
-  uint64_t slice = ((uint64_t)1 << ARTS_GUID_KEY_BITS) / n;
+  uint64_t slice = ((uint64_t)1 << L_KEY_BITS) / n;
   if (arts_guid_table_count != t) {
     return "arts_guid_table_count";
   }
@@ -165,9 +222,30 @@ static void exhaust_db_space(void) {
   /* The rank's counter at the space's last seqs: the next chunk lease runs
    * past it. */
   node_init(0, 1, 1);
-  atomic_store_explicit(&db_seq_next, ARTS_GUID_DB_SEQ_MASK + 1 - 4,
+  atomic_store_explicit(&db_seq_next, ((uint64_t)1 << L_SEQ_BITS) - 4,
                         memory_order_relaxed);
   (void)arts_db_guid_mint(64);
+}
+
+/* The last chunk of the 2^36 seq space is leased whole; the mint after its
+ * last seq is a hard error. */
+static void exhaust_after_last_chunk(void) {
+  node_init(0, 1, 1);
+  atomic_store_explicit(&db_seq_next,
+                        ((uint64_t)1 << L_SEQ_BITS) - ARTS_GUID_DB_CHUNK,
+                        memory_order_relaxed);
+  for (uint64_t i = 0; i < ARTS_GUID_DB_CHUNK; i++) {
+    (void)arts_db_guid_mint(0);
+  }
+  (void)arts_db_guid_mint(0);
+}
+
+static void exhaust_last_key_plus_one(void) {
+  node_init(0, 1, 1);
+  *arts_guid_generator_get_key(0, ARTS_GUID_EDT) =
+      arts_guid_keys_per_thread - 2;
+  (void)arts_guid_create_for_rank(0, ARTS_GUID_EDT);
+  (void)arts_guid_create_for_rank(0, ARTS_GUID_EDT);
 }
 
 static void mint_before_init(void) {
@@ -227,58 +305,174 @@ static int cmp_u64(const void *a, const void *b) {
 
 int main(void) {
 
-  /* ---- Test 1: field round-trip, no cross-field bleed. ---- */
-  const unsigned ranks[] = {0u, 1u, 4242u, ARTS_GUID_RANK_COUNT_MAX - 1u,
-                            ARTS_DISTRIBUTED_RANK,
-                            (unsigned)ARTS_GUID_RANK_MASK};
-  const unsigned nranks = sizeof(ranks) / sizeof(ranks[0]);
-  const arts_guid_kind_t flat_kinds[] = {ARTS_GUID_EVENT, ARTS_GUID_EDT};
-  for (unsigned t = 0; t < 2; t++) {
-    uint64_t keys[] = {1u, 0xABCDEFu, (ARTS_GUID_KEY_MASK >> 1) + 1u,
-                       ARTS_GUID_KEY_MASK};
+  /* ---- Test 1: field round-trip against the layout above, no cross-field
+   * bleed. ---- */
+  {
+    const unsigned ranks[] = {0u, 1u, 2046u, 2047u, 4093u, L_DIST_RANK};
+    const unsigned nranks = sizeof(ranks) / sizeof(ranks[0]);
+    const arts_guid_kind_t flat_kinds[] = {ARTS_GUID_EVENT, ARTS_GUID_EDT};
+    const unsigned tags[] = {L_TAG_EVENT, L_TAG_EDT};
+    const uint64_t keys[] = {0u, 1u, (uint64_t)1 << 49,
+                             ((uint64_t)1 << L_KEY_BITS) - 2u};
+    for (unsigned t = 0; t < 2; t++) {
+      for (unsigned ri = 0; ri < nranks; ri++) {
+        for (unsigned ki = 0; ki < 4; ki++) {
+          arts_guid_t g =
+              ARTS_GUID_MAKE_FLAT(flat_kinds[t], ranks[ri], keys[ki]);
+          uint64_t w = l_flat(ranks[ri], keys[ki], tags[t]);
+          if ((uint64_t)g != w) {
+            FAIL("flat word [rank %u | key %lu | tag %u] built as %lx, "
+                 "not %lx\n",
+                 ranks[ri], (unsigned long)keys[ki], tags[t], (unsigned long)g,
+                 (unsigned long)w);
+          }
+          if (arts_guid_get_kind(g) != flat_kinds[t]) {
+            FAIL("kind decode %u != %u\n", (unsigned)arts_guid_get_kind(g),
+                 (unsigned)flat_kinds[t]);
+          }
+          if (arts_guid_get_rank(g) != ranks[ri]) {
+            FAIL("rank decode %u != %u\n", arts_guid_get_rank(g), ranks[ri]);
+          }
+          if (ARTS_GUID_FLAT_KEY(g) != keys[ki] || l_key(w) != keys[ki]) {
+            FAIL("key decode %lu != %lu\n",
+                 (unsigned long)ARTS_GUID_FLAT_KEY(g), (unsigned long)keys[ki]);
+          }
+          if (arts_guid_route_key(g) != keys[ki]) {
+            FAIL("dense key of a flat word %lx is %lu, not its key %lu\n",
+                 (unsigned long)w, (unsigned long)arts_guid_route_key(g),
+                 (unsigned long)keys[ki]);
+          }
+          if (w < ((uint64_t)1 << L_RANK_SHIFT) || w == (uint64_t)-1 ||
+              w == (uint64_t)-2) {
+            FAIL("flat word %lx is no name\n", (unsigned long)w);
+          }
+        }
+      }
+    }
+    /* Block names: every szhint a mint can encode, seqs at both ends. */
+    const uint64_t seqs[] = {1u, 2u, ((uint64_t)1 << L_SEQ_BITS) - 1u};
     for (unsigned ri = 0; ri < nranks; ri++) {
-      for (unsigned ki = 0; ki < 4; ki++) {
-        arts_guid_t g = ARTS_GUID_MAKE_FLAT(flat_kinds[t], ranks[ri], keys[ki]);
-        if (arts_guid_get_kind(g) != flat_kinds[t]) {
-          FAIL("kind decode %u != %u\n", (unsigned)arts_guid_get_kind(g),
-               (unsigned)flat_kinds[t]);
-        }
-        if (arts_guid_get_rank(g) != ranks[ri]) {
-          FAIL("rank decode %u != %u\n", arts_guid_get_rank(g), ranks[ri]);
-        }
-        if (ARTS_GUID_FLAT_KEY(g) != keys[ki]) {
-          FAIL("key decode %lu != %lu\n", (unsigned long)ARTS_GUID_FLAT_KEY(g),
-               (unsigned long)keys[ki]);
+      for (uint64_t sz = 0; sz <= 1022u; sz++) {
+        for (unsigned si = 0; si < 3; si++) {
+          arts_guid_t g = ARTS_GUID_DB_MAKE(ranks[ri], sz, seqs[si]);
+          uint64_t w = l_block(ranks[ri], sz, seqs[si]);
+          if ((uint64_t)g != w || (w & 63u) != 0 ||
+              w < ((uint64_t)1 << L_RANK_SHIFT) || w == (uint64_t)-1 ||
+              w == (uint64_t)-2) {
+            FAIL("block name [rank %u | szhint %lu | seq %lu] built as %lx, "
+                 "not %lx\n",
+                 ranks[ri], (unsigned long)sz, (unsigned long)seqs[si],
+                 (unsigned long)g, (unsigned long)w);
+          }
+          if (arts_guid_get_kind(g) != ARTS_GUID_DB ||
+              arts_guid_get_rank(g) != ranks[ri] ||
+              ARTS_GUID_DB_GET_SZHINT(g) != sz ||
+              ARTS_GUID_DB_GET_SEQ(g) != seqs[si] || l_seq(w) != seqs[si]) {
+            FAIL("block name [rank %u | szhint %lu | seq %lu] did not "
+                 "round-trip\n",
+                 ranks[ri], (unsigned long)sz, (unsigned long)seqs[si]);
+          }
+          if (arts_guid_route_key(g) != ((sz << L_SEQ_BITS) | seqs[si])) {
+            FAIL("dense key of block name %lx is %lx, not szhint << 36 | "
+                 "seq\n",
+                 (unsigned long)w, (unsigned long)arts_guid_route_key(g));
+          }
+          if (si > 0 && seqs[si] < ((uint64_t)1 << L_SEQ_BITS) - 1u) {
+            /* seqs 1 and 2: consecutive seqs, consecutive dense keys */
+            if (arts_guid_route_key(g) !=
+                arts_guid_route_key(ARTS_GUID_DB_MAKE(ranks[ri], sz, 1)) + 1u) {
+              FAIL("consecutive seqs gave non-consecutive dense keys\n");
+            }
+          }
         }
       }
     }
-  }
-  for (unsigned ri = 0; ri < nranks; ri++) {
-    const uint64_t szhints[] = {0u, 1u, 0x155u, ARTS_GUID_DB_SZHINT_MASK};
-    const uint64_t seqs[] = {1u, 0xABCDEFu, ARTS_GUID_DB_SEQ_MASK};
-    for (unsigned hi = 0; hi < 4; hi++) {
-      for (unsigned si = 0; si < 3; si++) {
-        arts_guid_t g = ARTS_GUID_DB_MAKE(ranks[ri], szhints[hi], seqs[si]);
-        if (arts_guid_get_kind(g) != ARTS_GUID_DB ||
-            arts_guid_get_rank(g) != ranks[ri] ||
-            ARTS_GUID_DB_GET_SZHINT(g) != szhints[hi] ||
-            ARTS_GUID_DB_GET_SEQ(g) != seqs[si]) {
-          FAIL("data-block word [rank %u | szhint %lu | seq %lu] did not "
-               "round-trip\n",
-               ranks[ri], (unsigned long)szhints[hi], (unsigned long)seqs[si]);
+    /* Consecutive flat keys are consecutive dense keys. */
+    for (unsigned t = 0; t < 2; t++) {
+      for (uint64_t k = 5; k < 9; k++) {
+        if (arts_guid_route_key(ARTS_GUID_MAKE_FLAT(flat_kinds[t], 3, k + 1)) !=
+            arts_guid_route_key(ARTS_GUID_MAKE_FLAT(flat_kinds[t], 3, k)) +
+                1u) {
+          FAIL("consecutive flat keys gave non-consecutive dense keys\n");
         }
       }
     }
-  }
-  /* A word whose kind field is zero decodes to RESERVED, its rank field
-   * still readable. */
-  for (unsigned ri = 0; ri < nranks; ri++) {
-    arts_guid_t g = (arts_guid_t)(
-        ((uint64_t)ranks[ri] << ARTS_GUID_RANK_SHIFT) | (uint64_t)0xABCDEFu);
-    if (arts_guid_get_kind(g) != ARTS_GUID_RESERVED ||
-        arts_guid_get_rank(g) != ranks[ri]) {
-      FAIL("kind-0 word of rank %u decodes to kind %u, rank %u\n", ranks[ri],
-           (unsigned)arts_guid_get_kind(g), arts_guid_get_rank(g));
+    /* Every value of the rank field decodes to F - 1, F = 0 to 4095 and
+     * F = 4095 to the round-robin sentinel, whatever the rest of the word. */
+    for (uint64_t f = 0; f < 4096u; f++) {
+      const uint64_t rests[] = {0u, 5u, 0xABCDEF1u, 0xFFFFFFFFFFFFFu};
+      for (unsigned ri = 0; ri < 4; ri++) {
+        uint64_t w = (f << L_RANK_SHIFT) | rests[ri];
+        if (arts_guid_get_rank((arts_guid_t)w) != l_rank_of_field(f) ||
+            (f == 4095u && arts_guid_get_rank((arts_guid_t)w) != L_DIST_RANK) ||
+            (f == 0u && arts_guid_get_rank((arts_guid_t)w) != 4095u)) {
+          FAIL("rank decode of field %lu is %u\n", (unsigned long)f,
+               arts_guid_get_rank((arts_guid_t)w));
+        }
+        if (f == 0u &&
+            arts_guid_get_kind((arts_guid_t)w) != ARTS_GUID_RESERVED) {
+          FAIL("a word with F = 0 (%lx) decodes to kind %u\n", (unsigned long)w,
+               (unsigned)arts_guid_get_kind((arts_guid_t)w));
+        }
+        if (f != 0u && l_field(w) != f) {
+          FAIL("the test's own field extractor is wrong\n");
+        }
+      }
+    }
+    /* NULL_GUID, the route table's markers and values name nothing. */
+    const uint64_t nonames[] = {
+        0u,
+        1u,
+        2u,
+        42u,
+        43u,
+        ((uint64_t)1 << 50) | 7u,
+        ((uint64_t)2 << 50) | 7u,
+        ((uint64_t)1 << 50) | (((uint64_t)1 << 50) - 1u),
+        ((uint64_t)2 << 50) | (((uint64_t)1 << 50) - 1u),
+        ((uint64_t)1 << 52) - 1u};
+    for (unsigned i = 0; i < sizeof(nonames) / sizeof(nonames[0]); i++) {
+      arts_guid_t g = (arts_guid_t)nonames[i];
+      if (arts_guid_get_kind(g) != ARTS_GUID_RESERVED ||
+          arts_guid_get_rank(g) != 4095u) {
+        FAIL("the word %lx with F = 0 decodes to kind %u, rank %u\n",
+             (unsigned long)nonames[i], (unsigned)arts_guid_get_kind(g),
+             arts_guid_get_rank(g));
+      }
+    }
+    if (arts_guid_get_kind(NULL_GUID) != ARTS_GUID_RESERVED ||
+        arts_guid_get_rank(NULL_GUID) != 4095u) {
+      FAIL("NULL_GUID decodes to kind %u, rank %u\n",
+           (unsigned)arts_guid_get_kind(NULL_GUID),
+           arts_guid_get_rank(NULL_GUID));
+    }
+    /* OCR's two sentinels are no names: -1 is a round-robin start word whose
+     * key no mint reaches, -2 has clear bit 0 but not the six clear bits of a
+     * block's name. */
+    if (arts_guid_get_rank((arts_guid_t)-1) != L_DIST_RANK ||
+        ARTS_GUID_FLAT_KEY((arts_guid_t)-1) !=
+            ((uint64_t)1 << L_KEY_BITS) - 1u) {
+      FAIL("the sentinel -1 decodes to rank %u, key %lu\n",
+           arts_guid_get_rank((arts_guid_t)-1),
+           (unsigned long)ARTS_GUID_FLAT_KEY((arts_guid_t)-1));
+    }
+    if (arts_guid_get_rank((arts_guid_t)-2) != L_DIST_RANK ||
+        ((uint64_t)-2 & 63u) == 0) {
+      FAIL("the sentinel -2 decodes to rank %u\n",
+           arts_guid_get_rank((arts_guid_t)-2));
+    }
+    /* No mint reaches key 2^50 - 1: with one rank and one thread the last
+     * key a thread mints is 2^50 - 2. */
+    node_init(0, 1, 1);
+    *arts_guid_generator_get_key(0, ARTS_GUID_EDT) =
+        arts_guid_keys_per_thread - 2;
+    arts_guid_t lastk = arts_guid_create_for_rank(0, ARTS_GUID_EDT);
+    if (l_key((uint64_t)lastk) != ((uint64_t)1 << L_KEY_BITS) - 2u) {
+      FAIL("the last key of the only thread is %lu\n",
+           (unsigned long)l_key((uint64_t)lastk));
+    }
+    if (!dies(exhaust_last_key_plus_one)) {
+      FAIL("a mint past the last key did not hard-error\n");
     }
   }
 
@@ -309,6 +503,9 @@ int main(void) {
     if (arts_guid_get_rank(g) != 0) {
       FAIL("range[%u] rank mismatch\n", i);
     }
+    if ((uint64_t)g != l_flat(0, l_key((uint64_t)start) + i, L_TAG_EVENT)) {
+      FAIL("range[%u] is not the start word plus i << 2\n", i);
+    }
     if (i > 0 && g == prev) {
       FAIL("range[%u] not distinct\n", i);
     }
@@ -325,15 +522,19 @@ int main(void) {
   }
   /* key below range start → -1 (same type, smaller key) */
   arts_guid_t below =
-      ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, ARTS_GUID_FLAT_KEY(start) - 1);
+      (arts_guid_t)l_flat(0, l_key((uint64_t)start) - 1, L_TAG_EVENT);
   if (arts_guid_index_from(start, below) != -1) {
     FAIL("index_from did not reject key below start\n");
   }
   /* same type and key, another rank → -1 */
-  if (arts_guid_index_from(
-          start, ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 1,
-                                     ARTS_GUID_FLAT_KEY(start))) != -1) {
+  if (arts_guid_index_from(start, (arts_guid_t)l_flat(1, l_key((uint64_t)start),
+                                                      L_TAG_EVENT)) != -1) {
     FAIL("index_from did not reject a foreign rank\n");
+  }
+  /* same rank and key, the other tag → -1 */
+  if (arts_guid_index_from(start, (arts_guid_t)l_flat(0, l_key((uint64_t)start),
+                                                      L_TAG_EDT)) != -1) {
+    FAIL("index_from did not reject the other tag\n");
   }
   /* A round-robin range, over three ranks so a wrong home shows. */
   node_init(0, 3, 1);
@@ -349,17 +550,27 @@ int main(void) {
       FAIL("round-robin range[%u] home or inverse\n", i);
     }
   }
-  uint64_t base_key = ARTS_GUID_FLAT_KEY(dist);
+  uint64_t base_key = l_key((uint64_t)dist);
+  if (l_field((uint64_t)dist) != 4095u ||
+      (uint64_t)dist != l_flat(L_DIST_RANK, base_key, L_TAG_EVENT)) {
+    FAIL("a round-robin range's start word does not carry the sentinel\n");
+  }
+  for (unsigned i = 0; i < 8; i++) {
+    if ((uint64_t)arts_guid_from_index(dist, i) !=
+        l_flat(i % 3u, base_key + i / 3u, L_TAG_EVENT)) {
+      FAIL("round-robin range[%u] is not (i mod N, base + i / N)\n", i);
+    }
+  }
   if (base_key == 0) {
     FAIL("round-robin range has base key 0\n");
   }
   if (arts_guid_index_from(
-          dist, ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0, base_key - 1)) != -1) {
+          dist, (arts_guid_t)l_flat(0, base_key - 1, L_TAG_EVENT)) != -1) {
     FAIL("index_from did not reject a key below the round-robin base\n");
   }
-  if (arts_guid_index_from(dist, ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT,
-                                                     arts_global_rank_count,
-                                                     base_key)) != -1) {
+  if (arts_guid_index_from(dist, (arts_guid_t)l_flat(arts_global_rank_count,
+                                                     base_key, L_TAG_EVENT)) !=
+      -1) {
     FAIL("index_from did not reject a home past the last rank\n");
   }
 
@@ -371,8 +582,8 @@ int main(void) {
     FAIL("two same-(rank,type) reserves aliased\n");
   }
   arts_guid_t e = arts_guid_create_for_rank(0, ARTS_GUID_EVENT);
-  /* different type → different kind field; keys may coincide but the encoded
-   * GUIDs must differ because the type bits differ. */
+  /* different kind → different word: the DB name's low bit is clear and the
+   * event's tag is set. */
   if (a == e) {
     FAIL("DB and EVENT GUID aliased\n");
   }
@@ -380,6 +591,9 @@ int main(void) {
   /* ---- Test 5: exhaustion is a HARD ERROR (forked children). ---- */
   if (!dies(exhaust_db_space)) {
     FAIL("DB seq space exhaustion did not hard-error\n");
+  }
+  if (!dies(exhaust_after_last_chunk)) {
+    FAIL("the mint after the last seq of the space did not hard-error\n");
   }
   if (!dies(mint_before_init)) {
     FAIL("a DB mint before node init did not hard-error\n");
@@ -400,7 +614,8 @@ int main(void) {
       if (arts_guid_get_kind(g) != ARTS_GUID_DB ||
           arts_guid_get_rank(g) != 1u ||
           ARTS_GUID_DB_GET_SZHINT(g) != arts_db_szhint_encode(sz) ||
-          ARTS_GUID_DB_GET_SEQ(g) != i + 1u) {
+          l_seq((uint64_t)g) != i + 1u ||
+          (uint64_t)g != l_block(1, arts_db_szhint_encode(sz), i + 1u)) {
         FAIL("the mint of a %lu-byte block did not key [szhint | own seq]\n",
              (unsigned long)sz);
       }
@@ -460,12 +675,9 @@ int main(void) {
         {5, 5, {0, 1, 2, 3, 4}, {2, 3, 4, 5, 2}},
         {3, 3, {0, 1, 2}, {4, 3, 2}},
         {2, 2, {0, 1}, {3, 5}},
-        {ARTS_GUID_RANK_COUNT_MAX,
-         4,
-         {0, 1, 8191, ARTS_GUID_RANK_COUNT_MAX - 1},
-         {5, 4, 3, 2}},
+        {L_RANK_MAX, 4, {0, 1, 2047, L_RANK_MAX - 1}, {5, 4, 3, 2}},
     };
-    const uint64_t space = (uint64_t)1 << ARTS_GUID_KEY_BITS;
+    const uint64_t space = (uint64_t)1 << L_KEY_BITS;
     for (unsigned si = 0; si < sizeof(shapes) / sizeof(shapes[0]); si++) {
       unsigned int n = shapes[si].nrank;
       uint64_t slice = space / n;
@@ -490,20 +702,22 @@ int main(void) {
           blocks[nblocks++] = (block_t){lo, hi, r};
           arts_thread_info.thread_id = t;
           unsigned int home = (r + t) % n;
-          uint64_t first = ARTS_GUID_FLAT_KEY(
-              arts_guid_create_for_rank(home, ARTS_GUID_EVENT));
+          arts_guid_t gf = arts_guid_create_for_rank(home, ARTS_GUID_EVENT);
           *arts_guid_generator_get_key(home, ARTS_GUID_EDT) =
               arts_guid_keys_per_thread - 2;
-          uint64_t last = ARTS_GUID_FLAT_KEY(
-              arts_guid_create_for_rank(home, ARTS_GUID_EDT));
-          if (first != lo + 1 || last != hi - 2) {
+          arts_guid_t gl = arts_guid_create_for_rank(home, ARTS_GUID_EDT);
+          uint64_t first = l_key((uint64_t)gf);
+          uint64_t last = l_key((uint64_t)gl);
+          if ((uint64_t)gf != l_flat(home, lo + 1, L_TAG_EVENT) ||
+              (uint64_t)gl != l_flat(home, hi - 2, L_TAG_EDT) ||
+              first != lo + 1 || last != hi - 2) {
             FAIL("rank %u of %u, thread %u: mints left the block [%" PRIu64
                  ", %" PRIu64 ")\n",
                  r, n, t, lo, hi);
           }
           arts_guid_t db = arts_db_guid_mint(64);
-          if (arts_guid_get_rank(db) != r ||
-              ARTS_GUID_DB_GET_SEQ(db) != t + 1u) {
+          if (arts_guid_get_rank(db) != r || l_seq((uint64_t)db) != t + 1u ||
+              (uint64_t)db != l_block(r, arts_db_szhint_encode(64), t + 1u)) {
             FAIL("rank %u of %u: a data-block mint does not name the rank "
                  "and the counter's next seq\n",
                  r, n);
@@ -565,8 +779,8 @@ int main(void) {
           for (unsigned int i = 0; i < PER_HOME; i++) {
             int in_slice =
                 kinds[ki] == ARTS_GUID_DB
-                    ? ARTS_GUID_DB_GET_SEQ(seq[i]) != 0
-                    : ARTS_GUID_FLAT_KEY(seq[i]) - arts_guid_flat_base <
+                    ? l_seq((uint64_t)seq[i]) != 0
+                    : l_key((uint64_t)seq[i]) - arts_guid_flat_base <
                           arts_guid_keys_per_thread * arts_guid_table_count;
             if (arts_guid_get_kind(seq[i]) != kinds[ki] ||
                 arts_guid_get_rank(seq[i]) != h || !in_slice) {
@@ -612,7 +826,7 @@ int main(void) {
       FAIL("the DB seq counter does not start at 1\n");
     }
     for (uint64_t i = 0; i < chunk; i++) {
-      uint64_t q = ARTS_GUID_DB_GET_SEQ(arts_db_guid_mint(0));
+      uint64_t q = l_seq((uint64_t)arts_db_guid_mint(0));
       if (q != 1 + i) {
         FAIL("mint %lu of the first chunk has seq %lu\n", (unsigned long)i,
              (unsigned long)q);
@@ -622,18 +836,30 @@ int main(void) {
         1 + chunk) {
       FAIL("one chunk leased, the counter is not at 1 + chunk\n");
     }
-    if (ARTS_GUID_DB_GET_SEQ(arts_db_guid_mint(0)) != 1 + chunk ||
+    if (l_seq((uint64_t)arts_db_guid_mint(0)) != 1 + chunk ||
         atomic_load_explicit(&db_seq_next, memory_order_relaxed) !=
             1 + 2 * chunk) {
       FAIL("the second chunk is not the counter's next span\n");
     }
     /* The space's last chunk is leased whole. */
     node_init(0, 2, 1);
-    atomic_store_explicit(&db_seq_next, ARTS_GUID_DB_SEQ_MASK + 1 - chunk,
+    const uint64_t space_end = (uint64_t)1 << L_SEQ_BITS;
+    atomic_store_explicit(&db_seq_next, space_end - chunk,
                           memory_order_relaxed);
-    if (ARTS_GUID_DB_GET_SEQ(arts_db_guid_mint(0)) !=
-        ARTS_GUID_DB_SEQ_MASK + 1 - chunk) {
+    if (l_seq((uint64_t)arts_db_guid_mint(0)) != space_end - chunk) {
       FAIL("the last chunk of the seq space was not leased\n");
+    }
+    uint64_t lastq = 0;
+    arts_guid_t lastg = NULL_GUID;
+    for (uint64_t i = 1; i < chunk; i++) {
+      lastg = arts_db_guid_mint(0);
+      lastq = l_seq((uint64_t)lastg);
+    }
+    if (lastq != space_end - 1 ||
+        (uint64_t)lastg !=
+            l_block(0, arts_db_szhint_encode(0), space_end - 1)) {
+      FAIL("the last seq of the space is %lu, not 2^36 - 1\n",
+           (unsigned long)lastq);
     }
   }
 

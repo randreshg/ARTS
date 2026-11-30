@@ -329,11 +329,15 @@ void arts_handler_event_destroy(void *item_v, void *args_v) {
 }
 
 /* arts_event_destroy — API: destroy an event by GUID.
+ *   NULL_GUID    → nothing: it names no event, and nothing is routed by it;
  *   home != self → MSG_EVENT_DESTROY wire (handler runs on the home rank);
  *   home == self → dispatch_or_defer (run the destroy body, or defer on the
  *                  slot until the event installs — symmetric with the RX path
  *                  and the satisfy path's local-home branch). */
 void arts_event_destroy(arts_guid_t guid) {
+  if (guid == NULL_GUID) {
+    return;
+  }
   unsigned int rank = arts_guid_get_rank(guid);
   if (rank != arts_global_rank_id) {
     arts_send_event_destroy(guid);
@@ -510,12 +514,18 @@ void arts_event_satisfy_slot_on(arts_shared_ptr_t h, arts_guid_t event_guid,
   }
 }
 
+/* NULL_GUID as the event names none: nothing is satisfied, and nothing is
+ * routed by it. */
 void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
                              uint32_t slot) {
+  if (event_guid == NULL_GUID) {
+    return;
+  }
   arts_event_satisfy_slot_on(NULL, event_guid, data_guid, slot);
 }
 
-/* OCR-aligned convenience wrapper: satisfy slot 0 (LATCH_DECR). */
+/* OCR-aligned convenience wrapper: satisfy slot 0 (LATCH_DECR), NULL_GUID as
+ * the event included. */
 void arts_event_satisfy(arts_guid_t event_guid, arts_guid_t data_guid) {
   arts_event_satisfy_slot(event_guid, data_guid, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -676,11 +686,11 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
                "neither an EDT nor an event",
                (unsigned long)source, (unsigned long)destination, slot);
   }
-  arts_guid_kind_t source_kind = arts_guid_get_kind(source);
-
-  /* A NULL or data-block source satisfies the destination at once, with no
-   * data or with the block. */
-  if (source == NULL_GUID || source_kind == ARTS_GUID_DB) {
+  /* The lowest bit is set in every event's and EDT's GUID and clear in every
+   * block's name.  A source with it clear is no event: it satisfies the
+   * destination at once with the value as it stands (NULL_GUID, a block's
+   * name or any other value), the mode saying what the value is. */
+  if (!ARTS_GUID_IS_FLAT(source)) {
     if (dest_kind == ARTS_GUID_EDT) {
       arts_edt_satisfy_slot(destination, slot, source, access_mode);
     } else {
@@ -688,9 +698,9 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
     }
     return;
   }
-  if (source_kind != ARTS_GUID_EVENT) {
-    ARTS_ERROR("dependence from %lu to %lu (slot %u): the source is neither "
-               "NULL_GUID, a data block nor an event",
+  if (arts_guid_get_kind(source) != ARTS_GUID_EVENT) {
+    ARTS_ERROR("dependence from %lu to %lu (slot %u): the source is an odd "
+               "word that names no event",
                (unsigned long)source, (unsigned long)destination, slot);
   }
 
