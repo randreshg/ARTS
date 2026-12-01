@@ -175,8 +175,9 @@ void arts_handler_db_acquire(void *item, void *args) {
  * ship happens here, at its decrement.  A publish is everything before that
  * decrement with no hand-back claim: the bump and the blocking call.
  */
-static ARTS_ALWAYS_INLINE uint64_t
-release_write_half(struct arts_db_cache_s *cache, bool releasing) {
+static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
+                                                  bool releasing,
+                                                  bool *carried) {
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
@@ -195,18 +196,18 @@ release_write_half(struct arts_db_cache_s *cache, bool releasing) {
   /* Where the write right goes back unasked it can travel with this round
    * instead of behind it — and the round is also what orders it, since the
    * home may not hand the block on until every stale copy is retired.  A won
-   * claim replaces the count-dropping edge. */
-  uint64_t hand_back =
-      releasing ? arts_db_grant_release_claim(cache, will_publish) : 0u;
+   * claim replaces the count-dropping edge, and implies will_publish. */
+  bool claimed = releasing && arts_db_grant_release_claim(cache, will_publish);
+  *carried = false;
   if (will_publish) {
     TIME_INVALIDATE_ROUND_START();
-    arts_db_publish_sync(cache, new_version);
+    *carried = arts_db_publish_sync(cache, new_version, claimed);
     TIME_INVALIDATE_ROUND_STOP();
   }
   if (buf != NULL) {
     arts_db_buf_release(&buf_h);
   }
-  return hand_back;
+  return claimed;
 }
 
 void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
@@ -218,16 +219,17 @@ void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  uint64_t hand_back = release_write_half(cache, true);
+  bool carried = false;
+  bool claimed = release_write_half(cache, true, &carried);
 
   /* The count-dropping edge, and what this rank owes at it, belong to the
    * retention — a revoked grant ships onward to the target the round
    * named, a voluntarily returned one goes back to the home.  Sequenced after
    * the round above, where one runs, so no stale copy outlives the
-   * hand-over.  A claim taken above already dropped the count, and only has
-   * to settle which vehicle carried it. */
-  if (hand_back != 0u) {
-    arts_db_grant_release_settle(cache, hand_back);
+   * hand-over.  A claim taken above already dropped the count, and owes the
+   * hand-back unless its own flight carried it. */
+  if (claimed) {
+    arts_db_grant_release_settle(cache, carried);
   } else {
     arts_db_grant_release_commit(cache);
   }
@@ -238,7 +240,8 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  (void)release_write_half(cache, false);
+  bool carried = false;
+  (void)release_write_half(cache, false, &carried);
 }
 
 /* The home's publication axis, advanced by each round's run before any of its

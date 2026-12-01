@@ -722,11 +722,13 @@ top of that:
   metadata handoff. This is exactly why PURGE is built with ``HOME``, where
   that holds, and refused with ``OWNER``, where it does not (see the
   combination list above).
-* The return travels with that same release's write-through publish when
-  one is still in flight, at no extra message cost; a release with nothing
-  left to publish sends a standalone return instead. Either path lands the
-  grant back at the home, which serves the next request from there — a new
-  holder never talks to the one before it.
+* The return travels on the write-through publish of the release that takes
+  the rank's last hold when that release sends the publish itself, at no
+  extra message cost; otherwise the rank's last release sends a standalone
+  return once the publish that carried its bytes, if it had any, is
+  acknowledged. Either path lands the grant back at the home, which serves
+  the next request from there — a new holder never talks to the one before
+  it.
 * A grant request carries the requester's already-installed buffer version.
   When it already matches the DB's canonical version — the common case for
   a rank re-acquiring a DB it already holds a current copy of — the home

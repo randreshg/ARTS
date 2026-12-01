@@ -7,10 +7,10 @@
  *
  *   VAL, INV: once the grant word holds possession and exactly the EDT's own
  *     hold (an install's drain guard leaves by itself), the publish bumps the
- *     installed buffer's version by one and leaves the word as it was; the
- *     installed buffer is the one the EDT's pointer names, and under PURGE
- *     no hand-back is armed.  On a read hold the version of the EDT's buffer
- *     and the word do not change.
+ *     installed buffer's version by one and leaves the word as it was, so
+ *     under PURGE the right is not handed back; the installed buffer is the
+ *     one the EDT's pointer names.  On a read hold the version of the EDT's
+ *     buffer and the word do not change.
  *   EXCL (the CXL stores included): the cache word does not change.
  *   FLUSH, off the home: the write-back consumes the rank's PUT credit and
  *     its ACK leaves another, so the credit after the publish is non-zero
@@ -218,12 +218,6 @@ static void after_publish(struct arts_db_s *db, const void *p, bool write,
              (unsigned long long)s->version, (unsigned long long)v);
       arts_test_fail();
     }
-#ifdef ARTS_RETENTION_PURGE
-    if (atomic_load_explicit(&db->cache.pending_grant_return,
-                             memory_order_acquire) != 0u) {
-      fail(shape, "the publish armed a hand-back");
-    }
-#endif
   } else {
     uint64_t v = atomic_load_explicit(
         &arts_db_buf_from_data((void *)p)->version, memory_order_acquire);

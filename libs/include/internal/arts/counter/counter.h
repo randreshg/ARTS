@@ -200,7 +200,6 @@ extern "C" {
   X(NUM_GRANT_PURGE_FLAG)                                                      \
   X(NUM_GRANT_PURGE_ACCEPT)                                                    \
   X(NUM_GRANT_PURGE_LATCHED)                                                   \
-  X(NUM_GRANT_PURGE_STALE_SETTLE)                                              \
   X(NUM_GRANT_REGRANT_DEDUP)                                                   \
   /* Num: the PURGE retention on every arm -- hand-backs of a permission,      \
    * with its bytes if any, that a rank sends the block's home, counted on     \

@@ -562,17 +562,18 @@ struct arts_db_pub_waiter_s {
 #define ARTS_PUB_CONTROL_ONLY 0
 #endif
 
-#if !ARTS_PUB_CONTROL_ONLY
-/* Does a payload commit leg leaving now owe the home a hand-back of the write
- * right?  Only an arm whose write right migrates can owe one. */
-static inline bool pub_leg_takes_grant_return(struct arts_db_cache_s *cache) {
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  return arts_db_grant_return_claim_leg(cache);
+#ifdef ARTS_DEBUG_INJECTION
+void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
+                                  uint64_t version, bool last) = NULL;
+#define PUB_STEP(db, step, version, last)                                      \
+  do {                                                                         \
+    if (arts_db_publish_step_hook != NULL) {                                   \
+      arts_db_publish_step_hook((db), ARTS_DB_PUBLISH_STEP_##step, (version),  \
+                                (last));                                       \
+    }                                                                          \
+  } while (0)
 #else
-  (void)cache;
-  return false;
-#endif
-}
+#define PUB_STEP(db, step, version, last) ((void)0)
 #endif
 
 /* Does this rank's publish carry payload?  Owners under HOME ship bytes; a
@@ -594,11 +595,19 @@ static bool pub_flight_carries_payload(struct arts_db_cache_s *cache) {
  * launched it just refilled the credit, so needing to block there means the
  * refill chain is broken, which is fatal).  `gate` is the claiming releaser's
  * storage for this flight's gate node (below), in a frame that outlives the
- * gate's post; NULL exactly when may_block is false. */
+ * gate's post; NULL exactly when may_block is false.  `returns_grant`: the
+ * commit leg carries the hand-back, which only the claimer that owes it
+ * passes. */
 static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                              uint64_t fallback_version,
-                             struct arts_db_pub_waiter_s *gate) {
+                             struct arts_db_pub_waiter_s *gate,
+                             bool returns_grant) {
   assert(may_block == (gate != NULL));
+  assert((!returns_grant || gate != NULL) &&
+         "a hand-back rides only its own releaser's claimed flight");
+#if ARTS_PUB_CONTROL_ONLY
+  (void)returns_grant; /* no flight of this arm carries payload */
+#endif
   INCREMENT_NUM_PUB_FLIGHT_BY(1);
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
@@ -617,13 +626,15 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
 #endif
   /* A claiming releaser gates on ITS OWN flight, not merely on a covering
    * ACK: a claim won after the claimer's registered waiter was already
-   * covered (the claim-after-covered race) would otherwise launch a flight
-   * nobody waits for, and the release's 0-edge — the ownership ship — could
-   * overtake the still-flying PUT, letting the next owner's publish
-   * interleave with this one.  The gate node is a waiter at the flight's own
-   * stamp, so exactly this flight's ACK releases it.  A trailing relaunch
-   * needs no gate: its uncovered waiters are blocked releasers, so the 0-edge
-   * cannot fire until its ACK lands. */
+   * covered would otherwise launch a flight nobody waits for.  Under RETAIN
+   * the release's 0-edge — the ownership ship — could then overtake the
+   * still-flying PUT, letting the next owner's publish interleave with this
+   * one; under PURGE the flight may carry the hand-back, and its ACK is the
+   * answer the home sends once it has accepted it.  The gate node is a waiter
+   * at the flight's own stamp, so exactly this flight's ACK releases it.  A
+   * trailing relaunch needs no gate: it carries no hand-back, and its
+   * uncovered waiters are blocked releasers, so no 0-edge can fire until its
+   * ACK lands. */
   if (gate != NULL) {
     gate->version = version;
     sem_init(&gate->sem, 0, 0);
@@ -635,6 +646,15 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
        * and a hold on a sized block implies its storage. */
       ARTS_ERROR("coherence: payload publish flight with no local buffer");
     }
+#if !ARTS_PUB_CONTROL_ONLY
+    if (returns_grant) {
+      /* Unreachable: only a release off the home claims the hand-back, and
+       * only one whose block has bytes to publish. */
+      ARTS_ERROR("coherence: guid %lu: a hand-back's flight carries no "
+                 "payload",
+                 (unsigned long)cache->db_guid);
+    }
+#endif
     arts_db_buf_release(&buf_h);
     arts_send_db_publish(arts_db_of_cache(cache), version, /*cv=*/0,
                          /*data_size=*/0, /*rdzv_txid=*/0, /*rdzv_cookie=*/0,
@@ -656,8 +676,7 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
         atomic_load_explicit(&cache->home_pub_rkey, memory_order_relaxed), txid,
         buf->data, db_size, arts_db_buf_ref_release_cb, (void *)buf_h);
     arts_send_db_publish(arts_db_of_cache(cache), version, /*cv=*/0, db_size,
-                         txid, /*rdzv_cookie=*/0,
-                         pub_leg_takes_grant_return(cache));
+                         txid, /*rdzv_cookie=*/0, returns_grant);
     return;
   }
   if (!may_block) {
@@ -685,15 +704,15 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                        wr.landing.txid, buf->data, db_size,
                        arts_db_buf_ref_release_cb, (void *)buf_h);
   arts_send_db_publish(arts_db_of_cache(cache), version, /*cv=*/0, db_size,
-                       wr.landing.txid, wr.landing.cookie,
-                       pub_leg_takes_grant_return(cache));
+                       wr.landing.txid, wr.landing.cookie, returns_grant);
   /* The commit carries cv 0 — the final ACK completes the FLIGHT, not this
    * rendezvous. */
   sem_destroy(&wr.sem);
 #endif
 }
 
-void arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version) {
+bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
+                          bool hand_back) {
   /* The waiter node and the gate live in this frame: a drain pops a node
    * before it posts it and touches it no more, and both waits below return
    * only after their posts. */
@@ -703,6 +722,7 @@ void arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version) {
   w.version = version;
   sem_init(&w.sem, 0, 0);
   arts_lf_stack_push(&cache->pub_waiters, &w.link);
+  PUB_STEP(cache->db_guid, PUSHED, version, hand_back);
   arts_sched_fuzz_point(); /* widen the push<->flight-claim window */
   for (;;) {
     unsigned int f =
@@ -712,9 +732,17 @@ void arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version) {
       if (atomic_compare_exchange_strong_explicit(
               &cache->pub_flight, &expected, ARTS_PUB_FLYING,
               memory_order_acq_rel, memory_order_relaxed)) {
-        /* The flight's count, released by the completion that lands it. */
+        /* The flight's count, released by the completion that lands it.
+         * Nothing else is in the air, so this flight's leg is the last of
+         * the tenure when the caller owes the hand-back. */
         arts_db_axis_take(arts_db_of_cache(cache));
-        pub_flight_drive(cache, /*may_block=*/true, version, &gate);
+        if (hand_back) {
+          /* Counted before the leg leaves, so no capture sees the home's
+           * accept of a hand-back that is not yet counted as sent. */
+          INCREMENT_NUM_GRANT_PURGE_FLAG_BY(1);
+          INCREMENT_NUM_PURGE_RETURN_BY(1);
+        }
+        pub_flight_drive(cache, /*may_block=*/true, version, &gate, hand_back);
         gated = true;
         break;
       }
@@ -731,6 +759,7 @@ void arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version) {
     arts_db_await_ack(&gate.sem);
     sem_destroy(&gate.sem);
   }
+  return gated && hand_back;
 }
 
 /* The PUBLISH_ACK answer, shared by every publishing arm (the wire and the
@@ -758,6 +787,7 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
     return;
   }
   struct arts_db_cache_s *cache = &db->cache;
+  PUB_STEP(a->db_guid, ACK, a->version, false);
   if (a->credit_txid != 0) {
 #if ARTS_PUB_CONTROL_ONLY
     ARTS_ERROR("coherence: guid %lu got a publish credit — this arm's homes "
@@ -810,18 +840,23 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
       }
       chain = next;
     }
+    PUB_STEP(a->db_guid, LOOKED, a->version, false);
     if (uncovered != NULL) {
       /* Releases landed after the flight's stamp: keep the claim (dropping
        * any DIRTY — this drain subsumes it) and fly again; the buffer's
        * current version now covers every parked waiter.  An exchange, not a
        * store: a join it overwrites is read by it, so that joiner's node is
-       * seen by the next drain (arts_db_publish_sync pushes, then joins). */
+       * seen by the next drain (arts_db_publish_sync pushes, then joins).
+       * The relaunch carries no hand-back: only a flight that the release
+       * owing it claimed itself does. */
       atomic_store_explicit(&cache->pub_parked, uncovered,
                             memory_order_release);
       (void)atomic_exchange_explicit(&cache->pub_flight, ARTS_PUB_FLYING,
                                      memory_order_acq_rel);
       INCREMENT_NUM_PUB_FLIGHT_TRAILING_BY(1);
-      pub_flight_drive(cache, /*may_block=*/false, a->version, NULL);
+      pub_flight_drive(cache, /*may_block=*/false, a->version, NULL,
+                       /*returns_grant=*/false);
+      PUB_STEP(a->db_guid, RELAUNCHED, a->version, false);
       return;
     }
     unsigned int expected = ARTS_PUB_FLYING;
@@ -830,6 +865,7 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
                                                 memory_order_acquire)) {
       /* Flight landed: its count goes, this frame's last access. */
       arts_db_axis_drop(db, 1u);
+      PUB_STEP(a->db_guid, LANDED, a->version, false);
       return;
     }
     /* DIRTY raced in after the drain: consume it and re-examine.  The word
@@ -1358,29 +1394,18 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
 #endif
 #ifdef ARTS_RETENTION_PURGE
           /* Where the right goes back unasked, the edge that drops a
-           * non-home holder's last hold returns the right in the same step,
-           * so possession with no hold under it and no return owed is a
-           * state that edge cannot leave. */
+           * non-home holder's last hold, and the claim that takes it, leave
+           * the word with no possession in the same step, so possession with
+           * no hold under it is a state no non-home holder can reach. */
           if (arts_guid_get_rank(c->db_guid) != arts_global_rank_id &&
-              arts_global_rank_count > 1 && w == ARTS_GRANT_OWN &&
-              atomic_load_explicit(&c->pending_grant_return,
-                                   memory_order_relaxed) == 0u) {
+              arts_global_rank_count > 1 && w == ARTS_GRANT_OWN) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu rests holding the write "
-                       "right with no hold under it and no return owed",
+                       "right with no hold under it",
                        (unsigned long)c->db_guid);
             viol++;
           }
 #endif
         }
-#ifdef ARTS_RETENTION_PURGE
-        if (atomic_load_explicit(&c->pending_grant_return,
-                                 memory_order_relaxed) != 0u) {
-          ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu rests owing a return of the "
-                     "write right",
-                     (unsigned long)c->db_guid);
-          viol++;
-        }
-#endif
 #endif
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
         /* A read grant marked to return owes exactly one return, payable at

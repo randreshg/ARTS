@@ -585,9 +585,6 @@ hand-back and do not overlap: their sum is every hand-back, and
      - Hand-backs parked because another thread was inside the home's
        serving tail: the contended hand-off the single-slot latch exists
        for.
-   * - ``NUM_GRANT_PURGE_STALE_SETTLE``
-     - Settles that found the hand-back token armed under a later grant
-       generation and left it alone.
    * - ``NUM_GRANT_REGRANT_DEDUP``
      - Grants served with the permission alone because the requester's own
        copy was already the current one.

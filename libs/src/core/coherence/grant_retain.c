@@ -99,26 +99,24 @@ void arts_db_grant_end_tenure(struct arts_db_s *db) {
   arts_db_axis_drop(db, 1u);
 }
 
-/* A grant is never handed back unasked here, so there is no obligation to
- * arm, to carry, or to settle: every release takes the ordinary
- * count-dropping edge, and a home-bound publish carries payload alone. */
-uint64_t arts_db_grant_release_claim(struct arts_db_cache_s *cache,
-                                     bool will_publish) {
+/* A grant is never handed back unasked here, so there is nothing to claim,
+ * to carry, or to settle: every release takes the ordinary count-dropping
+ * edge, and a home-bound publish carries payload alone. */
+bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
+                                 bool will_publish) {
   (void)cache;
   (void)will_publish;
-  return 0u;
-}
-
-bool arts_db_grant_return_claim_leg(struct arts_db_cache_s *cache) {
-  (void)cache;
   return false;
 }
 
-void arts_db_grant_release_settle(struct arts_db_cache_s *cache,
-                                  uint64_t token) {
+void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried) {
   (void)cache;
-  (void)token;
+  (void)carried;
 }
+
+/* A payload leg moves no right here, so its landing has nothing of the grant
+ * to check. */
+void arts_db_grant_leg_landed(struct arts_db_s *db) { (void)db; }
 
 /* The shared publish paths ask the home to accept a hand-back that rode a
  * release.  No release here carries one, so the flag they unwrap is never

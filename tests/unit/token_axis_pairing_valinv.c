@@ -2437,7 +2437,7 @@ static void write_self_front(void) {
  * acknowledged on the same descriptor, inline. */
 static void flight_landed(void) {
   begin("publish flight closed by its ACK", GUID_SIZED, true);
-  arts_db_publish_sync(&g_db->cache, 1u);
+  (void)arts_db_publish_sync(&g_db->cache, 1u, false);
   if (atomic_load_explicit(&g_db->cache.pub_flight, memory_order_relaxed) !=
       0u) {
     fail("the flight did not land");

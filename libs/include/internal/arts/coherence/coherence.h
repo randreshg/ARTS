@@ -478,9 +478,41 @@ struct arts_db_pub_rendezvous_s {
  * into at most one trailing flight.  Returns once a publish covering `version`
  * is ACKed (the source-lifetime pin is the flight's own buffer ref, released at
  * the PUT's local completion).  Blocks the calling worker until then, whatever
- * the shutdown does. */
+ * the shutdown does.  `hand_back` is a release's won hand-back claim
+ * (arts_db_grant_release_claim): it rides only a flight this call claims, and
+ * the return says whether it did; a call that joined another flight returns
+ * false and its caller still owes the hand-back. */
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-void arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version);
+bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
+                          bool hand_back);
+#ifdef ARTS_DEBUG_INJECTION
+/* The steps of a block's publish flight, each reported by the thread that
+ * takes it:
+ *   PUSHED      a write half pushed its waiter and has not looked at the
+ *               flight word (`last`: its release won the hand-back claim)
+ *   ACK         a flight's acknowledgement entered its handler, before its
+ *               drain
+ *   LOOKED      that handler posted what a drain covered, before its landing
+ *               CAS or its relaunch
+ *   LANDED      that handler landed the flight
+ *   RELAUNCHED  that handler's relaunch left
+ * `version` is the pushed waiter's (PUSHED) or the acknowledged flight's. */
+enum arts_db_publish_step_e {
+  ARTS_DB_PUBLISH_STEP_PUSHED,
+  ARTS_DB_PUBLISH_STEP_ACK,
+  ARTS_DB_PUBLISH_STEP_LOOKED,
+  ARTS_DB_PUBLISH_STEP_LANDED,
+  ARTS_DB_PUBLISH_STEP_RELAUNCHED,
+};
+/* Called at each step with the block's GUID.  NULL unless a test sets it,
+ * before the runtime starts, to order a flight's steps against each other on
+ * a rank that is not the block's home: there no lock is held, and the hook
+ * may hold its thread.  On the home rank a publish and its acknowledgement
+ * run inside the releaser's own call, under the block's round, so a hook
+ * returns at once there.  It never calls the runtime for that block. */
+extern void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
+                                         uint64_t version, bool last);
+#endif
 #endif
 
 /* Block on the caller's semaphore until the matching reply posts it; returns
@@ -873,38 +905,35 @@ void arts_pending_rw_chain_wake(arts_lf_link_t *chain,
                                 void *ctx);
 /* ===== The hand-back as a rider on the release's own publish =============
  * A release under HOME already sends the home its payload, and the home is
- * exactly who the write right goes back to — so the two travel together and
- * the hand-back costs no message of its own.  What that buys has to be paid
- * for in discipline: the hand-back becomes an OBLIGATION on the cache, and an
- * obligation needs exactly one discharger.
+ * exactly who the write right goes back to — so the two travel together when
+ * they can.  The home may take the right back only once every payload leg of
+ * the holder's tenure has landed, and only the thread that claimed a flight
+ * knows that its leg is the tenure's last.  So the hand-back has exactly one
+ * discharger, the release that takes its rank's last hold, and it rides only
+ * a flight that release claimed itself, never a relaunch.
  *
  * claim:  before the publish, and only where a hand-back is owed at all, take
  *         the whole write right in ONE attempt.  A single attempt on purpose:
  *         any other word means other writers are still live, and that release
  *         belongs to the ordinary count-dropping edge instead.  A won claim
- *         arms the obligation and its caller must NOT run that edge.
- * take_leg: the publish sender, immediately before a payload COMMIT leg,
- *         asks whether to carry the obligation.  Whoever wins the word sends
- *         it; there is no second winner.
- * settle: after the publish returns, the armer re-checks ITS OWN token.
- *         Still armed means the leg it meant to ride had already gone out,
- *         so it converts to the standalone message.  The token names the
- *         grant generation it was armed under: by the time the armer wakes,
- *         its leg may have carried the right home and the home may have
- *         granted it back here, and a settle that could take that later
- *         token would send the new round's hand-back before the new round's
- *         publish had stamped the home.  Two CAS sites on one word, each
- *         naming what it discharges: exactly one hand-back, never none,
- *         never two.
+ *         makes its caller the tenure's last writer, which must NOT run that
+ *         edge and now owes the hand-back.
+ * publish: the winner's arts_db_publish_sync either claims the flight, whose
+ *         commit leg then carries the hand-back, or joins a flight in the air
+ *         and returns once an ACK covered its version, carrying nothing.
+ * settle: after the publish returns, `carried` says which.  A hand-back that
+ *         did not ride leaves as its own message, with every leg of the
+ *         tenure landed, and the call returns once the home has applied it.
+ * leg_landed: a payload leg's landing at the home, before its stamp.  The
+ *         leg's rank holds the write right.
  * arrived: the home side of a hand-back, however it travelled.  `reply` is
  *         what the returner waits on — the standalone form's rendezvous, or
  *         the carried form's publish acknowledgement — and is sent by
  *         whoever APPLIES the hand-back, never on its arrival alone. */
-uint64_t arts_db_grant_release_claim(struct arts_db_cache_s *cache,
-                                     bool will_publish);
-bool arts_db_grant_return_claim_leg(struct arts_db_cache_s *cache);
-void arts_db_grant_release_settle(struct arts_db_cache_s *cache,
-                                  uint64_t token);
+bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
+                                 bool will_publish);
+void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried);
+void arts_db_grant_leg_landed(struct arts_db_s *db);
 struct arts_db_grant_return_reply_s {
   uint64_t cv;      /* echoed verbatim */
   uint64_t token;   /* a carried publish's flight token (cv 0), else 0 */

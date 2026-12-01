@@ -16,6 +16,9 @@
  *     back, idle, with the baton down and the latch empty.  A release that
  *     hands the right back completes only once the home has applied the
  *     hand-back, so this holds as soon as the turn has completed.
+ * A last write turn is the home's own writer's: only a release off the home
+ * hands the right back, so after it the home's word is again possession with
+ * no hold.
  *
  * The home is rank 0 and the holder rank 1.  A turn keeps the right until the
  * home's probe has looked; the two meet through a file in the working
@@ -210,6 +213,20 @@ static void home_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
          v.latch);
 }
 
+/* Rank 0, the block's home: the home's own write turn. */
+static void home_turn_edt(uint32_t paramc, const uint64_t *paramv,
+                          uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  uint64_t *p = (uint64_t *)depv[0].ptr;
+  if (p == NULL) {
+    fail("the home's turn got no storage", TURNS);
+    return;
+  }
+  *p += 1u;
+}
+
 static void value_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -217,10 +234,10 @@ static void value_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   const uint64_t *p = (const uint64_t *)depv[1].ptr;
   uint64_t got = (p != NULL) ? *p : 0u;
-  if (got != (uint64_t)TURNS) {
+  if (got != (uint64_t)TURNS + 1u) {
     arts_test_fail();
     arts_printf("FAIL grant_purge_possession: value=%llu want %d\n",
-                (unsigned long long)got, TURNS);
+                (unsigned long long)got, TURNS + 1);
   }
   if (arts_test_status() == 0) {
     arts_printf("PASS grant_purge_possession: %d turns\n", TURNS);
@@ -302,6 +319,21 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(held, mc, 0, DB_MODE_NULL);
     gate = homed;
   }
+  arts_guid_t home_turned = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
+  arts_guid_t ht = arts_edt_create(
+      home_turn_edt, 0, NULL, 2,
+      &(arts_edt_hint_t){
+          .rank = 0u, .group = group, .completion_event = home_turned});
+  arts_add_dependence(db, ht, 0, DB_MODE_RW);
+  arts_add_dependence(gate, ht, 1, DB_MODE_NULL);
+  uint64_t home_args[2] = {(uint64_t)db, (uint64_t)TURNS};
+  arts_guid_t homed = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
+  arts_guid_t hm = arts_edt_create(
+      home_edt, 2, home_args, 1,
+      &(arts_edt_hint_t){
+          .rank = 0u, .group = group, .completion_event = homed});
+  arts_add_dependence(home_turned, hm, 0, DB_MODE_NULL);
+  gate = homed;
   arts_guid_t v = arts_edt_create(
       value_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0u, .group = group});
   arts_add_dependence(gate, v, 0, DB_MODE_NULL);

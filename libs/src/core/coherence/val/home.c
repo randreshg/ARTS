@@ -109,9 +109,12 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
  * home, on the publish's commit leg when it can.  The drain-now / confirm-ack
  * divergence lives only in the GRANT_RESPONSE / CONFIRM handlers, not here. */
 /* The write half: the bump and the publish.  Only a release (`releasing`)
- * takes the hand-back claim, whose token it returns; a publish arms nothing. */
-static ARTS_ALWAYS_INLINE uint64_t release_write_half(
-    struct arts_db_cache_s *cache, void *payload, bool releasing) {
+ * takes the hand-back claim; it returns whether the claim was won, and
+ * `*carried` whether this half's own flight carried the hand-back.  A
+ * publish takes no claim. */
+static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
+                                                  void *payload, bool releasing,
+                                                  bool *carried) {
 #ifndef NDEBUG
   if (payload != NULL) {
     arts_shared_ptr_t chk = arts_db_buf_acquire(cache);
@@ -151,17 +154,18 @@ static ARTS_ALWAYS_INLINE uint64_t release_write_half(
   bool will_publish = (!is_home && buf != NULL);
   /* Where the write right goes back unasked it can travel with these bytes
    * instead of behind them, which is the whole saving — so the claim is taken
-   * BEFORE the publish, and a won claim replaces the count-dropping edge. */
-  uint64_t hand_back =
-      releasing ? arts_db_grant_release_claim(cache, will_publish) : 0u;
+   * BEFORE the publish, and a won claim replaces the count-dropping edge.  A
+   * won claim implies will_publish. */
+  bool claimed = releasing && arts_db_grant_release_claim(cache, will_publish);
+  *carried = false;
   if (will_publish) {
     /* The flight pins its own source ref; this caller's ref only covers the
      * version bump above. */
-    arts_db_publish_sync(cache, new_version);
+    *carried = arts_db_publish_sync(cache, new_version, claimed);
   }
   /* HOME: release a slot load after the publish (which reads buf->data). */
   arts_db_buf_release(&buf_h);
-  return hand_back;
+  return claimed;
 }
 
 /* A create's hold is this arm's ordinary write hold, taken when the block was
@@ -183,16 +187,17 @@ void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  uint64_t hand_back = release_write_half(cache, payload, true);
+  bool carried = false;
+  bool claimed = release_write_half(cache, payload, true, &carried);
 
   /* The count-dropping edge, and what this rank owes at it, belong to the
    * retention — a revoked grant ships onward to the target the round
    * named, a voluntarily returned one goes back to the home.  Sequenced after
    * the publish above either way: the bytes must be at the home before the
    * write right can move.  A claim taken above already dropped the count, and
-   * only has to settle which vehicle carried it. */
-  if (hand_back != 0u) {
-    arts_db_grant_release_settle(cache, hand_back);
+   * owes the hand-back unless its own flight carried it. */
+  if (claimed) {
+    arts_db_grant_release_settle(cache, carried);
   } else {
     arts_db_grant_release_commit(cache);
   }
@@ -202,7 +207,8 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  (void)release_write_half(cache, payload, false);
+  bool carried = false;
+  (void)release_write_half(cache, payload, false, &carried);
 }
 
 /* ===== cache_s lifecycle (HOME) ======================================
@@ -228,10 +234,6 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
    * owner→owner transfer always ships an empty map.  NULL so the shared ship
    * helper's map-build gate takes its empty-map branch. */
   c->cached_version = NULL;
-#ifdef ARTS_RETENTION_PURGE
-  atomic_init(&c->pending_grant_return, 0u);
-  atomic_init(&c->grant_generation, 0u);
-#endif
   arts_db_cache_common_init(c, db_guid, db_size, kind, creator_rank);
 }
 
@@ -403,6 +405,7 @@ struct pub_landed_ctx_s {
 static void pub_landed_cb(void *arg) {
   struct pub_landed_ctx_s *ctx = (struct pub_landed_ctx_s *)arg;
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(ctx->db_h);
+  arts_db_grant_leg_landed(db);
   arts_db_buf_bump_inplace(&db->cache, ctx->version);
   /* The releaser holds the version it just published — credit the ledger
    * so its own next acquire dedups to no-data. */

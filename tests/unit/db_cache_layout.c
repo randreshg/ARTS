@@ -199,10 +199,6 @@ static void print_fingerprint(void) {
   MEMBER(cache_t, home_pub_txid);
 #endif
 #endif
-#ifdef ARTS_RETENTION_PURGE
-  MEMBER(cache_t, pending_grant_return);
-  MEMBER(cache_t, grant_generation);
-#endif
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   MEMBER(cache_t, reader_pool);

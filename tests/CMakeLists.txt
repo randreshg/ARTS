@@ -2493,6 +2493,69 @@ if(ARTS_VALIDITY STREQUAL "INV")
     unset(_turn_c)
 endif()
 
+# One rank's write turn on a block ended in each shape a turn's last write
+# release can take, with the home's own writer queued behind the turn: a
+# value oracle on every cell for the release that takes its rank's last hold
+# while another flight of the rank is in the air.  Its writers share the turn
+# unordered, which CDAG forbids.
+if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
+    add_arts_test(db_write_turn_shapes)
+    register_multinode_test(db_write_turn_shapes TIMEOUT 120)
+    foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
+        arts_test_properties(db_write_turn_shapes_${_v} APPEND PROPERTIES
+            LABELS "coherence_stress")
+        arts_test_properties(db_write_turn_shapes_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: db_write_turn_shapes 60 rounds"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+endif()
+
+# The same rounds with their publish-flight steps held on the writing rank
+# (arts_db_publish_step_hook) so that every round takes one schedule in which
+# the release that takes the rank's last hold meets another flight of its
+# rank: in its own tenure (same_tenure), from the previous tenure, whose ACK
+# is taken beside the next grant on two progress threads (next_tenure), and
+# by joining that flight (joined).  A payload leg sent after the hand-back
+# lands while the right is at the home, which a Debug home refuses.  Each
+# hold is bounded by PURGE_HANDBACK_HOLD_MS, which a ThreadSanitizer tree
+# scales with its TIMEOUT, so a round that does not form fails the run.
+if(ARTS_DEBUG_INJECTION AND
+   (ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
+   ARTS_RETENTION STREQUAL "PURGE")
+    add_arts_test(purge_handback)
+    set(_hb_hold_ms 10000)
+    set(_hb_timeout 120)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_hb_hold_ms 60000)
+        set(_hb_timeout 600)
+    endif()
+    foreach(_hb same_tenure:2n_9w_1p:pubrel,relrel3 next_tenure:2n_8w_2p:chain
+                joined:2n_9w_1p:relrel)
+        string(REPLACE ":" ";" _hb "${_hb}")
+        list(GET _hb 0 _mode)
+        list(GET _hb 1 _variant)
+        list(GET _hb 2 _shapes)
+        arts_test_cfg(_cfg ${_variant})
+        arts_add_multinode_test(purge_handback_${_mode}_${_variant}
+                                COMMAND purge_handback ${_shapes} 20)
+        arts_test_properties(purge_handback_${_mode}_${_variant} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT ${_hb_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};PURGE_HANDBACK_MODE=${_mode};PURGE_HANDBACK_HOLD_MS=${_hb_hold_ms}"
+            PASS_REGULAR_EXPRESSION
+                "PASS: purge_handback ${_mode}: 20 of 20 rounds formed"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    unset(_hb)
+    unset(_hb_hold_ms)
+    unset(_hb_timeout)
+    unset(_mode)
+    unset(_variant)
+    unset(_shapes)
+    unset(_cfg)
+endif()
+
 if(ARTS_TEST_REFERENCE_TREE)
 # A group over a tree of EDTs crossing ranks, in a loop.  Two ranks and four
 # separate a group's members by one and by several hops.

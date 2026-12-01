@@ -94,6 +94,19 @@ foreach(_t IN ITEMS
         SHAPES R2)
 endforeach()
 
+# One rank's write turn on a block homed elsewhere, shared by writers that
+# are not ordered with each other and ended by each shape of its last
+# release; the forced runs hold the same turns' publish steps.
+arts_tsan_residue(db_write_turn_shapes
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
+    SHAPES R2)
+arts_tsan_residue(purge_handback_same_tenure
+    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
+arts_tsan_residue(purge_handback_next_tenure
+    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
+arts_tsan_residue(purge_handback_joined
+    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
+
 # The frontier's one writer per step, on its home, against the RO instances on
 # other ranks, which never read it.
 arts_tsan_residue(random_access_example_smoke

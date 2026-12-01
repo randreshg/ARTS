@@ -133,10 +133,6 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
    * create-default RW acquire's own hold under it; everyone else starts at
    * the all-zero word, which IS "not the owner". */
   atomic_init(&c->writer_count, creator ? ARTS_GRANT_SEED_HOLDING : 0u);
-#ifdef ARTS_RETENTION_PURGE
-  atomic_init(&c->pending_grant_return, 0u);
-  atomic_init(&c->grant_generation, 0u);
-#endif
   arts_pending_rw_queue_init(&c->pending_rw);
   c->owed_ack_token = 0u;
 
@@ -512,7 +508,9 @@ struct inv_pub_landed_ctx_s {
 
 static void inv_pub_landed_cb(void *arg) {
   struct inv_pub_landed_ctx_s *ctx = (struct inv_pub_landed_ctx_s *)arg;
-  inv_round_submit((struct arts_db_s *)arts_shared_get(ctx->db_h), ctx->entry);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(ctx->db_h);
+  arts_db_grant_leg_landed(db);
+  inv_round_submit(db, ctx->entry);
   arts_shared_release(&ctx->db_h);
   arts_free(ctx);
 }

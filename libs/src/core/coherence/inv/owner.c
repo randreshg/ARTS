@@ -205,7 +205,7 @@ release_write_half(struct arts_db_cache_s *cache) {
    * round there, and a round never targets its releasers. */
   if (arts_global_rank_count > 1) {
     TIME_INVALIDATE_ROUND_START();
-    arts_db_publish_sync(cache, new_version);
+    (void)arts_db_publish_sync(cache, new_version, false);
     TIME_INVALIDATE_ROUND_STOP();
   }
 }

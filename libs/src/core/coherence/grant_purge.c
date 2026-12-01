@@ -484,16 +484,17 @@ void arts_db_grant_release_commit(struct arts_db_cache_s *cache) {
 
 /* ===== The hand-back as a rider on this release's own publish =========== */
 
-uint64_t arts_db_grant_release_claim(struct arts_db_cache_s *cache,
-                                     bool will_publish) {
+bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
+                                 bool will_publish) {
   bool is_home = (arts_guid_get_rank(cache->db_guid) == arts_global_rank_id);
   if (!will_publish || is_home || arts_global_rank_count <= 1) {
     /* Nothing to ride, or nothing to hand back.  The home is excluded on
      * purpose and not only because it has no one to hand the right to: its
      * idle edge SERVES, and serving before the publish has stamped the
      * canonical axis would hand the next owner a version this release has
-     * already moved past. */
-    return 0u;
+     * already moved past; a claim here would also clear the home's own
+     * possession, which only an accepted hand-back sets again. */
+    return false;
   }
   /* ONE attempt, on the exact word that says "this rank holds it and I am its
    * only writer".  A retry loop would be wrong rather than merely slow: any
@@ -504,71 +505,41 @@ uint64_t arts_db_grant_release_claim(struct arts_db_cache_s *cache,
   if (!atomic_compare_exchange_strong_explicit(&cache->writer_count, &holding,
                                                0u, memory_order_acq_rel,
                                                memory_order_relaxed)) {
-    return 0u;
-  }
-  /* Armed, and idle for as long as it stays armed: the local fast path
-   * refuses a word with no possession, and a new grant is only ever issued
-   * while the home possesses the right — which only this hand-back restores.
-   * So nothing can raise the count under an armed obligation, and the
-   * generation read here is the one the right was installed under: the next
-   * install needs the home to have received this very hand-back first. */
-  assert(ARTS_GRANT_COUNT_OF(atomic_load_explicit(
-             &cache->writer_count, memory_order_acquire)) == 0u &&
-         "an armed hand-back rests on a word with no holds");
-  uint64_t token =
-      (atomic_load_explicit(&cache->grant_generation, memory_order_acquire)
-       << 1) |
-      1u;
-  (void)atomic_exchange_explicit(&cache->pending_grant_return, token,
-                                 memory_order_acq_rel);
-  return token;
-}
-
-/* The leg carries whatever is armed: it ships the current version, and the
- * obligation armed now belongs to the round that version closes.  One attempt
- * — a lost CAS means the token was discharged or re-armed meanwhile, and the
- * armer of what is there now has its own discharger. */
-bool arts_db_grant_return_claim_leg(struct arts_db_cache_s *cache) {
-  uint64_t armed =
-      atomic_load_explicit(&cache->pending_grant_return, memory_order_acquire);
-  if ((armed & 1u) == 0u || !atomic_compare_exchange_strong_explicit(
-                                &cache->pending_grant_return, &armed, 0u,
-                                memory_order_acq_rel, memory_order_relaxed)) {
     return false;
   }
+  /* Idle until the hand-back is accepted: the local fast path refuses a word
+   * with no possession, and a new grant is only ever issued while the home
+   * possesses the right, which only this hand-back restores. */
   assert(ARTS_GRANT_COUNT_OF(atomic_load_explicit(
              &cache->writer_count, memory_order_acquire)) == 0u &&
-         "a hand-back is discharged from a word with no holds");
-  INCREMENT_NUM_GRANT_PURGE_FLAG_BY(1);
-  INCREMENT_NUM_PURGE_RETURN_BY(1);
+         "a won claim rests on a word with no holds");
   return true;
 }
 
-void arts_db_grant_release_settle(struct arts_db_cache_s *cache,
-                                  uint64_t token) {
-  /* Still armed after the publish returned: the commit leg this obligation
-   * meant to ride had already been sent when it was armed — the release
-   * joined a flight instead of driving one — so no leg will carry it and it
-   * converts to the message of its own.  Only the armer's own token counts:
-   * a lost CAS means a leg took it, or the right has since come back, been
-   * re-granted here and armed again under a later generation — that token
-   * belongs to the round that armed it and is discharged by that round. */
-  arts_sched_fuzz_point(); /* widen the leg-take<->settle window */
-  uint64_t mine = token;
-  if (!atomic_compare_exchange_strong_explicit(&cache->pending_grant_return,
-                                               &mine, 0u, memory_order_acq_rel,
-                                               memory_order_relaxed)) {
-    if ((atomic_load_explicit(&cache->pending_grant_return,
-                              memory_order_acquire) &
-         1u) != 0u) {
-      INCREMENT_NUM_GRANT_PURGE_STALE_SETTLE_BY(1);
-    }
+void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried) {
+  if (carried) {
+    /* The release's own flight took the hand-back with it, and the home has
+     * answered. */
     return;
   }
+  /* The release joined a flight: an ACK at or above its version has come
+   * back, so every leg of the tenure has landed and none is to come. */
   assert(ARTS_GRANT_COUNT_OF(atomic_load_explicit(
              &cache->writer_count, memory_order_acquire)) == 0u &&
          "a hand-back is discharged from a word with no holds");
   send_grant_return(cache);
+}
+
+/* A payload leg lands only while its rank holds the write right: the serve
+ * clears the home's possession before its grant leaves, and a rank sends no
+ * leg after its hand-back until it is granted again.  The home names no
+ * holder, so a leg sent after its hand-back shows here only while the right
+ * is back at the home. */
+void arts_db_grant_leg_landed(struct arts_db_s *db) {
+  assert(!ARTS_GRANT_OWN_OF(atomic_load_explicit(&db->cache.writer_count,
+                                                 memory_order_acquire)) &&
+         "a payload leg lands only while its rank holds the write right");
+  (void)db;
 }
 
 /* Wake a drained waiter WITHOUT adding a hold for it: its hold was installed
@@ -618,9 +589,6 @@ void arts_db_grant_commit_finish(struct arts_db_cache_s *cache,
 }
 
 void arts_db_grant_install(struct arts_db_cache_s *cache) {
-  /* A new generation before the possession it names becomes visible: anyone
-   * who sees this right held reads the generation it was installed under. */
-  atomic_fetch_add_explicit(&cache->grant_generation, 1u, memory_order_acq_rel);
   /* Possession plus the drain guard, in one transition from "holds nothing".
    * An add cannot state that precondition, and possession carried by an add
    * would leave the bit's meaning depending on what the word happened to

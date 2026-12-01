@@ -351,7 +351,6 @@ INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_claim          rmw   writ
 INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_release_commit         rmw   writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_settle         load  writer_count  -/1  -
 INV.*.*,VAL.*.*                  arts_db_grant_release_skip           load  writer_count  -/1  -
-INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_return_claim_leg       load  writer_count  -/1  -
 INV.*.OWNER,VAL.*.OWNER          arts_handler_db_grant_confirm_ack    rmw   writer_count  -/3  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_handler_db_grant_invalidate     rmw   writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_commit_count_edge              load  writer_count  -/1  -
@@ -361,7 +360,7 @@ INV.PURGE.HOME,VAL.PURGE.HOME    grant_tail                           load  writ
 # Serves ordered after the landing by a message (a home names an owner only
 # after the owner's confirmation, sent after its install's edge), by an
 # acquire the register keeps on the same thread, or by the possession edges
-# of the grant plane; and a debug assertion.
+# of the grant plane; and debug assertions.
 EXCL.RETAIN.*                      excl_forward_on                      load  cache_state   -/1  -
 EXCL.RETAIN.*                      excl_forward_on                      rmw   cache_state   -/2  -
 EXCL.RETAIN.*                      excl_recall_on                       load  cache_state   -/1  -
@@ -378,6 +377,7 @@ VAL.*.OWNER                        arts_handler_db_snapshot_redirect    load  wr
 VAL.*.*                            arts_handler_db_snapshot_response    load  version       -/1  -
 INV.*.OWNER,VAL.*.OWNER            arts_db_grant_ship_pending           load  version       -/1  -
 INV.*.*,VAL.*.*                    arts_db_send_grant_response          load  version       -/1  -
+INV.PURGE.HOME,VAL.PURGE.HOME      arts_db_grant_leg_landed             load  writer_count  -/1  -
 
 # Other atomics of the same name, and the slot helpers that install an empty
 # or adopted buffer, never landed bytes.  The addr markers: addresses of other

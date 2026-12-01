@@ -316,12 +316,6 @@ struct arts_db_cache_s {
   _Atomic(uint64_t) home_pub_rkey;
   _Atomic(uint64_t) home_pub_txid;
 #endif
-#ifdef ARTS_RETENTION_PURGE
-  /* The hand-back obligation and the install count it names, as in
-   * VAL·HOME's layout (see coherence/val/types.h). */
-  _Atomic(uint64_t) pending_grant_return;
-  _Atomic(uint64_t) grant_generation;
-#endif
 };
 
 /** Internal DataBlock descriptor (INV protocol).

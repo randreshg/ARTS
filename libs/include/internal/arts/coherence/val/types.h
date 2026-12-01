@@ -266,22 +266,6 @@ struct arts_db_cache_s {
   _Atomic(uint64_t) home_pub_rkey;
   _Atomic(uint64_t) home_pub_txid;
 #endif
-#ifdef ARTS_RETENTION_PURGE
-  /* The hand-back obligation: (grant_generation << 1) | armed, or zero.
-   * Armed by a release that gave the write right up while its payload was
-   * still in flight; discharged by whichever of the publish sender and the
-   * release itself CASes it back to zero, so exactly one return goes out.
-   * The generation is what makes the release's discharge its own: a settle
-   * that wakes after the right has come back and been re-granted here finds
-   * a token of a later generation and must not touch it.  Every write is an
-   * acq_rel RMW; the token carries only its own value. */
-  _Atomic(uint64_t) pending_grant_return;
-  /* Count of write rights installed on this rank; the token above names the
-   * one it belongs to.  Bumped by the install before its possession CAS
-   * (release) publishes the right, and read by the releaser after its own
-   * claim CAS acquired that possession. */
-  _Atomic(uint64_t) grant_generation;
-#endif
 };
 
 /** Internal DataBlock descriptor.
