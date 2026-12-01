@@ -16,12 +16,10 @@
  * it.  Any other waiter is classified by where what it waits for comes from,
  * which the serve path knows: a path that installs a permission or a copy
  * transferred from another rank opens a remote serve section around the
- * waiters it serves, a path that serves them from what this rank already
- * holds (a phase it flips on its own rank included) a local one, and the
- * waiters of a block's first publication count from its publisher's rank
- * whichever drain wakes them.  Under the PURGE retention the
- * write right belongs to the block's home, so every acquisition on the home
- * rank is a local hit.
+ * waiters it serves, and a path that serves them from what this rank already
+ * holds (a phase it flips on its own rank included) a local one.  Under the
+ * PURGE retention the write right belongs to the block's home, so every
+ * acquisition on the home rank is a local hit.
  */
 #ifndef ARTS_COHERENCE_CENSUS_H
 #define ARTS_COHERENCE_CENSUS_H

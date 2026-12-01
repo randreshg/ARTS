@@ -252,14 +252,6 @@ struct arts_db_cache_s {
    * slot, so what orders an install before that decision is DELIVER's CAS on
    * cache_state, not the slot. */
   _Atomic(arts_shared_slot_t) buffer;
-#ifdef ARTS_READ_SOURCE_HOME
-  arts_lf_stack_t publication_waiters; /* pre-publication read holds */
-#if ARTS_DB_CENSUS
-  /* Whether the block's first publication, which publication_waiters await,
-   * comes from another rank: its creator's.  Written at init. */
-  bool census_publisher_remote;
-#endif
-#endif
   /* RW waiters parked on this rank (Treiber, order-free drain-all): every
    * waiter is woken regardless of order, so a LIFO stack suffices. */
   arts_lf_stack_t pending_rw;

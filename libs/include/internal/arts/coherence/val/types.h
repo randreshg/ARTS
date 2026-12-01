@@ -132,9 +132,6 @@ enum {
  *                  sign is what makes the turn-taking CAS a complete test.
  *   buffer         currently-installed buffer, an atomic shared_ptr slot;
  *                  readers acquire via acquire_buf's acquire-and-validate load.
- *   publication_waiters
- *                  (HOME) Treiber stack of reads the home parked before the
- *                  block's first publication; drained whole once published.
  *
  * The home-directory fields (pending_rw, grant_baton, rw_holder,
  * cached_ranks, cached_version, ...) are NOT here — they are inlined
@@ -235,12 +232,6 @@ struct arts_db_cache_s {
   struct arts_rank_to_u64_map_s *cached_version;
   /* Treiber stack of RW waiters parked on this rank (order-free drain-all). */
   arts_lf_stack_t pending_rw;
-  arts_lf_stack_t publication_waiters;
-#if ARTS_DB_CENSUS
-  /* Whether the block's first publication, which publication_waiters await,
-   * comes from another rank: its creator's.  Written at init. */
-  bool census_publisher_remote;
-#endif
 
   /* HOME publish write-combining — the write-side twin of the RO combining
    * window below.  pub_flight is the one-word flight state ({FLYING,DIRTY}):

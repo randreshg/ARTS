@@ -339,31 +339,6 @@ struct arts_edt_s;
   static_assert(sizeof(((T *)0)->edt) == sizeof(void *), "an EDT pointer")
 #endif
 
-/* A parked read on the publication waiters of a home under HOME
- * (cache.publication_waiters): a home-local RO acquire, or a remote read whose
- * serve was deferred — `serve` is non-NULL — because the home's copy was not
- * yet published; drained whole once it is (arts_db_drain_publication_waiters).
- * A VAL or INV requester's parked readers are not these: they are the reader
- * pool's nodes below, chained in its request word. */
-struct arts_db_read_waiter_s {
-  arts_lf_link_t link;    /* FIRST — required by arts_lf_stack_t */
-  struct arts_edt_s *edt; /* NULL on the deferred-serve arm */
-#ifdef ARTS_DEBUG_WAKE_GUID
-  arts_guid_t edt_guid;
-#endif
-  unsigned int slot;
-  /* Deferred-serve arm: NULL = local waiter (the drain resolves the parked
-   * slot on the installed buffer).  Non-NULL = deferred remote serve; the
-   * drain invokes serve(cache, w) BEFORE freeing w, and requester/rdzv/token
-   * carry the original request. */
-  void (*serve)(struct arts_db_cache_s *cache, struct arts_db_read_waiter_s *w);
-  unsigned int requester;
-  struct arts_rdzv_landing_s rdzv;
-  uint64_t token;
-};
-static_assert(offsetof(struct arts_db_read_waiter_s, link) == 0,
-              "a stack's link is its node's first member");
-ARTS_DEP_WAITER_LAYOUT(struct arts_db_read_waiter_s);
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 /*--- Parked readers ------------------------------------------------------
  * The readers a rank parks on its cache are nodes of a per-cache pool,

@@ -83,7 +83,7 @@ counters:
   NUM_DB_ACQUIRE_REMOTE:
     group: 'Coherence: acquires'
     unit: count
-    help: 'Acquisitions (READ + WRITE) whose permission or copy had to come from another rank: a grant or migration of the write right, a read turn, read reply or first publish another rank sent, and a validation read off the block''s home that its rank''s write right does not cover; never decided by the messages an acquisition caused, what it waited behind or which path ended the wait (a first publish counts from its publisher''s rank); LOCAL_HIT + REMOTE = READ + WRITE when the shutdown is quiescent (an acquisition a non-quiescent shutdown leaves parked is in neither)'
+    help: 'Acquisitions (READ + WRITE) whose permission or copy had to come from another rank: a grant or migration of the write right, a read turn or read reply another rank sent, and a validation read off the block''s home that its rank''s write right does not cover; never decided by the messages an acquisition caused, what it waited behind or which path ended the wait; LOCAL_HIT + REMOTE = READ + WRITE when the shutdown is quiescent (an acquisition a non-quiescent shutdown leaves parked is in neither)'
 
   BYTES_DB_CREATE:
     group: 'DB bytes'
@@ -198,7 +198,7 @@ counters:
   NUM_SNAPSHOT_HEADER_ONLY:
     group: 'Validation arm'
     unit: count
-    help: 'VAL read replies with no payload because the requester''s ledger already held that version, counted at the replying rank'
+    help: 'VAL read replies with no payload because the requester''s ledger already held that version, a reply to a read that reaches the home before the block''s first publication included (nothing is published yet), counted at the replying rank'
 
   NUM_RO_COMBINE_WINDOW:
     group: 'Validation arm'

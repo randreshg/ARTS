@@ -237,14 +237,6 @@ void arts_db_buf_landing_return(struct arts_db_buffer_s *b) {
 
 /* ---- the commit's collaborators ---- */
 
-#ifdef ARTS_READ_SOURCE_HOME
-void arts_db_drain_publication_waiters(struct arts_db_cache_s *cache) {
-  if (cache != &g_db->cache) {
-    fail("the publication waiters drained on another cache");
-  }
-}
-#endif
-
 void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
   if (cache != &g_db->cache) {
     fail("the request word cleared on another cache");

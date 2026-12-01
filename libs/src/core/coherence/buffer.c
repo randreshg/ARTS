@@ -185,10 +185,9 @@ bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
   if (nb == NULL) {
     return false; /* OOM — caller decides how to surface. */
   }
-  /* Version 1, not 0: the block's first image is its VALUE, not a
-   * placeholder awaiting a publication.  An arm whose "has anyone published
-   * yet" predicate is version > 0 must read this as published, or a reader
-   * would hold for a writer that may never come. */
+  /* Version 1, not 0: the block's first image is its VALUE, served like any
+   * published copy, and the first real bytes arrive above it (see
+   * buf_publish). */
   atomic_init(&nb->version, 1);
   arts_shared_ptr_t cb = arts_shared_make(nb, buffer_deleter);
   nb->cb = cb;
@@ -331,6 +330,11 @@ void arts_db_buf_bump_inplace(struct arts_db_cache_s *cache,
     ARTS_ERROR("coherence: publish commit version regressed (%llu < %llu)",
                (unsigned long long)version, (unsigned long long)cur);
   }
+  /* A buffer at version 0 is the home's copy of a block whose creator, on
+   * another rank, has not published.  That creator's buffer starts at 1, so
+   * its first publication stamps at least 2: above the version any read
+   * answered before it was given. */
+  assert(cur != 0u || version >= 2u);
   if (version > cur) {
     /* An equal version is an idempotent republish: a releaser whose waiter
      * was covered while it raced for the flight claim ships the same bytes

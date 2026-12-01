@@ -272,10 +272,10 @@ void arts_handler_db_snapshot_response(
   /* No PUT consumed the advertised landing.  Two readings, told apart by the
    * version the reply carries, and the landing's fate differs:
    *   - version 0 (ARTS_GRANT_VERSION_NONE, "the server holds nothing"):
-   *     nobody has written the block, so there are no bytes to fetch, and
-   *     this rank is entitled to storage of the declared size whatever its
-   *     contents — adopt the landing it already allocated, stamped 1 rather
-   *     than the 0 that means "nothing";
+   *     no write is published at the server, so there are no bytes to fetch,
+   *     and this rank is entitled to storage of the declared size whatever
+   *     its contents — adopt the landing it already allocated, stamped 1
+   *     rather than the 0 that means "nothing";
    *   - any other version is the server's dedup verdict (known_v >= cur_v)
    *     or a same-rank serve: this cache already holds bytes at that version
    *     (below) — return the landing. */

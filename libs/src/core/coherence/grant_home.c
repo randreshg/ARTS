@@ -65,16 +65,6 @@ static void home_response_commit(struct arts_db_s *db, uint64_t home_token) {
    * writer drain turns it into the woken writers' holds. */
   arts_db_grant_install(cache);
 
-  /* Reads this rank parked as the block's home before its first publication
-   * resume against the bytes this grant installed, and must do so while the
-   * install's own hold is still on the word: that hold keeps the right on
-   * this rank, so no write elsewhere can be ordered before a read resumed
-   * here.  The writer drain below may turn the hold into the woken writers'
-   * holds, and where a holder hands the right back unasked the last of them
-   * can give it away while this thread is still running — so this drain comes
-   * first. */
-  arts_db_drain_publication_waiters(cache);
-
   /* HOME drains + runs NOW (no confirm-ack gate): home serves RO so there is
    * no stale-RO window. */
   unsigned int drained = arts_db_grant_commit_drain(cache);

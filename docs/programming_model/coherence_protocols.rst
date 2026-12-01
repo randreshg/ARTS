@@ -343,18 +343,17 @@ read request:
   delivers it with the bytes, and when the requesting node is itself the
   owner the home's forward of the request is its answer.
 
-On VAL and INV a parked reader therefore waits only for messages in flight;
-for the answer of the home, or of the node the home redirects the request to,
-neither of which waits for an EDT that can itself be waiting for an acquire;
-and, under ``HOME``, for the creating EDT's first publication (its release,
-its downgrade or its publish), while the home's copy is not yet published (a
-reader on the home node waits for that publication too, with no request).  A
-read waits for
-no publication of an EDT that can itself be waiting for an acquire; the one
-publication it can wait for is the creating EDT's first, and a running EDT
-waits for nothing.  That is why on those arms an EDT's read dependences are
-acquired in parallel, while its write dependences are acquired one after
-another in one global GUID order.
+On VAL and INV a parked reader therefore waits only for messages in flight
+and for the answer of the home, or of the node the home redirects the request
+to, neither of which waits for an EDT that can itself be waiting for an
+acquire.  Under ``HOME`` the home answers a read from its copy at once,
+whether or not the creating EDT has published, and a reader on the home node
+reads that copy with no request.  What such an early read returns is
+unspecified: a hand-off with no release or publication before it is outside
+the contract (release rule (3)), and the creating EDT's first publication
+supersedes it on every node.  That is why on those arms an EDT's read
+dependences are acquired in parallel, while its write dependences are acquired
+one after another in one global GUID order.
 
 On EXCL a read request is granted only in a read phase, which the home opens
 once it counts no write turn, so there every dependence, read or write, is

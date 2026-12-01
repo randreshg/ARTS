@@ -138,9 +138,10 @@ INV.*.HOME  inv_round_submit            rmw    round_queue               2/2  re
 INV.*.HOME  inv_round_finish            rmw    round_queue               2/2  acquire  "batch ="
 INV.*.HOME  inv_round_run               call   arts_db_buf_bump_inplace  -/1  -
 INV.*.HOME  inv_round_run               store  hver                      1/1  release
-INV.*.HOME  arts_handler_db_acquire     load   version                   1/2  acquire
-INV.*.HOME  arts_handler_db_acquire     load   version                   2/2  acquire
 INV.*.HOME  arts_send_db_inv_deliver    load   hver                      1/1  acquire
+# A read on the home's own rank takes the buffer as it is and loads no stamp:
+# what orders it after a release is the chain of events that made its EDT
+# ready.
 # The home's grant serve under PURGE decides from the stamp whether the target
 # already holds the bytes.  The possession, baton and return-latch exchanges
 # also order it after a landed release; this read is the one the register
@@ -159,20 +160,15 @@ VAL.*.*  val_req_step                    rmw   req_state                       1
 # HOME: a release's bytes land in place in the home's buffer and
 # the stamp publishes them; the home and an owner serve reads from it.
 VAL.*.HOME  pub_landed_cb            call  arts_db_buf_bump_inplace  -/1  -
+# A read on the home's own rank takes the buffer as it is and loads no stamp,
+# as on INV; a read on an owner's rank is admitted on the right it holds.
 VAL.*.HOME  arts_handler_db_acquire  load  writer_count              1/1  acquire
-VAL.*.HOME  arts_handler_db_acquire  load  version                   1/2  acquire
-VAL.*.HOME  arts_handler_db_acquire  load  version                   2/2  acquire
 # The home's serve of a remote read: it may claim the slot before the stamp's
 # own thread does, so the stamp it reads carries the bytes only through this
-# acquire (the loads before it steer and re-check).  The grant serve under
-# PURGE: as for INV's, of its edges the register keeps the stamp's read.
-VAL.*.HOME  arts_handler_db_snapshot_request  load  version  3/3  acquire  "uint64_t master_v"
+# acquire.  The grant serve under PURGE: as for INV's, of its edges the
+# register keeps the stamp's read.
+VAL.*.HOME  arts_handler_db_snapshot_request  load  version  1/1  acquire
 VAL.*.HOME  arts_db_grant_serve_version       load  version  1/1  acquire
-# A read that reached the home before the first publish is served later from
-# the publication waiters; its thread is ordered after the first stamp, not
-# after a later release's, so the stamp it ships carries the bytes only
-# through this acquire, as above.
-VAL.*.HOME   home_serve_deferred_read          load  version  1/1  acquire
 VAL.*.OWNER  arts_handler_db_acquire  load  writer_count              1/1  acquire
 
 # ---- The write grant with bytes (VAL, INV) ------------------------------
@@ -308,7 +304,6 @@ VAL.*.*                          val_req_step                         load  req_
 INV.*.HOME                       inv_round_submit                     load  round_queue   -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_tail                           load  pending_return_from -/1  -
 INV.*.HOME                       inv_round_run                        load  hver          -/1  -
-INV.*.HOME                       inv_round_run                        load  version       -/1  -
 INV.*.*,VAL.*.*                  arts_db_acquire_rw_local_fast        load  writer_count  -/1  -
 reference                        net_cq_trylock                       load  g_net_cq_busy -/1  -
 reference                        arts_shared_slot_compare_exchange    load  slot          -/1  -
@@ -378,7 +373,6 @@ EXCL.RETAIN.*                      lock_answer_own_read                 rmw   ca
 EXCL.RETAIN.*                      owner_try_execute                    rmw   cache_state   -/2  -
 EXCL.PURGE.*                       lock_home_serve_ro                   load  lock_state    -/2  -
 INV.*.OWNER                        arts_send_db_inv_deliver             load  version       -/1  -
-INV.*.HOME                         arts_handler_db_inv_request          load  version       -/2  -
 VAL.*.OWNER                        arts_handler_db_snapshot_redirect    load  version       -/1  -
 VAL.*.OWNER                        arts_handler_db_snapshot_redirect    load  writer_count  -/1  -
 VAL.*.*                            arts_handler_db_snapshot_response    load  version       -/1  -

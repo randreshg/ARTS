@@ -27,16 +27,15 @@
  *   5. The buffer's payload member lands at offset 64 (cache-line
  *      boundary), whether it is the inline bytes or a pointer to storage
  *      the descriptor does not own.
- *   6. read_waiter.link is FIRST (offset 0) — required by arts_lf_stack_t.
- *   7. arts_db_total_size(db) spans the descriptor allocation: sizeof(arts_db_s)
+ *   6. arts_db_total_size(db) spans the descriptor allocation: sizeof(arts_db_s)
  *      alone for a coherent DB (whose payload is its coherence buffer), and
  *      sizeof(arts_db_s) + db->cache.db_size for a subtype whose payload is
  *      inline after the struct.
- *   8. The home's destroy round (its due word and, where the tree defines
+ *   7. The home's destroy round (its due word and, where the tree defines
  *      ARTS_RETIRED_HOME_REGISTRY, the back-pointer to its registry node)
  *      lies wholly in the home region, past the cache-only stub: only the
  *      home's full descriptor carries it.
- *   9. (EXCL·RETAIN) The cache's ro_home_token, the home token a read grant
+ *   8. (EXCL·RETAIN) The cache's ro_home_token, the home token a read grant
  *      keeps, lies wholly inside the cache-only stub: every rank that holds a
  *      read grant keeps one.
  *
@@ -84,10 +83,6 @@ static_assert(offsetof(struct arts_db_buffer_s, data) == 64,
               "the buffer's payload member must land at offset 64 "
               "(cache-line boundary)");
 
-/* (6) read waiter link first (Treiber/arts_lf_stack_t contract). */
-static_assert(offsetof(struct arts_db_read_waiter_s, link) == 0,
-              "read_waiter.link must be the FIRST member");
-
 /* (4) cache first, then db_type, then home_initialized. */
 static_assert(offsetof(struct arts_db_s, cache) == 0,
               "cache must be the FIRST member of arts_db_s");
@@ -104,7 +99,7 @@ static_assert(offsetof(struct arts_db_s, self_cb) >
 static_assert(offsetof(struct arts_db_s, home_initialized) >
                   offsetof(struct arts_db_s, self_cb),
               "self_cb must precede home_initialized");
-/* (8) the destroy round past the stub, inside the full descriptor. */
+/* (7) the destroy round past the stub, inside the full descriptor. */
 static_assert(offsetof(struct arts_db_s, destroy_round) >= FIRST_HOME_ARM_OFF,
               "the destroy round must lie past the cache-only stub");
 static_assert(offsetof(struct arts_db_s, destroy_round) +
@@ -128,7 +123,6 @@ static_assert(offsetof(struct arts_db_s, destroy_round) +
 typedef struct arts_db_cache_s cache_t;
 typedef struct arts_db_s db_t;
 typedef struct arts_db_buffer_s buffer_t;
-typedef struct arts_db_read_waiter_s read_waiter_t;
 typedef struct arts_db_rw_waiter_s rw_waiter_t;
 typedef struct arts_db_destroy_round_s destroy_round_t;
 #ifndef ARTS_VALIDITY_FLUSH
@@ -154,17 +148,6 @@ static void print_fingerprint(void) {
   MEMBER(buffer_t, version);
   MEMBER(buffer_t, cb);
   OFFSET(buffer_t, data);
-  TYPE(read_waiter_t);
-  MEMBER(read_waiter_t, link);
-  MEMBER(read_waiter_t, edt);
-#ifdef ARTS_DEBUG_WAKE_GUID
-  MEMBER(read_waiter_t, edt_guid);
-#endif
-  MEMBER(read_waiter_t, slot);
-  MEMBER(read_waiter_t, serve);
-  MEMBER(read_waiter_t, requester);
-  MEMBER(read_waiter_t, rdzv);
-  MEMBER(read_waiter_t, token);
   TYPE(rw_waiter_t);
   MEMBER(rw_waiter_t, link);
   MEMBER(rw_waiter_t, edt);
@@ -206,9 +189,6 @@ static void print_fingerprint(void) {
   MEMBER(cache_t, incoming_new_owner_home_token);
 #endif
   MEMBER(cache_t, cached_version);
-#if defined(ARTS_READ_SOURCE_HOME)
-  MEMBER(cache_t, publication_waiters);
-#endif
 #if defined(ARTS_VALIDITY_INV) || defined(ARTS_READ_SOURCE_HOME)
   MEMBER(cache_t, pub_flight);
   MEMBER(cache_t, pub_waiters);
@@ -402,7 +382,7 @@ int main(void) {
                   off_first_home, off_home_init);
     rc = 1;
   }
-  /* (8) the destroy round, every field of it, in the home region. */
+  /* (7) the destroy round, every field of it, in the home region. */
   size_t off_round = offsetof(struct arts_db_s, destroy_round);
   size_t off_due = off_round + offsetof(struct arts_db_destroy_round_s, due);
   if (!(off_round >= stub && off_due >= stub &&
@@ -430,7 +410,7 @@ int main(void) {
   }
 #endif
 
-  /* (7) total_size spans the descriptor allocation, which the subtype decides:
+  /* (6) total_size spans the descriptor allocation, which the subtype decides:
    * the struct alone when the payload lives in the coherence buffer, struct +
    * payload when it is inline. */
   struct arts_db_s db;
@@ -504,7 +484,7 @@ int main(void) {
                           "fields do not fill bits 63..44 and 41..0\n");
     rc = 1;
   }
-  /* (9) the read grant's home token inside the cache-only stub. */
+  /* (8) the read grant's home token inside the cache-only stub. */
   size_t end_ro_home_token =
       offsetof(struct arts_db_s, cache) +
       offsetof(struct arts_db_cache_s, ro_home_token) +
@@ -539,7 +519,7 @@ int main(void) {
   }
   print_fingerprint();
   printf("PASS db_cache_layout [%s]: stub=%llu db_type=%zu home_init=%zu "
-         "first_home_arm=%zu destroy_round=%zu data=64 link=0\n",
+         "first_home_arm=%zu destroy_round=%zu data=64\n",
          LAYOUT_LANG, (unsigned long long)stub, off_db_type, off_home_init,
          off_first_home, off_round);
   return 0;

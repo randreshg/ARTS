@@ -190,6 +190,16 @@ if(ARTS_VALIDITY STREQUAL "FLUSH")
     list(REMOVE_ITEM TEST_PROGRAMS ${ARTS_FLUSH_EXCLUDED})
 endif()
 
+# A hand-off with no release or publication before it is undefined, and VAL
+# and INV under the HOME read source serve a read at once from the home's
+# copy, published or not, so a program that reads the released bytes through
+# such a hand-off is neither built nor registered in those trees (its
+# registration below states what the other cells give).
+if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
+   AND ARTS_READ_SOURCE STREQUAL "HOME")
+    list(REMOVE_ITEM TEST_PROGRAMS coherence_satisfy_before_release)
+endif()
+
 # Whitebox tests of the INLINE payload layout.  Where a block's bytes live in
 # the CXL store and an EDT works in its slot, a buffer descriptor refers to
 # storage it does not own: the payload is not inline after the header, no
@@ -1605,16 +1615,6 @@ endif()
 # retired-home sweep beside a RETAIN·HOME tenure.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
-endif()
-# A block a remote creator made has its home descriptor installed unpublished,
-# and a read acquire by an EDT of the home's own rank parks on the descriptor's
-# publication waiters with no request of its own; the creator's first
-# publication, the commit leg of its publish, wakes it once with the published
-# bytes and the census counts the wake.  Only the cells whose home holds the
-# canonical bytes have those waiters: VAL and INV under the HOME read source.
-if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
-   AND ARTS_READ_SOURCE STREQUAL "HOME")
-    arts_grant_home_unit(db_publication_waiter_census 30)
 endif()
 # The same accounting on EXCL, whose two axes share the cache word: the
 # retentions close them at different sites (PURGE's grant, RETAIN's
@@ -3166,15 +3166,20 @@ if(ARTS_TEST_REFERENCE_TREE)
     endif()
 endif()
 
-# Add-dependence-then-release hand-off: consumers whose slots satisfied BEFORE
-# the producer's release must observe the release-published bytes, also for a
-# DB whose home is neither the creator nor pre-seeded.  A read served before
-# the publication shows as a consumer's NULL/zero read (FAIL: and an abort); a
-# parked acquire that is never woken leaves the PASS line unprinted.
-# These assert what the runtime's exclusive-RW serialization guarantees; under
-# CDAG that ordering is the program's, and these programs deliberately omit
-# it.
-if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
+# Add-dependence-then-release hand-off: consumers whose slots are satisfied
+# BEFORE the producer's release, on a DB whose home is neither the creator nor
+# pre-seeded.  A hand-off with no release or publication before it is
+# undefined, so this asserts only what a cell gives by construction: under
+# OWNER a read is served from the creator's live buffer, which holds the bytes
+# written before every satisfy, and under EXCL the creator's write turn keeps
+# every reader out until the release.  VAL and INV under HOME serve the read
+# at once from the home's copy, published or not, and under CDAG the ordering
+# is the program's, which this one omits: neither registers it.  A wrong value
+# shows as a consumer's NULL or mismatched read (FAIL: and an abort); a parked
+# acquire that is never woken leaves the PASS line unprinted.
+if(NOT ARTS_VALIDITY STREQUAL "FLUSH" AND
+   NOT ((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
+        AND ARTS_READ_SOURCE STREQUAL "HOME"))
 register_multinode_test(coherence_satisfy_before_release TIMEOUT 60)
 foreach(_v 2n_9w_1p 4n_4w_1p 2n_8w_2p)
     arts_test_properties(coherence_satisfy_before_release_${_v}
@@ -3184,6 +3189,26 @@ foreach(_v 2n_9w_1p 4n_4w_1p 2n_8w_2p)
         PASS_REGULAR_EXPRESSION "PASS: 4 DBs observed"
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
+endif()
+
+# read_before_first_publication: under VAL and INV a read is an immediate
+# acquisition, so a reader's acquire of a block whose creating EDT holds it and
+# has published nothing is answered while that creator still runs.  The
+# creator spins, bounded, until the reader has run; a second reader and a
+# writer then check that the creator's first publication wins over what the
+# early read left on the reader's rank.  READER_RANK 0 is the home's own read,
+# 2 a read request from a third rank.  Under EXCL the creator's write turn
+# keeps every reader out until its release, and under CDAG a read unordered
+# with the creator's write returns unspecified bytes whose acquisition the
+# program does not constrain: neither registers it.
+if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
+    add_arts_test(read_before_first_publication)
+    arts_hold_test(read_before_first_publication_home
+                   read_before_first_publication
+                   ARGS 0 16 30000 VARIANTS 2n_9w_1p 2n_8w_2p 4n_4w_1p)
+    arts_hold_test(read_before_first_publication_third
+                   read_before_first_publication
+                   ARGS 2 16 30000 VARIANTS 4n_4w_1p)
 endif()
 
 # coherence_owner_ownership_reorder: unordered write turns from every rank on

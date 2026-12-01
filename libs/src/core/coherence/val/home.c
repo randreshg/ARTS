@@ -57,60 +57,21 @@ void arts_handler_db_acquire(void *item, void *args) {
     /* First use of a block whose create took no hold: its storage was left
      * for whoever uses it first, and on this arm only the home may hold the
      * canonical copy — so if the block has none, this acquiring thread
-     * allocates it, on its own node.  A no-op for every other block (the
-     * home's buffer exists from create, at version 0 until published). */
+     * allocates it, on its own node.  A no-op for every other block: an
+     * acquiring create installed the home's buffer, and a zero-size block
+     * has none. */
     (void)arts_db_buf_ensure(cache, db_size);
   }
 
   if (mode == DB_MODE_RO) {
     if (is_home ||
         is_owner) { /* HOME RO predicate (home holds current data) */
-      /* One slot load decides and, when the buffer is published (or the
-       * block has no bytes), is kept as the EDT's hold; an unpublished one
-       * (no buffer yet, or the v0 installed at create) parks WITHOUT a hold —
-       * the resume re-derives the slot's pointer from the published buffer. */
+      /* The rank's buffer as it is, published or not: a read unordered with
+       * a publication reads whatever bytes it holds.  A zero-size block has
+       * none, and its defined value is NULL. */
       arts_shared_ptr_t h = arts_db_buf_acquire(cache);
       struct arts_db_buffer_s *b =
           (struct arts_db_buffer_s *)arts_shared_get(h);
-      if (db_size > 0 &&
-          (b == NULL ||
-           atomic_load_explicit(&b->version, memory_order_acquire) == 0)) {
-        arts_db_buf_release(&h);
-        /* Home before the creator's first PUBLISH: a cross-rank create
-         * installs home metadata only — no buffer exists until the creator's
-         * release publishes one.  A dependence satisfied before that release
-         * (add-dependence satisfies immediately) may legally race here; the
-         * RELEASE is the publication point, so PARK among the publication
-         * waiters — the first publish install drains us and the resume
-         * re-derives the slot's pointer from the installed buffer.
-         * (A zero-size block's defined value is NULL.) */
-        struct arts_db_read_waiter_s *w =
-            (struct arts_db_read_waiter_s *)arts_malloc(sizeof(*w));
-        w->edt = edt;
-        ARTS_DEP_WAITER_SET(w, edt);
-        w->slot = slot;
-        w->serve = NULL;
-        arts_lf_stack_push(&cache->publication_waiters, &w->link);
-        /* Race recovery: a publication may have landed between the version
-         * read and the push — drain (our own node included) so nobody parks
-         * forever.  Same-word pairing on publication_waiters closes the
-         * store->load shape with every publisher, which stamps the version
-         * and then drains (arts_db_drain_publication_waiters): of this acq_rel
-         * push and that acq_rel drain, the later one in the stack's
-         * modification order reads the other, so either the drain takes this
-         * node or this re-read sees the stamp. */
-        arts_shared_ptr_t rh = arts_db_buf_acquire(cache);
-        struct arts_db_buffer_s *rb =
-            (struct arts_db_buffer_s *)arts_shared_get(rh);
-        bool published =
-            (rb != NULL &&
-             atomic_load_explicit(&rb->version, memory_order_acquire) > 0);
-        arts_db_buf_release(&rh);
-        if (published) {
-          arts_db_drain_publication_waiters(cache);
-        }
-        return;
-      }
       INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
       /* h, when a buffer is installed, is the EDT's hold. */
       arts_db_acquire_local_hit(edt, slot, b != NULL ? b->data : NULL);
@@ -133,11 +94,8 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
    * acquire-all issues it in the one global GUID order.  A read acquire
    * stays off that walk: a window's request and its answer are messages in
    * flight, and a reader parked for the next window waits for the open
-   * window's answer and the request that answer sends; the home answers
-   * without waiting for any EDT that can itself be waiting for an acquire;
-   * and a read that finds the home's buffer unpublished, the home rank's own
-   * included, waits for the creating EDT's first publication (its release,
-   * downgrade or publish), which an EDT that is already running makes. */
+   * window's answer and the request that answer sends; and the home answers
+   * without waiting for any EDT that can itself be waiting for an acquire. */
   return mode == DB_MODE_RW;
 }
 
@@ -357,28 +315,6 @@ static void update_cached_version_max(struct arts_db_cache_s *cache,
                                  /*kind=*/1, db_size, rdzv, master_h);
 }
 
-/* Deferred SNAPSHOT_REQUEST serve (a read waiter's `serve` arm): the request
- * arrived at home before the creator's first PUBLISH, and a drain re-issues it
- * once the copy is published (every drain that serves runs at version >= 1;
- * teardown frees a waiter without serving it).  Runs the same serve tail as
- * the request handler.  The waiter is freed by the drain after this returns. */
-static void home_serve_deferred_read(struct arts_db_cache_s *cache,
-                                     struct arts_db_read_waiter_s *w) {
-  arts_shared_ptr_t master_h = arts_db_buf_acquire(cache);
-  struct arts_db_buffer_s *master =
-      (struct arts_db_buffer_s *)arts_shared_get(master_h);
-  /* Acquire pairs with the publish commit's release-store version stamp: a
-   * serve must never stamp a version whose bytes it cannot yet see. */
-  uint64_t master_v =
-      master != NULL
-          ? atomic_load_explicit(&master->version, memory_order_acquire)
-          : 0u;
-  assert(master_v >= 1 && "a deferred read is served only once published");
-  /* master_h transfers into the reply path (consumed there). */
-  update_cached_version_max(cache, w->requester, master_v, master_h, &w->rdzv,
-                            w->token);
-}
-
 /* ===== Per-protocol wire-handler bodies =============================== */
 
 /* The home's SNAPSHOT_REQUEST body, on the home db_s the dispatcher resolved
@@ -416,59 +352,20 @@ void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
   arts_shared_ptr_t master_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *master =
       (struct arts_db_buffer_s *)arts_shared_get(master_h);
-  if (master != NULL &&
-      atomic_load_explicit(&master->version, memory_order_acquire) == 0) {
-    /* Present-but-unpublished (v0, installed at create): park exactly as
-     * if no buffer existed — the creator's first publish is the
-     * publication point. */
-    arts_db_buf_release(&master_h);
-    master = NULL;
-    master_h = NULL;
-  }
   if (master == NULL) {
-    /* Two cases produce master==NULL post-precheck:
-     *   (a) A zero-size block (db_size==0): no buffer is ever installed —
-     *       respond with version=0, NULL data (NULL is its defined value).
-     *   (b) HOME_RECV pre-PUBLISH (db_size>0): cross-rank create has
-     *       happened but the creator's first PUBLISH has not landed.  The
-     *       creator's RELEASE is the publication point a satisfied consumer
-     *       is entitled to observe, so PARK the serve among the
-     *       publication waiters; the first publish install drains it and
-     *       re-issues the serve with the original requester/landing.
-     * NOT a destroy condition: a destroyed block's slot is withdrawn, so this
-     * body never runs for one. */
-    if (db_size > 0) {
-      struct arts_db_read_waiter_s *w =
-          (struct arts_db_read_waiter_s *)arts_malloc(sizeof(*w));
-      w->edt = NULL;
-      w->slot = 0u;
-      w->serve = home_serve_deferred_read;
-      w->requester = requester;
-      w->rdzv = a->rdzv;
-      w->token = a->token;
-      arts_lf_stack_push(&cache->publication_waiters, &w->link);
-      /* Race recovery: a publish may have landed between the version read
-       * and the push — drain (our own node included) so no serve parks
-       * forever.  Same-word pairing on publication_waiters with the
-       * publisher's stamp-then-drain, as at the acquire's parker above. */
-      arts_shared_ptr_t rh = arts_db_buf_acquire(cache);
-      struct arts_db_buffer_s *rb =
-          (struct arts_db_buffer_s *)arts_shared_get(rh);
-      bool published =
-          (rb != NULL &&
-           atomic_load_explicit(&rb->version, memory_order_acquire) > 0);
-      arts_db_buf_release(&rh);
-      if (published) {
-        arts_db_drain_publication_waiters(cache);
-      }
-      return;
-    }
+    /* A zero-size block: the ensure leaves every sized block a buffer, and
+     * NULL is this one's defined value.  NOT a destroy condition: a destroyed
+     * block's slot is withdrawn, so this body never runs for one. */
     arts_send_db_snapshot_response(requester, a->token, cache->db_guid,
                                    /*version=*/0, /*kind=*/0, db_size,
                                    &a->rdzv, NULL);
     return;
   }
-  /* Acquire pairs with the publish commit's release-store version stamp: a
+  /* Served from the buffer as it is, published or not.  Before the creator's
+   * first publication it is at version 0, which every ledger entry covers, so
+   * the answer moves no payload and the requester adopts its own landing at
+   * 1; the creator's buffer starts at 1, so that publication stamps 2.
+   * Acquire pairs with the publish commit's release-store version stamp: a
    * serve must never stamp a version whose bytes it cannot yet see. */
   uint64_t master_v =
       atomic_load_explicit(&master->version, memory_order_acquire);
@@ -510,9 +407,6 @@ static void pub_landed_cb(void *arg) {
   /* The releaser holds the version it just published — credit the ledger
    * so its own next acquire dedups to no-data. */
   arts_rank_u64_map_advance(db->cached_version, ctx->releaser, ctx->version);
-  /* First-publish publication (bump from version 0): wake home-parked RO
-   * acquires and re-issue home-parked SNAPSHOT_REQUEST serves. */
-  arts_db_drain_publication_waiters(&db->cache);
   if (ctx->returns_grant) {
     /* The releaser handed the write right back with these bytes.  Accepting
      * here and not a moment earlier is what makes the two one event: the
@@ -644,10 +538,9 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db) { (void)db; }
 void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
                                         uint64_t db_size) {
   /* The stable home buffer exists from create so its address can travel as
-   * a durable publish credit — but at VERSION 0: "unpublished".  The
-   * has-the-creator-published predicate that used to be buffer PRESENCE is
-   * version > 0 everywhere on this arm; the first publish's 0->v bump is
-   * the publication point that drains the parked readers/serves. */
+   * a durable publish credit, at version 0: no write is published in it.
+   * Publishes land in it in place, the creator's first at version 2 (its own
+   * buffer starts at 1), above every answer served from it before. */
   if (db_size > 0) {
     (void)arts_db_buf_install(cache, /*new_version=*/0, /*data_payload=*/NULL,
                               db_size);

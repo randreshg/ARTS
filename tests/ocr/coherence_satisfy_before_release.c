@@ -39,22 +39,22 @@
 
 /// @file coherence_satisfy_before_release.c
 /// @brief Add-dependence-then-release hand-off: a consumer whose dependence
-/// was satisfied BEFORE the producer's release must observe the state the
-/// producer published AT the release.
+/// was satisfied BEFORE the producer's release reads the bytes the producer
+/// wrote before the satisfy, on the cells that give them by construction.
 ///
-/// The legal producer idiom under test (write happens-before the satisfy):
+/// The producer under test (write happens-before the satisfy):
 ///   create DB (home on ANOTHER rank)  ->  write payload  ->
 ///   add_dependence(db, consumer) [slot satisfies IMMEDIATELY]  ->
-///   ... work ...  ->  release (the publication point).
+///   ... work ...  ->  release.
 ///
-/// Every consumer therefore becomes READY — and issues its acquire — long
-/// before the DB's home rank has ever seen a byte of data (a cross-rank
-/// create installs home METADATA only; the creator's first publish delivers
-/// the first buffer).  The runtime must hold a home-side acquire (home-local
-/// reader AND cross-rank GET_DATA reader alike) until the creator's release
-/// publishes, then serve the released bytes.  Because the write
-/// happened-before every satisfy, NO legal snapshot can miss it: a NULL ptr
-/// or zero bytes at any consumer is a serve-before-publication bug (abort).
+/// Every consumer therefore becomes READY — and issues its acquire — before
+/// the DB's home rank has seen a byte of the producer's data.  The hand-off
+/// has no release or publication before it, which the contract leaves
+/// undefined, so the value is asserted only where a cell gives it anyway:
+/// under OWNER every read (the home-local reader's and the cross-rank
+/// reader's alike) is served from the creator's live buffer, and under EXCL
+/// the creator's write turn keeps every reader out until the release.  A
+/// NULL ptr or a wrong byte at any consumer is a coherence bug there (abort).
 ///
 /// Placement forces every interesting leg deterministically:
 ///   - DB home = rank 1..N-1 round-robin, ALWAYS != rank 0 (the creator), so
@@ -63,7 +63,8 @@
 ///   - one consumer pinned on (home+1)%N (at >= 3 ranks this skips the
 ///     creator: the cross-rank GET_DATA leg against an empty home).
 /// A deliberate producer-side delay between add_dependence and the release
-/// widens the window so a serve-early bug fails EVERY run, not occasionally.
+/// widens the window so a read served from anything but the producer's bytes
+/// fails EVERY run, not occasionally.
 /// Failure modes: consumer NULL/zero read (FAIL print / abort), or a missing
 /// PASS (hang = a parked acquire never woken).  Fails on < 2 ranks.
 
@@ -92,7 +93,7 @@ static void consumer_edt(uint32_t paramc, const uint64_t *paramv,
   arts_printf("consumer db=%u on rank %u\n", d, arts_get_current_rank());
   const int *data = (const int *)depv[0].ptr;
   if (data == NULL) {
-    /* Served before the producer's release published a buffer. */
+    /* A sized block's slot never resolves to NULL. */
     arts_printf("FAIL: consumer %u got NULL ptr (served pre-release)\n", d);
     arts_abort(1);
   }
@@ -197,12 +198,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(dbs[d], cb, 0, DB_MODE_RO);
   }
 
-  /* Step 3: widen the window — every consumer is satisfied, ready, and
-   * (absent the hold-at-home rule) racing to acquire an empty home. */
+  /* Step 3: widen the window — every consumer is satisfied, ready and
+   * acquiring while the creator still holds every block. */
   spin_delay_ms(200);
 
-  /* Step 4: release — the publication point.  Home-parked acquires must be
-   * served exactly the bytes written in step 1. */
+  /* Step 4: release — the publication point.  A consumer's read must have
+   * returned exactly the bytes written in step 1. */
   for (uint32_t d = 0; d < N_DBS; d++) {
     arts_db_release(dbs[d]);
   }

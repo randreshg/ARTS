@@ -32,12 +32,11 @@ extern "C" {
 #include <stdint.h>
 
 /* The DB coherence layout structs (arts_db_buffer_s, arts_db_rw_waiter_s,
- * arts_db_read_waiter_s, arts_home_grantreq_queue_s + node,
- * arts_db_cache_s, arts_db_s) live in coherence/types.h (pulled in via
- * runtime_types.h), because struct arts_db_s embeds arts_db_cache_s by value
- * as its first member and inlines the home-directory fields, so it needs the
- * complete cache type.  This header keeps only the protocol function
- * declarations. */
+ * arts_home_grantreq_queue_s + node, arts_db_cache_s, arts_db_s) live in
+ * coherence/types.h (pulled in via runtime_types.h), because struct arts_db_s
+ * embeds arts_db_cache_s by value as its first member and inlines the
+ * home-directory fields, so it needs the complete cache type.  This header
+ * keeps only the protocol function declarations. */
 #include "arts/runtime_types.h"
 #include "arts/utils/shared.h" /* arts_shared_ptr_t */
 
@@ -390,10 +389,8 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot);
  * global GUID order, so that no cycle of EDTs each holding what the next
  * waits for can form.  A mode stays off that walk only while its acquire
  * waits for nothing an EDT that is itself waiting for an acquire can hold
- * back: messages in flight; answers a home or a holder gives without waiting
- * for such an EDT; and, where the home serves reads, the creating EDT's
- * first publication (its release, downgrade or publish), which an EDT that
- * is already running makes.
+ * back: messages in flight, and answers a home or a holder gives without
+ * waiting for such an EDT.
  * DB_MODE_NULL acquires nothing and is never serialized.  Defined in each
  * arm's own read-source TU. */
 bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
@@ -673,14 +670,6 @@ void arts_db_resolve_slot(struct arts_edt_s *edt, unsigned int slot,
  * by the in-frame serves, the drain paths and the response handlers of every
  * arm whose readers share the rank's own copy. */
 void arts_db_resolve_slot_cached(struct arts_edt_s *edt, unsigned int slot);
-#endif
-
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
-    defined(ARTS_READ_SOURCE_HOME)
-/* Wake every read parked on a home under HOME before the block's first
- * publication (see the definition).  Called at the publication edges and at a
- * grant's install. */
-void arts_db_drain_publication_waiters(struct arts_db_cache_s *cache);
 #endif
 
 #ifdef ARTS_VALIDITY_VAL

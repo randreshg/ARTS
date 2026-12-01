@@ -208,10 +208,9 @@ is a local hit even if it then waits behind a gate (a write right installed on
 its rank that the home has not yet confirmed).  One that parks without it is
 classified by where what it waits for comes from, whichever serve takes it:
 remote when that serve installs a permission or a copy another rank sent (a
-grant, a migration, a read reply) or wakes the readers of a first publish
-another rank made, local when it serves from what the rank already holds (a
-phase change on the rank, a first publish of its own).  On a one-rank run
-every acquisition is a local hit.
+grant, a migration, a read reply), local when it serves from what the rank
+already holds (a phase change on the rank).  On a one-rank run every
+acquisition is a local hit.
 ``NUM_DB_ACQUIRE_LOCAL_HIT + NUM_DB_ACQUIRE_REMOTE = NUM_DB_ACQUIRE_READ +
 NUM_DB_ACQUIRE_WRITE`` holds on every cell for a run whose shutdown is
 quiescent, as the teardown walk of an ``ARTS_DEBUG_TEARDOWN`` tree judges it:
@@ -235,9 +234,9 @@ neither of the two.
        home rank.
    * - ``NUM_DB_ACQUIRE_REMOTE``
      - Acquisitions whose permission or copy had to come from another rank:
-       a grant or migration of the write right, a read turn, read reply or
-       first publish another rank sent, and a ``VAL`` read off the block's
-       home rank that its rank's write right does not cover.
+       a grant or migration of the write right, a read turn or read reply
+       another rank sent, and a ``VAL`` read off the block's home rank that
+       its rank's write right does not cover.
 
 DataBlock Lifecycle — Bytes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -434,7 +433,9 @@ request.  Inert unless the build's validity is VAL.
        request to itself included.
    * - ``NUM_SNAPSHOT_HEADER_ONLY``
      - Read replies with no payload because the requester's ledger already
-       held that version, counted at the replying rank.
+       held that version, a reply to a read that reaches the home before the
+       block's first publication included (nothing is published yet), counted
+       at the replying rank.
    * - ``NUM_RO_COMBINE_WINDOW``
      - Read windows opened: a first reader's request, and the next window
        an answer opens.

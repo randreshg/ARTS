@@ -192,12 +192,11 @@ void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
                                         uint64_t db_size) {
 #ifdef ARTS_READ_SOURCE_HOME
   /* Under HOME the home owns ONE stable buffer for the DB's whole
-   * lifetime, installed here at version 0 — "allocated, never published".
-   * Publishes land in it one-sided and in place; the round's version bump
-   * from zero is the publication edge that drains pre-publication holds.
-   * A read acquire event-ordered after the creator's writes must observe
-   * the release-published bytes, so version 0 must serve exactly like the
-   * old buffer-absent state — every serve/park predicate keys on it. */
+   * lifetime, installed here at version 0: no write is published in it.
+   * Publishes land in it one-sided and in place, the creator's first at
+   * version 2 (its own buffer starts at 1).  A read is served from it as it
+   * is, and a copy served before that publication is a roster member the
+   * publication's round retires. */
   if (db_size > 0) {
     arts_db_buf_install(cache, /*new_version=*/0, /*data_payload=*/NULL,
                         db_size);
@@ -302,23 +301,6 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
    * stamp that says so. */
   if (maxv > atomic_load_explicit(&db->hver, memory_order_relaxed)) {
     atomic_store_explicit(&db->hver, maxv, memory_order_release);
-  }
-  /* First publication wakes the pre-publication read holds (readers
-   * event-ordered after the creator's writes must see released bytes,
-   * never the never-published version-0 state).  Published = an installed
-   * buffer whose version has been bumped past the create-time zero.  The
-   * drain pairs with each parker's push on the stack itself (see
-   * arts_handler_db_acquire): stamp, then drain. */
-  {
-    arts_shared_ptr_t pub_h = arts_db_buf_acquire(cache);
-    struct arts_db_buffer_s *pb =
-        (struct arts_db_buffer_s *)arts_shared_get(pub_h);
-    bool pub = (pb != NULL &&
-                atomic_load_explicit(&pb->version, memory_order_acquire) > 0);
-    arts_db_buf_release(&pub_h);
-    if (pub) {
-      arts_db_drain_publication_waiters(cache);
-    }
   }
   /* The home rank is exempt outright ONLY where the home's own buffer is the
    * canonical copy: under HOME it is, and this round just stamped it; under

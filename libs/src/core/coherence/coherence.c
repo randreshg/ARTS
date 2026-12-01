@@ -96,16 +96,6 @@ void arts_db_cache_common_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
 #ifdef ARTS_USE_CXL
   atomic_init(&c->cxl_addr, (uint64_t)0);
 #endif
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
-    defined(ARTS_READ_SOURCE_HOME)
-  arts_lf_stack_init(&c->publication_waiters);
-#if ARTS_DB_CENSUS
-  /* Only a home's create-time image is ever unpublished, and the creator's
-   * hold is the write that publishes it first. */
-  c->census_publisher_remote = (kind == ARTS_DB_INIT_HOME_RECV &&
-                                creator_rank != arts_global_rank_id);
-#endif
-#endif
 #ifdef ARTS_VALIDITY_VAL
   atomic_init(&c->req_state, (uint64_t)0);
 #endif
@@ -475,55 +465,6 @@ void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
  * RO-has-local-data predicate.  The shared remote-RO path
  * (arts_db_acquire_remote_ro) and the local-buffer fast read
  * (arts_db_acquire_local) above are reused by both. */
-
-/* Wake every publication waiter, taken in one exchange.  A waiter is a read
- * that found its home's copy unpublished under HOME — the
- * create-time image at version 0 — and parked: a local read hold, or a remote
- * read whose serve was deferred.  A release under HOME stamps its version
- * on the home's copy before it completes, so a read that saw version 0 is
- * ordered after no release, and any published copy (version >= 1) is a value
- * it may be given.  Every drain runs once the slot holds one, and the slot's
- * version never decreases, so waking every waiter taken is exact.  The take
- * is an acq_rel exchange paired with each parker's acq_rel push: a parker
- * re-reads the version after its push, and a publisher drains after its
- * stamp, so one of the two always sees the other. */
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
-    defined(ARTS_READ_SOURCE_HOME)
-void arts_db_drain_publication_waiters(struct arts_db_cache_s *cache) {
-  arts_lf_link_t *node = arts_lf_stack_drain(&cache->publication_waiters);
-  /* Every waiter here waits for the first publication, so it counts from the
-   * publisher's rank whichever drain -- the publisher's own or a parker's
-   * re-check -- wakes it. */
-#if ARTS_DB_CENSUS
-  uint8_t census = arts_db_census_serving(cache->census_publisher_remote);
-#endif
-  while (node != NULL) {
-    struct arts_db_read_waiter_s *w = (struct arts_db_read_waiter_s *)node;
-    arts_lf_link_t *next =
-        atomic_load_explicit(&node->next, memory_order_relaxed);
-    if (w->serve != NULL) {
-      /* Deferred remote serve (home parked a SNAPSHOT_REQUEST while it had no buffer
-       * yet): re-issue against the now-installed buffer.  The callback must
-       * not retain w past its return. */
-      w->serve(cache, w);
-      arts_free(w);
-    } else {
-      struct arts_edt_s *edt_local = w->edt;
-      unsigned int slot_local = w->slot;
-      /* Checked while w is live; the free touches no EDT. */
-      ARTS_DEP_WAITER_CHECK(w->edt, w->edt_guid, w->slot);
-      arts_free(w);
-      /* Resolved after the free: the slot reads the (now-installed) cache
-       * buffer. */
-      arts_db_resolve_slot_cached(edt_local, slot_local);
-    }
-    node = next;
-  }
-#if ARTS_DB_CENSUS
-  arts_db_census_served(census);
-#endif
-}
-#endif /* homes under HOME that hold reads until the first publication */
 
 /* ================================================================== */
 /* ===== Release path =============================================== */
@@ -1228,28 +1169,6 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
           }
         }
 #endif
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
-    defined(ARTS_READ_SOURCE_HOME)
-        if (quiescent) {
-          /* Only a read of this rank's own: a deferred serve belongs to an
-           * EDT on the requesting rank, whose shutdown judges it. */
-          unsigned int local = 0;
-          for (arts_lf_link_t *n = atomic_load_explicit(
-                   &c->publication_waiters.head, memory_order_relaxed);
-               n != NULL;
-               n = atomic_load_explicit(&n->next, memory_order_relaxed)) {
-            if (((struct arts_db_read_waiter_s *)n)->serve == NULL) {
-              local++;
-            }
-          }
-          if (local != 0) {
-            ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu has %u publication "
-                       "waiter(s) after a quiescent shutdown",
-                       (unsigned long)c->db_guid, local);
-            viol++;
-          }
-        }
-#endif
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
         if (db->home_initialized) {
           /* A marked home with nothing counted is a teardown that was
@@ -1710,25 +1629,12 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
     defined(ARTS_VALIDITY_EXCL)
-/* Free the read waiters a destroy found still parked, then tear down the
- * inlined home-directory sub-resources.  Runs AFTER the protocol
- * field-destroy. */
+/* Free the parked-reader pool (VAL, INV), then tear down the inlined
+ * home-directory sub-resources.  Runs AFTER the protocol field-destroy. */
 void arts_db_cache_common_destroy_post(struct arts_db_cache_s *cache) {
   if (cache == NULL) {
     return;
   }
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
-    defined(ARTS_READ_SOURCE_HOME)
-  {
-    arts_lf_link_t *n = arts_lf_stack_drain(&cache->publication_waiters);
-    while (n != NULL) {
-      arts_lf_link_t *next =
-          atomic_load_explicit(&n->next, memory_order_relaxed);
-      arts_free(n);
-      n = next;
-    }
-  }
-#endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   /* Readers still parked at destroy are freed with the pool, not woken. */
   arts_db_reader_pool_destroy(&cache->reader_pool);
