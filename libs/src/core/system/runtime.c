@@ -59,6 +59,7 @@
 #include "arts/defs.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* ctx tls */
+#include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/memory/regpool.h"
@@ -334,6 +335,7 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   /* GUID generation */
   arts_node_info.keys = (uint64_t **)arts_calloc(tc, sizeof(uint64_t *));
   arts_guid_node_geometry_init();
+  arts_db_names_node_init();
   /* Every route table exists before any thread can mint, park or take in a
    * key that maps to it. */
   arts_route_table_node_init(config->route_table_entries,
@@ -500,6 +502,13 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
 #endif
     runtime_retired_home_report(writes_shut_out, &walk, ended);
   }
+#endif
+#ifndef ARTS_USE_GPU
+  /* Every runtime thread has stopped outside a take or a give, and nothing
+   * gives in the sweep or the walk above.  A GPU build's callback thread is
+   * stopped by nobody and may reach the allocator, so there the names' oracle
+   * and frees are skipped. */
+  arts_db_names_teardown();
 #endif
 
   /* Counter cleanup (reverse of arts_runtime_node_init allocation). */
@@ -706,6 +715,7 @@ void arts_runtime_private_init(struct thread_mask_s *thread,
   arts_node_info.live_counters[thread->id] = arts_thread_local_counters;
 
   arts_guid_key_generator_init();
+  arts_db_names_thread_init();
 
   arts_runtime_barrier(&arts_node_info.ready_to_push);
   if (thread->id) {

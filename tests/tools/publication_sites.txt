@@ -398,3 +398,83 @@ reference                    arts_shared_slot_install_empty       rmw   slot    
 reference                    arts_shared_slot_peek_empty          load  slot          -/1  -
 reference                    shared_slot_install                  load  slot          -/1  -
 reference                    shared_slot_install                  rmw   slot          -/1  -
+
+# ---- The allocator of data-block names (libs/src/core/gas/db_names.c) -----
+#
+# No cell changes this code.  A take reads, with one RMW of a word, what a
+# give wrote into it, and every word's later writes are RMWs, so each pairing
+# is between two RMWs of one word (a release sequence) or between a release
+# store and the acquire RMW that reads it; there is no store-to-load pair and
+# no fence.  A structure (the root, a page, a segment, top, the depot) is
+# installed once by a compare-exchange from NULL, published with a release and
+# found with an acquire load or the failed compare-exchange's acquire.
+#
+# Every pointer to a zero-filled structure is read with acquire: the install's
+# release publishes the zero fill.
+reference  names_segment          load  root         1/1  acquire
+reference  names_segment          load  pages        1/1  acquire
+reference  names_segment          load  page         1/1  acquire
+reference  names_unit             load  top_words    1/2  acquire
+reference  names_unit             load  top_words    2/2  acquire
+reference  names_cover            load  top_words    1/2  acquire
+reference  names_cover            load  top_words    2/2  acquire
+reference  names_install_root     load  root         1/1  acquire
+reference  names_install_root     rmw   root         1/1  release/acquire
+reference  names_install_page     load  pages        1/1  acquire
+reference  names_install_page     rmw   pages        1/1  release/acquire
+reference  names_install_segment  load  seg_ptr      1/1  acquire
+reference  names_install_segment  rmw   seg_ptr      1/1  release/acquire
+reference  names_install_top      load  top_words    1/1  acquire
+reference  names_install_top      rmw   top_words    1/1  release/acquire
+reference  names_magazine_make    load  depot        1/1  acquire
+reference  names_magazine_make    rmw   depot        1/1  release/acquire
+reference  names_obtain           load  depot        1/1  acquire
+reference  names_give_flush       load  depot        1/1  acquire
+reference  names_wait_expired     load  depot        1/1  acquire
+reference  arts_db_names_census   load  depot        1/1  acquire
+# A covering bit: marks (a give's climb, an emptier's re-mark) and clears are
+# RMWs of one word, so a clear later in its order synchronizes with every mark
+# before it and its relaxed re-read sees the level-0 bits those marks covered.
+reference  names_climb            rmw   bit_word     1/1  release
+reference  names_clear_check      rmw   bit_word     1/2  acquire  "fetch_and"
+reference  names_clear_check      rmw   bit_word     2/2  release  "fetch_or"
+reference  names_mark             rmw   bit_word     1/2  release  "if (bit_word != NULL)"
+reference  names_mark             rmw   bit_word     2/2  release
+# A level-0 word: the give's release fetch_or heads the release sequence the
+# take's acquire fetch_and reads, which carries the giver's history (the old
+# block's retire) to the taker.
+reference  names_mark             rmw   give_word    1/1  release
+reference  names_take_chunk       rmw   take_word    1/1  acquire
+# avail: a give's add releases what its publication wrote; a reservation that
+# reads the add (or a later RMW of the word) sees the give's names.
+reference  names_add              rmw   avail        1/1  release
+reference  names_reserve          rmw   avail        1/1  acquire
+# A depot entry: the fill's compare-exchange reads a reader's drop (or the zero
+# fill) and orders the readers' copies before its writes of the slot numbers;
+# its count store publishes them; a claim's compare-exchange reads the store or
+# an RMW of its release sequence; a reader's drop releases its copy.
+reference  names_fill             rmw   entry_words  1/1  acquire
+reference  names_fill             store entry_words  1/1  release
+reference  names_claim            rmw   entry_words  1/2  acquire  "while ((seen"
+reference  names_claim            rmw   entry_words  2/2  release  "fetch_sub"
+# Relaxed accesses of the same objects: hints a compare-exchange or RMW
+# decides, values the quiescent census and the diagnostics read, and node
+# init's stores before any runtime thread exists.
+reference  names_fill             load  entry_words  -/1  -
+reference  names_claim            load  entry_words  -/1  -
+reference  names_wait_expired     load  entry_words  -/1  -
+reference  names_wait_expired     load  avail        -/1  -
+reference  names_reserve          load  avail        -/1  -
+reference  arts_db_names_avail    load  avail        -/1  -
+reference  arts_db_names_node_init store root        -/1  -
+reference  arts_db_names_node_init store top_words   -/1  -
+reference  arts_db_names_node_init store depot       -/1  -
+reference  arts_db_names_node_init store avail       -/1  -
+reference  arts_db_names_census   load  avail        -/1  -
+reference  arts_db_names_census   load  entry_words  -/1  -
+reference  arts_db_names_census   load  bit_word     -/3  -
+reference  arts_db_names_teardown load  depot        -/1  -
+reference  arts_db_names_teardown load  top_words    -/1  -
+reference  arts_db_names_teardown load  root         -/1  -
+reference  arts_db_names_teardown load  pages        -/1  -
+reference  arts_db_names_teardown load  page         -/1  -

@@ -138,6 +138,25 @@ add_pure_unit_src(guid_encoding_roundtrip PASS_REGEX "PASS guid_encoding_roundtr
 add_pure_unit_src(guid_from_index_overflow PASS_REGEX "PASS guid_from_index_overflow" TIMEOUT 60)
 add_pure_unit_src(guid_reserve_range PASS_REGEX "PASS guid_reserve_range" TIMEOUT 60)
 add_pure_unit_src(guid_db_seq_alloc_stress PASS_REGEX "PASS guid_db_seq_alloc_stress" TIMEOUT 120)
+# The size classes of data blocks: all 1,024 rows of the class table against
+# an independent computation (stride, reciprocal, slot count, magazine and
+# depot sizes) and the division the table serves, exact at every boundary.
+add_pure_unit_src(db_class_table PASS_REGEX "PASS db_class_table" TIMEOUT 300)
+# The allocator of data-block names, one thread at a time: "full" is exact, a
+# returned name is used before a fresh one, the end of a class, the teardown's
+# census and frees.  A shape runs alone when named by argument.
+add_pure_unit_src(db_names_seq PASS_REGEX "PASS db_names_seq" TIMEOUT 600)
+# The allocator under concurrency, driven through its hooks: takers and givers
+# of a nearly full class, random takes and gives checked at barriers, an
+# emptier parked inside its window at every pair of levels, the obtain's bound,
+# the depot's entries, and the shared writes each workload costs.  The depot's
+# fill raced with a reader's drop is judged by ThreadSanitizer, whose history
+# a reader that never releases loses first.
+add_pure_unit_src(db_names_mt PASS_REGEX "PASS db_names_mt" TIMEOUT 900)
+if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+    set_property(TEST db_names_mt APPEND PROPERTY ENVIRONMENT_MODIFICATION
+                 "TSAN_OPTIONS=path_list_append:history_size=64")
+endif()
 # A key's table is a pure function of the key and the node-init geometry,
 # agreed on by every thread, entry point and rank id, with the reciprocal
 # divisions exact and a large single-source set spread over every table.

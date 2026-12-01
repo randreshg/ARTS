@@ -204,15 +204,69 @@ static_assert(ARTS_GUID_DB_SZHINT_SHIFT + ARTS_GUID_DB_SZHINT_BITS ==
  *  the range; arts_db_create refuses a longer block before it mints. */
 uint64_t arts_db_szhint_encode(uint64_t size_bytes);
 
+/** The bound in bytes that size hint @p h [exp : 5 | man : 5] encodes, in
+ *  64-bit arithmetic: 64 * ((32 + man) << (exp - 1)) when exp > 0, else
+ *  64 * man. */
+#define ARTS_DB_BOUND_OF_HINT(h)                                               \
+  (((uint64_t)(h) >> 5) != 0                                                   \
+       ? (UINT64_C(32) + ((uint64_t)(h) & 31u)) << (((uint64_t)(h) >> 5) + 5u) \
+       : ((uint64_t)(h) & 31u) << 6)
+
 /** Decode a DB GUID's size bound in BYTES; 0 only for a zero-size block,
  *  which needs no first-touch landing.  Pure bit math (inline so leaf TUs
  *  need no generator linkage). */
 static inline uint64_t arts_db_szhint_bound(arts_guid_t guid) {
-  uint64_t hint = ARTS_GUID_DB_GET_SZHINT(guid);
-  uint64_t exp = hint >> 5;
-  uint64_t man = hint & 31;
-  uint64_t granules = exp ? ((32 + man) << (exp - 1)) : man;
-  return granules << 6;
+  return ARTS_DB_BOUND_OF_HINT(ARTS_GUID_DB_GET_SZHINT(guid));
+}
+
+/* ── The size classes of data blocks ───────────────────────────────────────
+ *
+ * A block's class is the size hint of its length.  A class's stride is its
+ * bound in bytes (64 for the zero-size class, hint 0), and its names start at
+ * the multiples of the stride below 2^42.  Hint ARTS_DB_CLASS_COUNT (all ones)
+ * is no class: no block has it, and its row exists so that the division is
+ * defined on every word.  Stride and bound are arithmetic on the hint; the
+ * table holds only the reciprocal a division needs. */
+
+#define ARTS_DB_CLASS_COUNT 1023u
+
+/** The stride of class @p h: its bound, or 64 for the zero-size class. */
+#define ARTS_DB_STRIDE_OF_HINT(h)                                              \
+  ((uint64_t)(h) == 0 ? UINT64_C(64) : ARTS_DB_BOUND_OF_HINT(h))
+
+/** A class's row: its stride (ARTS_DB_STRIDE_OF_HINT) and
+ *  mul = ceil(2^(63 + s) / stride) with s = ceil(log2 stride), so that
+ *  floor(p / stride) = ((2p * mul) >> 64) >> s for every p below 2^63. */
+typedef struct {
+  uint64_t stride;
+  uint64_t mul;
+} arts_db_class_t;
+
+/** Constant: row h for every value h of the hint field. */
+extern const arts_db_class_t arts_db_class_table[ARTS_DB_CLASS_COUNT + 1];
+
+/** The name of slot @p slot of class @p cls homed on @p rank: the start
+ *  slot * stride.  Pure arithmetic: no table. */
+static inline arts_guid_t arts_db_name_make(unsigned int rank, unsigned int cls,
+                                            uint64_t slot) {
+  return (arts_guid_t)(((((uint64_t)rank + 1) & ARTS_GUID_RANK_MASK)
+                        << ARTS_GUID_RANK_SHIFT) |
+                       (((uint64_t)cls & ARTS_GUID_DB_SZHINT_MASK)
+                        << ARTS_GUID_DB_SZHINT_SHIFT) |
+                       (slot * ARTS_DB_STRIDE_OF_HINT(cls)));
+}
+
+/** The slot of @p word: its position (the bits below the size hint) divided
+ *  by its class's stride, exact on every word. */
+static inline uint64_t arts_db_name_slot(arts_guid_t word) {
+  const arts_db_class_t *row =
+      &arts_db_class_table[ARTS_GUID_DB_GET_SZHINT(word)];
+  uint64_t p =
+      (uint64_t)word & (((uint64_t)1 << ARTS_GUID_DB_SZHINT_SHIFT) - 1);
+  unsigned int s = 64u - (unsigned int)__builtin_clzll(row->stride - 1u);
+  return (uint64_t)((__extension__(unsigned __int128)(p + p) * row->mul) >>
+                    64) >>
+         s;
 }
 
 /** Mint a data block's GUID homed on this rank, [szhint(@p len) | seq]:

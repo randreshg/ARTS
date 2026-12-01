@@ -364,6 +364,57 @@ uint64_t arts_guid_hash_key(arts_guid_t guid) {
   return key % (uint64_t)arts_node_info.gpu;
 }
 
+/* ── The class table ─────────────────────────────────────────────────────────
+ * Row h's stride is 64 * 2^(exp - 1) * q with q = 32 + man (exp > 0), or
+ * 64 * q with q = max(man, 1) (exp = 0), so s = ceil(log2 stride) is the
+ * stride's power of two plus ceil(log2 q), and
+ * mul = ceil(2^(63 + s) / stride) = ceil(2^(63 + ceil(log2 q)) / q). */
+#define DB_CLASS_Q(h)                                                          \
+  (((h) >> 5) != 0u ? 32u + ((h) & 31u) : ((h) & 31u) > 1u ? ((h) & 31u) : 1u)
+#define DB_CLASS_CEIL_LOG2(q)                                                  \
+  ((q) > 32u   ? 6u                                                            \
+   : (q) > 16u ? 5u                                                            \
+   : (q) > 8u  ? 4u                                                            \
+   : (q) > 4u  ? 3u                                                            \
+   : (q) > 2u  ? 2u                                                            \
+   : (q) > 1u  ? 1u                                                            \
+               : 0u)
+#define DB_CLASS_MUL(h)                                                        \
+  ((uint64_t)((((arts_uint128_t)1                                              \
+                << (63u + DB_CLASS_CEIL_LOG2(DB_CLASS_Q(h)))) +                \
+               DB_CLASS_Q(h) - 1u) /                                           \
+              DB_CLASS_Q(h)))
+#define DB_CLASS_ROW(h) {ARTS_DB_STRIDE_OF_HINT(h), DB_CLASS_MUL(h)}
+#define DB_CLASS_EXP(e)                                                        \
+  DB_CLASS_ROW((e) * 32u + 0u), DB_CLASS_ROW((e) * 32u + 1u),                  \
+      DB_CLASS_ROW((e) * 32u + 2u), DB_CLASS_ROW((e) * 32u + 3u),              \
+      DB_CLASS_ROW((e) * 32u + 4u), DB_CLASS_ROW((e) * 32u + 5u),              \
+      DB_CLASS_ROW((e) * 32u + 6u), DB_CLASS_ROW((e) * 32u + 7u),              \
+      DB_CLASS_ROW((e) * 32u + 8u), DB_CLASS_ROW((e) * 32u + 9u),              \
+      DB_CLASS_ROW((e) * 32u + 10u), DB_CLASS_ROW((e) * 32u + 11u),            \
+      DB_CLASS_ROW((e) * 32u + 12u), DB_CLASS_ROW((e) * 32u + 13u),            \
+      DB_CLASS_ROW((e) * 32u + 14u), DB_CLASS_ROW((e) * 32u + 15u),            \
+      DB_CLASS_ROW((e) * 32u + 16u), DB_CLASS_ROW((e) * 32u + 17u),            \
+      DB_CLASS_ROW((e) * 32u + 18u), DB_CLASS_ROW((e) * 32u + 19u),            \
+      DB_CLASS_ROW((e) * 32u + 20u), DB_CLASS_ROW((e) * 32u + 21u),            \
+      DB_CLASS_ROW((e) * 32u + 22u), DB_CLASS_ROW((e) * 32u + 23u),            \
+      DB_CLASS_ROW((e) * 32u + 24u), DB_CLASS_ROW((e) * 32u + 25u),            \
+      DB_CLASS_ROW((e) * 32u + 26u), DB_CLASS_ROW((e) * 32u + 27u),            \
+      DB_CLASS_ROW((e) * 32u + 28u), DB_CLASS_ROW((e) * 32u + 29u),            \
+      DB_CLASS_ROW((e) * 32u + 30u), DB_CLASS_ROW((e) * 32u + 31u)
+
+static_assert(sizeof(arts_db_class_t) == 16, "four rows to a cache line");
+
+const arts_db_class_t arts_db_class_table[ARTS_DB_CLASS_COUNT + 1] = {
+    DB_CLASS_EXP(0u),  DB_CLASS_EXP(1u),  DB_CLASS_EXP(2u),  DB_CLASS_EXP(3u),
+    DB_CLASS_EXP(4u),  DB_CLASS_EXP(5u),  DB_CLASS_EXP(6u),  DB_CLASS_EXP(7u),
+    DB_CLASS_EXP(8u),  DB_CLASS_EXP(9u),  DB_CLASS_EXP(10u), DB_CLASS_EXP(11u),
+    DB_CLASS_EXP(12u), DB_CLASS_EXP(13u), DB_CLASS_EXP(14u), DB_CLASS_EXP(15u),
+    DB_CLASS_EXP(16u), DB_CLASS_EXP(17u), DB_CLASS_EXP(18u), DB_CLASS_EXP(19u),
+    DB_CLASS_EXP(20u), DB_CLASS_EXP(21u), DB_CLASS_EXP(22u), DB_CLASS_EXP(23u),
+    DB_CLASS_EXP(24u), DB_CLASS_EXP(25u), DB_CLASS_EXP(26u), DB_CLASS_EXP(27u),
+    DB_CLASS_EXP(28u), DB_CLASS_EXP(29u), DB_CLASS_EXP(30u), DB_CLASS_EXP(31u)};
+
 /* ── szhint encode/decode ───────────────────────────────────────────────────
  * [exp:5 | man:5] over 64-byte granules (see guid.h).  Encoding rounds UP so
  * the decoded bound always covers the size. */
