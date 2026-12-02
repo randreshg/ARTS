@@ -72,10 +72,12 @@ endfunction()
 # every tree.  The test runs <stem>_example with ARGS_SMOKE or, given
 # SMOKE_DEFINES, a smaller instance of the same program, <stem>_example_smoke,
 # compiled with those definitions.  Its output must match PASS_REGEX;
-# PASS_REGEX_SINGLE, when given, replaces it for the single-node test.  The
-# timeouts default to 10 s single-node and 60 s multinode, and a
-# ThreadSanitizer tree takes the TSAN_TIMEOUT_* budgets, by default three times
-# the plain ones.
+# PASS_REGEX_SINGLE, when given, replaces it for the single-node test.  A
+# timeout reaps a run that hangs and judges nothing else, so it stands far
+# from the duration of a healthy run, which in a Debug tree is set by the
+# program's log and by whatever else the host runs: both default to 60 s, and
+# a ThreadSanitizer tree takes the TSAN_TIMEOUT_* budgets, by default three
+# times the plain ones.
 function(arts_example)
     cmake_parse_arguments(EX "BLOCK_FREE"
         "NAME;PASS_REGEX;PASS_REGEX_SINGLE;TIMEOUT_SINGLE;TIMEOUT_MULTI;TSAN_TIMEOUT_SINGLE;TSAN_TIMEOUT_MULTI"
@@ -121,7 +123,7 @@ function(arts_example)
     endif()
 
     if(NOT EX_TIMEOUT_SINGLE)
-        set(EX_TIMEOUT_SINGLE 10)
+        set(EX_TIMEOUT_SINGLE 60)
     endif()
     if(NOT EX_TIMEOUT_MULTI)
         set(EX_TIMEOUT_MULTI 60)

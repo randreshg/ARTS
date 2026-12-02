@@ -14,17 +14,26 @@
  * before it has run; it counts itself on rank 0.  main_edt wires a checker on
  * rank 0 to the group and a reader on the last rank to the group and,
  * read-only, to the block, releases the block and DECRs the group, then stays
- * in its body for a while.  The reader must read the value main_edt wrote,
- * and the checker, which also waits for the reader, must count 2K markers.
+ * in its body until the checker has given its verdict and for a while after.
+ * The reader must read the value main_edt wrote, and the checker, which also
+ * waits for the reader, must count 2K markers.
  *
- * The opener stays in its body after its DECR, so the run ends while it is
- * still running: without the release before the DECR it still holds the
- * block then.  The reader runs either way; in INV·OWNER that hold leaves a cut
- * release wait, which fails the test through the quiescence marker.  Other
- * cells are not claimed: VAL·HOME passes without the release.
+ * The opener stays in its body past the checker's shutdown, so the run ends
+ * while it is still running: without the release before the DECR it still
+ * holds the block then.  The reader runs either way; in INV·OWNER that hold
+ * leaves the opener's worker asleep in its release when the run ends, so it
+ * never stops, the teardown's walk is skipped, and the skip fails the test.
+ * Other cells are not claimed: VAL·HOME passes without the release.
+ *
+ * The opener's stay is counted from the checker's verdict, not from its own
+ * DECR: it must end after the other ranks have ended and well before the
+ * end's owner stops waiting for the rank's threads, or the teardown's walk,
+ * which judges the run, is skipped.  The checker runs on the opener's rank,
+ * so one flag of the process carries the verdict.
  */
 
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -33,9 +42,10 @@
 
 #define K 64u
 #define VALUE 0x5EEDF00Dull
-#define OPENER_HOLD_NS 2000000000L
+#define OPENER_HOLD_NS 500000000L
 
 static _Atomic(uint64_t) g_marks;
+static _Atomic(bool) g_checked;
 
 static void marker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
@@ -98,6 +108,7 @@ static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (arts_test_status() == 0) {
     arts_printf("PASS: group_explicit_members %u markers\n", 2u * K);
   }
+  atomic_store_explicit(&g_checked, true, memory_order_release);
   arts_shutdown();
 }
 
@@ -132,6 +143,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(b);
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 
+  while (!atomic_load_explicit(&g_checked, memory_order_acquire)) {
+  }
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   do {
