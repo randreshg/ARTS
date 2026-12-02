@@ -343,6 +343,47 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        the homes it kept.  Without the option no rank frees such a home: it
        stays to the process exit, listed in the registry under
        ``ARTS_DEBUG_SANITIZER=ADDRESS``.
+   * - ``ARTS_DEBUG_DB_NAME_QUARANTINE``
+     - OFF
+     - Debug builds only: the check of a data block's name reuse.  The
+       runtime returns a block's name to its size class at the end of the
+       block's destroy round, and the name may then name a later block
+       (:doc:`/programming_model/guids`, "Reuse and generations").  With this
+       option each runtime thread holds the names it returns, per size class,
+       in a ring of up to 64 before they can be issued again (a class too
+       large for the ring, and a thread that is not a runtime thread, hold
+       none), so a use of a destroyed block's word that resolves the name at
+       a rank that has retired the block meets no block for longer, and
+       ends the run with an error naming the block (for an acquisition,
+       ``data block <B>: an acquire found no block on rank <r>``), instead of
+       meeting a later block under the name.  It catches
+       an acquisition of a destroyed block's word and a second destroy
+       of it, while the name sits in a ring; it does not catch a release,
+       a downgrade or a publish of a destroyed block (no-ops when nothing is
+       held), a satisfy (its data is carried as given until an acquisition
+       resolves it), a use that reaches a rank before that rank retired the
+       block (the rank's copy serves it), or a use made after the name left
+       its ring.  The option also keeps one bit per issued name and ends the
+       run when a name is issued twice (``data block name <w> was issued
+       twice``) or handed back while not issued (``data block name <w> was
+       handed back while not issued``), ``<w>`` the name in decimal; counts
+       the names issued and not handed back; and makes the fresh-path check
+       of the route table exact, so two route slots never publish one name
+       unreported.  A name whose round the end cut, and the name of a GPU
+       kind's block (never returned), stay counted.  With
+       ``ARTS_DEBUG_TEARDOWN`` the teardown checks that the names issued,
+       held in the rings, held by the allocator and not yet issued add up to
+       the classes' slots (``data block names: size class <c>: <why>``) and
+       prints ``NAMES-INFO: <n> names issued and not handed back`` at log
+       level DEBUG when n is not zero, information and never a verdict (a
+       build with ``ARTS_USE_GPU`` runs neither).
+       Cost: one bit per slot below each class's high-water mark, two shared
+       relaxed atomic updates on the bitmap and two on the count per
+       create and per return, a ring push per return (the oldest name goes
+       to the allocator when the ring is full), and a sequentially
+       consistent fence in the route table's fresh path; every unit of a tree
+       sees the option.  The validation trees and their sanitizer twins turn
+       it on.
    * - ``ARTS_COUNTER_CONFIG``
      - configs/counters_off.cfg
      - Counter configuration file parsed into introspection macros. The default

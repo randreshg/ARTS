@@ -22,8 +22,11 @@
  *     w being another rank than h for a NO_ACQUIRE block, whose first writer
  *     it is;
  *   - readers on c and on h, which read P1;
- *   - a destroyer on c, after both readers.
- * Every name is a start of the class of its block's length.
+ *   - a destroyer on c, after both readers and after every scenario's block
+ *     was created (a latch each creator satisfies once its create returned).
+ * Every name is a start of the class of its block's length.  All the blocks
+ * are alive at once, so the names, which a destroy hands back for the next
+ * create, are pairwise distinct.
  * A zero-size block's pointer is NULL on every rank.  Every creator gives its
  * block's name to one collector EDT as the value of a DB_MODE_NULL slot, and
  * the names must be pairwise distinct.  After all destroys every rank's route
@@ -31,7 +34,10 @@
  * rank ended (ARTS_DEBUG_DB_QUARANTINE) a rank ended exactly one per block it
  * held a descriptor of (the ranks c, h and w), and where it counts destroy
  * rounds (ARTS_DEBUG_LANDING_BALANCE) a rank started one round per block it
- * homes and has none outstanding.  A DB-free EDT then ends the run.
+ * homes and has none outstanding; where it also counts the names issued and
+ * not handed back (ARTS_DEBUG_DB_NAME_QUARANTINE) that count is, once the
+ * rounds ended, the count the rank had before the first create.  A DB-free
+ * EDT then ends the run.
  *
  * Every wait is bounded at 20 s and fails the run at its bound.
  */
@@ -46,6 +52,7 @@
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/directory.h"
 #include "arts/db.h"
+#include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/utils/shared.h"
@@ -63,6 +70,9 @@ static _Atomic(uint64_t) g_base_ended;
 #endif
 #if defined(ARTS_DEBUG_LANDING_BALANCE)
 static _Atomic(uint64_t) g_base_started;
+#endif
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+static _Atomic(uint64_t) g_base_issued;
 #endif
 
 struct scen_s {
@@ -269,7 +279,8 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_destroy((arts_guid_t)paramv[0]);
 }
 
-/* runs on c. depv: the start. paramv: s, the collector, the destroys' latch */
+/* runs on c. depv: the start. paramv: s, the collector, the destroys' latch,
+ * the creates' latch */
 static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                     arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -279,6 +290,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int s = (unsigned int)paramv[0];
   arts_guid_t collector = (arts_guid_t)paramv[1];
   arts_guid_t destroyed = (arts_guid_t)paramv[2];
+  arts_guid_t created = (arts_guid_t)paramv[3];
   struct scen_s sc = scen_of(s, n);
   if (arts_get_current_rank() != sc.c) {
     fail("the creator EDT runs on the wrong rank", s);
@@ -325,6 +337,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(g);
   }
   arts_edt_satisfy_slot(collector, s, g, DB_MODE_NULL);
+  arts_event_satisfy(created, NULL_GUID);
 
   uint64_t pv[1] = {s};
   arts_guid_t home_done = latch_on(sc.c, 1);
@@ -346,8 +359,9 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(write_done, rh, 1, DB_MODE_NULL);
 
   uint64_t dpv[1] = {(uint64_t)g};
-  arts_guid_t d = edt_on(destroyer, sc.c, 1, dpv, 1, destroyed);
+  arts_guid_t d = edt_on(destroyer, sc.c, 1, dpv, 2, destroyed);
   arts_add_dependence(reads_done, d, 0, DB_MODE_NULL);
+  arts_add_dependence(created, d, 1, DB_MODE_NULL);
 }
 
 /* runs on every rank, before any create. paramv: none */
@@ -363,6 +377,10 @@ static void baseline(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 #endif
 #if defined(ARTS_DEBUG_LANDING_BALANCE)
   atomic_store_explicit(&g_base_started, arts_db_destroy_rounds_started(),
+                        memory_order_relaxed);
+#endif
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+  atomic_store_explicit(&g_base_issued, arts_db_names_issued(),
                         memory_order_relaxed);
 #endif
 }
@@ -426,6 +444,21 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else if (started < homed || arts_db_destroy_rounds_outstanding() != 0) {
     pending = true;
   }
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE)
+  /* The rounds ended, and each handed its name back before it ended. */
+  if (!pending && !done) {
+    uint64_t issued = arts_db_names_issued();
+    uint64_t base = atomic_load_explicit(&g_base_issued, memory_order_relaxed);
+    if (issued != base) {
+      arts_printf("FAIL: db_create_issue rank %u counts %lu names issued and "
+                  "not handed back after every block was destroyed, %lu "
+                  "before the first create\n",
+                  me, (unsigned long)issued, (unsigned long)base);
+      arts_test_fail();
+      done = true;
+    }
+  }
+#endif
 #endif
   if (!pending) {
     done = true;
@@ -507,6 +540,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t final_latch = latch_on(0u, (int32_t)n);
   arts_guid_t start = latch_on(0u, (int32_t)n);
   arts_guid_t destroyed = latch_on(0u, (int32_t)ns);
+  arts_guid_t created = latch_on(0u, (int32_t)ns);
 
   uint64_t fpv[1] = {(uint64_t)final_latch};
   arts_guid_t col = edt_on(collector, 0u, 1, fpv, ns + 1u, NULL_GUID);
@@ -518,8 +552,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)edt_on(baseline, r, 0, NULL, 0, start);
   }
   for (unsigned int s = 0; s < ns; s++) {
-    uint64_t pv[3] = {s, (uint64_t)col, (uint64_t)destroyed};
-    arts_guid_t c = edt_on(creator, scen_of(s, n).c, 3, pv, 1, NULL_GUID);
+    uint64_t pv[4] = {s, (uint64_t)col, (uint64_t)destroyed,
+                      (uint64_t)created};
+    arts_guid_t c = edt_on(creator, scen_of(s, n).c, 4, pv, 1, NULL_GUID);
     arts_add_dependence(start, c, 0, DB_MODE_NULL);
   }
 }

@@ -88,6 +88,33 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   _exit(rc ? rc : 1);
 }
 
+/* The name a destroy round's last unit gives back is recorded, never reused;
+ * the round is still counted outstanding when it is given. */
+static uint64_t g_gives, g_gives0, g_cut;
+void arts_db_name_give(arts_guid_t start) {
+  (void)start;
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  if (arts_db_destroy_rounds_outstanding() < 1u) {
+    fail("a name was given after its round ended");
+  }
+#endif
+  g_gives++;
+}
+
+/* Every round the scenario's frames ended gave its name once; a round the
+ * retired-home sweep cut gave none. */
+static void gives_check(unsigned int homes) {
+  if (g_gives - g_gives0 != (uint64_t)homes - g_cut) {
+    char m[160];
+    snprintf(m, sizeof(m), "%llu names were given for %u rounds, %llu of "
+             "them cut by a sweep",
+             (unsigned long long)(g_gives - g_gives0), homes,
+             (unsigned long long)g_cut);
+    fail(m);
+  }
+  g_cut = 0u;
+}
+
 /* The runtime's allocations not yet freed. */
 static long g_live_allocs;
 void *arts_malloc(size_t n) {
@@ -438,6 +465,7 @@ static void begin(const char *name, unsigned int nranks) {
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   g_started0 = arts_db_destroy_rounds_started();
 #endif
+  g_gives0 = g_gives;
 }
 
 /* The notices sent so far are exactly one per rank of `ranks`, in that
@@ -504,6 +532,7 @@ static void check_gone(const struct home_s *h) {
 /* The scenario's homes are gone: their list entries read cleared, the
  * thread's prune frees them, and nothing the runtime allocated is left. */
 static void end(long allocs, unsigned int homes) {
+  gives_check(homes);
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   struct arts_db_retired_home_probe_s p = arts_db_retired_home_probe(0u, 0u);
   if (p.nodes != homes || p.cleared != homes) {

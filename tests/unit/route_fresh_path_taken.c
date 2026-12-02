@@ -22,17 +22,29 @@
  *     event a create on another rank homed here.
  * Only GUIDs the program made are judged, so the runtime's own creates do
  * not enter the oracle.
+ *
+ * A data block's name can be handed out again once its destroy round ended,
+ * and a name's second block is a different object in the same slot.  So no
+ * block is destroyed before every check was made: the checkers form a group,
+ * and each rank destroys the blocks it is home of only after the group
+ * completed, then waits for its route table to hold none of the program's
+ * blocks.
  */
 
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
+#include <time.h>
 
 #include "../test_failure_status.h"
 #include "arts.h"
 #include "arts/gas/route_table.h"
 
 enum { FRESH = 0, GENERAL = 1 };
+
+#define SETTLE_MS 20000L
+#define MAX_REMOTE 8u
 
 static _Atomic(unsigned int) g_checked;
 
@@ -73,8 +85,9 @@ static void self_check(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         paramv[1] ? "reserved EDT" : "EDT");
 }
 
-/* paramv: guid, path, kind (1 event, 2 data block), destroy, then (an event
- * satisfied once the check is done, or NULL_GUID) */
+/* paramv: guid, path, kind (1 event, 2 data block), destroy (events only: a
+ * block is destroyed after every check), then (an event satisfied once the
+ * check is done, or NULL_GUID) */
 static void check_other(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -82,12 +95,8 @@ static void check_other(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t g = (arts_guid_t)paramv[0];
   judge(g, (int)paramv[1], paramv[2] == 1u ? "event" : "data block");
-  if (paramv[3]) {
-    if (paramv[2] == 1u) {
-      arts_event_destroy(g);
-    } else {
-      arts_db_destroy(g);
-    }
+  if (paramv[3] && paramv[2] == 1u) {
+    arts_event_destroy(g);
   }
   if ((arts_guid_t)paramv[4] != NULL_GUID) {
     arts_event_satisfy((arts_guid_t)paramv[4], NULL_GUID);
@@ -104,11 +113,69 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   return arts_edt_create(fn, paramc, paramv, depc, &h);
 }
 
+static arts_guid_t latch_on_rank(unsigned int rank, int32_t n) {
+  arts_event_hint_t h = ARTS_EVENT_HINT_LATCH(n);
+  h.rank = rank;
+  return arts_event_create(&h);
+}
+
 static void check_later(arts_guid_t g, int path, uint64_t kind,
                         unsigned int rank, arts_guid_t group, bool destroy) {
   uint64_t pv[5] = {(uint64_t)g, (uint64_t)path, kind, destroy ? 1u : 0u,
                     (uint64_t)NULL_GUID};
   (void)edt_on(check_other, rank, 5, pv, 0, NULL_GUID, group);
+}
+
+static long now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* Runs on every rank once the checkers' group completed.  paramv: the final
+ * latch, the clock at the first poll (0 before it), the count of blocks, the
+ * blocks' names.  Destroys the blocks this rank is home of, then polls until
+ * its route table holds none of them. */
+static void reap(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                 arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  unsigned int me = arts_get_current_rank();
+  unsigned int count = (unsigned int)paramv[2];
+  uint64_t since = paramv[1];
+  if (since == 0u) {
+    for (unsigned int i = 0; i < count; i++) {
+      arts_guid_t g = (arts_guid_t)paramv[3 + i];
+      if (arts_guid_get_rank(g) == me) {
+        arts_db_destroy(g);
+      }
+    }
+    since = (uint64_t)now_ms();
+  }
+  bool installed = false;
+  for (unsigned int i = 0; i < count; i++) {
+    arts_shared_ptr_t h =
+        arts_route_table_lookup_db((arts_guid_t)paramv[3 + i]);
+    installed = installed || arts_shared_get(h) != NULL;
+    arts_shared_release(&h);
+  }
+  if (installed && now_ms() - (long)since <= SETTLE_MS) {
+    uint64_t pv[3u + count];
+    memcpy(pv, paramv, sizeof(pv));
+    pv[1] = since;
+    arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+    h.rank = me;
+    (void)arts_edt_create(reap, 3u + count, pv, 0, &h);
+    return;
+  }
+  if (installed) {
+    arts_printf("FAIL: route_fresh_path_taken rank %u: a destroyed block is "
+                "still installed\n",
+                me);
+    arts_test_fail();
+  }
+  arts_event_satisfy((arts_guid_t)paramv[0], NULL_GUID);
 }
 
 static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -133,8 +200,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t fh = ARTS_EVENT_HINT_LATCH(1);
   fh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&fh);
-  arts_guid_t fin = edt_on(finish, here, 0, NULL, 1, NULL_GUID, NULL_GUID);
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  uint64_t blocks[2u + MAX_REMOTE];
+  unsigned int nblocks = 0;
+  if (n - 1u > MAX_REMOTE) {
+    arts_printf("FAIL: route_fresh_path_taken supports %u ranks at most\n",
+                MAX_REMOTE + 1u);
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
 
   /* EDTs: minted for this rank, and created under a reserved GUID. */
   uint64_t fresh_pv[2] = {FRESH, 0u};
@@ -160,10 +234,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   dh.rank = here;
   arts_guid_t d1 = arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NONE, &dh);
   arts_db_release(d1);
-  check_later(d1, FRESH, 2u, here, group, true);
+  blocks[nblocks++] = (uint64_t)d1;
+  check_later(d1, FRESH, 2u, here, group, false);
   arts_guid_t d2 =
       arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NO_ACQUIRE, &dh);
-  check_later(d2, FRESH, 2u, here, group, true);
+  blocks[nblocks++] = (uint64_t)d2;
+  check_later(d2, FRESH, 2u, here, group, false);
 
   /* Every other rank: a minted EDT, event and data block homed there. */
   for (unsigned int r = 0; r < n; r++) {
@@ -187,18 +263,32 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     xh.rank = r;
     arts_guid_t dr = arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NONE, &xh);
     arts_db_release(dr);
+    blocks[nblocks++] = (uint64_t)dr;
     /* The creator's own descriptor is checked here first; then the home's
-     * checker, which holds the block read-only, looks at the home's and
-     * destroys the block, which also retires the creator's descriptor. */
+     * checker, which holds the block read-only, looks at the home's. */
     arts_event_hint_t ah = ARTS_EVENT_HINT_DEFAULTS;
     ah.rank = r;
     arts_guid_t after = arts_event_create(&ah);
-    uint64_t hpv[5] = {(uint64_t)dr, FRESH, 2u, 1u, (uint64_t)NULL_GUID};
+    uint64_t hpv[5] = {(uint64_t)dr, FRESH, 2u, 0u, (uint64_t)NULL_GUID};
     arts_guid_t home = edt_on(check_other, r, 5, hpv, 2, NULL_GUID, group);
     arts_add_dependence(after, home, 0, DB_MODE_NULL);
     arts_add_dependence(dr, home, 1, DB_MODE_RO);
     uint64_t cpv[5] = {(uint64_t)dr, FRESH, 2u, 0u, (uint64_t)after};
     (void)edt_on(check_other, here, 5, cpv, 0, NULL_GUID, group);
+  }
+
+  /* Once every checker completed, each rank reaps its blocks. */
+  arts_guid_t reaped = latch_on_rank(here, (int32_t)n);
+  arts_guid_t fin = edt_on(finish, here, 0, NULL, 1, NULL_GUID, NULL_GUID);
+  arts_add_dependence(reaped, fin, 0, DB_MODE_NULL);
+  uint64_t rpv[3u + 2u + MAX_REMOTE];
+  rpv[0] = (uint64_t)reaped;
+  rpv[1] = 0u;
+  rpv[2] = nblocks;
+  memcpy(&rpv[3], blocks, nblocks * sizeof(uint64_t));
+  for (unsigned int r = 0; r < n; r++) {
+    arts_guid_t rp = edt_on(reap, r, 3u + nblocks, rpv, 1, NULL_GUID, NULL_GUID);
+    arts_add_dependence(group, rp, 0, DB_MODE_NULL);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

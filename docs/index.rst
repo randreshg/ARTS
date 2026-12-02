@@ -10,7 +10,8 @@ concepts.
 - **Event-Driven Tasks (EDTs)** — lightweight asynchronous work units
   scheduled when all dependencies are satisfied.
 - **DataBlocks (DBs)** — explicit data objects identified by globally unique
-  identifiers (GUIDs); consistency is defined by the ARTS memory model
+  identifiers (GUIDs), each naming one live block; consistency is defined by
+  the ARTS memory model
   (see :doc:`programming_model/coherence_protocols`).
 - **Distributed Scheduling** — decentralised scheduler with support for
   multi-node execution over a libfabric (OFI) RDMA transport; a TCP mesh is

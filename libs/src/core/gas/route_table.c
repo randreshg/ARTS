@@ -595,7 +595,10 @@ restart:;
            * publishes an earlier claim of the key: this fence pairs with
            * that reservation's own fence before its scan (the claim fence in
            * arts_route_table_reserve_or_lookup, or this one in its helper),
-           * so of the two scans at least one sees the other's claim. */
+           * so of the two scans at least one sees the other's claim; under
+           * the name quarantine it pairs too with route_table_fresh_check's
+           * fence, so this rescan sees the fresh write or that check sees the
+           * claim this helper read. */
           atomic_thread_fence(memory_order_seq_cst);
           goto restart;
         }
@@ -656,7 +659,9 @@ void arts_route_table_reserve_or_lookup(arts_guid_t key,
     /* This CLAIM store against the scan of every other reservation of the
      * key: pairs with the same fence in a concurrent
      * arts_route_table_reserve_or_lookup, or with the helper's fence in
-     * route_table_assist, each before its slot and link loads. */
+     * route_table_assist, each before its slot and link loads, and, under
+     * the name quarantine, with route_table_fresh_check's fence after a fresh
+     * publication. */
     atomic_thread_fence(memory_order_seq_cst);
     ROUTE_TABLE_AFTER_CLAIM(key);
     arts_route_item_t *at = route_table_assist(table, key, mine, v);
@@ -686,11 +691,23 @@ void arts_route_table_reserve_or_lookup(arts_guid_t key,
 
 #ifndef NDEBUG
 /* A fresh GUID is named by nothing else, so no other slot of its probe
- * sequence publishes it or holds a live claim of it.  Best effort: it adds
- * no fence, so a general claim of the GUID racing the fresh CAS can go unseen
- * by both sides. */
+ * sequence publishes it or holds a live claim of it.  Under the name
+ * quarantine (ARTS_DEBUG_DB_NAME_QUARANTINE) the check is exact: of the
+ * fresh publication and a general claim of the GUID, at least one side's
+ * scan sees the other's write; a claim that sees the publication dies, or a
+ * helper already published it and then the check sees that publication, so
+ * two slots never publish the GUID unreported.  Without it the check is
+ * best effort: a general claim racing the fresh CAS can go unseen by both
+ * sides. */
 static void route_table_fresh_check(arts_route_table_t *table, arts_guid_t key,
                                     const arts_route_item_t *mine) {
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  /* The fresh CAS against the scan of a general reservation of the key:
+   * pairs with the claim fence in arts_route_table_reserve_or_lookup and the
+   * helper's fence in route_table_assist, each between its write or read of
+   * a CLAIM and its scan. */
+  atomic_thread_fence(memory_order_seq_cst);
+#endif
   for (arts_route_table_t *t = table; t != NULL; t = route_table_next(t)) {
     uint64_t pos = get_route_table_key((uint64_t)key, t->shift);
     for (int i = 0; i < COLLISION_RESOLVES; i++, pos++) {

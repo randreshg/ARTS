@@ -543,8 +543,10 @@ void arts_handler_db_excl_release(void *item_v, void *args_v) {
  * performs the teardown; marking and reading the counts commit in one CAS, so
  * neither can conclude the other will do it.
  *
- * The mark delays the slot's return.  A data-block GUID is minted once, so
- * nothing but the block's own trailing releases meets the mark. */
+ * The mark delays the slot's return, and with it the destroy round and the
+ * return of the block's name: until the teardown no other block can carry
+ * the name, so nothing but the block's own trailing releases meets the
+ * mark. */
 void arts_db_destroy_arrived(struct arts_db_s *db) {
   uint32_t grant;
   uint64_t cur, next;

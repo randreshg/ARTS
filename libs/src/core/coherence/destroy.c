@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * The home's destroy round (coherence.h): its begin, charge and finish, the
- * answer's body, the per-home step of the retired-home sweep, the settle
- * counts and the retired-home registry.  One implementation for every arm:
- * each arm walks its own roster between the begin and the finish, charging
- * each notice before it sends it.
+ * The home's destroy round (coherence.h): its begin, charge and finish (whose
+ * last unit gives the block's name back), the answer's body, the per-home
+ * step of the retired-home sweep, the settle counts and the retired-home
+ * registry.  One implementation for every arm: each arm walks its own roster
+ * between the begin and the finish, charging each notice before it sends it.
  */
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/handlers.h"
+#include "arts/gas/db_names.h"
 #include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
@@ -121,6 +123,9 @@ void arts_db_retired_home_prune(void) {
   retired_home_prune_list(retired_home_own_list());
 }
 
+/* Names are reused once a round ends, so several listed homes can carry one
+ * name: each earlier one still kept by a count after its round, and the home
+ * of a later block under the name, retired in turn.  All count as named. */
 struct arts_db_retired_home_probe_s
 arts_db_retired_home_probe(unsigned int thread, arts_guid_t guid) {
   struct arts_db_retired_home_probe_s p = {0u, 0u, 0u};
@@ -233,7 +238,18 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
     }
     return;
   }
+  /* The round's end gives the block's name back.  This step read every
+   * earlier unit, and each rank of the round retired its copy before its
+   * unit (the home before due's first unit, a roster rank before its
+   * answer), so every retire under the name happens-before the give and,
+   * through the allocator, the name's next issue.  The name is read before
+   * the drop, which can be the descriptor's last use, and given before
+   * destroy_round_ended, the release that publishes the round's end where
+   * ARTS_DEBUG_LANDING_BALANCE counts the rounds. */
+  assert(db->db_type == ARTS_DB && "a destroy round is a coherent block's");
+  arts_guid_t name = db->cache.db_guid;
   arts_db_axis_drop(db, 1u);
+  arts_db_name_give(name);
   destroy_round_ended();
 }
 

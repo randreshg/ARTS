@@ -12,7 +12,7 @@ Overview
 --------
 
 A DataBlock is a contiguous, typed memory region with a globally unique
-identifier.  DataBlocks decouple *data identity* from *data location*:
+identifier, which names no other block while the block lives.  DataBlocks decouple *data identity* from *data location*:
 any node can reference a DB by GUID, and the runtime handles data
 movement transparently.
 
@@ -138,7 +138,8 @@ Creating a DataBlock
    /* db_guid is the block's start and addr its first byte, 64-byte aligned
       on every rank.  The start, or the word db_guid + k for k below the
       block's length (it names byte k), names the block in every entry that
-      takes one. */
+      takes one, until the block's destroy round ends: the name may then name
+      a later block. */
 
    /* Create on a specific node */
    arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
@@ -292,9 +293,12 @@ hands the block only to work whose destroyer is ordered after that hold's
 release, for instance through the EDT's completion event.  A hold released
 after the destroy is a program error, and so is an acquisition still pending
 when the destroy is issued: the runtime need not serve it, and it may never
-complete, and one issued after the destroy finds no block.  A block is
-destroyed once: a second destroy of it is a program error too, and one that
-finds the block gone ends the run with an error naming the block.
+complete, and one issued after the destroy finds no block, or, once the
+name names a later block, finds that block.  A block is destroyed once: a
+second destroy of it is a program error too, and one that finds the block gone
+ends the run with an error naming the block, or, once the name names a later
+block, destroys that block.  After a block's destroy every word of it names
+nothing defined (see :doc:`guids`, "Reuse and generations").
 
 The destroy is fire-and-forget for its caller: the call returns without
 waiting for the block's teardown, and nothing the caller does afterwards
@@ -304,7 +308,9 @@ every rank on the block's roster, and a rank's copy is retired when its notice
 lands.  Each notified rank answers its notice once, whether or not it still
 holds a descriptor of the block, so a notice that finds the slot empty (a copy
 retired some other way) is answered all the same.  The round ends when the
-home has consumed every answer; every arm runs this one round.  The home's
+home has consumed every answer, and the block's name then returns to its size
+class, which may issue it for a later block (a GPU kind's name is never
+returned); every arm runs this one round.  The home's
 descriptor is freed at its last reference: the round holds one until it ends,
 and a dispatch frame or a protocol exchange that outlived the destroy (a
 grant's confirmation, an invalidation round) can hold one after that.  The
@@ -313,7 +319,7 @@ is freed when its last holder drops it, which can be later still: a one-sided
 transfer of the payload holds the buffer until its local completion.  The
 slot's return, the round's end, the descriptor's last reference and the
 buffer's are distinct events, and a run that ends while a round is open keeps
-its home to the process exit.  A release message sent before the
+its home, and its name, to the process exit.  A release message sent before the
 destroy may still reach the home after it, since nothing orders the delivery
 of the two messages; the runtime absorbs it.
 No request can follow a legal destroy, under any coherence protocol: a read

@@ -30,15 +30,19 @@
  *
  * Where the build counts the descriptors a rank ended
  * (ARTS_DEBUG_DB_QUARANTINE) a rank's poll also waits until it ended exactly
- * one descriptor per distinct block it noted (the creator's, the home's, a
- * user's; one rank can note a block more than once).  The count takes in
+ * one descriptor per block it noted (the creator's, the home's, a user's; one
+ * rank can note a block more than once).  A block is its (round, index), never
+ * its name: a destroyed block's name can be handed out again for a later
+ * round's block, so the names of two blocks can be one.  The count takes in
  * every coherent descriptor that ends, a discarded one included (a
  * first-touch stub that lost its install, a create's descriptor whose
  * install failed); it is exact here because a rank readies its writer and
  * its reader of a block one after the other, so its first touch races no
  * other install of the block, and none ends before the first block exists.
  * So a count left on a home or a cache, or a descriptor ended twice, fails
- * the run.
+ * the run.  Where the build also counts the names issued and not handed back
+ * (ARTS_DEBUG_DB_NAME_QUARANTINE) that count is, once the rounds ended, the
+ * count the rank had before the first block.
  *
  * With `miss` the notice finds nothing to retire: before each destroy every
  * rank but the block's home, the rank its name says, retires its own
@@ -60,6 +64,7 @@
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/coherence.h"
 #include "arts/db.h"
+#include "arts/gas/db_names.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
 
@@ -78,13 +83,19 @@ static bool g_miss;
  * each ordered before the destroy of its block. */
 static _Atomic(uint64_t) g_expected;
 
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+static _Atomic(uint64_t) g_base_issued;
+#endif
+
 /* The blocks this rank held a descriptor of, recorded by the EDT that ran
- * here with the block. */
+ * here with the block: its name and its identity, the (round, index) the maker
+ * gave it. */
 #define MAX_SEEN 65536u
 static arts_guid_t g_seen[MAX_SEEN];
+static uint64_t g_seen_id[MAX_SEEN];
 static _Atomic(unsigned int) g_nseen;
 
-static void note_seen(arts_guid_t g) {
+static void note_seen(arts_guid_t g, uint64_t id) {
   unsigned int i =
       atomic_fetch_add_explicit(&g_nseen, 1u, memory_order_relaxed);
   if (i >= MAX_SEEN) {
@@ -93,6 +104,7 @@ static void note_seen(arts_guid_t g) {
     return;
   }
   g_seen[i] = g;
+  g_seen_id[i] = id;
 }
 
 static arts_guid_t latch_on(unsigned int rank, int32_t n) {
@@ -116,12 +128,12 @@ static long now_ms(void) {
   return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
 
-/* paramv: g, size */
+/* paramv: g, size, id */
 static void user(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                  arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
-  note_seen((arts_guid_t)paramv[0]);
+  note_seen((arts_guid_t)paramv[0], paramv[2]);
   if (paramv[1] == 0u) {
     return;
   }
@@ -141,14 +153,14 @@ static void user(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* Runs on the block's home.  paramv: g */
+/* Runs on the block's home.  paramv: g, id */
 static void count_home(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
   atomic_fetch_add_explicit(&g_expected, 1u, memory_order_relaxed);
-  note_seen((arts_guid_t)paramv[0]);
+  note_seen((arts_guid_t)paramv[0], paramv[1]);
 }
 
 /* Runs on a rank that is not the home, after every reader released.  paramv:
@@ -180,7 +192,7 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
 }
 
-/* runs on H. paramv: round latch, size, miss */
+/* runs on H. paramv: round latch, size, miss, id */
 static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                   arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -193,10 +205,11 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     *(uint32_t *)p = 0u;
   }
   arts_db_release(g);
-  note_seen(g);
+  uint64_t id = paramv[3];
+  note_seen(g, id);
   unsigned int n = arts_get_total_ranks();
   unsigned int here = arts_get_current_rank();
-  uint64_t upv[2] = {(uint64_t)g, size};
+  uint64_t upv[3] = {(uint64_t)g, size, id};
 
   arts_guid_t readers = latch_on(here, (int32_t)(n - 1u));
   uint64_t dpv[2] = {(uint64_t)g, paramv[0]};
@@ -219,15 +232,15 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_add_dependence(gate, d, 0, DB_MODE_NULL);
   arts_guid_t counted = latch_on(here, 1);
-  uint64_t cpv[1] = {(uint64_t)g};
-  (void)edt_on(count_home, home, 1, cpv, 0, counted);
+  uint64_t cpv[2] = {(uint64_t)g, id};
+  (void)edt_on(count_home, home, 2, cpv, 0, counted);
   arts_add_dependence(counted, d, 1, DB_MODE_NULL);
 
   arts_guid_t prev = NULL_GUID;
   for (unsigned int k = 1; k < n; k++) {
     unsigned int r = (here + k) % n;
     arts_guid_t done = latch_on(r, 1);
-    arts_guid_t w = edt_on(user, r, 2, upv, prev == NULL_GUID ? 1u : 2u, done);
+    arts_guid_t w = edt_on(user, r, 3, upv, prev == NULL_GUID ? 1u : 2u, done);
     arts_add_dependence(g, w, 0, DB_MODE_RW);
     if (prev != NULL_GUID) {
       arts_add_dependence(prev, w, 1, DB_MODE_NULL);
@@ -236,19 +249,19 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   for (unsigned int k = 1; k < n; k++) {
     unsigned int r = (here + k) % n;
-    arts_guid_t rd = edt_on(user, r, 2, upv, 2, readers);
+    arts_guid_t rd = edt_on(user, r, 3, upv, 2, readers);
     arts_add_dependence(g, rd, 0, DB_MODE_RO);
     arts_add_dependence(prev, rd, 1, DB_MODE_NULL);
   }
 }
 
-static int guid_order(const void *a, const void *b) {
-  arts_guid_t x = *(const arts_guid_t *)a;
-  arts_guid_t y = *(const arts_guid_t *)b;
+static int id_order(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a;
+  uint64_t y = *(const uint64_t *)b;
   return (x > y) - (x < y);
 }
 
-/* The number of distinct blocks among the n first noted. */
+/* The number of distinct blocks (identities) among the n first noted. */
 static uint64_t distinct_seen(unsigned int n) {
   if (n > MAX_SEEN) {
     n = MAX_SEEN;
@@ -256,15 +269,15 @@ static uint64_t distinct_seen(unsigned int n) {
   if (n == 0u) {
     return 0u;
   }
-  arts_guid_t *v = (arts_guid_t *)malloc(n * sizeof(arts_guid_t));
+  uint64_t *v = (uint64_t *)malloc(n * sizeof(uint64_t));
   if (v == NULL) {
     arts_printf("FAIL: db_destroy_reaches_cachers no memory to count the "
                 "blocks noted\n");
     arts_test_fail();
     return 0u;
   }
-  memcpy(v, g_seen, n * sizeof(arts_guid_t));
-  qsort(v, n, sizeof(arts_guid_t), guid_order);
+  memcpy(v, g_seen_id, n * sizeof(uint64_t));
+  qsort(v, n, sizeof(uint64_t), id_order);
   uint64_t d = 1u;
   for (unsigned int i = 1; i < n; i++) {
     d += (v[i] != v[i - 1u]) ? 1u : 0u;
@@ -340,6 +353,19 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 #endif
   if (live == 0u && out == 0 && open == 0 && ended == blocks) {
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+    /* Every round ended, and each handed its name back before it ended. */
+    uint64_t issued = arts_db_names_issued();
+    uint64_t base = atomic_load_explicit(&g_base_issued, memory_order_relaxed);
+    if (issued != base) {
+      arts_printf("FAIL: db_destroy_reaches_cachers rank %u counts %lu names "
+                  "issued and not handed back after every block was "
+                  "destroyed, %lu before the first\n",
+                  arts_get_current_rank(), (unsigned long)issued,
+                  (unsigned long)base);
+      arts_test_fail();
+    }
+#endif
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
@@ -357,6 +383,19 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   (void)edt_on(poller, arts_get_current_rank(), 3, pv, 0, NULL_GUID);
 }
+
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+/* runs on every rank, before any block */
+static void baseline(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                     arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  atomic_store_explicit(&g_base_issued, arts_db_names_issued(),
+                        memory_order_relaxed);
+}
+#endif
 
 static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
@@ -406,9 +445,9 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   for (unsigned int b = 0; b < g_blocks; b++) {
     unsigned int h = (b + round) % n;
-    uint64_t mpv[3] = {(uint64_t)all, (b % 4u == 0u) ? 0u : 64u,
-                       g_miss ? 1u : 0u};
-    (void)edt_on(maker, h, 3, mpv, 0, NULL_GUID);
+    uint64_t mpv[4] = {(uint64_t)all, (b % 4u == 0u) ? 0u : 64u,
+                       g_miss ? 1u : 0u, (uint64_t)round * g_blocks + b};
+    (void)edt_on(maker, h, 4, mpv, 0, NULL_GUID);
   }
 }
 
@@ -437,7 +476,18 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t pv[1] = {0u};
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+  /* Each rank reads its count of names issued before the first block. */
+  unsigned int n = arts_get_total_ranks();
+  arts_guid_t start = latch_on(0u, (int32_t)n);
+  arts_guid_t first = edt_on(round_edt, 0u, 1, pv, 1, NULL_GUID);
+  arts_add_dependence(start, first, 0, DB_MODE_NULL);
+  for (unsigned int r = 0; r < n; r++) {
+    (void)edt_on(baseline, r, 0, NULL, 0, start);
+  }
+#else
   (void)edt_on(round_edt, 0u, 1, pv, 0, NULL_GUID);
+#endif
 }
 
 int main(int argc, char **argv) {

@@ -49,7 +49,9 @@
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <signal.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if defined(__SANITIZE_ADDRESS__)
 #include <sanitizer/asan_interface.h>
@@ -72,6 +74,82 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   printf("FAIL destroy_round_mt: the runtime aborted\n");
   fflush(stdout);
   _exit(rc ? rc : 1);
+}
+
+/* The gives of names.  A round's last unit gives its name once, in the frame
+ * that took the round's count to zero, after the count's drop and before the
+ * round's end is announced; the stub records each name's gives by the round
+ * that issued it (a rendezvous round n names slot n, a stress frame's round i
+ * names slot (thread id << 32) + i + 1) and judges what it can see where it
+ * runs. */
+#define RENDEZVOUS_FRAME 0u
+#define STRESS_FRAMES 2u
+#define STRESS_FRAME_FIRST 1u
+#define ANSWER_FIRST 16u
+static _Atomic(uint8_t) *g_rv_gives;
+static uint64_t g_rv_rounds;
+static _Atomic(uint8_t) *g_st_gives[STRESS_FRAMES];
+static uint64_t g_st_rounds;
+static _Atomic(uint64_t) g_gives;
+static _Atomic(uint64_t) g_deleted;
+static _Atomic(uint64_t) g_answered;
+/* The rendezvous phase runs one round at a time on a single rank. */
+static _Atomic(uint64_t) g_rv_open;
+/* A forked child's give of a GPU kind's name ends it with this status. */
+static bool g_gpu_child;
+#define GPU_GIVE_STATUS 77
+
+void arts_db_name_give(arts_guid_t start) {
+  if (g_gpu_child) {
+    _exit(GPU_GIVE_STATUS);
+  }
+  uint64_t slot = ((uint64_t)start & ARTS_WORD_POSITION_MASK) / 64u;
+  if (arts_db_name_make(0u, 1u, slot) != start) {
+    fail("a name given back is not the start of a block of class 1");
+  }
+  _Atomic(uint8_t) *cell;
+  if ((slot >> 32) == 0u) {
+    if (slot < 1u || slot > g_rv_rounds) {
+      fail("a name given back belongs to no rendezvous round");
+    }
+    cell = &g_rv_gives[slot];
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+    if (atomic_load_explicit(&g_rv_open, memory_order_relaxed) != 0u &&
+        arts_db_destroy_rounds_outstanding() != 1) {
+      fail("rendezvous: the round's end was announced before its name was "
+           "given");
+    }
+#endif
+    /* Inside the frame of the last answer: after the deleter ran on the
+     * round's count, before that answer returned. */
+    unsigned int by = arts_thread_info.thread_id;
+    if (by != ANSWER_FIRST && by != ANSWER_FIRST + 1u) {
+      fail("rendezvous: the name was given outside an answer's frame");
+    }
+    if (atomic_load_explicit(&g_deleted, memory_order_relaxed) != slot) {
+      fail("rendezvous: the name was given before the round's count was "
+           "dropped");
+    }
+    if (atomic_load_explicit(&g_answered, memory_order_acquire) >= 2u * slot) {
+      fail("rendezvous: the name was given after both answers returned");
+    }
+  } else {
+    unsigned int frame = (unsigned int)(slot >> 32) - STRESS_FRAME_FIRST;
+    uint64_t i = (slot & 0xffffffffu) - 1u;
+    if (frame >= STRESS_FRAMES || i >= g_st_rounds) {
+      fail("a name given back belongs to no stress round");
+    }
+    cell = &g_st_gives[frame][i];
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+    if (arts_db_destroy_rounds_outstanding() < 1) {
+      fail("stress: the round's end was announced before its name was given");
+    }
+#endif
+  }
+  if (atomic_fetch_add_explicit(cell, 1u, memory_order_relaxed) != 0u) {
+    fail("a round gave its name twice");
+  }
+  (void)atomic_fetch_add_explicit(&g_gives, 1u, memory_order_relaxed);
 }
 
 /* The runtime's allocations not yet freed. */
@@ -113,15 +191,9 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
 
 /* Thread ids.  A frame thread lists the homes whose round it started on its
  * own list; an answer thread starts no round. */
-#define RENDEZVOUS_FRAME 0u
-#define STRESS_FRAMES 2u
-#define STRESS_FRAME_FIRST 1u
 #define LISTS (STRESS_FRAME_FIRST + STRESS_FRAMES)
-#define ANSWER_FIRST 16u
 
 #define FILL 0xA5
-
-static _Atomic(uint64_t) g_deleted;
 
 /* A home as its install leaves it: the control block's first reference is the
  * install's, which the retire drops, and *pin is the count the frame that
@@ -172,7 +244,6 @@ static _Atomic(uint64_t) g_go;
 static uint64_t g_round_token;
 static arts_guid_t g_round_guid;
 static _Atomic(uint64_t) g_parked;
-static _Atomic(uint64_t) g_answered;
 /* The descriptor the deleter filled and kept, and the thread it ran on. */
 static _Atomic(struct arts_db_s *) g_kept;
 static _Atomic(unsigned int) g_kept_by;
@@ -232,6 +303,7 @@ static void rendezvous(unsigned int rounds) {
     arts_guid_t guid = arts_db_name_make(0u, 1u, n);
     arts_shared_ptr_t pin;
     struct arts_db_s *db = home_make(guid, rendezvous_deleter, &pin);
+    atomic_store_explicit(&g_rv_open, 1u, memory_order_relaxed);
     if (!arts_db_destroy_begin(db)) {
       fail("rendezvous: the only retire lost");
     }
@@ -248,6 +320,10 @@ static void rendezvous(unsigned int rounds) {
       fail("rendezvous: the frame's finish did not leave the two answers' "
            "units");
     }
+    if (atomic_load_explicit(&g_rv_gives[n], memory_order_relaxed) != 0u) {
+      fail("rendezvous: the frame's finish gave the name while two answers "
+           "were owed");
+    }
 #ifdef ARTS_RETIRED_HOME_REGISTRY
     if (arts_db_retired_home_probe(RENDEZVOUS_FRAME, guid).named != 1u) {
       fail("rendezvous: the open round's home is not listed");
@@ -258,6 +334,10 @@ static void rendezvous(unsigned int rounds) {
     atomic_store_explicit(&g_go, n, memory_order_release);
     while (atomic_load_explicit(&g_answered, memory_order_acquire) != 2u * n) {
       spin(&spins);
+    }
+    atomic_store_explicit(&g_rv_open, 0u, memory_order_relaxed);
+    if (atomic_load_explicit(&g_rv_gives[n], memory_order_relaxed) != 1u) {
+      fail("rendezvous: the round's last answer did not give the name once");
     }
     struct arts_db_s *kept =
         atomic_exchange_explicit(&g_kept, NULL, memory_order_acq_rel);
@@ -442,6 +522,40 @@ static void stress(unsigned int rounds, unsigned int answerers) {
 #endif
 }
 
+/* A destroy round never belongs to a GPU kind: a descriptor of one that
+ * reached the round's last unit ends the run before any name is read, and no
+ * name is given. */
+static void gpu_kind_gives_nothing(void) {
+#ifndef NDEBUG
+  (void)fflush(NULL);
+  pid_t pid = fork();
+  if (pid < 0) {
+    fail("no child for the GPU kind");
+  }
+  if (pid == 0) {
+    arts_shared_ptr_t pin;
+    struct arts_db_s *db =
+        home_make(arts_db_name_make(0u, 1u, 1u), stress_deleter, &pin);
+    db->db_type = ARTS_DB_GPU;
+    g_gpu_child = true;
+    if (!arts_db_destroy_begin(db)) {
+      _exit(1);
+    }
+    arts_db_destroy_finish(db);
+    _exit(0);
+  }
+  int st = 0;
+  (void)waitpid(pid, &st, 0);
+  if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGABRT) {
+    printf("FAIL destroy_round_mt: the round of a GPU kind's descriptor ended "
+           "with status %d (signal %d), expected the assertion\n",
+           WIFEXITED(st) ? WEXITSTATUS(st) : -1,
+           WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    exit(1);
+  }
+#endif
+}
+
 int main(int argc, char **argv) {
   unsigned int rendezvous_rounds =
       argc > 1 ? (unsigned int)strtoul(argv[1], NULL, 10) : 4000u;
@@ -453,13 +567,53 @@ int main(int argc, char **argv) {
     fail("the answer threads are 1 to 16");
   }
   setvbuf(stdout, NULL, _IONBF, 0);
+  g_rv_rounds = rendezvous_rounds;
+  g_st_rounds = stress_rounds;
+  g_rv_gives = (_Atomic(uint8_t) *)calloc(rendezvous_rounds + 1u, 1u);
+  for (unsigned int f = 0u; f < STRESS_FRAMES; f++) {
+    g_st_gives[f] = (_Atomic(uint8_t) *)calloc(stress_rounds + 1u, 1u);
+  }
+  if (g_rv_gives == NULL || g_st_gives[0] == NULL || g_st_gives[1] == NULL) {
+    fail("no memory for the give records");
+  }
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   arts_db_retired_home_registry_init(LISTS);
 #endif
   rendezvous(rendezvous_rounds);
   stress(stress_rounds, answerers);
+  gpu_kind_gives_nothing();
   uint64_t homes =
       (uint64_t)rendezvous_rounds + STRESS_FRAMES * (uint64_t)stress_rounds;
+  /* Every round, whichever frame ended it, gave its name exactly once. */
+  for (uint64_t n = 1u; n <= g_rv_rounds; n++) {
+    if (atomic_load_explicit(&g_rv_gives[n], memory_order_relaxed) != 1u) {
+      printf("FAIL destroy_round_mt: rendezvous round %llu gave its name %u "
+             "times\n",
+             (unsigned long long)n,
+             (unsigned)atomic_load_explicit(&g_rv_gives[n],
+                                            memory_order_relaxed));
+      return 1;
+    }
+  }
+  for (unsigned int f = 0u; f < STRESS_FRAMES; f++) {
+    for (uint64_t i = 0u; i < g_st_rounds; i++) {
+      if (atomic_load_explicit(&g_st_gives[f][i], memory_order_relaxed) != 1u) {
+        printf("FAIL destroy_round_mt: stress frame %u round %llu gave its "
+               "name %u times\n",
+               f, (unsigned long long)i,
+               (unsigned)atomic_load_explicit(&g_st_gives[f][i],
+                                              memory_order_relaxed));
+        return 1;
+      }
+    }
+  }
+  if (atomic_load_explicit(&g_gives, memory_order_relaxed) != homes) {
+    printf("FAIL destroy_round_mt: %llu names given for %llu rounds\n",
+           (unsigned long long)atomic_load_explicit(&g_gives,
+                                                    memory_order_relaxed),
+           (unsigned long long)homes);
+    return 1;
+  }
   uint64_t deleted = atomic_load_explicit(&g_deleted, memory_order_relaxed);
   if (deleted != homes) {
     printf("FAIL destroy_round_mt: %llu deleters ran for %llu homes\n",
@@ -480,6 +634,10 @@ int main(int argc, char **argv) {
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   arts_db_retired_home_registry_reclaim();
 #endif
+  free((void *)g_rv_gives);
+  for (unsigned int f = 0u; f < STRESS_FRAMES; f++) {
+    free((void *)g_st_gives[f]);
+  }
   long live = atomic_load_explicit(&g_live_allocs, memory_order_relaxed);
   if (live != 0) {
     printf("FAIL destroy_round_mt: %ld runtime allocations left\n", live);

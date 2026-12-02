@@ -235,6 +235,33 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   _exit(rc ? rc : 1);
 }
 
+/* The name a destroy round's last unit gives back is recorded, never reused;
+ * the round is still counted outstanding when it is given. */
+static uint64_t g_gives, g_gives0, g_cut;
+void arts_db_name_give(arts_guid_t start) {
+  (void)start;
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  if (arts_db_destroy_rounds_outstanding() < 1u) {
+    fail("a name was given after its round ended");
+  }
+#endif
+  g_gives++;
+}
+
+/* Every round the scenario's frames ended gave its name once; a round the
+ * retired-home sweep cut gave none. */
+static void gives_check(unsigned int homes) {
+  if (g_gives - g_gives0 != (uint64_t)homes - g_cut) {
+    char m[160];
+    snprintf(m, sizeof(m), "%llu names were given for %u rounds, %llu of "
+             "them cut by a sweep",
+             (unsigned long long)(g_gives - g_gives0), homes,
+             (unsigned long long)g_cut);
+    fail(m);
+  }
+  g_cut = 0u;
+}
+
 /* Runs once at the next allocation: a step another thread takes inside a
  * window of the code under test. */
 static void (*g_malloc_hook)(void);
@@ -1551,6 +1578,7 @@ static void round_baseline(void) {
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   g_started0 = arts_db_destroy_rounds_started();
 #endif
+  g_gives0 = g_gives;
   memset(g_answered, 0, sizeof(g_answered));
 }
 
@@ -1558,6 +1586,7 @@ static void round_baseline(void) {
  * and none is outstanding; their list entries read cleared and the thread's
  * prune frees them. */
 static void rounds_over(unsigned int homes) {
+  gives_check(homes);
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   if (arts_db_destroy_rounds_started() != g_started0 + homes ||
       arts_db_destroy_rounds_outstanding() != 0) {
@@ -3037,6 +3066,7 @@ static void confirm_on_torn_word(void) {
   }
   struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
   arts_db_retired_home_sweep(g_db, &sw);
+  g_cut += sw.rounds;
   if (sw.rounds != 0u || sw.tenure_pins != 1u || g_deleted != 1) {
     fail("the CONFIRM left a count beside the count for the debts");
   }
@@ -3065,6 +3095,7 @@ static void sweep_drops_debts(void) {
   }
   struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
   arts_db_retired_home_sweep(g_db, &sw);
+  g_cut += sw.rounds;
   printf("     sweep: rounds %u, cut units %llu, tenure pins %u\n", sw.rounds,
          (unsigned long long)sw.cut_units, sw.tenure_pins);
   if (sw.rounds != 0u || sw.cut_units != 0u || sw.tenure_pins != 1u) {
@@ -3206,6 +3237,7 @@ static void torn_word_refuses(bool writing) {
   if (writing) {
     struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
     arts_db_retired_home_sweep(g_db, &sw);
+  g_cut += sw.rounds;
     if (sw.rounds != 0u || sw.tenure_pins != 2u) {
       fail("the sweep did not find w's count and the count for the debts");
     }
@@ -3794,6 +3826,7 @@ static void two_home_rounds(void) {
    * end_torn_down judges alone. */
   g_started0++;
 #endif
+  g_gives0++; /* the second home's round ended and gave its name */
   end_torn_down(&held);
 }
 
@@ -3842,6 +3875,7 @@ static void tenure_beside_round(bool answers_first) {
   }
   struct arts_db_retired_sweep_s sw = {0u, 0u, 0u};
   arts_db_retired_home_sweep(g_db, &sw);
+  g_cut += sw.rounds;
   printf("     sweep: rounds %u, cut units %llu, tenure pins %u\n", sw.rounds,
          (unsigned long long)sw.cut_units, sw.tenure_pins);
   if (answers_first

@@ -14,6 +14,12 @@
  * coherence state, so its destroy retires the descriptor itself and never
  * reaches the arm's home teardown.
  *
+ * Where the build counts the names issued and not handed back
+ * (ARTS_DEBUG_DB_NAME_QUARANTINE) the home also checks that a GPU kind's name
+ * is never handed back: once the remote destroy settled it creates a second
+ * GPU kind and destroys it in its own frame, and its count then holds both
+ * names on top of the count it had before the first create.
+ *
  * Needs two ranks.
  */
 
@@ -23,10 +29,16 @@
 #include <time.h>
 
 #include "arts.h"
+#include "arts/gas/db_names.h"
 #include "arts/gas/route_table.h"
 #include "../test_failure_status.h"
 
 #define SETTLE_MS 20000L
+
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+/* The home's count of names issued before the first create. */
+static uint64_t g_base_issued;
+#endif
 
 static long now_ms(void) {
   struct timespec t;
@@ -53,6 +65,27 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   bool live = arts_shared_get(h) != NULL;
   arts_shared_release(&h);
   if (!live) {
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+    void *q = NULL;
+    arts_db_hint_t dh = ARTS_DB_HINT_DEFAULTS;
+    dh.rank = arts_get_current_rank();
+    arts_guid_t g2 =
+        arts_db_create(&q, 64, ARTS_DB_GPU_PIN, ARTS_DB_PROP_NONE, &dh);
+    if (g2 == NULL_GUID) {
+      arts_printf("FAIL: db_destroy_gpu_kind_remote second create refused\n");
+      arts_test_fail();
+    } else {
+      arts_db_destroy(g2);
+      uint64_t issued = arts_db_names_issued();
+      if (issued != g_base_issued + 2u) {
+        arts_printf("FAIL: db_destroy_gpu_kind_remote counts %lu names issued "
+                    "and not handed back after two GPU kinds were destroyed, "
+                    "expected %lu\n",
+                    (unsigned long)issued, (unsigned long)(g_base_issued + 2u));
+        arts_test_fail();
+      }
+    }
+#endif
     arts_printf("PASS: db_destroy_gpu_kind_remote\n");
     arts_shutdown();
     return;
@@ -92,6 +125,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   unsigned int home = arts_get_current_rank();
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  g_base_issued = arts_db_names_issued();
+#endif
   arts_db_hint_t dh = ARTS_DB_HINT_DEFAULTS;
   dh.rank = home;
   void *p = NULL;

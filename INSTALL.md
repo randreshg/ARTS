@@ -153,6 +153,7 @@ with defaults lives in [README.md](README.md#build-options); the most common are
 | `ARTS_DEBUG_LANDING_BALANCE` | `OFF` | Debug builds only: count each rank's rendezvous landings drawn and not yet ended (returned, adopted or installed). |
 | `ARTS_DEBUG_WAKE_GUID` | `OFF` | Debug builds only: keep the parked EDT's GUID beside each waiting entry's pointer to it and check it at every wake through the entry; the validation trees turn it on. |
 | `ARTS_DEBUG_TEARDOWN` | `OFF` | Debug builds only: after the counter record, stop the rank's own runtime threads and run the orderly teardown, so the quiescence walk, the descriptor quarantine and the rendezvous discards judge the run; the validation trees turn it on. |
+| `ARTS_DEBUG_DB_NAME_QUARANTINE` | `OFF` | Debug builds only: the check of a data block's name reuse. A block's name returns to its size class at the end of its destroy round and may name a later block; each runtime thread holds the names it returns, per size class, in a ring of up to 64 before they can be issued again, so a use of a destroyed block's word that resolves the name at a rank that has retired the block meets no block, and ends the run with an error naming the block, instead of meeting a later block under the name (a release, a downgrade, a publish and a satisfy of a destroyed block, a use that reaches a rank before its retire and a use after the name left its ring are not caught). It also ends the run on a name issued twice or handed back while not issued, counts the names issued and not handed back (a GPU kind's block's name is never returned), and makes the route table's fresh-path check exact; with `ARTS_DEBUG_TEARDOWN` the teardown checks the names' conservation and prints `NAMES-INFO: <n> names issued and not handed back` at log level DEBUG. It costs one bit per slot below each class's high-water mark, two shared atomic updates on the bitmap and two on the count per create and per return, a ring push per return and a sequentially consistent fence in the route table's fresh path. The validation trees and their sanitizer twins turn it on. |
 
 A Release build carries no debug facility; each `ARTS_DEBUG_*` option is OFF
 by default, accepted only in a Debug build, and combines with the others.
@@ -217,7 +218,7 @@ Each test sets its own `ARTS_CONFIG` to point at the matching cfg under
 A test that needs a debug facility registers only in a tree that turns it on
 (`-DARTS_DEBUG_INJECTION=ON`, `-DARTS_DEBUG_DB_QUARANTINE=ON`,
 `-DARTS_DEBUG_LANDING_BALANCE=ON`, `-DARTS_DEBUG_WAKE_GUID=ON`,
-`-DARTS_DEBUG_TEARDOWN=ON`), and a test that reads a counter back only where
+`-DARTS_DEBUG_TEARDOWN=ON`, `-DARTS_DEBUG_DB_NAME_QUARANTINE=ON`), and a test that reads a counter back only where
 the tree's counter config captures it
 (`-DARTS_COUNTER_CONFIG=$PWD/configs/counters_validation.cfg`).  The
 reference tree (INV·RETAIN·OWNER) and its sanitizer twins pass

@@ -119,6 +119,12 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   _exit(rc ? rc : 1);
 }
 
+/* No scenario here starts a destroy round, so none gives a name. */
+void arts_db_name_give(arts_guid_t start) {
+  (void)start;
+  fail("a name was given back, and no destroy round runs here");
+}
+
 void *arts_malloc(size_t n) { return malloc(n); }
 void *arts_calloc(size_t n, size_t s) { return calloc(n, s); }
 void *arts_malloc_aligned(size_t n, size_t a) {

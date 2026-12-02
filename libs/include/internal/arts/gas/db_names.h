@@ -68,6 +68,25 @@
  * carries that order to the next take of the name on every path (the
  * thread's magazine, a depot entry, the bitmap).
  *
+ * The name quarantine (ARTS_DEBUG_DB_NAME_QUARANTINE) adds one more place,
+ * a runtime thread's ring of a class, and one more state, handed back.  A
+ * take marks its name in the class's issued bitmap; a give hands its name
+ * back (clears that bit) and pushes it into the giving thread's ring, and a
+ * full ring gives its oldest name to the places above, so a name stays out
+ * of use for the thread's next R gives of its class (none without a ring:
+ * a foreign thread, or R = 0).  A take that finds its bit set ends the run
+ * ("data block name <w> was issued twice"), and so does a give that finds
+ * it clear ("data block name <w> was handed back while not issued").  The
+ * rank counts the names issued and not handed back; at a quiescent point
+ * every name of a class is in exactly one place,
+ *
+ *     issued + magazines + rings + entries + bits + fresh = slots,
+ *
+ * and the teardown (ARTS_DEBUG_TEARDOWN) checks that and the count, then
+ * prints "NAMES-INFO: <n> names issued and not handed back" when n > 0
+ * (information: a block alive at the end, a round the end cut and a GPU
+ * kind's block all keep their names).
+ *
  * @note This is an internal header.  User code should include @c arts.h.
  */
 
@@ -112,6 +131,16 @@ static inline uint32_t arts_db_names_depot_entries(unsigned int threads) {
   return (uint32_t)(2u * t < e ? 2u * t : e);
 }
 
+/** R: the capacity of a runtime thread's ring of a class of @p slots names
+ *  on a rank of @p threads runtime threads under the name quarantine,
+ *  min(64, slots / (256 T)), 0 for none.  The rings of a class hold at most
+ *  1/256 of it. */
+static inline uint32_t arts_db_names_ring_size(uint64_t slots,
+                                               unsigned int threads) {
+  uint64_t r = slots / ((uint64_t)256 * (threads ? threads : 1u));
+  return (uint32_t)(r < 64u ? r : 64u);
+}
+
 /* ── Lifetime ────────────────────────────────────────────────────────────── */
 
 /** Opens every class (classes 0 to ARTS_DB_CLASS_COUNT - 1) with all its
@@ -130,9 +159,11 @@ void arts_db_names_thread_init(void);
  *  has stopped (no take or give is in progress, so R = P = 0): per class it
  *  checks avail = F + D + B, the covering invariant (a set bit's covering bit
  *  is set at every level above) and that no bit names a slot never issued,
- *  and a violation ends the run naming the class; then it frees every
- *  magazine, table, depot, segment, page and top, and the calling thread
- *  becomes foreign.  A node init may follow. */
+ *  and a violation ends the run naming the class; under the name quarantine
+ *  also each class's conservation (arts_db_names_census) and the rank's count
+ *  against the bits its issued bitmaps hold, then the NAMES-INFO line.  Then
+ *  it frees every magazine, ring, table, depot, segment, page and top, and
+ *  the calling thread becomes foreign.  A node init may follow. */
 void arts_db_names_teardown(void);
 
 /* ── Issue and give ──────────────────────────────────────────────────────── */
@@ -151,14 +182,15 @@ void arts_db_name_give(arts_guid_t start);
 /** arts_db_name_issue's take for class @p cls (below ARTS_DB_CLASS_COUNT):
  *  a slot.  A runtime thread pops its magazine and refills an empty one with
  *  floor(M / 2) names; a foreign thread, or any thread where M = 0, takes
- *  one. */
+ *  one.  Under the name quarantine it marks the slot issued. */
 uint64_t arts_db_names_take(unsigned int cls);
 
 /** arts_db_name_give's give of slot @p slot of class @p cls.  A runtime
  *  thread pushes it into its magazine, first flushing a full one's older
  *  half into an empty depot entry or else the bitmap and then adding that
  *  half to avail; a foreign thread, or any thread where M = 0, marks it in
- *  the bitmap and then adds one. */
+ *  the bitmap and then adds one.  Under the name quarantine it first hands
+ *  the slot back and passes it through the thread's ring. */
 void arts_db_names_give_slot(unsigned int cls, uint64_t slot);
 
 /** Reserves min(@p want, avail) names of class @p cls, at least one: one
@@ -188,6 +220,19 @@ uint64_t arts_db_names_frontier(unsigned int cls);
 /** Class @p cls's avail.  A relaxed load: a value, no edge. */
 uint64_t arts_db_names_avail(unsigned int cls);
 
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+/** The names this rank issued and has not handed back, every class
+ *  together: live blocks, names awaiting their destroy round's answers, and
+ *  names no destroy gives back (a GPU kind's, a round the end cut).  One
+ *  relaxed RMW per take and per give; a relaxed load: a value, no edge.
+ *  Under ARTS_DEBUG_LANDING_BALANCE a reader whose acquire load of
+ *  arts_db_destroy_rounds_outstanding() counts a round as ended reads the
+ *  count after that round's hand-back; without that option no access
+ *  publishes a round's end.  A descriptor's end is no such edge: it can come
+ *  before the give. */
+uint64_t arts_db_names_issued(void);
+#endif
+
 /** A class's geometry, fixed at node init. */
 struct arts_db_names_shape_s {
   uint64_t stride;   /* bytes from one start to the next */
@@ -198,6 +243,10 @@ struct arts_db_names_shape_s {
   uint32_t half;     /* floor(M / 2): a refill's reservation, an entry's room */
   uint32_t entries;  /* E, 0 where M = 0 */
   uint32_t levels;   /* 1 to 4: the root is the one unit at level levels - 1 */
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  uint32_t ring; /* R, 0 for none */
+  uint32_t ring_pad;
+#endif
 };
 
 /** Class @p cls's geometry. */
@@ -211,15 +260,22 @@ struct arts_db_names_census_s {
   uint64_t entries;   /* D: the depot entries' counts */
   uint64_t bits;      /* B: the bits set in the bitmap */
   uint64_t magazines; /* names in the registered threads' magazines */
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  uint64_t issued; /* the bits set in the class's issued bitmap */
+  uint64_t rings;  /* names in the registered threads' rings */
+#endif
 };
 
 /** Fills @p out for class @p cls and checks what the teardown checks:
  *  avail = F + D + B, no entry filling or read, the covering invariant, and
- *  no bit for a slot at or past min(next, slots).  Returns false and writes
- *  the first violation to @p why (@p why_len bytes, NUL-terminated) when one
- *  fails.  The caller guarantees quiescence: no take or give of the class is
- *  in progress, and every take and give made before happens-before the
- *  call. */
+ *  no bit for a slot at or past min(next, slots); under the name quarantine
+ *  also no slot issued at or past min(next, slots) or both issued and set in
+ *  the bitmap, and issued + magazines + rings + entries + bits + fresh =
+ *  slots.  Returns
+ *  false and writes the first violation to @p why (@p why_len bytes,
+ *  NUL-terminated) when one fails.  The caller guarantees quiescence: no take
+ *  or give of the class is in progress, and every take and give made before
+ *  happens-before the call. */
 bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
                           char *why, size_t why_len);
 
@@ -251,6 +307,8 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
  *   ARTS_DB_NAMES_MAGAZINE_OF(cls, s, t)  M (default the formula above;
  *                                     0 or 2 to 64)
  *   ARTS_DB_NAMES_DEPOT_OF(cls, t)    E (default the formula above)
+ *   ARTS_DB_NAMES_RING_OF(cls, s, t)  R under the name quarantine (default
+ *                                     the formula above; 0 to 64)
  *   ARTS_DB_NAMES_WAIT_NS             the obtain's bound in nanoseconds
  *                                     (default 5 s)
  * A class of S slots has chunks = ceil(S / 2^CS) and

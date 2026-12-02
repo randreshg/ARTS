@@ -1231,6 +1231,21 @@ if(ARTS_TEST_REFERENCE_TREE)
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endif()
 
+# db_name_quarantine_catches: a block's name, once its destroy ended and the
+# creating thread made another block of the class, is not that block's: a task
+# that names the destroyed block finds none at the block's home, and the run
+# ends there with status 1.  The name is kept out of use by the name
+# quarantine's ring, so a tree with it runs the test (the reference tree and
+# its sanitizer twins).
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_DB_NAME_QUARANTINE)
+    add_arts_test(db_name_quarantine_catches)
+    register_single_node_test(db_name_quarantine_catches STATUS 1 TIMEOUT 60)
+    set_tests_properties(db_name_quarantine_catches PROPERTIES
+        PASS_REGULAR_EXPRESSION
+        "data block [0-9]+: an acquire found no block on rank 0"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endif()
+
 # db_word_past_length: a word that names a byte past its block's length ends
 # the run, at every entry that takes a block's word.  The check is a Debug
 # assertion in the code every cell shares, so the reference Debug tree runs
@@ -3596,7 +3611,10 @@ endforeach()
 # each rank polls its own route table for the blocks it held, so a missed
 # destroy shows whatever the descriptor kept, with no label reused, and under
 # the quarantine waits until it ended exactly one descriptor per block it
-# held, so a count left on a home or a cache shows too.
+# held, so a count left on a home or a cache shows too.  A block is counted by
+# its round and index, since a destroyed block's name can be handed out again;
+# with the name quarantine and the landing count each rank's count of names
+# issued returns to what it was.
 add_arts_test(db_destroy_reaches_cachers)
 register_multinode_test(db_destroy_reaches_cachers TIMEOUT 90)
 foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
@@ -3831,11 +3849,14 @@ endforeach()
 # db_create_issue: every create path (the home on the creator's rank, on the
 # next rank and, from three ranks up, on the one after; the creator's hold or
 # ARTS_DB_PROP_NO_ACQUIRE; sizes 0, 64 and 65536) from EDTs on every rank.  The
-# name carries the home and covers the size, every name is distinct, the home's
-# roster names an acquiring creator and no NO_ACQUIRE one, every rank reads the
-# bytes the writes before it left, and after the destroys no rank holds a block.
-# Where the quarantine and the landing count compile, the ranks' descriptors
-# ended and destroy rounds are judged too.  Writes are ordered by
+# name carries the home and covers the size, every name is distinct (no block
+# is destroyed before every block was created, so no name is handed out again
+# inside the program), the home's roster names an acquiring creator and no
+# NO_ACQUIRE one, every rank reads the bytes the writes before it left, and
+# after the destroys no rank holds a block.  Where the quarantine and the
+# landing count compile, the ranks' descriptors ended and destroy rounds are
+# judged too, and with the name quarantine each rank's count of names issued
+# returns to what it was.  Writes are ordered by
 # happens-before, so every cell, FLUSH included, runs it.
 add_arts_test(db_create_issue)
 register_multinode_test(db_create_issue TIMEOUT 120
@@ -3843,6 +3864,27 @@ register_multinode_test(db_create_issue TIMEOUT 120
 foreach(_v 2n_9w_1p 2n_8w_2p 4n_4w_1p)
     arts_test_properties(db_create_issue_${_v} PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS: db_create_issue"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+
+# db_name_reuse_ring: a ring of blocks homed on rank 0, created alternately by
+# rank 0 and by rank 1, read on every rank, written, read again and destroyed,
+# in lanes.  The long form (every iteration of the suite's run) judges the
+# home's allocator after the last destroy: the class's frontier stays within
+# the names the threads can hold, so names returned; the short form (the
+# loops' run) judges the values alone.  Every access is ordered by
+# happens-before, so every cell, FLUSH included, runs it and no
+# ThreadSanitizer residue is reachable.
+add_arts_test(db_name_reuse_ring)
+register_multinode_test(db_name_reuse_ring TIMEOUT 240)
+add_arts_test(db_name_reuse_ring_short SOURCE db_name_reuse_ring)
+register_multinode_test(db_name_reuse_ring_short TIMEOUT 120 ARGS short)
+foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
+    arts_test_properties(db_name_reuse_ring_${_v} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_name_reuse_ring 4096 iterations on [0-9]+ ranks, names returned"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    arts_test_properties(db_name_reuse_ring_short_${_v} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_name_reuse_ring 256 iterations on [0-9]+ ranks, values read"
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 
@@ -3997,7 +4039,9 @@ endif()
 # other than its home, and the home polls until the block is no longer
 # installed.  A GPU kind's destroy retires its descriptor whatever the cell, so
 # the reference tree runs it; both two-rank variants, since the poll makes the
-# verdict independent of the order the home dispatches the messages in.
+# verdict independent of the order the home dispatches the messages in.  With
+# the name quarantine the home also checks that no GPU kind's name is handed
+# back.
 if(ARTS_TEST_REFERENCE_TREE)
     add_arts_test(db_destroy_gpu_kind_remote)
     register_multinode_test(db_destroy_gpu_kind_remote TIMEOUT 60

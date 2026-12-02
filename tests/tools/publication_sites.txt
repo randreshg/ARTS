@@ -478,3 +478,18 @@ reference  arts_db_names_teardown load  top_words    -/1  -
 reference  arts_db_names_teardown load  root         -/1  -
 reference  arts_db_names_teardown load  pages        -/1  -
 reference  arts_db_names_teardown load  page         -/1  -
+# The name quarantine (ARTS_DEBUG_DB_NAME_QUARANTINE) adds only relaxed accesses
+# that carry no edge: the issued bitmap's two RMWs, whose values decide a double
+# issue or hand-back, and the count of names issued and not handed back, whose
+# visibility to a reader is carried by the end of the destroy round.  They are
+# compiled out without the option, which a marker row allows.
+reference  names_issued_mark      rmw   iw                  -/1  -
+reference  names_issued_mark      rmw   names_issued_count  -/1  -
+reference  names_hand_back        rmw   iw                  -/1  -
+reference  names_hand_back        rmw   names_issued_count  -/1  -
+reference  arts_db_names_issued   load  names_issued_count  -/1  -
+reference  arts_db_names_node_init store names_issued_count -/1  -
+reference  arts_db_names_census   load  iw                  -/1  -
+reference  arts_db_names_census   load  fw                  -/1  -
+reference  arts_db_names_teardown load  names_issued_count  -/1  -
+reference  arts_db_names_teardown store names_issued_count  -/1  -

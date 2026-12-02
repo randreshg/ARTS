@@ -452,9 +452,15 @@ option(ARTS_DEBUG_WAKE_GUID
 # process exit reclaims all of it.  The option adds one step to that end.
 option(ARTS_DEBUG_TEARDOWN
     "After the counter record, stop the runtime's threads and run the orderly teardown (the endpoint closed first) so the quiescence walk, the descriptor quarantine and the rendezvous discards judge the run" OFF)
+# A ring per thread and size class in front of the name allocator's give, one
+# bit per issued name, two RMWs per create and per give, and a fence before
+# the fresh-path check: active in every run of the tree.
+option(ARTS_DEBUG_DB_NAME_QUARANTINE
+    "Hold each data-block name given back in a ring of the giving thread before it can be issued again, end the run on a name issued twice or handed back while not issued, count the names issued and not handed back (checked for conservation and reported at the teardown, with ARTS_DEBUG_TEARDOWN), and make the fresh-path check exact" OFF)
 
 set(ARTS_DEBUG_FACILITIES ARTS_DEBUG_INJECTION ARTS_DEBUG_DB_QUARANTINE
-    ARTS_DEBUG_LANDING_BALANCE ARTS_DEBUG_WAKE_GUID ARTS_DEBUG_TEARDOWN)
+    ARTS_DEBUG_LANDING_BALANCE ARTS_DEBUG_WAKE_GUID ARTS_DEBUG_TEARDOWN
+    ARTS_DEBUG_DB_NAME_QUARANTINE)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     # INFO and DEBUG messages, and the teardown walk that only DEBUG compiles,
     # are a Debug build's own emission.  Every refusal is named at once.

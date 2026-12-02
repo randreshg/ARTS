@@ -156,6 +156,13 @@ if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
     set_property(TEST db_names_mt APPEND PROPERTY ENVIRONMENT_MODIFICATION
                  "TSAN_OPTIONS=path_list_append:history_size=64")
 endif()
+# The allocator's name quarantine: the count of names issued and not handed
+# back, the issued bitmap that ends the run on a double issue or on a hand-back
+# of a name not issued, the per-thread rings and the teardown's conservation.
+# It exists only where the facility is compiled in.
+if(ARTS_DEBUG_DB_NAME_QUARANTINE)
+    add_pure_unit_src(db_names_issued PASS_REGEX "PASS db_names_issued" TIMEOUT 300)
+endif()
 # A key's table is a pure function of the key and the node-init geometry,
 # agreed on by every thread, entry point and rank id, with the reciprocal
 # divisions exact and a large single-source set spread over every table.

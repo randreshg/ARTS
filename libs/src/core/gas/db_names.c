@@ -86,6 +86,10 @@
 #ifndef ARTS_DB_NAMES_WAIT_NS
 #define ARTS_DB_NAMES_WAIT_NS (5ull * 1000000000ull)
 #endif
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && !defined(ARTS_DB_NAMES_RING_OF)
+#define ARTS_DB_NAMES_RING_OF(cls, slots, threads)                             \
+  ((void)(cls), arts_db_names_ring_size((slots), (threads)))
+#endif
 
 #define NAMES_CS ((unsigned int)(ARTS_DB_NAMES_CHUNK_SHIFT))
 #define NAMES_SS ((unsigned int)(ARTS_DB_NAMES_SEGMENT_SHIFT))
@@ -180,18 +184,50 @@ struct db_names_magazine_s {
   uint64_t slot[];
 };
 
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+/* A runtime thread's ring of one class: the names it handed back last,
+ * oldest at slot[head], n of them.  Plain, as a magazine. */
+struct db_names_ring_s {
+  uint32_t n;
+  uint32_t head;
+  uint64_t slot[];
+};
+#endif
+
 /* A runtime thread's table: its id (the search start) and its magazine of
- * each class, made at its first take or give of the class.  Plain, as a
+ * each class, made at its first take or give of the class (and its ring of
+ * each class, made at its first give of the class).  Plain, as a
  * magazine. */
 struct db_names_thread_s {
   unsigned int tid;
   struct db_names_magazine_s *mag[ARTS_DB_CLASS_COUNT];
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  struct db_names_ring_s *ring[ARTS_DB_CLASS_COUNT];
+#endif
 };
 
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+static_assert(sizeof(struct db_names_thread_s) ==
+                  8192 + ARTS_DB_CLASS_COUNT * sizeof(void *),
+              "a thread's table is 8 KiB, and its rings' pointers");
+#else
 static_assert(sizeof(struct db_names_thread_s) == 8192,
               "a thread's table is 8 KiB");
+#endif
 
 static struct db_names_class_s names_class[ARTS_DB_CLASS_COUNT];
+
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+/* R of each class, fixed by node init before any runtime thread exists. */
+static uint32_t names_ring_cap[ARTS_DB_CLASS_COUNT];
+/* The names issued and not handed back, every class: one relaxed RMW per
+ * take and per hand-back, a value only.  A reader running beside the rounds
+ * orders its load after a round's hand-back through its acquire of the count
+ * of outstanding destroy rounds that ARTS_DEBUG_LANDING_BALANCE keeps, whose
+ * release each give precedes.  The teardown reads it after every thread's
+ * stop. */
+static _Atomic(uint64_t) names_issued_count;
+#endif
 
 /* Every runtime thread's table by thread id, so the teardown reaches the
  * magazines of threads that have exited.  Allocated by node init; slot t is
@@ -287,6 +323,32 @@ static names_word_t *names_segment(struct db_names_class_s *c, uint64_t g) {
   return atomic_load_explicit(&page[g & (((uint64_t)1 << NAMES_PS) - 1)],
                               memory_order_acquire);
 }
+
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+/* Segment g's chunk words.  Under the name quarantine the segment's issued
+ * bitmap follows them, as many words, one bit per slot as the chunks have:
+ * a slot's bit is set while the slot is issued and not handed back.  It is
+ * installed with the segment, so every slot ever issued has its word. */
+static inline uint64_t names_segment_chunk_words(const struct db_names_class_s *c,
+                                                 uint64_t g) {
+  return names_line_words(names_words(names_segment_chunks(c, g) << NAMES_CS));
+}
+
+/* The issued words of slot s's segment, NULL when it was never installed;
+ * *k the index of s's word among them and *bit its bit. */
+static names_word_t *names_issued_words(struct db_names_class_s *c, uint64_t s,
+                                        uint64_t *k, uint64_t *bit) {
+  const unsigned int seg_shift = NAMES_CS + NAMES_SS;
+  const uint64_t in_seg = s & (((uint64_t)1 << seg_shift) - 1);
+  uint64_t g = s >> seg_shift;
+  names_word_t *seg = names_segment(c, g);
+  *k = in_seg >> 6;
+  *bit = (uint64_t)1 << (in_seg & 63);
+  return seg != NULL
+             ? seg + names_summary_words() + names_segment_chunk_words(c, g)
+             : NULL;
+}
+#endif
 
 /* 2^shift bits of words w from bit off: a unit. */
 struct names_unit_s {
@@ -450,6 +512,9 @@ static void names_install_segment(struct db_names_class_s *c, unsigned int cls,
   uint64_t words =
       names_summary_words() +
       names_line_words(names_words(names_segment_chunks(c, g) << NAMES_CS));
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  words += names_segment_chunk_words(c, g);
+#endif
   names_word_t *mine = (names_word_t *)arts_calloc_aligned(
       words, sizeof(names_word_t), ARTS_CACHE_LINE_SIZE);
   ARTS_DB_NAMES_POINT(ARTS_DB_NAMES_AT_INSTALL, cls, 0);
@@ -586,7 +651,9 @@ static void names_mark(struct db_names_class_s *c, unsigned int cls,
         atomic_fetch_or_explicit(give_word, bits, memory_order_release);
 #ifndef NDEBUG
     /* Sees a name given twice only when its first copy is in the bitmap: one
-     * resting in a magazine or a depot entry is not seen here. */
+     * resting in a magazine or a depot entry is not seen here (the name
+     * quarantine's issued bitmap sees one that arrives while the name is out
+     * of use, at the hand-back). */
     if ((old & bits) != 0) {
       ARTS_ERROR("data block names: size class %u: slot %lu given while "
                  "already free",
@@ -1079,11 +1146,106 @@ static inline void names_give(unsigned int cls, uint64_t slot) {
   names_give_one(c, cls, slot);
 }
 
+/* ── The name quarantine ───────────────────────────────────────────────── */
+
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+/* The take's mark of slot s issued, after the take obtained it.  Relaxed,
+ * with its value used: the slot's history reaches this thread by the take's
+ * own acquire, and an RMW reads the word's latest value, so of two takes of
+ * one slot with no hand-back between them the later sees the earlier's bit,
+ * ordered or not. */
+static void names_issued_mark(unsigned int cls, uint64_t slot) {
+  struct db_names_class_s *c = &names_class[cls];
+  uint64_t k, bit;
+  names_word_t *iw = names_issued_words(c, slot, &k, &bit);
+  if (iw == NULL) {
+    ARTS_ERROR("data block names: size class %u: no structure holds slot %lu "
+               "it issued",
+               cls, (unsigned long)slot);
+  }
+  uint64_t old = atomic_fetch_or_explicit(&iw[k], bit, memory_order_relaxed);
+  if ((old & bit) != 0) {
+    ARTS_ERROR("data block name %lu was issued twice",
+               (unsigned long)arts_db_name_make(arts_global_rank_id, cls, slot));
+  }
+  atomic_fetch_add_explicit(&names_issued_count, 1u, memory_order_relaxed);
+}
+
+/* A give's hand-back: the slot's issued bit cleared, the count dropped.
+ * Relaxed, with its value used: every legal hand-back follows its take by
+ * happens-before (the block lived between them), and an RMW reads the
+ * latest value, so a second hand-back made before the name is issued
+ * again, or a hand-back of a slot never issued, sees the bit clear.  One
+ * bit per slot cannot tell two lives apart: a second hand-back after a
+ * reissue clears the later life's bit and is not seen here. */
+static void names_hand_back(unsigned int cls, uint64_t slot) {
+  struct db_names_class_s *c = &names_class[cls];
+  uint64_t k = 0, bit = 0;
+  names_word_t *iw =
+      slot < c->slots ? names_issued_words(c, slot, &k, &bit) : NULL;
+  if (iw == NULL ||
+      (atomic_fetch_and_explicit(&iw[k], ~bit, memory_order_relaxed) & bit) ==
+          0) {
+    ARTS_ERROR("data block name %lu was handed back while not issued",
+               (unsigned long)arts_db_name_make(arts_global_rank_id, cls, slot));
+  }
+  atomic_fetch_sub_explicit(&names_issued_count, 1u, memory_order_relaxed);
+}
+
+/* After its hand-back a name enters the giving runtime thread's ring of its
+ * class, and the ring's oldest name, when the ring was full, goes on to the
+ * allocator's give; without a ring (a foreign thread, R = 0) the name goes
+ * on at once.  The ring is plain and thread-private: the allocator's give of
+ * the name, later on this thread, carries the history it had at the
+ * hand-back to its next take. */
+static void names_ring_give(unsigned int cls, uint64_t slot) {
+  struct db_names_thread_s *t = names_self;
+  uint32_t cap = names_ring_cap[cls];
+  if (t == NULL || cap == 0) {
+    names_give(cls, slot);
+    return;
+  }
+  struct db_names_ring_s *r = t->ring[cls];
+  if (r == NULL) {
+    size_t bytes = sizeof(struct db_names_ring_s) + (size_t)cap * sizeof(uint64_t);
+    r = (struct db_names_ring_s *)arts_malloc(bytes);
+    memset(r, 0, bytes);
+    t->ring[cls] = r;
+  }
+  if (r->n < cap) {
+    r->slot[(r->head + r->n) % cap] = slot;
+    r->n++;
+    return;
+  }
+  uint64_t oldest = r->slot[r->head];
+  r->slot[r->head] = slot;
+  r->head = (r->head + 1u) % cap;
+  names_give(cls, oldest);
+}
+
+static inline uint64_t names_issue_slot(unsigned int cls) {
+  uint64_t slot = names_take(cls);
+  names_issued_mark(cls, slot);
+  return slot;
+}
+
+static inline void names_return_slot(unsigned int cls, uint64_t slot) {
+  names_hand_back(cls, slot);
+  names_ring_give(cls, slot);
+}
+
+#define NAMES_TAKE(cls) names_issue_slot(cls)
+#define NAMES_GIVE(cls, slot) names_return_slot(cls, slot)
+#else
+#define NAMES_TAKE(cls) names_take(cls)
+#define NAMES_GIVE(cls, slot) names_give(cls, slot)
+#endif
+
 /* ── Entry points ──────────────────────────────────────────────────────── */
 
 arts_guid_t arts_db_name_issue(uint64_t len) {
   unsigned int cls = (unsigned int)arts_db_szhint_encode(len);
-  return arts_db_name_make(arts_global_rank_id, cls, names_take(cls));
+  return arts_db_name_make(arts_global_rank_id, cls, NAMES_TAKE(cls));
 }
 
 void arts_db_name_give(arts_guid_t start) {
@@ -1093,14 +1255,20 @@ void arts_db_name_give(arts_guid_t start) {
          "a name is given back at its home");
   assert(start == arts_db_name_make(arts_global_rank_id, cls, slot) &&
          "a name given back is a start");
-  names_give(cls, slot);
+  NAMES_GIVE(cls, slot);
 }
 
-uint64_t arts_db_names_take(unsigned int cls) { return names_take(cls); }
+uint64_t arts_db_names_take(unsigned int cls) { return NAMES_TAKE(cls); }
 
 void arts_db_names_give_slot(unsigned int cls, uint64_t slot) {
-  names_give(cls, slot);
+  NAMES_GIVE(cls, slot);
 }
+
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+uint64_t arts_db_names_issued(void) {
+  return atomic_load_explicit(&names_issued_count, memory_order_relaxed);
+}
+#endif
 
 uint64_t arts_db_names_reserve(unsigned int cls, uint64_t want) {
   assert(cls < ARTS_DB_CLASS_COUNT && want != 0);
@@ -1133,6 +1301,10 @@ void arts_db_names_shape(unsigned int cls, struct arts_db_names_shape_s *out) {
   out->half = c->half;
   out->entries = c->entries;
   out->levels = c->levels;
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  out->ring = names_ring_cap[cls];
+  out->ring_pad = 0;
+#endif
 }
 
 /* ── Lifetime ─────────────────────────────────────────────────────────── */
@@ -1168,7 +1340,15 @@ void arts_db_names_node_init(void) {
     atomic_store_explicit(&c->depot, NULL, memory_order_relaxed);
     atomic_store_explicit(&c->next, 0, memory_order_relaxed);
     atomic_store_explicit(&c->avail, slots, memory_order_relaxed);
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+    uint32_t ring = ARTS_DB_NAMES_RING_OF(cls, slots, threads);
+    assert(ring <= 64 && "a ring holds at most 64");
+    names_ring_cap[cls] = ring;
+#endif
   }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  atomic_store_explicit(&names_issued_count, 0, memory_order_relaxed);
+#endif
 }
 
 void arts_db_names_thread_init(void) {
@@ -1199,7 +1379,7 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
   out->next = atomic_load_explicit(&c->next, memory_order_relaxed);
   out->avail = atomic_load_explicit(&c->avail, memory_order_relaxed);
   out->fresh = out->next < c->slots ? c->slots - out->next : 0u;
-  uint64_t issued = out->next < c->slots ? out->next : c->slots;
+  uint64_t drawn = out->next < c->slots ? out->next : c->slots;
 
   _Atomic(uint32_t) *entry_words = atomic_load_explicit(&c->depot, memory_order_acquire);
   for (uint32_t e = 0; entry_words != NULL && e < c->entries; e++) {
@@ -1238,7 +1418,7 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
         if (v != 0) {
           uint64_t slot = (g << (NAMES_CS + NAMES_SS)) + ((base + wi) << 6) +
                           (uint64_t)(63 - __builtin_clzll(v));
-          if (slot >= issued) {
+          if (slot >= drawn) {
             NAMES_FAIL("slot %lu is set in the bitmap but was never issued "
                        "(next %lu)",
                        (unsigned long)slot, (unsigned long)out->next);
@@ -1292,6 +1472,49 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
                (unsigned long)out->entries, (unsigned long)out->bits,
                (unsigned long)(out->fresh + out->entries + out->bits));
   }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  /* Every name in exactly one place: issued, in a magazine, in a ring, in a
+   * depot entry, set in the bitmap, or never left the frontier. */
+  for (unsigned int t = 0; names_threads != NULL && t < names_thread_count;
+       t++) {
+    if (names_threads[t] != NULL && names_threads[t]->ring[cls] != NULL) {
+      out->rings += names_threads[t]->ring[cls]->n;
+    }
+  }
+  for (uint64_t g = 0; g < c->segments; g++) {
+    names_word_t *seg = names_segment(c, g);
+    if (seg == NULL) {
+      continue;
+    }
+    names_word_t *fw = seg + names_summary_words();
+    names_word_t *iw = fw + names_segment_chunk_words(c, g);
+    for (uint64_t i = 0; i < names_segment_chunk_words(c, g); i++) {
+      uint64_t v = atomic_load_explicit(&iw[i], memory_order_relaxed);
+      uint64_t both = v & atomic_load_explicit(&fw[i], memory_order_relaxed);
+      uint64_t first = (g << (NAMES_CS + NAMES_SS)) + (i << 6);
+      if (both != 0) {
+        NAMES_FAIL("slot %lu is both issued and free",
+                   (unsigned long)(first + (uint64_t)__builtin_ctzll(both)));
+      }
+      if (v != 0 && first + (uint64_t)(63 - __builtin_clzll(v)) >= drawn) {
+        NAMES_FAIL("slot %lu is issued but never left the frontier (next %lu)",
+                   (unsigned long)(first + (uint64_t)(63 - __builtin_clzll(v))),
+                   (unsigned long)out->next);
+      }
+      out->issued += (uint64_t)__builtin_popcountll(v);
+    }
+  }
+  uint64_t sum = out->issued + out->magazines + out->rings + out->entries +
+                 out->bits + out->fresh;
+  if (sum != c->slots) {
+    NAMES_FAIL("issued %lu + magazines %lu + rings %lu + entries %lu + bits "
+               "%lu + fresh %lu = %lu, not the class's %lu slots",
+               (unsigned long)out->issued, (unsigned long)out->magazines,
+               (unsigned long)out->rings, (unsigned long)out->entries,
+               (unsigned long)out->bits, (unsigned long)out->fresh,
+               (unsigned long)sum, (unsigned long)c->slots);
+  }
+#endif
   return true;
 }
 
@@ -1299,12 +1522,33 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
 
 void arts_db_names_teardown(void) {
   char why[256];
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  uint64_t marked = 0;
+#endif
   for (unsigned int cls = 0; cls < ARTS_DB_CLASS_COUNT; cls++) {
     struct arts_db_names_census_s census;
     if (!arts_db_names_census(cls, &census, why, sizeof(why))) {
       ARTS_ERROR("data block names: size class %u: %s", cls, why);
     }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+    marked += census.issued;
+#endif
   }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  uint64_t counted =
+      atomic_load_explicit(&names_issued_count, memory_order_relaxed);
+  if (counted != marked) {
+    ARTS_ERROR("data block names: %lu names counted issued, but the issued "
+               "bitmaps hold %lu",
+               (unsigned long)counted, (unsigned long)marked);
+  }
+  /* Information, never a verdict: a block alive at the end, a round the end
+   * cut and a GPU kind's block all keep their names. */
+  if (counted != 0) {
+    ARTS_DEBUG("NAMES-INFO: %lu names issued and not handed back",
+               (unsigned long)counted);
+  }
+#endif
   for (unsigned int cls = 0; cls < ARTS_DB_CLASS_COUNT; cls++) {
     struct db_names_class_s *c = &names_class[cls];
     arts_free(atomic_load_explicit(&c->depot, memory_order_relaxed));
@@ -1332,6 +1576,9 @@ void arts_db_names_teardown(void) {
     }
     for (unsigned int cls = 0; cls < ARTS_DB_CLASS_COUNT; cls++) {
       arts_free(table->mag[cls]);
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+      arts_free(table->ring[cls]);
+#endif
     }
     arts_free(table);
   }
@@ -1339,5 +1586,9 @@ void arts_db_names_teardown(void) {
   names_threads = NULL;
   names_thread_count = 0;
   memset(names_class, 0, sizeof(names_class));
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  memset(names_ring_cap, 0, sizeof(names_ring_cap));
+  atomic_store_explicit(&names_issued_count, 0, memory_order_relaxed);
+#endif
   names_self = NULL;
 }

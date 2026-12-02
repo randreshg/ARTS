@@ -201,6 +201,33 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   _exit(rc ? rc : 1);
 }
 
+/* The name a destroy round's last unit gives back is recorded, never reused;
+ * the round is still counted outstanding when it is given. */
+static uint64_t g_gives, g_gives0, g_cut;
+void arts_db_name_give(arts_guid_t start) {
+  (void)start;
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  if (arts_db_destroy_rounds_outstanding() < 1u) {
+    fail("a name was given after its round ended");
+  }
+#endif
+  g_gives++;
+}
+
+/* Every round the scenario's frames ended gave its name once; a round the
+ * retired-home sweep cut gave none. */
+static void gives_check(unsigned int homes) {
+  if (g_gives - g_gives0 != (uint64_t)homes - g_cut) {
+    char m[160];
+    snprintf(m, sizeof(m), "%llu names were given for %u rounds, %llu of "
+             "them cut by a sweep",
+             (unsigned long long)(g_gives - g_gives0), homes,
+             (unsigned long long)g_cut);
+    fail(m);
+  }
+  g_cut = 0u;
+}
+
 #if !defined(__SANITIZE_ADDRESS__)
 /* A frame that reads a descriptor whose deleter filled it follows the fill
  * as pointers and faults; the report names the scenario (stdout is
@@ -1649,12 +1676,14 @@ static void round_baseline(void) {
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   g_started0 = arts_db_destroy_rounds_started();
 #endif
+  g_gives0 = g_gives;
 }
 
 /* The scenario's `homes` rounds are over: each was counted as started once
  * and none is outstanding; their list entries read cleared and the thread's
  * prune frees them. */
 static void rounds_over(unsigned int homes) {
+  gives_check(homes);
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   if (arts_db_destroy_rounds_started() != g_started0 + homes ||
       arts_db_destroy_rounds_outstanding() != 0) {
@@ -1910,6 +1939,7 @@ static void tenure_beside_round(bool answers_first) {
   }
   struct arts_db_retired_sweep_s s = {0u, 0u, 0u};
   arts_db_retired_home_sweep(g_db, &s);
+  g_cut += s.rounds;
   printf("     sweep: rounds %u, cut units %llu, tenure pins %u\n", s.rounds,
          (unsigned long long)s.cut_units, s.tenure_pins);
   if (answers_first

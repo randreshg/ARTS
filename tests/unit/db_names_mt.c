@@ -25,7 +25,9 @@
  *               shows);
  *   stress      8 runtime and 2 foreign threads take and give at random with
  *               a flag per slot, the census and conservation checked at
- *               barriers and at the end;
+ *               barriers and at the end (under the name quarantine also with
+ *               rings of 3 and 5 names and the issued bits against the
+ *               flags);
  *   emptier     a taker that empties a unit is parked before its clear, inside
  *               its window and before its re-mark, at every pair of adjacent
  *               levels, while a giver gives under the unit, a giver is parked
@@ -106,6 +108,14 @@ void arts_free(void *p) {
 static uint64_t g_slots = 300;
 static unsigned g_mag = 0;
 static unsigned g_entries = 0; /* 0: the formula */
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+static unsigned g_ring = 0; /* the class's ring size */
+#define ARTS_DB_NAMES_RING_OF(cls, s, t)                                       \
+  ((cls) == TCLS ? g_ring : arts_db_names_ring_size((s), (t)))
+#define CENSUS_RINGS(c) ((c).rings)
+#else
+#define CENSUS_RINGS(c) ((uint64_t)0)
+#endif
 static uint64_t g_wait_ns = 5000000000ull;
 
 #define ARTS_DB_NAMES_CHUNK_SHIFT 3
@@ -528,6 +538,9 @@ static void names_down(void) {
   free((void *)g_flags);
   g_flags = NULL;
   g_entries = 0;
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  g_ring = 0;
+#endif
   g_fuzz_pct = 0;
   g_delay_site = -1;
   g_wait_ns = 5000000000ull;
@@ -550,10 +563,19 @@ static struct arts_db_names_census_s quiesce(const char *where) {
     FAIL("%s: avail %lu != fresh %lu + entries %lu + bits %lu\n", where,
          LU(c.avail), LU(c.fresh), LU(c.entries), LU(c.bits));
   }
-  if (c.avail + c.magazines + issued != g_flag_slots) {
-    FAIL("%s: avail %lu + magazines %lu + issued %lu != %lu slots\n", where,
-         LU(c.avail), LU(c.magazines), LU(issued), LU(g_flag_slots));
+  if (c.avail + c.magazines + CENSUS_RINGS(c) + issued != g_flag_slots) {
+    FAIL("%s: avail %lu + magazines %lu + rings %lu + issued %lu != %lu "
+         "slots\n",
+         where, LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)), LU(issued),
+         LU(g_flag_slots));
   }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  if (c.issued != issued || arts_db_names_issued() != issued) {
+    FAIL("%s: the issued bits hold %lu names and the count %lu, the flags "
+         "%lu\n",
+         where, LU(c.issued), LU(arts_db_names_issued()), LU(issued));
+  }
+#endif
   return c;
 }
 
@@ -568,11 +590,12 @@ static void drain_all(const char *where) {
     flag_take(arts_db_names_take(TCLS));
   }
   c = quiesce(where);
-  if (c.avail != 0 || flags_set() + c.magazines != g_flag_slots) {
+  if (c.avail != 0 ||
+      flags_set() + c.magazines + CENSUS_RINGS(c) != g_flag_slots) {
     FAIL("%s: after taking every free name avail %lu, issued %lu, magazines "
-         "%lu of %lu\n",
+         "%lu, rings %lu of %lu\n",
          where, LU(c.avail), LU(flags_set()), LU(c.magazines),
-         LU(g_flag_slots));
+         LU(CENSUS_RINGS(c)), LU(g_flag_slots));
   }
 }
 
@@ -734,9 +757,9 @@ static void exact_full_run(uint64_t slots, unsigned mag, unsigned iters) {
   if (flags_set() != 0) {
     FAIL("exact_full: %lu names still issued\n", LU(flags_set()));
   }
-  if (c.avail + c.magazines != slots) {
-    FAIL("exact_full: avail %lu + magazines %lu != %lu\n", LU(c.avail),
-         LU(c.magazines), LU(slots));
+  if (c.avail + c.magazines + CENSUS_RINGS(c) != slots) {
+    FAIL("exact_full: avail %lu + magazines %lu + rings %lu != %lu\n",
+         LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)), LU(slots));
   }
   names_down();
 }
@@ -899,13 +922,18 @@ static void st_worker(void *p) {
   }
 }
 
-static void stress_run(uint64_t slots, unsigned mag, unsigned rounds,
-                       unsigned ops) {
+static void stress_run(uint64_t slots, unsigned mag, unsigned ring,
+                       unsigned rounds, unsigned ops) {
   const unsigned runtime_threads = 8, foreign_threads = 2;
   const unsigned n = runtime_threads + foreign_threads;
   struct st_s st;
   struct th_s th[10];
   struct st_worker_s wk[10];
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  g_ring = ring;
+#else
+  (void)ring;
+#endif
   names_up(slots, mag);
   g_fuzz_pct = 10;
   st.rounds = rounds;
@@ -934,18 +962,28 @@ static void stress_run(uint64_t slots, unsigned mag, unsigned rounds,
     th_join(&th[i]);
   }
   struct arts_db_names_census_s c = quiesce("stress end");
-  if (flags_set() != 0 || c.avail + c.magazines != slots) {
-    FAIL("stress end: %lu issued, avail %lu, magazines %lu of %lu\n",
-         LU(flags_set()), LU(c.avail), LU(c.magazines), LU(slots));
+  if (flags_set() != 0 ||
+      c.avail + c.magazines + CENSUS_RINGS(c) != slots) {
+    FAIL("stress end: %lu issued, avail %lu, magazines %lu, rings %lu of "
+         "%lu\n",
+         LU(flags_set()), LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)),
+         LU(slots));
   }
   pthread_barrier_destroy(&st.bar);
   names_down();
 }
 
 static int shape_stress(void) {
-  stress_run(500, 0, 30, 1500);
-  stress_run(1000, 64, 30, 1500);
-  stress_run(500, 2, 30, 1500);
+  stress_run(500, 0, 0, 30, 1500);
+  stress_run(1000, 64, 0, 30, 1500);
+  stress_run(500, 2, 0, 30, 1500);
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  /* Rings keep returned names out of use: eight runtime threads hold up to
+   * 40 names each beside rings of a few, well inside the class. */
+  stress_run(500, 0, 3, 30, 1500);
+  stress_run(1000, 64, 5, 30, 1500);
+  stress_run(500, 2, 3, 30, 1500);
+#endif
   return 0;
 }
 

@@ -2,7 +2,8 @@ GUIDs
 =====
 
 Every runtime object in ARTS — EDTs, DataBlocks, events — is
-identified by a 64-bit **Globally Unique Identifier** (GUID).
+identified by a 64-bit **Globally Unique Identifier** (GUID), which names
+no other object while its object lives.
 
 .. contents:: On this page
    :local:
@@ -92,8 +93,15 @@ positions and the class arithmetic the queries are made of.
 
 A word names a byte of its block, so its offset is below the block's length.
 A word past the block's length, and a word of a block that was destroyed, name
-nothing defined: a normal build does not detect them, and a Debug build stops
-the run on a word past the length wherever the block's exact length is known.
+nothing defined: once the block's destroy round has ended, its name may name a
+later block (see `Reuse and generations`_), and a use of such a word may meet
+that block.  A normal build detects neither, and a Debug build stops the run
+on a word past the length wherever the block's exact length is known.  A use
+of a destroyed block's word that resolves the name at a rank that has retired
+the block, while no block holds the name, ends the run with an error naming
+the block; ``ARTS_DEBUG_DB_NAME_QUARANTINE`` keeps a returned name out of use
+for longer, so such a use is more likely to meet no block than a later one
+(:doc:`/getting_started/installation`, build options).
 An entry that takes a DataBlock reduces whatever word it is given, so handing
 it a word that is no block's (an EDT's or an event's GUID, or any other value)
 is a program error with an undefined outcome: such a word can reduce to the
@@ -291,7 +299,8 @@ Data blocks: the block and a rank's cache
 
 A create makes the **block**: the object at its home, which every operation
 on the block is ordered against.  Its GUID is issued by that create, carries
-an upper bound on the block's size, and names the block for the whole run.  A
+an upper bound on the block's size, and names the block until the block's
+destroy round ends.  A
 rank's **cache** of a block is a different thing — the landing and coherence
 state that rank keeps for it, made the first time the rank touches the block
 and never by a create.
@@ -314,7 +323,12 @@ A hint that names no rank of the run ends the run at the create.
 Reuse and generations
 ~~~~~~~~~~~~~~~~~~~~~
 
-ARTS's own model gives every object a fresh GUID and never reuses one.
+ARTS's own model gives every EDT and every event a fresh GUID and never
+reuses one; a data block's name is the one the runtime issues again.  The home
+returns a block's name to its size class when the block's destroy round ends,
+and a later create of the class on that rank may issue it for another block.  The
+name of a block of a GPU kind (``ARTS_DB_GPU``, ``ARTS_DB_GPU_PIN``) is never
+returned.
 Destroy, dependence, satisfy and acquire are fire-and-forget, as is the create
 of an event or an EDT; a data-block create whose home is another rank waits
 for the home's answer; that create, a release (an explicit one, the one a
@@ -329,7 +343,7 @@ name it), and one that finds no block ends the run with an error naming the
 block.  Labeled GUIDs, and
 destroying and creating one GUID again, are there to run OCR programs that use
 them; they exist for events and EDTs only, since a data block's name comes
-from its create and names one block.
+from its create and names one block at a time.
 
 A GUID carries no generation.  Telling one generation of a label from the
 next would need every message that names the GUID — satisfies, dependences,
@@ -344,3 +358,16 @@ with a fresh GUID for every object, never meets this.  Where an OCR program
 reuses a label, or creates one label from two tasks (undefined, above), the
 fix belongs in the program: one creator per label, and a fresh label for
 each lifetime.
+
+A data block's name is reused without a label, and carries no generation
+either.  A message that names a block is resolved by the name at the rank
+that receives it, so the program keeps one premise: after a block's destroy,
+every word of it names nothing defined, and a later use of such a word may
+meet another block.  The destroy follows the release of every hold on the block
+(:doc:`datablocks`, "Release and Lifetime"), which leaves no acquisition,
+release or request for the block outstanding when the name returns.  The
+runtime detects the use of a name that names no block and ends the run with an
+error naming the block; it cannot tell a use that meets a later block from a
+use of that block, and does not report it.  A program that destroys a block
+and goes on using one of its words is fixed in the program: the words of a
+destroyed block are not kept.

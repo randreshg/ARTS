@@ -21,13 +21,15 @@
  *                 (a forked child that builds its own state);
  *   order         create-all and destroy-all of one class for 1,000 rounds:
  *                 the frontier stays within the high-water mark plus what the
- *                 magazines and the depot can hold, a returned name is used
- *                 before a fresh one;
+ *                 magazines, the depot and (under the name quarantine) the
+ *                 rings can hold, a returned name is used before a fresh
+ *                 one;
  *   frontier_end  the last names of a class are issued and the take after
  *                 them is refused, in classes of 1, 3 and a few hundred
  *                 names, a last chunk part full included;
- *   teardown      the census after random operations, the identity and the
- *                 covering invariant at the teardown, every allocation freed
+ *   teardown      the census after random operations, the identity (with the
+ *                 rings, under the name quarantine) and the covering
+ *                 invariant at the teardown, every allocation freed
  *                 (the teardown leaves no allocation of the allocator), a
  *                 node init after a teardown, and the run-ending texts of a
  *                 violation and of a give of a free name.
@@ -84,6 +86,11 @@ void arts_free(void *p) {
 #define SLOT_CAP 1024u
 static uint64_t g_slots = 200; /* the class under test */
 static unsigned g_mag = 0;     /* its magazine size */
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+static unsigned g_ring = 0; /* its ring size */
+#define ARTS_DB_NAMES_RING_OF(cls, s, t)                                       \
+  ((cls) == TCLS ? g_ring : arts_db_names_ring_size((s), (t)))
+#endif
 
 #define ARTS_DB_NAMES_CHUNK_SHIFT 3
 #define ARTS_DB_NAMES_SEGMENT_SHIFT 1
@@ -138,6 +145,9 @@ static void names_up(uint64_t slots, unsigned mag, bool runtime_thread) {
 
 static void names_down(void) {
   arts_db_names_teardown();
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  g_ring = 0;
+#endif
   if (atomic_load_explicit(&g_live, memory_order_relaxed) != 0) {
     FAIL("%ld allocations of the allocator live after its teardown\n",
          atomic_load_explicit(&g_live, memory_order_relaxed));
@@ -220,9 +230,18 @@ static struct arts_db_names_census_s check_class(struct model_s *m,
     FAIL("%s: class %u: census avail %lu, query %lu\n", where, m->cls,
          LU(c.avail), LU(arts_db_names_avail(m->cls)));
   }
-  if (c.avail + c.magazines + m->count != m->slots) {
-    FAIL("%s: class %u: avail %lu + magazines %lu + issued %lu != %lu slots\n",
-         where, m->cls, LU(c.avail), LU(c.magazines), LU(m->count),
+  uint64_t rings = 0;
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  rings = c.rings;
+  if (c.issued != m->count) {
+    FAIL("%s: class %u: the issued bits hold %lu names, the model %lu\n",
+         where, m->cls, LU(c.issued), LU(m->count));
+  }
+#endif
+  if (c.avail + c.magazines + rings + m->count != m->slots) {
+    FAIL("%s: class %u: avail %lu + magazines %lu + rings %lu + issued %lu != "
+         "%lu slots\n",
+         where, m->cls, LU(c.avail), LU(c.magazines), LU(rings), LU(m->count),
          LU(m->slots));
   }
   return c;
@@ -309,6 +328,12 @@ static void expect_shape(unsigned cls, uint64_t slots, unsigned mag,
          LU(ARTS_DB_STRIDE_OF_HINT(cls)), LU(slots), LU(chunks), LU(segments),
          mag, levels);
   }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  if (sh.ring != (cls == TCLS ? g_ring : arts_db_names_ring_size(
+                                              sh.slots, g_threads))) {
+    FAIL("%s: class %u opens with ring %u\n", where, cls, sh.ring);
+  }
+#endif
   if (arts_db_names_frontier(cls) != 0 || arts_db_names_avail(cls) != slots) {
     FAIL("%s: class %u opens with next %lu avail %lu, expected 0 and %lu\n",
          where, cls, LU(arts_db_names_frontier(cls)),
@@ -467,7 +492,12 @@ static int shape_exact(void) {
 
 /* ── order ────────────────────────────────────────────────────────────────── */
 
-static int order_variant(unsigned mag, bool runtime_thread) {
+static int order_variant(unsigned mag, bool runtime_thread, unsigned ring) {
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  g_ring = ring;
+#else
+  (void)ring;
+#endif
   const uint64_t slots = 400;
   const unsigned live = 100;
   const unsigned rounds = 1000;
@@ -479,6 +509,9 @@ static int order_variant(unsigned mag, bool runtime_thread) {
   uint64_t bound = live;
   if (runtime_thread) {
     bound += (uint64_t)g_threads * sh.magazine + (uint64_t)sh.entries * sh.half;
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+    bound += (uint64_t)g_threads * sh.ring;
+#endif
   }
   uint64_t high = 0;
   for (unsigned r = 0; r < rounds; r++) {
@@ -497,7 +530,7 @@ static int order_variant(unsigned mag, bool runtime_thread) {
     high = next;
     if (next > bound) {
       FAIL("order M=%u %s: round %u: frontier %lu above the high-water mark "
-           "%u plus the magazines and the depot (%lu)\n",
+           "%u plus the magazines, the depot and the rings (%lu)\n",
            mag, runtime_thread ? "runtime" : "foreign", r, LU(next), live,
            LU(bound));
     }
@@ -557,11 +590,22 @@ static int order_returned_first(unsigned mag, bool runtime_thread) {
 static int shape_order(void) {
   const unsigned mags[] = {0, 2, 7, 64};
   for (unsigned v = 0; v < 4; v++) {
-    (void)order_variant(mags[v], true);
+    (void)order_variant(mags[v], true, 0);
     (void)order_returned_first(mags[v], true);
   }
-  (void)order_variant(0, false);
+  (void)order_variant(0, false, 0);
   (void)order_returned_first(0, false);
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  /* The rings keep returned names out of use, so the frontier may pass the
+   * high-water mark by what the rings hold as well. */
+  const unsigned rings[] = {1, 3, 8, 64};
+  for (unsigned v = 0; v < 4; v++) {
+    for (unsigned r = 0; r < 4; r++) {
+      (void)order_variant(mags[v], true, rings[r]);
+    }
+  }
+  (void)order_variant(0, false, 8);
+#endif
   return 0;
 }
 
@@ -708,11 +752,12 @@ static void child_teardown_violation(void) {
 }
 
 static void child_give_free(void) {
-  /* A give of a name that is already free ends the run (Debug). */
+  /* The allocator's own give of a name that is already free ends the run
+   * (Debug); the raw give is the allocator's, below the name quarantine. */
   names_up(200, 0, false);
   uint64_t s = arts_db_names_take(TCLS);
-  arts_db_names_give_slot(TCLS, s);
-  arts_db_names_give_slot(TCLS, s);
+  names_give(TCLS, s);
+  names_give(TCLS, s);
   _exit(0);
 }
 

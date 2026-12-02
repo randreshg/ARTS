@@ -1021,6 +1021,8 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
  * takes a DataBlock takes any word of it (a dependence slot, arts_db_release,
  * arts_db_downgrade_release, arts_db_publish, arts_db_destroy) and acts on the
  * block its start names; arts_add_dependence takes a block by its start.
+ * After a block's destroy its words name nothing defined, and a later block
+ * of its size class may take its start.
  *
  * The queries are pure functions of the word, defined on every word and
  * meaningful on a word of a block's form (rank field 1 to ARTS_RANK_LIMIT,
@@ -1277,8 +1279,9 @@ void arts_db_publish(arts_guid_t guid);
  * holds the call finds.  A hold released after the destroy is a program error,
  * and so is an acquire still pending when the destroy is issued: the runtime
  * need not serve it, and it may never complete.  A block is destroyed once: a
- * second destroy of it is a program error too, and one that finds the block
- * gone ends the run with an error naming the block.
+ * second destroy of it is a program error too; one that finds the block gone
+ * ends the run with an error naming the block, and one issued once the name
+ * names a later block destroys that block.
  *
  * The destroy is fire-and-forget for its caller: the call returns without
  * waiting for the teardown.  The block's home tears the block down and tells
