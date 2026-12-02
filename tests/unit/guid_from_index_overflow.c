@@ -118,8 +118,7 @@ int main(void) {
    * rank-homed and a distributed one. ---- */
   const unsigned int homes[] = {2u, 4094u};
   for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
-    arts_guid_t db_range =
-        (arts_guid_t)(((uint64_t)(homes[i] + 1u) << 52) | ((uint64_t)1000 << 6));
+    arts_guid_t db_range = arts_db_name_make(homes[i], 0u, 1000u);
     if (refused(0, db_range, NULL_GUID) != 1) {
       FAIL("arts_guid_from_index of a data-block range (home %u) was not "
            "refused\n",

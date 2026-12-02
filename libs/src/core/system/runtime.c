@@ -557,7 +557,6 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
     arts_free(arts_node_info.keys[i]);
   }
   arts_free(arts_node_info.keys);
-  arts_guid_generator_cleanup();
 
   /* Socket server global arrays (safe to call even for single-node) */
   arts_socket_cleanup();

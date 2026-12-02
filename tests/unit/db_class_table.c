@@ -25,6 +25,13 @@
  * all ones divides by 63 * 2^36).  arts_db_name_make builds
  * slot * stride under the rank and class fields.
  *
+ * The public queries are checked on the same words against the same
+ * definitions: arts_db_offset is the position less slot * stride,
+ * arts_db_start the word less that offset, arts_db_stride the stride,
+ * arts_db_size_bound the definition's bound (zero for class 0), and
+ * arts_db_home the rank field less one (mod 4096), over every value of the
+ * rank field.
+ *
  * No runtime: guid.c is #include'd with libc-backed shims.
  */
 
@@ -133,7 +140,23 @@ static arts_guid_t word_at(unsigned rank_field, unsigned cls, uint64_t p) {
 
 static void check_slot(unsigned cls, uint64_t p, uint64_t stride) {
   unsigned rf = 1u + (unsigned)(rnd() % 4094u);
-  uint64_t got = arts_db_name_slot(word_at(rf, cls, p));
+  arts_guid_t w = word_at(rf, cls, p);
+  uint64_t got = arts_db_name_slot(w);
+  uint64_t off = p - (p / stride) * stride;
+  if (arts_db_offset(w) != off || arts_db_start(w) != (arts_guid_t)((uint64_t)w - off) ||
+      arts_db_stride(w) != stride ||
+      arts_db_size_bound(w) != (cls == 0 ? 0u : (uint64_t)own_bound(cls)) ||
+      arts_db_home(w) != rf - 1u) {
+    FAIL("class %u stride %lu: word %lx has offset %lu, start %lx, stride "
+         "%lu, bound %lu, home %u; the definitions say %lu, %lx, %lu, %lu, "
+         "%u\n",
+         cls, (unsigned long)stride, (unsigned long)w,
+         (unsigned long)arts_db_offset(w), (unsigned long)arts_db_start(w),
+         (unsigned long)arts_db_stride(w), (unsigned long)arts_db_size_bound(w),
+         arts_db_home(w), (unsigned long)off, (unsigned long)(w - off),
+         (unsigned long)stride,
+         (unsigned long)(cls == 0 ? 0u : (uint64_t)own_bound(cls)), rf - 1u);
+  }
   if (got != p / stride) {
     FAIL("class %u stride %lu: position %lu reduces to slot %lu, not %lu\n",
          cls, (unsigned long)stride, (unsigned long)p, (unsigned long)got,
@@ -294,6 +317,17 @@ int main(void) {
       uint64_t p = base + (rnd() % 3u) - 1u;
       if (p < (uint64_t)POSITIONS && base + (uint64_t)stride <= (uint64_t)POSITIONS) {
         check_slot(h, p, (uint64_t)stride);
+      }
+    }
+  }
+
+  /* The home of every value of the rank field, whatever the rest of the
+   * word: the field less one, zero wrapping to 4095. */
+  for (unsigned f = 0; f < 4096u; f++) {
+    for (unsigned c = 0; c < ROWS; c += 341u) {
+      arts_guid_t w = word_at(f, c, rnd() & (uint64_t)(POSITIONS - 1u));
+      if (arts_db_home(w) != ((f + 4095u) & 4095u)) {
+        FAIL("rank field %u: arts_db_home %u\n", f, arts_db_home(w));
       }
     }
   }

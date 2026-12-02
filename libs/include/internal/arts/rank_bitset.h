@@ -4,8 +4,8 @@
  * Used by the VAL, INV and EXCL homes (the destroy fan-out roster, INV's copy
  * roster, EXCL's read retainers); FLUSH keeps its own sharer bitmap.
  *
- * Each word covers 64 ranks, so a run of at most ARTS_GUID_RANK_COUNT_MAX
- * ranks needs at most ceil(ARTS_GUID_RANK_COUNT_MAX / 64) words per DB.
+ * Each word covers 64 ranks, so a run of at most ARTS_RANK_LIMIT
+ * ranks needs at most ceil(ARTS_RANK_LIMIT / 64) words per DB.
  * At experiment scale (<=32 ranks), 1 word = 8 B.
  *
  * The header that lays out the embedding DB descriptor (which embeds

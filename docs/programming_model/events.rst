@@ -139,7 +139,7 @@ kind passes before its object exists).
 ones.  It reads what ``destination`` is from its GUID and what ``source`` is
 from the lowest bit of its word: a source whose lowest bit is set must be an
 event, and is registered as by the typed entry that matches the destination;
-a source whose lowest bit is clear (``NULL_GUID``, a DataBlock's name or any
+a source whose lowest bit is clear (``NULL_GUID``, a DataBlock's start or any
 other even word) satisfies the destination at once with that value, through
 :c:func:`arts_edt_satisfy_slot` or :c:func:`arts_event_satisfy_slot`, whether
 or not it names a block.  A destination that is neither an EDT nor an event,

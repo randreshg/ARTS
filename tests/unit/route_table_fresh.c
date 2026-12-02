@@ -165,27 +165,26 @@ static void table_init(void) {
 
 static void table_fini(void) {
   arts_route_table_node_cleanup();
-  arts_guid_generator_cleanup();
 }
 
-static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_DB_MAKE(0, 0, seq);
+static arts_guid_t db_guid(uint64_t slot) {
+  return arts_db_name_make(0, 0, slot);
 }
 
-static uint64_t g_seq = 5000;
+static uint64_t g_slot = 5000;
 
 /* `n` keys sharing one window no earlier draw used. */
 static void same_window(arts_guid_t *out, int n) {
-  out[0] = db_guid(g_seq++);
+  out[0] = db_guid(g_slot++);
   uint64_t w = get_route_table_key((uint64_t)out[0], SHIFT);
   int found = 1;
-  for (uint64_t seq = g_seq; found < n; seq++) {
-    arts_guid_t g = db_guid(seq);
+  for (uint64_t slot = g_slot; found < n; slot++) {
+    arts_guid_t g = db_guid(slot);
     if (get_route_table_key((uint64_t)g, SHIFT) == w) {
       out[found++] = g;
     }
   }
-  g_seq += 1u << 20;
+  g_slot += 1u << 20;
 }
 
 static arts_route_item_t *window(arts_guid_t k) {

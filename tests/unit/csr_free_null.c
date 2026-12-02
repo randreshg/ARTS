@@ -121,12 +121,12 @@ static int g_fail = 0;
 static void test_nonnull_free_reaches_destroy(void) {
   arts_csr_graph_t csr;
   memset(&csr, 0, sizeof(csr));
-  csr.partGuid = ARTS_GUID_DB_MAKE(0u, 0u, 0x1234567u);
+  csr.partGuid = arts_db_name_make(0u, 0u, 0x1234567u);
   g_destroy_calls = 0;
   g_last_destroyed = 0;
   arts_csr_free(&csr);
   CHECK(g_destroy_calls == 1, "non-NULL free calls arts_db_destroy once");
-  CHECK(g_last_destroyed == ARTS_GUID_DB_MAKE(0u, 0u, 0x1234567u),
+  CHECK(g_last_destroyed == arts_db_name_make(0u, 0u, 0x1234567u),
         "free passes csr->partGuid to arts_db_destroy");
 }
 

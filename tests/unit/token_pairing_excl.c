@@ -196,10 +196,10 @@ static void self_leave(void);
 #define OTHER 2u
 #define READER 3u
 /* A block whose GUID bounds no bytes: a request sends no landing. */
-#define GUID_SIZED ARTS_GUID_DB_MAKE(HOME, 0u, 0x61u)
+#define GUID_SIZED arts_db_name_make(HOME, 0u, 0x61u)
 /* A block of BYTES bytes, whose GUID bounds that size. */
 #define BYTES 64u
-#define GUID_BYTES ARTS_GUID_DB_MAKE(HOME, 1u, 0x63u)
+#define GUID_BYTES arts_db_name_make(HOME, 1u, 0x63u)
 /* A requester's token on another rank, opaque to the home. */
 #define FAR_TOKEN ((uint64_t)0xfa400u)
 
@@ -354,7 +354,7 @@ void arts_db_buf_prepare_inplace(struct arts_db_cache_s *cache, uint64_t n) {
 }
 uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *cache) {
   uint64_t s = atomic_load_explicit(&cache->db_size, memory_order_relaxed);
-  return s != 0u ? s : arts_db_szhint_bound(cache->db_guid);
+  return s != 0u ? s : arts_db_size_bound(cache->db_guid);
 }
 bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
                          uint64_t *k) {
@@ -3670,7 +3670,7 @@ static void self_read_grant(void) {
 #define FAR 66u
 #define FAR_RANKS 70u
 /* A second block of the same home, in the scenario that runs two. */
-#define GUID_SECOND ARTS_GUID_DB_MAKE(HOME, 0u, 0x65u)
+#define GUID_SECOND arts_db_name_make(HOME, 0u, 0x65u)
 
 /* The home at the edge where a destroy tears it down at once: under PURGE
  * its creator's write turn has come back. */

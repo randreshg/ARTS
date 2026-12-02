@@ -599,7 +599,7 @@ void arts_lc_sync(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid) {
 void arts_gpu_signal_edt_memset(arts_guid_t edt_guid, uint32_t slot,
                                 arts_guid_t data_guid) {
   arts_db_access_mode_t mode = DB_MODE_MEMSET;
-  arts_shared_ptr_t dh = arts_route_table_lookup_db(data_guid);
+  arts_shared_ptr_t dh = arts_route_table_lookup_db(arts_db_start(data_guid));
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(dh);
   if (db && db->db_type == ARTS_DB_GPU) {
     mode = DB_MODE_LC_NO_COPY;

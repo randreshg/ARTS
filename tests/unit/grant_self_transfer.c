@@ -49,7 +49,7 @@
 
 #define SELF 1u
 #define HOME 0u
-#define DB_GUID ARTS_GUID_DB_MAKE(HOME, 0u, 0x5a5au)
+#define DB_GUID arts_db_name_make(HOME, 0u, 0x5a5au)
 #define EDT_GUID ARTS_GUID_MAKE_FLAT(ARTS_GUID_EDT, SELF, 0xedu)
 #define WRITER_SLOT 3u
 #define VERSION 7u

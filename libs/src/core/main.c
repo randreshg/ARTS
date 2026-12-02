@@ -107,13 +107,13 @@ int arts_rt(int argc, char **argv) {
 
   /* Checks of the run as a whole, made by every process of it before any
    * rank starts.  A GUID's rank field holds the rank plus one for
-   * ARTS_GUID_RANK_COUNT_MAX ranks, beside 0 (no name) and the round-robin
-   * sentinel's value; a rank past them would encode as one of those two or
-   * be truncated. */
-  if (config.table_length > ARTS_GUID_RANK_COUNT_MAX) {
+   * ARTS_RANK_LIMIT ranks, beside 0 (no name) and the round-robin sentinel's
+   * value; a rank past them would encode as one of those two or be
+   * truncated. */
+  if (config.table_length > ARTS_RANK_LIMIT) {
     ARTS_ERROR("Rank count %u exceeds GUID layout limit %u "
-               "(ARTS_GUID_RANK_COUNT_MAX). Reduce the node count.",
-               config.table_length, ARTS_GUID_RANK_COUNT_MAX);
+               "(ARTS_RANK_LIMIT). Reduce the node count.",
+               config.table_length, ARTS_RANK_LIMIT);
   }
   (void)arts_end_grace_s();
   arts_startup_check_run(&config);

@@ -320,7 +320,6 @@ int main(void) {
   free(arts_node_info.keys[0]);
   free(arts_node_info.keys);
   arts_node_info.keys = NULL;
-  arts_guid_generator_cleanup();
   printf("PASS route_table_dup_reserve: the later claim gave up and nothing "
          "moved; the queued next create lost to the live generation and "
          "installed after its destroy; a retiring slot was waited out\n");

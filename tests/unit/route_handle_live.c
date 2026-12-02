@@ -1003,7 +1003,6 @@ int main(void) {
   free(arts_node_info.keys[0]);
   free(arts_node_info.keys);
   arts_node_info.keys = NULL;
-  arts_guid_generator_cleanup();
 
   printf(
       "PASS route_handle_live: a control block knows its slot, liveness "

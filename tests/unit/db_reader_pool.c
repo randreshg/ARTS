@@ -350,7 +350,7 @@ int main(void) {
   arts_global_rank_count = 2u;
   /* A first-touch cache of a block homed on the other rank: no home
    * directory here, so the destructor tears down the cache alone. */
-  arts_guid_t g = ARTS_GUID_DB_MAKE(1u, 1u, 42u);
+  arts_guid_t g = arts_db_name_make(1u, 1u, 42u);
   size_t sz = (sizeof(struct arts_db_s) + alignof(struct arts_db_s) - 1u) /
               alignof(struct arts_db_s) * alignof(struct arts_db_s);
   struct arts_db_s *db =

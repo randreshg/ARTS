@@ -56,6 +56,7 @@
 #include "arts/counter/Preamble.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_current_edt + created-DB tracking */
+#include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/runtime_state.h"
@@ -538,12 +539,14 @@ db_home_descriptor(arts_guid_t guid, uint64_t len, arts_db_types_t db_type,
 }
 
 /* Install a descriptor a create built on this rank, named by the control
- * block made for it (its self_cb), on the fresh path: its GUID was minted by
+ * block made for it (its self_cb), on the fresh path: its name was issued by
  * the caller on the block's home, or came in the answer to the caller's own
  * request, and the caller has named it to no other thread, so no other
  * reservation of it can exist and the install cannot lose; a loss ends the
  * run.  The slot takes over the ref `cb` carries. */
 static void db_create_install(arts_shared_ptr_t cb, arts_guid_t guid) {
+  assert(arts_db_start(guid) == guid &&
+         "a data block installs under its start");
   /* The install hands the passed ref to the slot before it writes the cb's
    * home and drains on it, so it runs under a ref of this call's own. */
   arts_shared_ptr_t pin = arts_shared_copy(cb);
@@ -590,7 +593,7 @@ struct db_create_rendezvous_s {
 /* A create of a coherent block homed on another rank, whose home issues the
  * name.  The creating worker sends the request and sleeps in
  * arts_db_await_ack until the answer posts its rendezvous; nothing else
- * waits.  The answer waits for no EDT: the home's progress thread mints,
+ * waits.  The answer waits for no EDT: the home's progress thread issues,
  * builds, installs and answers, and this rank's progress thread dispatches
  * the answer.  Before the request the creator mints only its block's slot (the
  * CXL store); after the answer an acquiring creator builds its descriptor
@@ -621,8 +624,9 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
   sem_destroy(&rv.sem);
   arts_guid_t guid = rv.db_guid;
 #ifndef NDEBUG
-  if (ARTS_GUID_DB_LOW_BITS(guid) != 0 || arts_guid_get_rank(guid) != home ||
-      arts_db_szhint_bound(guid) < len) {
+  if (arts_guid_get_rank(guid) != home ||
+      ARTS_GUID_DB_GET_SZHINT(guid) != arts_db_szhint_encode(len) ||
+      arts_db_start(guid) != guid) {
     ARTS_ERROR("arts_db_create: rank %u answered a create of %llu bytes with "
                "GUID %lu",
                home, (unsigned long long)len, (unsigned long)guid);
@@ -684,7 +688,7 @@ void (*arts_db_create_answer_hook)(arts_guid_t db_guid) = NULL;
 
 void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p) {
   bool acquires = (p->flags & ARTS_DB_PROP_NO_ACQUIRE) == 0;
-  arts_guid_t guid = arts_db_guid_mint(p->db_size);
+  arts_guid_t guid = arts_db_name_issue(p->db_size);
   struct arts_db_s *db =
       db_home_descriptor(guid, p->db_size, ARTS_DB, acquires, p);
   arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid, ARTS_GUID_DB);
@@ -750,7 +754,7 @@ void arts_handler_db_create_return(
  * Handles all DB subtypes (ARTS_DB, ARTS_DB_GPU_PIN, ARTS_DB_GPU).  The home
  * is the hint's rank, or the no-hint policy's; a home that is no rank of the
  * run ends the run before anything is sent.  The block's name is issued at
- * its home.  On this rank the create mints it, builds the home's descriptor,
+ * its home.  On this rank the create issues it, builds the home's descriptor,
  * installs it on the GUID's empty slot and returns.  On another rank (ARTS_DB
  * only: a GPU kind lives on its creating rank and gets NULL_GUID with a
  * warning) the creating worker sends the home a request and sleeps until the
@@ -830,7 +834,7 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
   arts_guid_t guid;
 
   if (rank == arts_global_rank_id) {
-    guid = arts_db_guid_mint(len);
+    guid = arts_db_name_issue(len);
     struct arts_db_s *db = db_home_descriptor(guid, len, db_type, acquires,
                                               /*req=*/NULL);
     db_create_enter(db, guid, acquires, addr);
@@ -847,7 +851,8 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
   return guid;
 }
 
-static arts_shared_ptr_t db_release_hold(arts_guid_t guid);
+static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
+                                         const char *what);
 
 /*
  * arts_db_destroy — destroy a DataBlock system-wide, from any rank.
@@ -863,7 +868,9 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t guid);
  * destroy and ends the run.  Storage goes when the last outstanding reference
  * drops.  NULL_GUID names nothing and is warned of; any other word whose home
  * is no rank of this run names no block and ends the run here, before any
- * hold or table is searched.
+ * hold or table is searched.  Any other word names the block of its start,
+ * which keeps the word's rank field and so is never NULL_GUID: the hold is
+ * searched and the destroy sent by that start.
  */
 void arts_db_destroy(arts_guid_t guid) {
   if (guid == NULL_GUID) {
@@ -879,8 +886,9 @@ void arts_db_destroy(arts_guid_t guid) {
 
   /* Implicit release (OCR ocrDbDestroy semantics): the hold is released
    * first, and the handle it held is kept across the destroy. */
-  arts_shared_ptr_t held = db_release_hold(guid);
-  arts_send_db_destroy(guid, held);
+  arts_guid_t start = arts_db_start(guid);
+  arts_shared_ptr_t held = db_release_hold(guid, start, "arts_db_destroy");
+  arts_send_db_destroy(start, held);
   arts_shared_release(&held);
 }
 
@@ -896,6 +904,46 @@ arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what) {
   }
   return h;
 }
+
+#ifndef NDEBUG
+/* A word of a block names a byte below the block's length: only the start
+ * names a block of size zero, and where `db` knows the block's exact length
+ * (its home, its creator, a rank an answer taught) the offset is below it.
+ * Where only the class's bound is known nothing is checked. */
+static void db_word_check(arts_guid_t word, arts_guid_t start,
+                          const struct arts_db_s *db, const char *what) {
+  uint64_t offset = (uint64_t)word - (uint64_t)start;
+  if (offset == 0 || db == NULL) {
+    return;
+  }
+  uint64_t len = atomic_load_explicit(&db->cache.db_size, memory_order_relaxed);
+  if (ARTS_GUID_DB_GET_SZHINT(start) != 0 && (len == 0 || offset < len)) {
+    return;
+  }
+  ARTS_ERROR("data block %lu: word %lu names byte %lu, past the block's %lu "
+             "bytes (%s)",
+             (unsigned long)start, (unsigned long)word, (unsigned long)offset,
+             (unsigned long)len, what);
+}
+
+/* The descriptor an acquired slot reaches: its pin's, or, for an alias of a
+ * GPU kind, which carries the payload and no pin, the descriptor before that
+ * inline payload. */
+static const struct arts_db_s *dep_db_of(const struct arts_dep_acq_s *rec) {
+  if (rec->pin != NULL) {
+    return (const struct arts_db_s *)arts_shared_get(rec->pin);
+  }
+  if (rec->subtype != ARTS_DB && rec->ptr != NULL) {
+    return (const struct arts_db_s *)rec->ptr - 1;
+  }
+  return NULL;
+}
+#define DB_WORD_CHECK(word, start, db, what)                                   \
+  db_word_check((word), (start), (db), (what))
+#else
+#define DB_WORD_CHECK(word, start, db, what)                                   \
+  ((void)(word), (void)(start), (void)(what))
+#endif
 
 /**********************DB MEMORY MODEL*************************************/
 
@@ -941,8 +989,9 @@ void arts_dep_waiter_check(const struct arts_edt_s *edt, arts_guid_t edt_guid,
 }
 #endif
 
-/* The descriptor of depv[i]'s block on this rank, pinned, never NULL.  A
- * dependence names the block only after its create returned the GUID, so the
+/* The descriptor on this rank of the block whose start is `start`, pinned,
+ * never NULL.  A dependence names the block only after its create returned
+ * the name, so the
  * home's descriptor and a creating rank's own are installed by then.  On the
  * block's home the acquire resolves the installed descriptor by lookup, and a
  * block found gone was destroyed before this acquire, which ends the run
@@ -950,12 +999,12 @@ void arts_dep_waiter_check(const struct arts_edt_s *edt, arts_guid_t edt_guid,
  * route slot: the slot's occupant, or the first-touch cache this rank
  * installs into that slot (arts_db_cache_stub_install_into, which returns the
  * occupant instead when another install got there first). */
-static arts_shared_ptr_t acquire_resolve(const arts_edt_dep_t *depv,
-                                         uint32_t i) {
-  arts_guid_t guid = depv[i].guid;
+static arts_shared_ptr_t acquire_resolve(arts_guid_t guid) {
   if (arts_guid_get_rank(guid) == arts_global_rank_id) {
     return arts_db_resolve(guid, "an acquire");
   }
+  assert(arts_db_start(guid) == guid &&
+         "a data block installs under its start");
   arts_route_item_t *slot;
   arts_route_table_reserve_or_lookup(guid, &slot);
   for (;;) {
@@ -993,7 +1042,9 @@ static arts_shared_ptr_t acquire_resolve(const arts_edt_dep_t *depv,
  * handle becomes the slot's pin, which the release consumes and an alias
  * copies.  The caller (arts_db_acquire_all / rw_fire_from_cursor) has already
  * filtered NULL_GUID / DB_MODE_NULL / pre-filled slots, so depv[i] is a
- * not-yet-acquired slot whose mode says its word is a block's name. */
+ * not-yet-acquired slot whose mode says its word is a block's, and the record
+ * holds that block's start: the arm is handed the start, and the slot's
+ * payload is recorded as the block's base. */
 static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
                             uint32_t i) {
   struct arts_dep_acq_s *rec = &edt->dep_acq[i];
@@ -1013,10 +1064,9 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
 
   ARTS_INFO("Acquiring DB[Guid:%lu, AccessMode:%u, Owner:%u, Rank:%u] in "
             "EDT[Guid:%lu, Slot:%u]",
-            depv[i].guid, access_mode, owner, arts_global_rank_id, edt->guid,
-            i);
+            rec->start, access_mode, owner, arts_global_rank_id, edt->guid, i);
 
-  arts_shared_ptr_t h = acquire_resolve(depv, i);
+  arts_shared_ptr_t h = acquire_resolve(rec->start);
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
 
   /* Coherent ARTS_DB path (any protocol, either read source): the arm's
@@ -1031,7 +1081,7 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
     rec->subtype = ARTS_DB;
     rec->pin = h;
     struct arts_db_acquire_args_s a = {
-        .edt = edt, .db_guid = depv[i].guid, .slot = i};
+        .edt = edt, .db_guid = rec->start, .slot = i};
     db_acquire_census_mode(access_mode);
     uint8_t census = arts_db_census_deciding();
     arts_handler_db_acquire(db, &a);
@@ -1049,7 +1099,7 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
     ARTS_WARN("arts_db_acquire_all: non-coherent DB[Guid:%lu, Type:%s] "
               "referenced from non-creator rank %u (owner=%u). Only ARTS_DB "
               "is internode relocatable.",
-              depv[i].guid, GET_DB_TYPE_NAME(db->db_type), arts_global_rank_id,
+              rec->start, GET_DB_TYPE_NAME(db->db_type), arts_global_rank_id,
               owner);
   }
   rec->subtype = db->db_type;
@@ -1072,10 +1122,11 @@ static unsigned int dep_mode_strength(arts_db_access_mode_t mode) {
 }
 
 /* True when dep `a` must be visited AFTER dep `b`. */
-static bool dep_order_after(const arts_edt_dep_t *depv, uint32_t a,
+static bool dep_order_after(const arts_edt_dep_t *depv,
+                            const struct arts_dep_acq_s *acq, uint32_t a,
                             uint32_t b) {
-  if (depv[a].guid != depv[b].guid) {
-    return depv[a].guid > depv[b].guid;
+  if (acq[a].start != acq[b].start) {
+    return acq[a].start > acq[b].start;
   }
   return dep_mode_strength(depv[a].mode) < dep_mode_strength(depv[b].mode);
 }
@@ -1094,9 +1145,14 @@ static bool dep_needs_acquire(const arts_edt_dep_t *depv, uint32_t i) {
 /* Visit order AND owner/alias classification for one EDT's whole dependence
  * vector — computed once, consumed by every later frame.
  *
- * Order: by GUID, so same-block deps are adjacent and a serialized walk takes
- * blocks in one global order; within a block, STRONGEST MODE FIRST; ties keep
- * slot order (insertion sort with a strict comparison is stable).
+ * Start: every slot's start is recorded first (arts_db_start of its word for a
+ * slot the phase acquires, the word itself for any other), so no later frame
+ * divides again.
+ *
+ * Order: by start, so deps on one block are adjacent whichever of its words
+ * they name, and a serialized walk takes blocks in one global order; within a
+ * block, STRONGEST MODE FIRST; ties keep slot order (insertion sort with a
+ * strict comparison is stable).
  *
  * Classification: an EDT acquires each distinct block ONCE.  The first slot of
  * a block's group OWNS that acquisition and is the only slot that asks an arm
@@ -1123,18 +1179,22 @@ void arts_dep_sort_and_classify(const arts_edt_dep_t *depv,
                                 uint32_t *sorted) {
   for (uint32_t k = 0; k < depc; k++) {
     sorted[k] = k;
+    acq[k].start =
+        dep_needs_acquire(depv, k) ? arts_db_start(depv[k].guid) : depv[k].guid;
   }
   for (uint32_t k = 1; k < depc; k++) {
     uint32_t val = sorted[k];
     int j = (int)k - 1;
-    while (j >= 0 && dep_order_after(depv, sorted[j], val)) {
+    while (j >= 0 && dep_order_after(depv, acq, sorted[j], val)) {
       sorted[j + 1] = sorted[j];
       j--;
     }
     sorted[j + 1] = val;
   }
-  /* An eligible slot never names NULL_GUID, so the seed can only start a
-   * group, never join one. */
+  /* A flag, not a NULL_GUID seed: a word 1..63 in a read or write slot has
+   * the start NULL_GUID, and it must own its group so that its acquire ends
+   * the run, never sit as an alias of an owner that does not exist. */
+  bool grouped = false;
   arts_guid_t group = NULL_GUID;
   for (uint32_t k = 0; k < depc; k++) {
     uint32_t i = sorted[k];
@@ -1142,8 +1202,9 @@ void arts_dep_sort_and_classify(const arts_edt_dep_t *depv,
         (depv[i].mode != DB_MODE_RO && depv[i].mode != DB_MODE_RW)) {
       continue;
     }
-    acq[i].alias = (depv[i].guid == group);
-    group = depv[i].guid;
+    acq[i].alias = grouped && acq[i].start == group;
+    group = acq[i].start;
+    grouped = true;
   }
 }
 
@@ -1156,17 +1217,21 @@ bool arts_dep_is_serialized(const arts_edt_dep_t *depv, uint32_t i) {
  *
  * The decrement that reaches zero has acquired every frame's slot work, so it
  * alone may read the record whole: it hands each slot that resolved to a
- * payload to the public depv the EDT runs on, and leaves every other slot as
- * its satisfy left it (a fired slot's depv pointer is NULL, so a slot that
- * resolved to NULL reads the same either way). */
+ * payload the address of the byte its word names, the base plus the word's
+ * offset from the block's start, in the public depv the EDT runs on, and
+ * leaves every other slot as its satisfy left it (a fired slot's depv pointer
+ * is NULL, so a slot that resolved to NULL reads the same either way). */
 void arts_db_acquire_account(struct arts_edt_s *edt) {
   if (atomic_fetch_sub_explicit(&edt->acquire_remaining, 1u,
                                 memory_order_acq_rel) == 1u) {
     arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
     const struct arts_dep_acq_s *acq = edt->dep_acq;
     for (uint32_t i = 0; i < edt->depc; i++) {
+      DB_WORD_CHECK(depv[i].guid, acq[i].start, dep_db_of(&acq[i]),
+                    "an acquire");
       if (acq[i].ptr != NULL) {
-        depv[i].ptr = acq[i].ptr;
+        depv[i].ptr = (char *)acq[i].ptr +
+                      ((uint64_t)depv[i].guid - (uint64_t)acq[i].start);
       }
     }
     arts_schedule_ready_edt(edt);
@@ -1442,7 +1507,7 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot) {
       depv[owner_slot].mode != DB_MODE_RW) {
     return;
   }
-  arts_guid_t guid = depv[owner_slot].guid;
+  arts_guid_t start = acq[owner_slot].start;
   void *payload = acq[owner_slot].ptr;
   arts_db_types_t subtype = acq[owner_slot].subtype;
   arts_shared_ptr_t pin_src = acq[owner_slot].pin;
@@ -1451,7 +1516,7 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot) {
    * cannot have run yet and the owner's payload is alive under its own ref. */
   uint32_t owed = 0;
   for (uint32_t k = 0; k < edt->depc; k++) {
-    if (!acq[k].alias || depv[k].guid != guid) {
+    if (!acq[k].alias || acq[k].start != start) {
       continue;
     }
     fill_one_alias(edt, k, payload, subtype, pin_src);
@@ -1576,25 +1641,26 @@ void arts_prep_dbs(struct arts_edt_s *edt, bool gpu) {
   (void)gpu;
   uint32_t depc = edt->depc;
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
+  const struct arts_dep_acq_s *acq = edt->dep_acq;
   for (unsigned int i = 0; i < depc; i++) {
     arts_db_access_mode_t access_mode = depv[i].mode;
-    if (depv[i].guid == NULL_GUID || depv[i].ptr == NULL) {
+    if (acq[i].start == NULL_GUID || acq[i].ptr == NULL) {
       continue;
     }
-    /* For coherent ARTS_DB, dep->ptr is buf->data and pointer arithmetic to
+    /* For coherent ARTS_DB, the base is buf->data and pointer arithmetic to
      * recover db_s would not land on a db_s.  Skip via the subtype recorded
      * at acquire — NOT a borrowed (non-refcounted) route pointer, which would
      * use-after-free if a concurrent destroy freed the arts_db_s while we read
      * db->db_type through it.  Coherent ARTS_DB drives invalidation inside
      * the coherence layer; the GPU kinds (ARTS_DB_GPU_PIN, ARTS_DB_GPU) have
      * no DB-level coherence and fall through to their per-subtype prep (their
-     * dep->ptr is db+1, so the recovery below is valid for them). */
+     * base is db+1, so the recovery below is valid for them). */
     if (arts_dep_subtype(edt, i) == ARTS_DB) {
       continue;
     }
 #ifdef ARTS_USE_GPU
     if (!gpu && access_mode != DB_MODE_LC_SYNC) {
-      struct arts_db_s *db = ((struct arts_db_s *)depv[i].ptr) - 1;
+      struct arts_db_s *db = ((struct arts_db_s *)acq[i].ptr) - 1;
       if (db->db_type == ARTS_DB_GPU) {
         pthread_rwlock_rdlock(db->gpu_lock);
         atomic_fetch_add_explicit(&db->version, 1u, memory_order_acq_rel);
@@ -1602,16 +1668,17 @@ void arts_prep_dbs(struct arts_edt_s *edt, bool gpu) {
     }
 
     if (!gpu && access_mode == DB_MODE_LC_SYNC) {
-      struct arts_db_s *db = ((struct arts_db_s *)depv[i].ptr) - 1;
-      ARTS_DEBUG("internalLCSync %lu %p", depv[i].guid, db);
-      internal_lc_sync_gpu(depv[i].guid, db);
+      struct arts_db_s *db = ((struct arts_db_s *)acq[i].ptr) - 1;
+      ARTS_DEBUG("internalLCSync %lu %p", acq[i].start, db);
+      internal_lc_sync_gpu(acq[i].start, db);
     }
 #endif
   }
 }
 
-/* What a release needs of one slot: the public view the EDT ran on plus the
- * storage kind and the alias verdict its acquire recorded. */
+/* What a release needs of one slot: the block's start and the payload's base,
+ * the mode the EDT's body left, and the storage kind and the alias verdict
+ * its acquire recorded. */
 struct arts_dep_release_s {
   arts_guid_t guid;
   void *ptr;
@@ -1621,12 +1688,14 @@ struct arts_dep_release_s {
 };
 
 /* The release view of depv[i]: the run thread owns both depv and the record
- * once the EDT is scheduled. */
+ * once the EDT is scheduled.  The start and the base come from the record,
+ * never from the slot's word or pointer, which can name a byte inside the
+ * block. */
 static struct arts_dep_release_s dep_release_of(const struct arts_edt_s *edt,
                                                 const arts_edt_dep_t *depv,
                                                 uint32_t i) {
-  return (struct arts_dep_release_s){.guid = depv[i].guid,
-                                     .ptr = depv[i].ptr,
+  return (struct arts_dep_release_s){.guid = edt->dep_acq[i].start,
+                                     .ptr = edt->dep_acq[i].ptr,
                                      .mode = depv[i].mode,
                                      .subtype = edt->dep_acq[i].subtype,
                                      .alias = edt->dep_acq[i].alias};
@@ -1817,17 +1886,17 @@ static arts_shared_ptr_t release_one_created(struct arts_created_db_s *entry) {
   return entry->db;
 }
 
-/* Index of the created-list entry naming `guid`, scanned from the back
- * because the common shape is create-then-release; the list's count when
- * none does.  An entry is removed when its hold is released, so the list
+/* Index of the created-list entry whose block's name is `start`, scanned from
+ * the back because the common shape is create-then-release; the list's count
+ * when none is.  An entry is removed when its hold is released, so the list
  * holds what is still held and a search that finds nothing costs only that. */
-static uint64_t db_created_index(arts_vector_t *list, arts_guid_t guid) {
+static uint64_t db_created_index(arts_vector_t *list, arts_guid_t start) {
   uint64_t count = arts_vector_count(list);
   for (uint64_t i = count; i > 0; i--) {
     struct arts_created_db_s *entry =
         (struct arts_created_db_s *)arts_vector_at(list, i - 1);
     if (((struct arts_db_s *)arts_shared_get(entry->db))->cache.db_guid ==
-        guid) {
+        start) {
       return i - 1;
     }
   }
@@ -1836,7 +1905,7 @@ static uint64_t db_created_index(arts_vector_t *list, arts_guid_t guid) {
 
 /*
  * db_dep_owner — The slot of `edt`'s dependence vector that owns its
- * acquisition of `guid`, or depc when none does.
+ * acquisition of the block whose start is `start`, or depc when none does.
  *
  * An EDT acquires each distinct block once and every other slot naming it is
  * an alias on that one acquisition, so a block has exactly ONE non-alias slot
@@ -1858,17 +1927,19 @@ static uint64_t db_created_index(arts_vector_t *list, arts_guid_t guid) {
  * the home later than the program asked.
  */
 static uint32_t db_dep_owner(const struct arts_edt_s *edt,
-                             const arts_edt_dep_t *depv, arts_guid_t guid) {
+                             const arts_edt_dep_t *depv, arts_guid_t start) {
   uint32_t depc = edt->depc;
-  /* NULL_GUID names nothing: a slot carrying it, in any mode, was never
-   * acquired and holds nothing.  Any other word is compared with the slots'
-   * own words, and one the EDT holds no block of matches no hold. */
-  if (guid == NULL_GUID) {
+  /* A slot in a read or write mode holds nothing only when its word is
+   * NULL_GUID, whose start is NULL_GUID; every other such word was acquired
+   * or ended the run at its acquire.  So a start of NULL_GUID (NULL_GUID
+   * itself, or a word 1..63) is no hold, and any other start is compared with
+   * the starts the slots recorded. */
+  if (start == NULL_GUID) {
     return depc;
   }
   uint32_t unclassified = depc;
   for (uint32_t i = 0; i < depc; i++) {
-    if (depv[i].guid != guid || depv[i].mode == DB_MODE_NULL ||
+    if (edt->dep_acq[i].start != start || depv[i].mode == DB_MODE_NULL ||
         edt->dep_acq[i].alias) {
       continue;
     }
@@ -1896,16 +1967,24 @@ static uint32_t db_dep_owner(const struct arts_edt_s *edt,
  * epilogue (arts_release_dbs / arts_release_created_dbs) skips it cleanly.
  * Returns the handle the released hold held on the block's descriptor (the
  * created-list entry, or the owner slot's pin), which the caller releases;
- * NULL when the EDT held nothing.
+ * NULL when the EDT held nothing.  `word` is the caller's word, `start` its
+ * block's start (arts_db_start), by which both paths search; a start of
+ * NULL_GUID is no hold.
  */
-static arts_shared_ptr_t db_release_hold(arts_guid_t guid) {
+static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
+                                         const char *what) {
+  if (start == NULL_GUID) {
+    return NULL;
+  }
   /* Path 1: an entry is REMOVED on a match rather than blanked, so the list
    * tracks what is still held (db_created_index). */
   arts_vector_t *list = arts_get_created_db_list();
-  uint64_t c = db_created_index(list, guid);
+  uint64_t c = db_created_index(list, start);
   if (c < arts_vector_count(list)) {
     struct arts_created_db_s entry =
         *(struct arts_created_db_s *)arts_vector_at(list, c);
+    DB_WORD_CHECK(word, start,
+                  (const struct arts_db_s *)arts_shared_get(entry.db), what);
     arts_vector_swap_remove(list, c);
     return release_one_created(&entry);
   }
@@ -1919,10 +1998,11 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t guid) {
   struct arts_edt_s *edt = arts_current_edt;
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
   uint32_t depc = edt->depc;
-  uint32_t owner = db_dep_owner(edt, depv, guid);
+  uint32_t owner = db_dep_owner(edt, depv, start);
   if (owner == depc) {
     return NULL;
   }
+  DB_WORD_CHECK(word, start, dep_db_of(&edt->dep_acq[owner]), what);
   /* The flag arts_prep_dbs ran this EDT's slots with. */
   bool gpu = edt->edt_type == ARTS_EDT_GPU;
   struct arts_dep_release_s dep = dep_release_of(edt, depv, owner);
@@ -1932,8 +2012,8 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t guid) {
   depv[owner].ptr = NULL;
   depv[owner].mode = DB_MODE_NULL;
   for (uint32_t i = 0; i < depc; i++) {
-    if (i == owner || depv[i].guid != guid || depv[i].mode == DB_MODE_NULL ||
-        !edt->dep_acq[i].alias) {
+    if (i == owner || edt->dep_acq[i].start != start ||
+        depv[i].mode == DB_MODE_NULL || !edt->dep_acq[i].alias) {
       continue;
     }
     /* buffer ref + descriptor pin only */
@@ -1948,39 +2028,53 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t guid) {
 }
 
 /* arts_db_release — release the calling EDT's hold on one DB mid-EDT
- * (db_release_hold); the block decides what it releases. */
+ * (db_release_hold), named by any of its words; the block decides what it
+ * releases. */
 void arts_db_release(arts_guid_t guid) {
-  arts_shared_ptr_t held = db_release_hold(guid);
+  arts_shared_ptr_t held =
+      db_release_hold(guid, arts_db_start(guid), "arts_db_release");
   arts_shared_release(&held);
 }
 
-/* The calling EDT's hold on `guid` that a mid-body call acts on, searched as
- * db_release_hold searches: the created-list entry when this EDT created the
- * block (whatever that entry's state), else the owner slot of its dependence
- * vector.  False when it holds none. */
+/* The calling EDT's hold on the block `word` names that a mid-body call acts
+ * on, searched by the block's start as db_release_hold searches: the
+ * created-list entry when this EDT created the block (whatever that entry's
+ * state), else the owner slot of its dependence vector.  False when it holds
+ * none, a start of NULL_GUID included. */
 struct db_hold_ref_s {
+  arts_guid_t start;               /* the block's start */
   struct arts_created_db_s *entry; /* a create's hold, else NULL */
   struct arts_edt_s *edt;          /* a dependence's hold: its EDT ... */
   arts_edt_dep_t *depv;
   uint32_t owner;                  /* ... and owner slot */
 };
-static bool db_hold_find(arts_guid_t guid, struct db_hold_ref_s *h) {
+static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
+                         const char *what) {
+  arts_guid_t start = arts_db_start(word);
+  h->start = start;
+  h->entry = NULL;
+  if (start == NULL_GUID) {
+    return false;
+  }
   arts_vector_t *list = arts_get_created_db_list();
-  uint64_t c = db_created_index(list, guid);
+  uint64_t c = db_created_index(list, start);
   if (c < arts_vector_count(list)) {
     h->entry = (struct arts_created_db_s *)arts_vector_at(list, c);
+    DB_WORD_CHECK(word, start,
+                  (const struct arts_db_s *)arts_shared_get(h->entry->db),
+                  what);
     return true;
   }
-  h->entry = NULL;
   struct arts_edt_s *edt = arts_current_edt;
   if (!edt) {
     return false;
   }
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
-  uint32_t owner = db_dep_owner(edt, depv, guid);
+  uint32_t owner = db_dep_owner(edt, depv, start);
   if (owner == edt->depc) {
     return false;
   }
+  DB_WORD_CHECK(word, start, dep_db_of(&edt->dep_acq[owner]), what);
   h->edt = edt;
   h->depv = depv;
   h->owner = owner;
@@ -2014,7 +2108,7 @@ static bool db_hold_find(arts_guid_t guid, struct db_hold_ref_s *h) {
  */
 void arts_db_downgrade_release(arts_guid_t guid) {
   struct db_hold_ref_s h;
-  if (!db_hold_find(guid, &h)) {
+  if (!db_hold_find(guid, &h, "arts_db_downgrade_release")) {
     return;
   }
   if (h.entry != NULL) {
@@ -2043,10 +2137,10 @@ void arts_db_downgrade_release(arts_guid_t guid) {
     struct arts_db_s *db =
         (struct arts_db_s *)arts_shared_get(dep_release_pin(edt, owner));
     arts_db_join_read(&db->cache);
-    arts_db_release_rw(&db->cache, depv[owner].ptr);
+    arts_db_release_rw(&db->cache, edt->dep_acq[owner].ptr);
   }
   for (uint32_t i = 0; i < depc; i++) {
-    if (depv[i].guid == guid && depv[i].mode == DB_MODE_RW) {
+    if (edt->dep_acq[i].start == h.start && depv[i].mode == DB_MODE_RW) {
       depv[i].mode = DB_MODE_RO;
     }
   }
@@ -2062,7 +2156,7 @@ void arts_db_downgrade_release(arts_guid_t guid) {
  */
 void arts_db_publish(arts_guid_t guid) {
   struct db_hold_ref_s h;
-  if (!db_hold_find(guid, &h)) {
+  if (!db_hold_find(guid, &h, "arts_db_publish")) {
     return;
   }
   if (h.entry != NULL) {
@@ -2076,7 +2170,7 @@ void arts_db_publish(arts_guid_t guid) {
       h.edt->dep_acq[h.owner].subtype == ARTS_DB) {
     struct arts_db_s *db =
         (struct arts_db_s *)arts_shared_get(dep_release_pin(h.edt, h.owner));
-    arts_db_publish_rw(&db->cache, h.depv[h.owner].ptr);
+    arts_db_publish_rw(&db->cache, h.edt->dep_acq[h.owner].ptr);
   }
 }
 

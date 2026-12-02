@@ -134,8 +134,8 @@ static arts_route_table_t *g_root;
 static arts_guid_t g_fill[COLLISION_RESOLVES];
 static arts_guid_t g_extra[4];
 
-static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_DB_MAKE(0, 0, seq);
+static arts_guid_t db_guid(uint64_t slot) {
+  return arts_db_name_make(0, 0, slot);
 }
 
 /* A one-thread rank whose table is a SHIFT root with window 0 full, and keys
@@ -149,8 +149,8 @@ static void table_init(void) {
   g_root = probe_root(1u << SHIFT, SHIFT);
   arts_node_info.route_table[0] = g_root;
   int found = 0;
-  for (uint64_t seq = 1; found < COLLISION_RESOLVES + 4; seq++) {
-    arts_guid_t g = db_guid(seq);
+  for (uint64_t slot = 1; found < COLLISION_RESOLVES + 4; slot++) {
+    arts_guid_t g = db_guid(slot);
     if (get_route_table_key((uint64_t)g, SHIFT) == 0) {
       if (found < COLLISION_RESOLVES) {
         g_fill[found] = g;
@@ -171,7 +171,6 @@ static void table_init(void) {
 static void table_fini(void) {
   probe_build_hook = NULL;
   arts_route_table_node_cleanup();
-  arts_guid_generator_cleanup();
 }
 
 typedef struct {

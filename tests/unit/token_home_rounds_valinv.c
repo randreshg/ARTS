@@ -90,7 +90,7 @@
 #define HOME 0u
 #define REQ 1u
 #define SIZE 64u
-#define GUID_SIZED ARTS_GUID_DB_MAKE(HOME, 1u, 0x61u)
+#define GUID_SIZED arts_db_name_make(HOME, 1u, 0x61u)
 /* A home token from the wire, opaque to every rank but the home's. */
 #define FOREIGN_HOME_TOKEN ((uint64_t)0x40c0ffee00u)
 
@@ -200,7 +200,7 @@ bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
 }
 uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *cache) {
   uint64_t s = atomic_load_explicit(&cache->db_size, memory_order_relaxed);
-  return s != 0u ? s : arts_db_szhint_bound(cache->db_guid);
+  return s != 0u ? s : arts_db_size_bound(cache->db_guid);
 }
 struct arts_db_buffer_s *
 arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out) {

@@ -64,18 +64,21 @@
 /* An odd multiplier near 2^64 / phi.  A segment's window for a GUID is the top
  * `shift` bits of x times it, so the windows of a run of consecutive x spread
  * nearly evenly at every shift (the three-distance theorem), and every
- * table's keys arrive as such runs.  x is the GUID without the low bits its
- * form holds constant, the rank field kept: shifted right by 1 when bit 0 is
- * set (an EDT's or an event's word; bit 1 tells the two apart) and by 6 when
- * it is clear (a block's name, whose bits 5-0 are clear).  x is one-to-one on
- * the names of each form, so two names of one form share a window only
- * through the multiplier's spread. */
+ * table's keys arrive as such runs.  x keeps the rank field and drops what
+ * the form holds constant: an EDT's or an event's word (bit 0 set; bit 1
+ * tells the two apart) shifted right by 1, and a block's start (bit 0 clear)
+ * as [rank field | szhint | slot], its position replaced by its slot, so a
+ * class's consecutive slots are consecutive x.  x is one-to-one on the names
+ * of each form, so two names of one form share a window only through the
+ * multiplier's spread. */
 #define ROUTE_WINDOW_MIX 0x9E3779B97F4A7C15ull
 
 static inline uint64_t get_route_table_key(uint64_t guid, unsigned int shift) {
   uint64_t x =
-      guid >>
-      (ARTS_GUID_IS_FLAT(guid) ? 1u : (unsigned int)ARTS_GUID_DB_SEQ_SHIFT);
+      ARTS_GUID_IS_FLAT(guid)
+          ? guid >> 1
+          : ((guid >> ARTS_GUID_DB_SZHINT_SHIFT) << ARTS_GUID_DB_SLOT_BITS) |
+                arts_db_name_slot((arts_guid_t)guid);
   return ((x * ROUTE_WINDOW_MIX) >> (64 - shift)) * COLLISION_RESOLVES;
 }
 
@@ -112,7 +115,7 @@ static void route_div_make(uint64_t d, uint64_t *mul, uint8_t *shift) {
  * T.  For a flat key r, t and v are the rank, thread and counter that minted
  * it: a thread's keys walk the tables half a root at a time, and threads of
  * one index on different ranks start in different tables.  Any other key (a
- * data block's [szhint | seq], one never minted) takes the same arithmetic.
+ * data block's [szhint | slot], one never minted) takes the same arithmetic.
  * No thread or rank identity and no table state is read, so every thread of
  * the rank finds a key in the one table it was reserved in. */
 static inline arts_route_table_t *arts_get_route_table(arts_guid_t guid) {
@@ -1071,6 +1074,9 @@ arts_shared_ptr_t arts_route_table_lookup_event(arts_guid_t guid) {
 }
 
 arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t guid) {
+  assert((arts_guid_get_kind(guid) != ARTS_GUID_DB ||
+          arts_db_start(guid) == guid) &&
+         "the route table keys a block by its start");
   return arts_route_table_lookup_typed(guid, ARTS_GUID_DB);
 }
 

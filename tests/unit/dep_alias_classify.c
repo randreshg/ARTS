@@ -3,15 +3,21 @@
  * arts_dep_sort_and_classify — the acquire engine's one alias rule, driven
  * directly on synthetic dependence vectors.
  *
- * An EDT acquires each distinct block ONCE.  The engine decides that before
- * anything fires: it orders the deps by GUID (so same-block slots are adjacent
- * and a serialized walk takes blocks in one global order) with the strongest
- * mode first inside a block and ties keeping slot order, then names the first
- * slot of each block's group the OWNER of that block's single acquisition and
- * every later slot naming it an ALIAS, in the slot's acquire record.  Slots
- * that acquire nothing — a NULL GUID, a value slot (DB_MODE_NULL, whatever its
- * word), a slot already carrying a pointer — are neither, and must come back
- * exactly as they went in.
+ * An EDT acquires each distinct block ONCE, and any word of a block names it.
+ * The engine decides that before anything fires: it records every slot's
+ * START (the start of the block its word names for a slot it acquires, the
+ * word itself for any other), orders the deps by start (so same-block slots
+ * are adjacent, whichever of the block's words they name, and a serialized
+ * walk takes blocks in one global order) with the strongest mode first inside
+ * a block and ties keeping slot order, then names the first slot of each
+ * block's group the OWNER of that block's single acquisition and every later
+ * slot naming it an ALIAS, in the slot's acquire record.  Slots that acquire
+ * nothing — a NULL GUID, a value slot (DB_MODE_NULL, whatever its word), a
+ * slot already carrying a pointer — are neither, and their alias bit must
+ * come back exactly as it went in.  A word of 1 to 63 in a read or write slot
+ * has the start NULL_GUID: it opens a group of its own like any other block's.
+ * The expected starts are computed here from the class's stride and never
+ * from arts_db_start.
  *
  * The function is pure: no runtime state, no allocation, no dispatch.  So this
  * test links the real symbol out of the per-config static libarts and calls it
@@ -21,7 +27,7 @@
 
 #include "arts.h" /* arts_edt_dep_t, DB_MODE_*, NULL_GUID */
 #include "arts/db.h" /* arts_dep_sort_and_classify, struct arts_dep_acq_s */
-#include "arts/gas/guid.h" /* ARTS_GUID_DB_MAKE, ARTS_GUID_MAKE_FLAT */
+#include "arts/gas/guid.h" /* arts_db_name_make, ARTS_GUID_MAKE_FLAT */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,8 +38,35 @@
 
 static int failures;
 
-static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_DB_MAKE(0u, 0u, seq);
+static arts_guid_t db_guid(uint64_t slot) {
+  return arts_db_name_make(0u, 0u, slot);
+}
+
+/* A start of class `cls` (stride above 64 from class 2 on). */
+static arts_guid_t class_guid(unsigned int cls, uint64_t slot) {
+  return arts_db_name_make(0u, cls, slot);
+}
+
+/* The class's stride in bytes, by the definition alone. */
+static uint64_t own_stride(unsigned int cls) {
+  unsigned int e = cls >> 5, m = cls & 31u;
+  uint64_t granules = e ? (uint64_t)(32u + m) << (e - 1u) : (uint64_t)m;
+  return cls == 0 ? 64u : granules * 64u;
+}
+
+/* The start of the block `w` names: the word less its offset in the block,
+ * the position's remainder by the class's stride. */
+static arts_guid_t own_start(arts_guid_t w) {
+  unsigned int cls = (unsigned int)(((uint64_t)w >> 42) & 1023u);
+  uint64_t pos = (uint64_t)w & (((uint64_t)1 << 42) - 1u);
+  return (arts_guid_t)((uint64_t)w - pos % own_stride(cls));
+}
+
+/* The slot's recorded start by the engine's rule. */
+static arts_guid_t own_slot_start(const arts_edt_dep_t *d) {
+  bool acquired =
+      d->guid != NULL_GUID && d->mode != DB_MODE_NULL && d->ptr == NULL;
+  return acquired ? own_start(d->guid) : d->guid;
 }
 
 static arts_guid_t event_guid(uint64_t key) {
@@ -47,9 +80,8 @@ static unsigned int strength(arts_db_access_mode_t mode) {
   return mode == DB_MODE_RO ? 1u : 0u;
 }
 
-/* The visit order from the slot words alone: ascending as signed integers,
- * the stronger mode first among equal words, slot order among equal modes.
- * Independent of the word's layout. */
+/* The visit order from the slots' starts alone: ascending as signed integers,
+ * the stronger mode first among equal starts, slot order among equal modes. */
 static void expected_order(const arts_edt_dep_t *depv, uint32_t depc,
                            uint32_t *out) {
   bool used[MAX_DEPS] = {false};
@@ -63,7 +95,8 @@ static void expected_order(const arts_edt_dep_t *depv, uint32_t depc,
         best = i;
         continue;
       }
-      intptr_t wi = (intptr_t)depv[i].guid, wb = (intptr_t)depv[best].guid;
+      intptr_t wi = (intptr_t)own_slot_start(&depv[i]),
+               wb = (intptr_t)own_slot_start(&depv[best]);
       if (wi < wb || (wi == wb && strength(depv[i].mode) >
                                       strength(depv[best].mode))) {
         best = i;
@@ -88,6 +121,15 @@ static void check(const char *name, const arts_edt_dep_t *depv,
     acq[i].alias = preset != NULL && preset[i];
   }
   arts_dep_sort_and_classify(depv, acq, depc, got);
+  for (uint32_t i = 0; i < depc; i++) {
+    if (acq[i].start != own_slot_start(&depv[i])) {
+      (void)fprintf(stderr,
+                    "FAIL dep_alias_classify[%s]: slot %u start %lx want %lx\n",
+                    name, i, (unsigned long)acq[i].start,
+                    (unsigned long)own_slot_start(&depv[i]));
+      failures++;
+    }
+  }
   for (uint32_t k = 0; k < depc; k++) {
     if (got[k] != want_sorted[k]) {
       (void)fprintf(stderr,
@@ -220,9 +262,106 @@ int main(void) {
     check("pre-filled slot", d, preset, 2u, order, alias);
   }
 
+  /* Two words of one block, the read slot's word the lower: they are one
+   * group by their common start, and the write owns it though the read's word
+   * sorts first by word.  Class 2 has a stride of 128 bytes. */
+  {
+    const arts_guid_t b = class_guid(2u, 5u);
+    arts_edt_dep_t d[2];
+    memset(d, 0, sizeof(d));
+    d[0].guid = b + 3u;
+    d[0].mode = DB_MODE_RO;
+    d[1].guid = b + 70u;
+    d[1].mode = DB_MODE_RW;
+    const uint32_t order[2] = {1u, 0u};
+    const int alias[2] = {1, 0};
+    check("ro+rw by two words", d, NULL, 2u, order, alias);
+  }
+
+  /* The same on the largest class, whose words reach far into the position
+   * field, and a start that is also a read's word. */
+  {
+    const arts_guid_t b = class_guid(1022u, 0u);
+    arts_edt_dep_t d[3];
+    memset(d, 0, sizeof(d));
+    d[0].guid = b + ((uint64_t)1 << 40) + 5u;
+    d[0].mode = DB_MODE_RO;
+    d[1].guid = b;
+    d[1].mode = DB_MODE_RO;
+    d[2].guid = b + 7u;
+    d[2].mode = DB_MODE_RW;
+    const uint32_t order[3] = {2u, 0u, 1u};
+    const int alias[3] = {1, 1, 0};
+    check("largest class", d, NULL, 3u, order, alias);
+  }
+
+  /* Two neighbouring blocks, each named by two words in two modes: the sort
+   * gathers each block's slots whichever word they name. */
+  {
+    const arts_guid_t a = class_guid(2u, 3u), b = class_guid(2u, 4u);
+    arts_edt_dep_t d[4];
+    memset(d, 0, sizeof(d));
+    d[0].guid = b + 1u;
+    d[0].mode = DB_MODE_RW;
+    d[1].guid = a + 127u;
+    d[1].mode = DB_MODE_RO;
+    d[2].guid = a + 2u;
+    d[2].mode = DB_MODE_RW;
+    d[3].guid = b + 100u;
+    d[3].mode = DB_MODE_RO;
+    const uint32_t order[4] = {2u, 1u, 0u, 3u};
+    const int alias[4] = {0, 1, 0, 1};
+    check("two blocks by interior words", d, NULL, 4u, order, alias);
+  }
+
+  /* A word of 1 to 63 in a read or write slot has the start NULL_GUID: alone
+   * it owns its group. */
+  {
+    arts_edt_dep_t d[1];
+    memset(d, 0, sizeof(d));
+    d[0].guid = (arts_guid_t)5u;
+    d[0].mode = DB_MODE_RW;
+    const uint32_t order[1] = {0u};
+    const int alias[1] = {0};
+    check("null start alone", d, NULL, 1u, order, alias);
+  }
+
+  /* Two such words share one group: the write owns it. */
+  {
+    arts_edt_dep_t d[2];
+    memset(d, 0, sizeof(d));
+    d[0].guid = (arts_guid_t)5u;
+    d[0].mode = DB_MODE_RO;
+    d[1].guid = (arts_guid_t)9u;
+    d[1].mode = DB_MODE_RW;
+    const uint32_t order[2] = {1u, 0u};
+    const int alias[2] = {1, 0};
+    check("null start twice", d, NULL, 2u, order, alias);
+  }
+
+  /* A NULL GUID (acquires nothing, so untouched) sorts beside a word of 1 to
+   * 63 (the same start) and ahead of a block: the word still opens a group,
+   * and the block opens its own. */
+  {
+    arts_edt_dep_t d[3];
+    memset(d, 0, sizeof(d));
+    d[0].guid = NULL_GUID;
+    d[0].mode = DB_MODE_RO;
+    d[1].guid = (arts_guid_t)7u;
+    d[1].mode = DB_MODE_RW;
+    d[2].guid = g1;
+    d[2].mode = DB_MODE_RO;
+    const bool preset[3] = {true, false, true};
+    uint32_t order[3];
+    expected_order(d, 3u, order);
+    const int alias[3] = {-1, 0, 0};
+    check("null start beside a NULL GUID", d, preset, 3u, order, alias);
+  }
+
   if (failures != 0) {
     return 1;
   }
-  printf("PASS dep_alias_classify: owner/alias and visit order on six shapes\n");
+  printf("PASS dep_alias_classify: starts, owner/alias and visit order on "
+         "thirteen shapes\n");
   return 0;
 }

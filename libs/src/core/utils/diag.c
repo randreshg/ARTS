@@ -60,7 +60,7 @@ int arts_printf(const char *format, ...) {
 
 #define NANOSECS 1000000000
 
-uint64_t arts_get_time_stamp() {
+uint64_t arts_get_time_stamp(void) {
   struct timespec res;
   (void)clock_gettime(CLOCK_MONOTONIC, &res);
   uint64_t time_res = (res.tv_sec * NANOSECS) + res.tv_nsec;

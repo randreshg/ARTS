@@ -249,8 +249,6 @@ int all_or_nothing(void *edt_packet) {
   arts_gpu_edt_t *edt = (arts_gpu_edt_t *)edt_packet;
   uint32_t paramc = edt->wrapper_edt.paramc;
   uint32_t depc = edt->wrapper_edt.depc;
-  const uint64_t *paramv = (uint64_t *)(edt + 1);
-  arts_edt_dep_t *depv = (arts_edt_dep_t *)(paramv + paramc);
   unsigned int total_threads = (edt->grid.x * edt->block.x) +
                                (edt->grid.y * edt->block.y) +
                                (edt->grid.z * edt->block.z);
@@ -265,7 +263,7 @@ int all_or_nothing(void *edt_packet) {
   // the full set, and any dep resident nowhere zeroes the mask.
   uint64_t mask = ~(uint64_t)0;
   for (unsigned int i = 0; i < depc; ++i) {
-    mask &= arts_gpu_lookup_db(depv[i].guid);
+    mask &= arts_gpu_lookup_db(edt->wrapper_edt.dep_acq[i].start);
   }
 
   ARTS_DEBUG("Mask: %lx\n", mask);
@@ -281,8 +279,6 @@ int atleast_one(void *edt_packet) {
   arts_gpu_edt_t *edt = (arts_gpu_edt_t *)edt_packet;
   uint32_t paramc = edt->wrapper_edt.paramc;
   uint32_t depc = edt->wrapper_edt.depc;
-  const uint64_t *paramv = (uint64_t *)(edt + 1);
-  arts_edt_dep_t *depv = (arts_edt_dep_t *)(paramv + paramc);
   unsigned int total_threads = (edt->grid.x * edt->block.x) +
                                (edt->grid.y * edt->block.y) +
                                (edt->grid.z * edt->block.z);
@@ -293,7 +289,7 @@ int atleast_one(void *edt_packet) {
                   get_db_size_needed(&edt->wrapper_edt);
   uint64_t mask = 0;
   for (unsigned int i = 0; i < depc; ++i) {
-    mask |= arts_gpu_lookup_db(depv[i].guid);
+    mask |= arts_gpu_lookup_db(edt->wrapper_edt.dep_acq[i].start);
   }
 
   ARTS_DEBUG("Mask: %lx\n", mask);
@@ -308,8 +304,6 @@ int hash_on_db_zero(void *edt_packet) {
   arts_gpu_edt_t *edt = (arts_gpu_edt_t *)edt_packet;
   uint32_t paramc = edt->wrapper_edt.paramc;
   uint32_t depc = edt->wrapper_edt.depc;
-  const uint64_t *paramv = (uint64_t *)(edt + 1);
-  arts_edt_dep_t *depv = (arts_edt_dep_t *)(paramv + paramc);
   unsigned int total_threads = (edt->grid.x * edt->block.x) +
                                (edt->grid.y * edt->block.y) +
                                (edt->grid.z * edt->block.z);
@@ -318,13 +312,14 @@ int hash_on_db_zero(void *edt_packet) {
   uint64_t size = (sizeof(uint64_t) * paramc) +
                   (sizeof(arts_edt_dep_t) * depc) +
                   get_db_size_needed(&edt->wrapper_edt);
-  uint64_t key = (depv[0].guid) ? arts_guid_route_key(depv[0].guid) : 0;
+  arts_guid_t start = depc ? edt->wrapper_edt.dep_acq[0].start : NULL_GUID;
+  uint64_t key = start ? arts_guid_route_key(start) : 0;
   int index = (int)(key % (uint64_t)arts_node_info.gpu);
   if ((unsigned int)index >= arts_node_info.gpu) {
     ARTS_ERROR("GPU stream hash failed: index %d >= gpu count %u", index,
                arts_node_info.gpu);
   }
-  ARTS_DEBUG("HASH: %lu %d\n", depv[0].guid, index);
+  ARTS_DEBUG("HASH: %lu %d\n", start, index);
   if (try_reserve(index, size, total_threads)) {
     return index;
   }
@@ -335,8 +330,6 @@ int hash_largest(void *edt_packet) {
   arts_gpu_edt_t *edt = (arts_gpu_edt_t *)edt_packet;
   uint32_t paramc = edt->wrapper_edt.paramc;
   uint32_t depc = edt->wrapper_edt.depc;
-  const uint64_t *paramv = (uint64_t *)(edt + 1);
-  arts_edt_dep_t *depv = (arts_edt_dep_t *)(paramv + paramc);
   unsigned int total_threads = (edt->grid.x * edt->block.x) +
                                (edt->grid.y * edt->block.y) +
                                (edt->grid.z * edt->block.z);
@@ -348,7 +341,8 @@ int hash_largest(void *edt_packet) {
   // uint64_t mask = 0;
   uint64_t largest = 0;
   for (unsigned int i = 0; i < depc; ++i) {
-    uint64_t key = (depv[i].guid) ? arts_guid_route_key(depv[i].guid) : 0;
+    arts_guid_t start = edt->wrapper_edt.dep_acq[i].start;
+    uint64_t key = start ? arts_guid_route_key(start) : 0;
     largest = (key > largest) ? key : largest;
   }
 

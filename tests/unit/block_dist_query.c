@@ -95,7 +95,6 @@ static void node_fini(void) {
     free(arts_node_info.keys);
     arts_node_info.keys = NULL;
   }
-  arts_guid_generator_cleanup();
 }
 
 /* The runtime's node init for rank 0 of `nrank` with one thread. */

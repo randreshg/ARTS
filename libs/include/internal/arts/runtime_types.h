@@ -129,9 +129,10 @@ struct arts_edt_s {
    *  only by the thread that runs the EDT's body, at its own creations, and
    *  copied with the image. */
   uint32_t depth;
-  uint32_t *rw_sorted; /**< Dep visit order: by GUID, then by DESCENDING mode
-                            strength within one GUID, ties keeping slot order.
-                            The first slot of a GUID's group owns that block's
+  uint32_t *rw_sorted; /**< Dep visit order: by the block's start, then by
+                            DESCENDING mode strength within one start, ties
+                            keeping slot order.
+                            The first slot of a start's group owns that block's
                             single acquisition (a write acquisition subsumes a
                             read one, so the strongest mode owns it) and every
                             later slot naming it is marked an alias on that

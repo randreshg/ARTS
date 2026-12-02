@@ -444,7 +444,7 @@ int main(void) {
    *  rw_count:28 (57..30) | ro_count:30 (29..0)].  Home lock_state:
    * [teardown:1 (63) | state_bit:1 (62) | spare:18 (61..44) |
    *  w:22 (43..22) | r:22 (21..0)], whose counts hold one request per rank
-   * of the rank space (ARTS_GUID_RANK_COUNT_MAX ranks). */
+   * of the rank space (ARTS_RANK_LIMIT ranks). */
   if (CACHE_MAKE(3u, 3u, CACHE_RW_CNT_MASK, CACHE_CNT_MASK) !=
           ~((uint64_t)3 << 58) ||
       CACHE_MAKE(0u, 0u, CACHE_RW_CNT_MASK, 0u) != (uint64_t)0x0fffffffULL
@@ -459,8 +459,8 @@ int main(void) {
       LOCK_MAKE_STATE(1u, 0u, 0u) != (uint64_t)1 << 62 ||
       LOCK_MAKE_STATE(0u, EXCL_STATE_W_MASK, 0u) != (uint64_t)0x3fffffULL
                                                         << 22 ||
-      EXCL_STATE_W_MASK < (uint64_t)ARTS_GUID_RANK_COUNT_MAX ||
-      EXCL_STATE_R_MASK < (uint64_t)ARTS_GUID_RANK_COUNT_MAX) {
+      EXCL_STATE_W_MASK < (uint64_t)ARTS_RANK_LIMIT ||
+      EXCL_STATE_R_MASK < (uint64_t)ARTS_RANK_LIMIT) {
     (void)fprintf(stderr, "FAIL db_cache_layout: lock_state's fields do not "
                           "fill bits 63..62 and 43..0, or a count cannot "
                           "hold every rank\n");

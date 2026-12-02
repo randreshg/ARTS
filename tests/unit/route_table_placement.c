@@ -8,14 +8,16 @@
  * runtime's reciprocal multiplies, and from the dense key the test derives
  * from its own field values, never from arts_guid_route_key.  The layout
  * under test: an EDT's or an event's word is [F : 12 | key : 50 | tag : 2]
- * (tag 11 an EDT, 01 an event), a block's name [F : 12 | szhint : 10 |
- * seq : 36 | 000000], F the home rank plus one; the dense key is the flat key,
- * or szhint << 36 | seq (below 2^46).
+ * (tag 11 an EDT, 01 an event), a block's start [F : 12 | class : 10 |
+ * position : 42], F the home rank plus one, position = slot * stride, stride
+ * the class's own (64 * (exp ? (32 + man) << (exp - 1) : man) bytes for the
+ * class exp << 5 | man, and 64 for class 0); the dense key is the flat key,
+ * or class << 36 | slot (below 2^46), slot = position / stride.
  *
  *   1. Formula and bound: over rank counts, thread counts and table sizes,
  *      every key class (block edges and chunk edges of every sampled rank and
  *      thread, slack keys, the top of the key space, data-block keys of every
- *      sampled size hint and seq range and the never-minted seqs, keys 0
+ *      sampled class and slot range, keys 0
  *      and 2^50 - 1, every kind and several home fields) resolves to the
  *      oracle's table, which is below T.
  *   2. Stagger: chunk j of rank r's thread-t block lands in (t + r + j) mod T
@@ -38,12 +40,13 @@
  *   8. Node init builds the tables and node cleanup clears the placement; in
  *      a Debug build a placement before node init stops on its assert.
  *   9. Window input: for the i-th EDT and the i-th event of one home and for
- *      the block names of every size class, the window get_route_table_key
+ *      the block starts of every size class, the window get_route_table_key
  *      gives at shifts 10, 16 and 20 equals the test's own
- *      ((x * MIX) >> (64 - shift)) * 8, x the word without its constant low
- *      bits (>> 1 when bit 0 is set, >> 6 when clear) built from the fields,
- *      the EDT and the event of one key lie in different windows, and
- *      consecutive seqs lie in different windows.
+ *      ((x * MIX) >> (64 - shift)) * 8, x the word's flat form (>> 1 when
+ *      bit 0 is set) or [F | class | slot] (a block's start), built from the
+ *      fields (every class at slots 1 to 200 or to its last slot, three
+ *      classes at 1 to 10^5), the EDT and the event of one key lie in
+ *      different windows, and consecutive slots lie in different windows.
  *
  * No runtime: guid.c, route_table.c and shared.c are #include'd; the OoO
  * engine is a stub whose drain records the chain it takes.
@@ -128,7 +131,7 @@ void arts_ooo_free_all(struct arts_route_item_s *s) { (void)s; }
 /* ── geometry and oracle ─────────────────────────────────────────────────── */
 
 #define L_KEY_BITS 50
-#define L_SEQ_BITS 36
+#define L_SLOT_BITS 36
 #define L_BLOCK_KEY_BITS 46
 #define L_RANK_MAX 4094u
 #define L_DIST_RANK 4094u
@@ -138,8 +141,24 @@ static uint64_t l_flat(unsigned int rank, uint64_t key, unsigned int tag) {
   return ((uint64_t)(rank + 1u) << 52) | (key << 2) | (uint64_t)tag;
 }
 
-static uint64_t l_block(unsigned int rank, uint64_t szhint, uint64_t seq) {
-  return ((uint64_t)(rank + 1u) << 52) | (szhint << 42) | (seq << 6);
+/* A class's stride in bytes, by the definition alone. */
+static uint64_t l_stride(unsigned int cls) {
+  unsigned int e = cls >> 5, m = cls & 31u;
+  uint64_t granules = e ? (uint64_t)(32u + m) << (e - 1u) : (uint64_t)m;
+  return cls == 0 ? 64u : granules * 64u;
+}
+
+/* The slots of a class: floor(2^42 / stride), less one where the stride
+ * divides 2^42. */
+static uint64_t l_slots(unsigned int cls) {
+  uint64_t positions = (uint64_t)1 << 42;
+  uint64_t st = l_stride(cls);
+  return positions / st - (positions % st == 0 ? 1u : 0u);
+}
+
+/* The start of slot `slot` (below the class's slots) of class `cls`. */
+static uint64_t l_block(unsigned int rank, uint64_t cls, uint64_t slot) {
+  return ((uint64_t)(rank + 1u) << 52) | (cls << 42) | (slot * l_stride(cls));
 }
 
 /* The window the test expects: x is the word without the low bits its form
@@ -151,9 +170,9 @@ static uint64_t l_window_flat(unsigned int rank, uint64_t key, unsigned int tag,
   return ((x * L_MIX) >> (64 - shift)) * 8u;
 }
 
-static uint64_t l_window_block(unsigned int rank, uint64_t szhint, uint64_t seq,
+static uint64_t l_window_block(unsigned int rank, uint64_t cls, uint64_t slot,
                                unsigned shift) {
-  uint64_t x = ((uint64_t)(rank + 1u) << 46) | (szhint << 36) | seq;
+  uint64_t x = ((uint64_t)(rank + 1u) << 46) | (cls << L_SLOT_BITS) | slot;
   return ((x * L_MIX) >> (64 - shift)) * 8u;
 }
 
@@ -175,7 +194,6 @@ static void free_keys(void) {
 static void geometry(unsigned nrank, unsigned rank, unsigned threads,
                      unsigned size, int counters) {
   free_keys();
-  arts_guid_generator_cleanup();
   arts_global_rank_count = nrank;
   arts_global_rank_id = rank;
   arts_node_info.total_thread_count = threads;
@@ -210,17 +228,22 @@ static void place_on_placeholders(unsigned size) {
 }
 
 /* A word of `kind` homed on `home` whose dense key is `key`; a block's
- * dense key has 46 bits, so a longer one is cut to them.  *dense is the
+ * dense key has 46 bits, so a longer one is cut to them, its class below the
+ * field's all-ones value and its slot below the class's slots.  *dense is the
  * dense key the word has. */
 static arts_guid_t word_from_key(arts_guid_kind_t kind, unsigned home,
                                  uint64_t key, uint64_t *dense) {
   if (kind == ARTS_GUID_DB) {
     key &= ((uint64_t)1 << L_BLOCK_KEY_BITS) - 1u;
-    if (dense != NULL) {
-      *dense = key;
+    uint64_t cls = key >> L_SLOT_BITS;
+    if (cls >= ARTS_DB_CLASS_COUNT) {
+      cls = ARTS_DB_CLASS_COUNT - 1u;
     }
-    return (arts_guid_t)l_block(home, key >> L_SEQ_BITS,
-                                key & (((uint64_t)1 << L_SEQ_BITS) - 1u));
+    uint64_t slot = (key & (((uint64_t)1 << L_SLOT_BITS) - 1u)) % l_slots(cls);
+    if (dense != NULL) {
+      *dense = (cls << L_SLOT_BITS) | slot;
+    }
+    return (arts_guid_t)l_block(home, cls, slot);
   }
   if (dense != NULL) {
     *dense = key;
@@ -250,13 +273,16 @@ static void check_key(uint64_t key, unsigned nrank) {
   check_word(g, dense);
 }
 
-static void check_block(uint64_t szhint, uint64_t seq, unsigned nrank) {
+static void check_block(uint64_t cls, uint64_t slot, unsigned nrank) {
   static const unsigned homes[4] = {0u, 1u, L_RANK_MAX - 1u, L_DIST_RANK};
   unsigned n = g_check_kind++;
   (void)nrank;
-  seq &= ((uint64_t)1 << L_SEQ_BITS) - 1u;
-  arts_guid_t g = (arts_guid_t)l_block(homes[n & 3u], szhint, seq);
-  check_word(g, (szhint << L_SEQ_BITS) | seq);
+  if (cls >= ARTS_DB_CLASS_COUNT) {
+    return; /* the field's all-ones value is no class */
+  }
+  slot %= l_slots(cls);
+  arts_guid_t g = (arts_guid_t)l_block(homes[n & 3u], cls, slot);
+  check_word(g, (cls << L_SLOT_BITS) | slot);
 }
 
 static uint64_t g_rng = 0x9E3779B97F4A7C15ull;
@@ -331,7 +357,7 @@ static void item_formula(void) {
         for (uint64_t k = g_S * nrank, n = 0; k <= top && n < 64; k++, n++) {
           check_key(k, nrank); /* the top of the key space */
         }
-        uint64_t budget = ((uint64_t)1 << L_SEQ_BITS) / nrank;
+        uint64_t budget = ((uint64_t)1 << L_SLOT_BITS) / nrank;
         for (uint64_t h = 0; h < 1024; h++) {
           if (!(h < 3 || h == 31 || h == 32 || h == 127 || h == 128 ||
                 h >= 1022 || h % 37 == 0)) {
@@ -344,7 +370,8 @@ static void item_formula(void) {
             check_block(h, s0 + budget - 1, nrank);
           }
           check_block(h, budget * nrank, nrank);
-          check_block(h, ((uint64_t)1 << L_SEQ_BITS) - 1u, nrank);
+          check_block(h, ((uint64_t)1 << L_SLOT_BITS) - 1u, nrank);
+          check_block(h, l_slots(h) - 1u, nrank);
         }
       }
     }
@@ -621,11 +648,11 @@ static void item_entry_points(void) {
   arts_guid_t own = arts_guid_create_for_rank(0, ARTS_GUID_EVENT);
   CHECK((uint64_t)own == l_flat(0, arts_guid_flat_base + 1, 1u),
         "5: the rank's first event is not key 1 of its block\n");
-  uint64_t budget = ((uint64_t)1 << L_SEQ_BITS) / 2;
+  uint64_t budget = ((uint64_t)1 << L_SLOT_BITS) / 2;
   const ep_class_t classes[3] = {
       {ARTS_GUID_EVENT, 0, arts_guid_flat_base + 1},
       {ARTS_GUID_EDT, 0, g_S + 2 * g_kpt + 7},
-      {ARTS_GUID_DB, 0, ((uint64_t)37 << L_SEQ_BITS) | (budget + 5)}};
+      {ARTS_GUID_DB, 0, ((uint64_t)37 << L_SLOT_BITS) | (budget + 5)}};
   for (unsigned ci = 0; ci < 3; ci++) {
     ep_t k1 = ep_make(&classes[ci], 0);
     ep_t k2 = ep_make(&classes[ci], 1);
@@ -864,14 +891,18 @@ static void item_window(void) {
               home, (unsigned long long)k, (unsigned long long)we,
               (unsigned long long)wd);
       }
-      /* Every size class, a short run of seqs; three classes the long run. */
-      for (uint64_t h = 0; h < 1023u; h++) {
-        uint64_t seqs = (h == 0 || h == 37 || h == 1022) ? 100000u : 200u;
+      /* Every size class, a short run of slots (all of a class that has
+       * fewer); three classes the long run. */
+      for (uint64_t h = 0; h < ARTS_DB_CLASS_COUNT; h++) {
+        uint64_t slots = (h == 0 || h == 37 || h == 400) ? 100000u : 200u;
+        if (slots > l_slots(h) - 1u) {
+          slots = l_slots(h) - 1u;
+        }
         uint64_t prev = ~(uint64_t)0;
-        for (uint64_t q = 1; q <= seqs; q++) {
+        for (uint64_t q = l_slots(h) > 1 ? 1 : 0; q <= slots; q++) {
           uint64_t w = get_route_table_key(l_block(home, h, q), sh);
           CHECK(w == l_window_block(home, h, q, sh) && w != prev,
-                "9: shift %u home %u szhint %llu seq %llu: window %llu\n", sh,
+                "9: shift %u home %u class %llu slot %llu: window %llu\n", sh,
                 home, (unsigned long long)h, (unsigned long long)q,
                 (unsigned long long)w);
           prev = w;
@@ -900,7 +931,6 @@ int main(void) {
   item_node_init();
   item_window();
   free_keys();
-  arts_guid_generator_cleanup();
   if (g_failures != 0) {
     (void)fprintf(stderr, "route_table_placement: %lu failures\n", g_failures);
     return 1;

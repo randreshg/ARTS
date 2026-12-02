@@ -67,7 +67,6 @@ static void node_fini(void) {
     free(arts_node_info.keys);
     arts_node_info.keys = NULL;
   }
-  arts_guid_generator_cleanup();
 }
 
 /* The runtime's node init for rank `rank` of `nrank` with one thread: the
@@ -183,8 +182,8 @@ int main(void) {
                               4094u,
                               4095u,
                               4096u,
-                              ARTS_GUID_RANK_COUNT_MAX + 1u,
-                              ARTS_GUID_RANK_COUNT_MAX + 2u,
+                              ARTS_RANK_LIMIT + 1u,
+                              ARTS_RANK_LIMIT + 2u,
                               ARTS_HINT_ROUND_ROBIN,
                               ARTS_HINT_ANY_RANK};
   const arts_guid_kind_t flat[] = {ARTS_GUID_EDT, ARTS_GUID_EVENT};

@@ -6,8 +6,10 @@
  * calls into the corresponding arts_edt_create(), arts_db_create(), etc.
  *
  * This file is part of the ARTS benchmark infrastructure — it is NOT
- * general-purpose user code. It deliberately accesses ARTS internal headers
- * (route table, runtime types) to implement features like artsDbDataFromGuid().
+ * general-purpose user code. Beside arts.h it includes three ARTS internal
+ * headers: the rank count (arts/system/identity.h), the runtime's allocator
+ * (arts/utils/malloc.h) and the atomics mapping
+ * (arts/utils/stdatomic_compat.h).
  *
  * Labeled GUIDs: one rule for every labeled create (event or EDT), whatever
  * properties it carries; a data block takes no label: its GUID is issued by

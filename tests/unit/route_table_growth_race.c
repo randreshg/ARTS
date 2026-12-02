@@ -201,8 +201,8 @@ static uint64_t rnd(void) {
   return g_rng;
 }
 
-static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_DB_MAKE(0, 0, seq);
+static arts_guid_t db_guid(uint64_t slot) {
+  return arts_db_name_make(0, 0, slot);
 }
 
 static arts_guid_t g_collide[COLLIDE];
@@ -328,8 +328,8 @@ int main(void) {
   arts_route_table_delete(arts_node_info.route_table[0]);
   arts_node_info.route_table[0] = NULL;
   int found = 0;
-  for (uint64_t seq = 1; found < COLLIDE && seq < (1ull << 36); seq++) {
-    arts_guid_t g = db_guid(seq);
+  for (uint64_t slot = 1; found < COLLIDE && slot < (1ull << 36); slot++) {
+    arts_guid_t g = db_guid(slot);
     if (get_route_table_key((uint64_t)g, 9) == 0) {
       g_collide[found++] = g;
     }
@@ -375,7 +375,6 @@ int main(void) {
   pthread_barrier_destroy(&g_start);
   pthread_barrier_destroy(&g_end);
   arts_route_table_node_cleanup();
-  arts_guid_generator_cleanup();
   unsigned retired = atomic_load_explicit(&g_retired, memory_order_relaxed);
   unsigned rfail = atomic_load_explicit(&g_retire_failed, memory_order_relaxed);
   (void)fprintf(stderr,

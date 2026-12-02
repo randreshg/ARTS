@@ -43,7 +43,6 @@
 #include "arts/system/print.h"
 #include "arts/system/threads.h"
 #include "arts/utils/malloc.h"
-#include "arts/utils/stdatomic_compat.h"
 #include <assert.h>
 
 /* Written once by arts_guid_node_geometry_init, before the runtime threads
@@ -52,67 +51,6 @@ uint64_t arts_guid_table_count = 0;
 uint64_t arts_guid_keys_per_thread = 0;
 uint64_t arts_guid_flat_base = 0;
 uint64_t arts_guid_flat_slice = 0;
-
-/* ── Data-block seq allocator ───────────────────────────────────────────────
- * A block's name carries [szhint:10 | seq:36] (see guid.h).  A rank mints the
- * seqs of the blocks it homes, and only those, from ONE counter shared by its
- * runtime threads, workers and progress threads alike: a thread claims chunks
- * of it and consumes each through a private cursor — the fast path is a plain
- * thread-local increment, the shared counter is touched once per chunk.  Seq
- * 0 is never minted. */
-#define ARTS_GUID_DB_CHUNK ((uint64_t)1 << 14)
-
-/* This rank's seq counter, the next unclaimed seq: set to 1 by
- * arts_guid_node_geometry_init before the runtime threads are created (thread
- * creation publishes it), 0 before that and after the cleanup.  An ID
- * counter: its accesses carry only its own value, since disjointness comes
- * from its RMWs alone. */
-static _Atomic(uint64_t) db_seq_next;
-
-struct db_seq_cursor_s {
-  uint64_t cur;
-  uint64_t end;
-};
-static ARTS_THREAD_LOCAL struct db_seq_cursor_s *t_db_cursor = NULL;
-/* Every thread parks its cursor here (own slot, written once at lazy alloc)
- * so global cleanup can free what thread-local storage would strand. */
-static struct db_seq_cursor_s **db_cursor_registry = NULL;
-
-/* Claim `count` consecutive seqs on this rank's counter.  One atom is both
- * the count and the decision: concurrent claimants receive disjoint spans by
- * the definition of fetch-add, so contiguity and exclusivity need no lock and
- * no observe-then-claim step.  The bound is checked on the RETURNED base — a
- * pre-read check would itself be an observe-then-claim race. */
-static uint64_t db_seq_claim(uint64_t count) {
-  uint64_t base =
-      atomic_fetch_add_explicit(&db_seq_next, count, memory_order_relaxed);
-  if (base == 0) {
-    /* DB mints require the counter the node geometry opens; reaching here
-     * first is an initialization-order bug, not a recoverable state. */
-    ARTS_ERROR("GUID generation: the DB seq counter is not initialized");
-  }
-  if (base + count > ARTS_GUID_DB_SEQ_MASK + 1) {
-    ARTS_ERROR("GUID generation failed: DB seq space exhausted (home %u)",
-               arts_global_rank_id);
-  }
-  return base;
-}
-
-static uint64_t db_seq_mint_one(void) {
-  if (t_db_cursor == NULL) {
-    t_db_cursor = (struct db_seq_cursor_s *)arts_calloc(
-        1, sizeof(struct db_seq_cursor_s));
-    if (db_cursor_registry != NULL) {
-      db_cursor_registry[arts_thread_info.thread_id] = t_db_cursor;
-    }
-  }
-  struct db_seq_cursor_s *c = t_db_cursor;
-  if (c->cur == c->end) {
-    c->cur = db_seq_claim(ARTS_GUID_DB_CHUNK);
-    c->end = c->cur + ARTS_GUID_DB_CHUNK;
-  }
-  return c->cur++;
-}
 
 /* A thread's counter rows: one per (home, flat kind), the event's then the
  * EDT's. */
@@ -134,7 +72,7 @@ static inline uint64_t thread_block_base(void) {
 
 /* The home a GUID is minted for: a rank of this run.  The caller resolves
  * the hint sentinels (ARTS_HINT_CURRENT_RANK, ARTS_HINT_ROUND_ROBIN) before
- * the encoder, and a run has at most ARTS_GUID_RANK_COUNT_MAX ranks, so a
+ * the encoder, and a run has at most ARTS_RANK_LIMIT ranks, so a
  * home that passes fits the rank field. */
 static void guid_home_check(unsigned int rank) {
   if (rank >= arts_global_rank_count) {
@@ -169,32 +107,14 @@ arts_guid_t arts_guid_create_for_rank(unsigned int rank, unsigned int type) {
   return arts_guid_create_for_rank_internal(rank, type, 1);
 }
 
-arts_guid_t arts_db_guid_mint(uint64_t len) {
-  return ARTS_GUID_DB_MAKE(arts_global_rank_id, arts_db_szhint_encode(len),
-                           db_seq_mint_one());
-}
-
-void arts_guid_generator_cleanup() {
-  if (db_cursor_registry != NULL) {
-    for (uint64_t t = 0; t < arts_guid_table_count; t++) {
-      arts_free(db_cursor_registry[t]);
-    }
-    arts_free((void *)db_cursor_registry);
-    db_cursor_registry = NULL;
-  }
-  /* The calling thread's cursor was in the registry. */
-  t_db_cursor = NULL;
-  atomic_store_explicit(&db_seq_next, (uint64_t)0, memory_order_relaxed);
-}
-
 void arts_guid_node_geometry_init(void) {
   /* Every key a thread mints lies in a range only it draws from, fixed by
    * values every rank shares (the key widths, the rank count) and its own
    * rank and thread ids.  Flat keys: rank r owns [r*S, (r+1)*S) with
    * S = 2^50 / N, and its thread t the block of arts_guid_keys_per_thread keys
    * from arts_guid_flat_base + t * arts_guid_keys_per_thread, so no rank's
-   * thread count matters to another's.  DB seqs: a rank mints only the seqs
-   * of the blocks it homes, so its whole seq space is its own. */
+   * thread count matters to another's.  A data block's name is not a key:
+   * its home's allocator of names issues it (gas/db_names.c). */
   uint64_t nrank = arts_global_rank_count ? arts_global_rank_count : 1;
   arts_guid_table_count = arts_node_info.total_thread_count;
   uint64_t slice = ((uint64_t)1 << ARTS_GUID_KEY_BITS) / nrank;
@@ -202,11 +122,6 @@ void arts_guid_node_geometry_init(void) {
       arts_guid_table_count ? slice / arts_guid_table_count : 0;
   arts_guid_flat_base = slice * arts_global_rank_id;
   arts_guid_flat_slice = slice;
-
-  /* Seq 0 stays unused. */
-  atomic_store_explicit(&db_seq_next, (uint64_t)1, memory_order_relaxed);
-  db_cursor_registry = (struct db_seq_cursor_s **)arts_calloc(
-      arts_guid_table_count, sizeof(struct db_seq_cursor_s *));
 }
 
 void arts_guid_key_generator_init() {
@@ -221,7 +136,7 @@ void arts_guid_key_generator_init() {
 
 /* The kind decode: arts_guid_get_kind and the range entries read a kind
  * through it alone.  A word with a zero rank field names nothing; otherwise a
- * clear lowest bit is a block's name and the tag tells an EDT from an event.
+ * clear lowest bit is a block's start and the tag tells an EDT from an event.
  * It answers for an object's own name, never for a value. */
 static inline arts_guid_kind_t guid_kind_of(arts_guid_t guid) {
   if (ARTS_GUID_RANK_FIELD(guid) == 0) {

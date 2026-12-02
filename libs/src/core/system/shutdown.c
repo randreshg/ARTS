@@ -770,7 +770,7 @@ int arts_exit_status(void) {
 }
 
 /* The program ends the run (origin APP): the calling thread never returns. */
-_Noreturn void arts_shutdown() { arts_exit(0, ARTS_EXIT_APP); }
+_Noreturn void arts_shutdown(void) { arts_exit(0, ARTS_EXIT_APP); }
 
 _Noreturn void arts_abort(uint8_t error_code) {
   arts_exit(error_code, ARTS_EXIT_APP);

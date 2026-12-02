@@ -57,21 +57,22 @@ extern "C" {
  * |:-------------:|:-----------:|:--------:|
  * | rank + 1 (12) | key (50)    | tag (2)  |   an EDT (tag 11), an event (01)
  *
- * | Bits 63–52    | Bits 51–42  | Bits 41–6 | Bits 5–0 |
- * |:-------------:|:-----------:|:---------:|:--------:|
- * | rank + 1 (12) | szhint (10) | seq (36)  | 0        |   a data block
+ * | Bits 63–52    | Bits 51–42  | Bits 41–0       |
+ * |:-------------:|:-----------:|:---------------:|
+ * | rank + 1 (12) | szhint (10) | position (42)   |   a data block's word
  *
- * - **rank** — a run has at most ARTS_GUID_RANK_COUNT_MAX (4094) ranks, so
- *   every name is 2^52 or more read unsigned, and a name homed on rank 2047
- *   or above is negative as an arts_guid_t.
+ * - **rank** — a run has at most ARTS_RANK_LIMIT (4094) ranks, so every name
+ *   is 2^52 or more read unsigned, and a name homed on rank 2047 or above is
+ *   negative as an arts_guid_t.
  * - **key**  — an EDT's or an event's flat key.  Arithmetic on such a GUID
  *   (a range's i-th member is its start word plus i << 2) steps in units of
  *   the key and never reaches the tag.
  * - **tag**  — the lowest bit is set in every EDT's and event's word and clear
- *   in every block's name; bit 1 tells an EDT from an event.
+ *   in every block's start; bit 1 tells an EDT from an event.
  *
  * arts_guid_get_kind decodes: F = 0 → RESERVED; bit 0 clear → DB; tag 01 →
- * EVENT; tag 11 → EDT.  It answers for an object's own name.
+ * EVENT; tag 11 → EDT.  It answers for an object's own name, a block's start
+ * included; a word inside a block may decode as any kind.
  *
  * All field access uses portable shift/mask macros — no C bitfield structs,
  * no endianness dependence.
@@ -100,6 +101,8 @@ extern "C" {
 
 static_assert(ARTS_GUID_RANK_SHIFT + ARTS_GUID_RANK_BITS == 64,
               "the rank field is the word's top bits");
+static_assert(ARTS_GUID_RANK_SHIFT == ARTS_WORD_RANK_SHIFT,
+              "every GUID's rank field is the public layout's");
 
 /* ── Extraction macros ─────────────────────────────────────────────────── */
 
@@ -113,7 +116,7 @@ static_assert(ARTS_GUID_RANK_SHIFT + ARTS_GUID_RANK_BITS == 64,
   ((ARTS_GUID_RANK_FIELD(g) + ARTS_GUID_RANK_MASK) & ARTS_GUID_RANK_MASK)
 
 /** Whether the lowest bit is set: it is in every EDT's and event's word and
- *  in no block's name. */
+ *  in no block's start. */
 #define ARTS_GUID_IS_FLAT(g) (((uint64_t)(g) & 1u) != 0)
 
 /** The two lowest bits: an EDT's or an event's tag. */
@@ -138,142 +141,84 @@ static_assert(ARTS_GUID_RANK_SHIFT + ARTS_GUID_RANK_BITS == 64,
                       ? (uint64_t)ARTS_GUID_TAG_EDT                            \
                       : (uint64_t)ARTS_GUID_TAG_EVENT)))
 
-/* ── A data block's name ───────────────────────────────────────────────────
+/* ── A data block's word ───────────────────────────────────────────────────
  *
- * Below the rank field a block's name carries two fields and six clear bits:
+ * Below the rank field a block's word carries its size class and a position
+ * (arts.h: ARTS_WORD_CLASS_SHIFT, ARTS_WORD_POSITION_MASK):
  *
- * | Bits 51–42  | Bits 41–6 | Bits 5–0 |
- * |:-----------:|:---------:|:--------:|
- * | szhint (10) | seq (36)  | 0        |
+ * | Bits 51–42  | Bits 41–0                          |
+ * |:-----------:|:----------------------------------:|
+ * | szhint (10) | position = slot * stride + offset  |
  *
- * **szhint** is an upper bound on the DB's size in 64-byte granules, in a
- * floating [exp:5 | man:5] form:
+ * **szhint** is the block's class: an upper bound on its size in 64-byte
+ * granules, in a floating [exp:5 | man:5] form:
  *   exp == 0 : bound = man granules (exact for sizes < 32 granules)
  *   exp >  0 : bound = (32 + man) << (exp - 1)   (overshoot <= 1/32)
- * Every data-block GUID carries its block's bound: the create that makes the
- * block mints the GUID from the block's length (arts_db_guid_mint), and the
+ * Every word of a block carries its block's bound: the create that makes the
+ * block issues its name from the block's length (arts_db_name_issue), and the
  * lengths a create accepts, [0, ARTS_DB_SIZE_MAX], all encode below the
- * all-ones value, which no GUID carries.  The bound lets any holder of the
- * GUID allocate a transfer landing for its first fetch without asking the
- * home for the size.  Encoding rounds UP, so bound >= exact always.
+ * all-ones value, which is no class.  The bound lets any holder of the name
+ * allocate a transfer landing for its first fetch without asking the home for
+ * the size.  Encoding rounds UP, so bound >= exact always.
  *
- * **seq** is unique per home rank: the home mints it, when the block's create
- * issues the name there (at once on the home's own rank, by a request and
- * its answer from another), from the one counter of its rank, from which
- * threads lease fixed-size chunks — rank-local atomics, no agreement between
- * ranks.  Seq 0 is never minted.
+ * **position**: the block's name, its start, is the position slot * stride
+ * of its class (ARTS_DB_STRIDE_OF_HINT), the slot issued by the home's
+ * allocator of names; the word start + k, for k below the block's length,
+ * names the block and its byte k.  A class's slots times its stride is below
+ * 2^42, so every word of a block keeps its rank and class fields, and a
+ * start's bit 0 is clear.
  */
 
-#define ARTS_GUID_DB_SEQ_BITS 36
-#define ARTS_GUID_DB_SZHINT_BITS 10
-
-#define ARTS_GUID_DB_SEQ_SHIFT 6 /* bits 5–0 of a block's name are clear */
-#define ARTS_GUID_DB_SZHINT_SHIFT                                              \
-  (ARTS_GUID_DB_SEQ_SHIFT + ARTS_GUID_DB_SEQ_BITS) /* 42 */
-
-#define ARTS_GUID_DB_SEQ_MASK (((uint64_t)1 << ARTS_GUID_DB_SEQ_BITS) - 1)
+#define ARTS_GUID_DB_SZHINT_BITS (ARTS_WORD_RANK_SHIFT - ARTS_WORD_CLASS_SHIFT)
+#define ARTS_GUID_DB_SZHINT_SHIFT ARTS_WORD_CLASS_SHIFT
 #define ARTS_GUID_DB_SZHINT_MASK (((uint64_t)1 << ARTS_GUID_DB_SZHINT_BITS) - 1)
+
+/** A slot is below 2^ARTS_GUID_DB_SLOT_BITS: the smallest stride is 64. */
+#define ARTS_GUID_DB_SLOT_BITS (ARTS_WORD_CLASS_SHIFT - 6)
 
 static_assert(ARTS_GUID_DB_SZHINT_SHIFT + ARTS_GUID_DB_SZHINT_BITS ==
                   ARTS_GUID_RANK_SHIFT,
-              "a block's name fills the bits below the rank field");
+              "a block's word fills the bits below the rank field");
+static_assert(ARTS_DB_CLASS_COUNT == ARTS_GUID_DB_SZHINT_MASK,
+              "the class field's all-ones value is no class");
 
-/** The bits below a block's seq (bits 5–0), clear in every block's name. */
-#define ARTS_GUID_DB_LOW_BITS(g)                                               \
-  ((uint64_t)(g) & (((uint64_t)1 << ARTS_GUID_DB_SEQ_SHIFT) - 1))
-
-/** A block's name's 36-bit seq (bits 41–6). */
-#define ARTS_GUID_DB_GET_SEQ(g)                                                \
-  (((uint64_t)(g) >> ARTS_GUID_DB_SEQ_SHIFT) & ARTS_GUID_DB_SEQ_MASK)
-
-/** A block's name's 10-bit size hint (bits 51–42). */
+/** A block's word's 10-bit size hint, its class (bits 51–42). */
 #define ARTS_GUID_DB_GET_SZHINT(g)                                             \
   (((uint64_t)(g) >> ARTS_GUID_DB_SZHINT_SHIFT) & ARTS_GUID_DB_SZHINT_MASK)
 
-/** Build a data block's name from its home rank, size hint and seq. */
-#define ARTS_GUID_DB_MAKE(rank, szhint, seq)                                   \
+/** The word of a data block from its home rank, size hint and position,
+ *  each field as given: a start only where @p position is a multiple of the
+ *  class's stride. */
+#define ARTS_GUID_DB_WORD(rank, szhint, position)                              \
   ((arts_guid_t)(((((uint64_t)(rank) + 1) & ARTS_GUID_RANK_MASK)               \
                   << ARTS_GUID_RANK_SHIFT) |                                   \
                  (((uint64_t)(szhint) & ARTS_GUID_DB_SZHINT_MASK)              \
                   << ARTS_GUID_DB_SZHINT_SHIFT) |                              \
-                 (((uint64_t)(seq) & ARTS_GUID_DB_SEQ_MASK)                    \
-                  << ARTS_GUID_DB_SEQ_SHIFT)))
+                 ((uint64_t)(position) & ARTS_WORD_POSITION_MASK)))
 
 /** Encode a byte size in [0, ARTS_DB_SIZE_MAX] into the 10-bit szhint field
  *  (ceil — the decoded bound always covers the size).  A Debug build asserts
- *  the range; arts_db_create refuses a longer block before it mints. */
+ *  the range; arts_db_create refuses a longer block before it issues. */
 uint64_t arts_db_szhint_encode(uint64_t size_bytes);
-
-/** The bound in bytes that size hint @p h [exp : 5 | man : 5] encodes, in
- *  64-bit arithmetic: 64 * ((32 + man) << (exp - 1)) when exp > 0, else
- *  64 * man. */
-#define ARTS_DB_BOUND_OF_HINT(h)                                               \
-  (((uint64_t)(h) >> 5) != 0                                                   \
-       ? (UINT64_C(32) + ((uint64_t)(h) & 31u)) << (((uint64_t)(h) >> 5) + 5u) \
-       : ((uint64_t)(h) & 31u) << 6)
-
-/** Decode a DB GUID's size bound in BYTES; 0 only for a zero-size block,
- *  which needs no first-touch landing.  Pure bit math (inline so leaf TUs
- *  need no generator linkage). */
-static inline uint64_t arts_db_szhint_bound(arts_guid_t guid) {
-  return ARTS_DB_BOUND_OF_HINT(ARTS_GUID_DB_GET_SZHINT(guid));
-}
-
-/* ── The size classes of data blocks ───────────────────────────────────────
- *
- * A block's class is the size hint of its length.  A class's stride is its
- * bound in bytes (64 for the zero-size class, hint 0), and its names start at
- * the multiples of the stride below 2^42.  Hint ARTS_DB_CLASS_COUNT (all ones)
- * is no class: no block has it, and its row exists so that the division is
- * defined on every word.  Stride and bound are arithmetic on the hint; the
- * table holds only the reciprocal a division needs. */
-
-#define ARTS_DB_CLASS_COUNT 1023u
-
-/** The stride of class @p h: its bound, or 64 for the zero-size class. */
-#define ARTS_DB_STRIDE_OF_HINT(h)                                              \
-  ((uint64_t)(h) == 0 ? UINT64_C(64) : ARTS_DB_BOUND_OF_HINT(h))
-
-/** A class's row: its stride (ARTS_DB_STRIDE_OF_HINT) and
- *  mul = ceil(2^(63 + s) / stride) with s = ceil(log2 stride), so that
- *  floor(p / stride) = ((2p * mul) >> 64) >> s for every p below 2^63. */
-typedef struct {
-  uint64_t stride;
-  uint64_t mul;
-} arts_db_class_t;
-
-/** Constant: row h for every value h of the hint field. */
-extern const arts_db_class_t arts_db_class_table[ARTS_DB_CLASS_COUNT + 1];
 
 /** The name of slot @p slot of class @p cls homed on @p rank: the start
  *  slot * stride.  Pure arithmetic: no table. */
 static inline arts_guid_t arts_db_name_make(unsigned int rank, unsigned int cls,
                                             uint64_t slot) {
-  return (arts_guid_t)(((((uint64_t)rank + 1) & ARTS_GUID_RANK_MASK)
-                        << ARTS_GUID_RANK_SHIFT) |
-                       (((uint64_t)cls & ARTS_GUID_DB_SZHINT_MASK)
-                        << ARTS_GUID_DB_SZHINT_SHIFT) |
-                       (slot * ARTS_DB_STRIDE_OF_HINT(cls)));
+  return ARTS_GUID_DB_WORD(rank, cls, slot * ARTS_DB_STRIDE_OF_HINT(cls));
 }
 
-/** The slot of @p word: its position (the bits below the size hint) divided
- *  by its class's stride, exact on every word. */
+/** The slot of @p word: its position divided by its class's stride, exact on
+ *  every word (the division arts_db_offset makes, through the same row). */
 static inline uint64_t arts_db_name_slot(arts_guid_t word) {
   const arts_db_class_t *row =
       &arts_db_class_table[ARTS_GUID_DB_GET_SZHINT(word)];
-  uint64_t p =
-      (uint64_t)word & (((uint64_t)1 << ARTS_GUID_DB_SZHINT_SHIFT) - 1);
+  uint64_t p = (uint64_t)word & ARTS_WORD_POSITION_MASK;
   unsigned int s = 64u - (unsigned int)__builtin_clzll(row->stride - 1u);
   return (uint64_t)((__extension__(unsigned __int128)(p + p) * row->mul) >>
                     64) >>
          s;
 }
-
-/** Mint a data block's GUID homed on this rank, [szhint(@p len) | seq]:
- *  the one source of a data-block GUID, called on the block's home by the
- *  create that makes the block (@p len in [0, ARTS_DB_SIZE_MAX]).  The
- *  exhaustion of the rank's seq space ends the run. */
-arts_guid_t arts_db_guid_mint(uint64_t len);
 
 /**
  * @brief Mint an EDT's or an event's GUID homed on @p rank.
@@ -284,8 +229,8 @@ arts_guid_t arts_db_guid_mint(uint64_t len);
  * @param rank  Home rank, a rank of this run.
  * @param type  Object kind (@ref arts_guid_kind_t), passed as unsigned int
  *              (callers may supply pre-cast values).  A flat kind only:
- *              ARTS_GUID_DB ends the run, since a data block's GUID comes
- *              from arts_db_guid_mint.
+ *              ARTS_GUID_DB ends the run, since a data block's name is
+ *              issued by its create (arts_db_name_issue).
  * @return A new GUID.
  */
 arts_guid_t arts_guid_create_for_rank(unsigned int rank, unsigned int type);
@@ -304,28 +249,28 @@ extern uint64_t arts_guid_keys_per_thread;
 extern uint64_t arts_guid_flat_base;
 extern uint64_t arts_guid_flat_slice;
 
-/** Set the GUID geometry and open the DB seq counter, once, before the
- *  runtime threads are created.  Reads arts_global_rank_id,
- *  arts_global_rank_count and arts_node_info.total_thread_count. */
+/** Set the GUID geometry, once, before the runtime threads are created.
+ *  Reads arts_global_rank_id, arts_global_rank_count and
+ *  arts_node_info.total_thread_count. */
 void arts_guid_node_geometry_init(void);
 
 /** Initialize the calling thread's GUID key counters. */
 void arts_guid_key_generator_init();
 
-/** Close the DB seq counter and free every thread's parked chunk cursor
- *  (global cleanup, after the other runtime threads stopped). */
-void arts_guid_generator_cleanup();
-
 /** The dense key the route table places a GUID by, and the GPU placement
- *  hashes: the bits below the rank field without the constant low bits, so
- *  an EDT's or an event's flat key (bit 0 set; below 2^50) and a block's
- *  [szhint | seq] (bit 0 clear; bits 51–6, below 2^46).  Consecutive keys of
- *  one thread, and consecutive seqs of one home and size hint, are
- *  consecutive dense keys. */
+ *  hashes: an EDT's or an event's flat key (bit 0 set: the bits below the
+ *  rank field without the tag, below 2^50), and a block's [szhint | slot]
+ *  (bit 0 clear: below 2^46, the slot through the class table).  Consecutive
+ *  keys of one thread, and consecutive slots of one home and class, are
+ *  consecutive dense keys; for the classes of stride 64 a start's key is its
+ *  bits 51–6. */
 static inline uint64_t arts_guid_route_key(arts_guid_t guid) {
   uint64_t w = (uint64_t)guid & (((uint64_t)1 << ARTS_GUID_RANK_SHIFT) - 1);
-  return w >>
-         (ARTS_GUID_IS_FLAT(w) ? ARTS_GUID_KEY_SHIFT : ARTS_GUID_DB_SEQ_SHIFT);
+  if (ARTS_GUID_IS_FLAT(w)) {
+    return w >> ARTS_GUID_KEY_SHIFT;
+  }
+  return (ARTS_GUID_DB_GET_SZHINT(w) << ARTS_GUID_DB_SLOT_BITS) |
+         arts_db_name_slot((arts_guid_t)w);
 }
 
 /**
@@ -341,16 +286,10 @@ uint64_t arts_guid_hash_key(arts_guid_t guid);
  *  is encoded with it, so its rank field is 4095.
  *  @c arts_guid_from_index / @c arts_guid_index_from detect this marker
  *  and place individual GUIDs round-robin across ranks (home = idx % nrank).
- *  A real rank is below it: a run has at most ARTS_GUID_RANK_COUNT_MAX
- *  ranks. */
+ *  A real rank is below it: a run has at most ARTS_RANK_LIMIT ranks. */
 #define ARTS_DISTRIBUTED_RANK 0xFFEu
 
-/** The most ranks a run may have (a larger run is refused before any rank
- *  starts): rank r's field is r + 1, and the field's 0 (no name) and 4095
- *  (ARTS_DISTRIBUTED_RANK's) are no rank's. */
-#define ARTS_GUID_RANK_COUNT_MAX ((unsigned int)(ARTS_GUID_RANK_MASK - 1))
-
-static_assert(ARTS_DISTRIBUTED_RANK == ARTS_GUID_RANK_COUNT_MAX &&
+static_assert(ARTS_DISTRIBUTED_RANK == ARTS_RANK_LIMIT &&
                   ARTS_DISTRIBUTED_RANK + 1u == ARTS_GUID_RANK_MASK,
               "the sentinel's field is the rank field's last value");
 

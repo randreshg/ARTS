@@ -64,12 +64,29 @@ extern "C" {
 
 /** Globally Unique Identifier — a 64-bit word: the home rank plus one in its
  *  top 12 bits, then an EDT's or an event's key and 2-bit tag, or a data
- *  block's size hint and sequence number above six clear bits.  No bit is a
- *  kind; a word whose top 12 bits are zero names nothing. */
+ *  block's size class and position (see the words of a DataBlock, in the
+ *  DataBlocks group).  No bit is a kind; a word whose top 12 bits are zero
+ *  names nothing. */
 typedef intptr_t arts_guid_t;
 
 /** Sentinel value representing an invalid or absent GUID. */
 #define NULL_GUID ((arts_guid_t)0x0)
+
+/** The lowest bit of a GUID's rank field, bits 63–52, which holds the home
+ *  rank plus one in every GUID. */
+#define ARTS_WORD_RANK_SHIFT 52
+
+/** The lowest bit of a DataBlock word's size class, bits 51–42; the bits
+ *  below it are the word's position. */
+#define ARTS_WORD_CLASS_SHIFT 42
+
+/** A DataBlock word's position, bits 41–0. */
+#define ARTS_WORD_POSITION_MASK ((UINT64_C(1) << ARTS_WORD_CLASS_SHIFT) - 1)
+
+/** The most ranks a run may have: rank r's field is r + 1, and the field's 0
+ *  (no name) and 4095 are no rank's.  A larger run is refused before any rank
+ *  starts. */
+#define ARTS_RANK_LIMIT 4094u
 
 /** @} */ /* end core_types */
 
@@ -333,8 +350,15 @@ typedef struct {
  * User EDTs typically read @c guid / @c ptr and ignore @c mode.
  */
 typedef struct {
-  arts_guid_t guid;           /**< GUID of the DataBlock (or encoded value). */
-  void *ptr;                  /**< Pointer to the DataBlock payload. */
+  /** The word the slot was given: in DB_MODE_RO or DB_MODE_RW a DataBlock's
+   *  word, its start or any other word of the block; in DB_MODE_NULL an
+   *  opaque value. */
+  arts_guid_t guid;
+  /** In DB_MODE_RO or DB_MODE_RW, the address on this rank of the byte
+   *  @c guid names (arts_db_offset bytes past the block's first byte, an
+   *  offset below the block's length); NULL when the slot holds no payload:
+   *  DB_MODE_NULL, @c NULL_GUID, or a block of size zero. */
+  void *ptr;
   arts_db_access_mode_t mode; /**< Access mode for this dependency slot. */
 } arts_edt_dep_t;
 
@@ -545,7 +569,7 @@ int arts_app_exit_status(void);
 #else
 _Noreturn
 #endif
-void arts_shutdown();
+void arts_shutdown(void);
 
 /**
  * @brief End the run with an error code.
@@ -602,9 +626,10 @@ bool arts_guid_is_local(arts_guid_t guid);
  * @brief Return the rank of the node that owns @p guid.
  *
  * The GUID's top 12 bits hold its home rank plus one, so a run has at most
- * 4094 ranks.  A word whose top 12 bits are zero (NULL_GUID among them)
- * decodes to 4095 and a round-robin range's start word to 4094; neither is a
- * rank of any run.
+ * ARTS_RANK_LIMIT (4094) ranks.  A word whose top 12 bits are zero (NULL_GUID
+ * among them) decodes to 4095 and a round-robin range's start word to 4094;
+ * neither is a rank of any run.  Every word of a DataBlock decodes to the
+ * block's home (as arts_db_home).
  *
  * @param guid GUID to query.
  * @return Node rank.
@@ -615,9 +640,10 @@ unsigned int arts_guid_get_rank(arts_guid_t guid);
  * @brief Return the kind of the object @p guid names (see arts_guid_kind_t).
  *
  * It answers for an object's own name: an EDT's or an event's GUID, a
- * DataBlock's name, NULL_GUID (@c ARTS_GUID_RESERVED).  It cannot tell a
- * value from a name: a value whose top 12 bits are not zero decodes to the
- * kind its low bits spell.
+ * DataBlock's start (the name its create returned), NULL_GUID
+ * (@c ARTS_GUID_RESERVED).  It cannot tell a value from a name: a value whose
+ * top 12 bits are not zero decodes to the kind its low bits spell, and so does
+ * a word inside a DataBlock other than its start.
  *
  * @param guid GUID to query.
  * @return The kind its bits decode to.
@@ -939,10 +965,12 @@ arts_guid_t arts_current_group(void);
  *   - @c source's lowest bit is clear, @c destination is an event
  *                            → @c arts_event_satisfy_slot
  *                              (@p mode is not used).
- * A source whose lowest bit is clear (NULL_GUID, a DataBlock's name or any
+ * A source whose lowest bit is clear (NULL_GUID, a DataBlock's start or any
  * other even word) is delivered at once as a value, whether or not it names a
  * block; @p mode says what it is, and a read or write slot whose word names
- * no block ends the run when the EDT acquires it.  Any other pair is a program
+ * no block ends the run when the EDT acquires it.  A DataBlock is passed here
+ * by its start: a word inside a block at an odd offset has its lowest bit set
+ * and is read as an event's GUID.  Any other pair is a program
  * error: a @p destination that is neither an EDT nor an event, or a
  * @p source whose lowest bit is set and that names no event (an EDT's GUID
  * among them), ends the run with a fatal error naming both GUIDs.
@@ -976,6 +1004,113 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
 #define ARTS_DB_SIZE_MAX ((uint64_t)62 << 36)
 
 /**
+ * @name The words of a DataBlock
+ *
+ * A DataBlock's word is [rank + 1 : 12 | class : 10 | position : 42]: the home
+ * rank plus one (ARTS_WORD_RANK_SHIFT), the block's size class
+ * (ARTS_WORD_CLASS_SHIFT) and a position (ARTS_WORD_POSITION_MASK).  The class
+ * is the size hint of the block's length, [exp : 5 | man : 5] over 64-byte
+ * granules; classes 0 to ARTS_DB_CLASS_COUNT - 1 exist, class 0 holding the
+ * blocks of size zero and ARTS_DB_SIZE_MAX encoding as the last.  The name
+ * arts_db_create returns is the block's start, whose position is a multiple
+ * of its class's stride (ARTS_DB_STRIDE_OF_HINT); the word start + k, for k
+ * below the block's length, names the block and its byte k, and a block of
+ * size zero is named by its start alone.  A word at or past the block's
+ * length names nothing defined, though it reduces to the same start: a Debug
+ * build ends the run on one wherever the length is known.  Every entry that
+ * takes a DataBlock takes any word of it (a dependence slot, arts_db_release,
+ * arts_db_downgrade_release, arts_db_publish, arts_db_destroy) and acts on the
+ * block its start names; arts_add_dependence takes a block by its start.
+ *
+ * The queries are pure functions of the word, defined on every word and
+ * meaningful on a word of a block's form (rank field 1 to ARTS_RANK_LIMIT,
+ * class below ARTS_DB_CLASS_COUNT); they say nothing of whether a block of
+ * that start exists.  arts_db_start and arts_db_offset read the class table;
+ * the others are arithmetic.
+ * @{
+ */
+
+/** The size classes: hint values 0 to ARTS_DB_CLASS_COUNT - 1.  The class
+ *  field's all-ones value, ARTS_DB_CLASS_COUNT, is no class. */
+#define ARTS_DB_CLASS_COUNT 1023u
+
+/** The bound in bytes of size class @p h [exp : 5 | man : 5], in 64-bit
+ *  arithmetic: 64 * ((32 + man) << (exp - 1)) when exp > 0, else 64 * man.
+ *  No block of the class is longer. */
+#define ARTS_DB_BOUND_OF_HINT(h)                                               \
+  (((uint64_t)(h) >> 5) != 0                                                   \
+       ? (UINT64_C(32) + ((uint64_t)(h) & 31u)) << (((uint64_t)(h) >> 5) + 5u) \
+       : ((uint64_t)(h) & 31u) << 6)
+
+/** The stride of size class @p h: the bytes from one start of the class to
+ *  the next on one rank — its bound, or 64 for class 0. */
+#define ARTS_DB_STRIDE_OF_HINT(h)                                              \
+  ((uint64_t)(h) == 0 ? UINT64_C(64) : ARTS_DB_BOUND_OF_HINT(h))
+
+/** A size class's row: its stride (ARTS_DB_STRIDE_OF_HINT) and
+ *  mul = ceil(2^(63 + s) / stride) with s = ceil(log2 stride), so that
+ *  floor(p / stride) = ((2p * mul) >> 64) >> s for every p below 2^63. */
+typedef struct {
+  uint64_t stride;
+  uint64_t mul;
+} arts_db_class_t;
+
+/** Row h for every value h of the class field, row ARTS_DB_CLASS_COUNT
+ *  included so that the queries are defined on every word.  Constant: the
+ *  library defines it with its initializer. */
+extern const arts_db_class_t arts_db_class_table[ARTS_DB_CLASS_COUNT + 1];
+
+#ifndef __SIZEOF_INT128__
+#error "arts.h needs a compiler that provides unsigned __int128"
+#endif
+
+/** The byte of its block that @p word names: its position less its start's,
+ *  below its class's stride. */
+static inline uint64_t arts_db_offset(arts_guid_t word) {
+  const uint64_t w = (uint64_t)word;
+  const arts_db_class_t *row =
+      &arts_db_class_table[(w >> ARTS_WORD_CLASS_SHIFT) &
+                           ((UINT64_C(1) << (ARTS_WORD_RANK_SHIFT -
+                                             ARTS_WORD_CLASS_SHIFT)) -
+                            1)];
+  const uint64_t p = w & ARTS_WORD_POSITION_MASK;
+  const unsigned int s = 64u - (unsigned int)__builtin_clzll(row->stride - 1u);
+  const uint64_t slot =
+      (uint64_t)((__extension__(unsigned __int128)(p + p) * row->mul) >> 64) >>
+      s;
+  return p - slot * row->stride;
+}
+
+/** The start of the block @p word names: @p word less its offset. */
+static inline arts_guid_t arts_db_start(arts_guid_t word) {
+  return (arts_guid_t)((uint64_t)word - arts_db_offset(word));
+}
+
+/** The stride of @p word's size class. */
+static inline uint64_t arts_db_stride(arts_guid_t word) {
+  return ARTS_DB_STRIDE_OF_HINT(
+      ((uint64_t)word >> ARTS_WORD_CLASS_SHIFT) &
+      ((UINT64_C(1) << (ARTS_WORD_RANK_SHIFT - ARTS_WORD_CLASS_SHIFT)) - 1));
+}
+
+/** The bound in bytes of @p word's size class: no block of the class is
+ *  longer; 0 for class 0, the blocks of size zero. */
+static inline uint64_t arts_db_size_bound(arts_guid_t word) {
+  return ARTS_DB_BOUND_OF_HINT(
+      ((uint64_t)word >> ARTS_WORD_CLASS_SHIFT) &
+      ((UINT64_C(1) << (ARTS_WORD_RANK_SHIFT - ARTS_WORD_CLASS_SHIFT)) - 1));
+}
+
+/** The home rank @p word names: its rank field less one, modulo 4096, as
+ *  arts_guid_get_rank answers. */
+static inline unsigned int arts_db_home(arts_guid_t word) {
+  return (unsigned int)((((uint64_t)word >> ARTS_WORD_RANK_SHIFT) + 4095u) &
+                        4095u);
+}
+
+/** @} */
+
+/**
  * @brief Create a DataBlock of @p len bytes.
  *
  * A DataBlock (DB) is the main memory abstraction used in ARTS to share data
@@ -992,8 +1127,9 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
  * rank, so one hinted at another rank of the run gets @c NULL_GUID with a
  * warning.
  *
- * @param[out] addr    Receives a pointer to the DB payload (uninitialized).
- *                     Set to @c NULL when @p flags includes
+ * @param[out] addr    Receives a pointer to the DB payload's first byte
+ *                     (uninitialized), 64-byte aligned on every rank.  Set to
+ *                     @c NULL when @p flags includes
  *                     @c ARTS_DB_PROP_NO_ACQUIRE.
  * @param      len     Length in bytes, at most @c ARTS_DB_SIZE_MAX; a longer
  *                     block ends the run with an error at the create.
@@ -1008,7 +1144,9 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
  *                     no-hint DB home policy picks the rank
  *                     (ARTS_NOHINT_DB_HOME: CREATOR default — first-touch —
  *                     or ROUNDROBIN).
- * @return GUID of the created DB.
+ * @return The block's start: its name, issued by its home, a word of the size
+ *         class of @p len whose position is a multiple of the class's stride
+ *         (see the words of a DataBlock).
  * @see arts_db_destroy
  */
 arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
@@ -1032,12 +1170,14 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
  * is started only after this call, which then comes right after the EDT's last
  * access to the DB.
  *
- * Releasing a dependence clears each @c depv slot that acquired the DB
- * (guid @c NULL_GUID, ptr @c NULL, mode @c DB_MODE_NULL), so a caller that
- * needs the GUID afterwards saves it first.
+ * Releasing a dependence clears each @c depv slot that acquired the DB, by
+ * whichever of its words (guid @c NULL_GUID, ptr @c NULL, mode
+ * @c DB_MODE_NULL), so a caller that needs the GUID afterwards saves it
+ * first.
  *
  * Calling this on a DB the EDT neither created nor acquired (or already
- * released) is a no-op.
+ * released) is a no-op, whether or not a block of that start exists; so is a
+ * word whose start is @c NULL_GUID.
  *
  * The call releases the calling EDT's hold on the block, whatever mode the
  * hold was acquired in; a hold arts_db_downgrade_release() turned into a read
@@ -1045,7 +1185,8 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
  * the calling thread, including from functions its body calls on that thread,
  * and does nothing on a thread that runs no EDT.
  *
- * @param guid GUID of the DataBlock to release.
+ * @param guid Any word of the DataBlock to release: the call acts on the
+ *             block its start (arts_db_start) names.
  */
 void arts_db_release(arts_guid_t guid);
 
@@ -1076,7 +1217,8 @@ void arts_db_release(arts_guid_t guid);
  * arts_db_release() may.  On a block held only for reading, no longer held,
  * or not held, it does nothing.
  *
- * @param guid GUID of the DataBlock.
+ * @param guid Any word of the DataBlock: the call acts on the block its start
+ *             (arts_db_start) names, as arts_db_release() does.
  */
 void arts_db_downgrade_release(arts_guid_t guid);
 
@@ -1118,7 +1260,8 @@ void arts_db_downgrade_release(arts_guid_t guid);
  * block the worker as arts_db_release() may.  On a block held only for
  * reading, no longer held, or not held, it does nothing.
  *
- * @param guid GUID of the DataBlock.
+ * @param guid Any word of the DataBlock: the call acts on the block its start
+ *             (arts_db_start) names, as arts_db_release() does.
  */
 void arts_db_publish(arts_guid_t guid);
 
@@ -1148,11 +1291,12 @@ void arts_db_publish(arts_guid_t guid);
  *
  * @c NULL_GUID names no block: the call prints a warning and returns.  Any
  * other word whose home is no rank of this run names no block either, and
- * ends the run with an error naming it before anything is sent; a word whose
- * home is a rank of the run goes there, and one that names no block of that
- * home ends the run there.
+ * ends the run with an error naming it before anything is sent; any other
+ * word goes to its home as its start (arts_db_start), and a start that names
+ * no block of that home ends the run there.
  *
- * @param guid DataBlock GUID.
+ * @param guid Any word of the DataBlock: the call destroys the block its start
+ *             names, and its own hold is found as arts_db_release() finds it.
  */
 void arts_db_destroy(arts_guid_t guid);
 
@@ -1164,21 +1308,21 @@ void arts_db_destroy(arts_guid_t guid);
  *  @{ */
 
 /** @brief Return the GUID of the currently executing EDT. */
-arts_guid_t arts_edt_get_current_guid();
+arts_guid_t arts_edt_get_current_guid(void);
 
 /** @brief Return the rank of this node. */
-unsigned int arts_get_current_rank();
+unsigned int arts_get_current_rank(void);
 
 /** @brief Return the total number of ranks. */
-unsigned int arts_get_total_ranks();
+unsigned int arts_get_total_ranks(void);
 
 /** @brief Return the worker-thread id on this node. */
-unsigned int arts_get_current_worker();
+unsigned int arts_get_current_worker(void);
 
 /**
  * @brief Workers per rank on this node (excluding progress threads).
  */
-unsigned int arts_get_workers_per_rank();
+unsigned int arts_get_workers_per_rank(void);
 
 /**
  * @brief Total worker threads across all ranks.
@@ -1186,29 +1330,29 @@ unsigned int arts_get_workers_per_rank();
  * Equals @c arts_get_workers_per_rank() * @c arts_get_total_ranks().
  * Does not include progress threads.
  */
-unsigned int arts_get_total_workers();
+unsigned int arts_get_total_workers(void);
 
 /**
  * @brief Return the NUMA domain id of the current thread.
  * @return NUMA domain index. Returns 0 when HWLOC is not available.
  */
-unsigned int arts_get_current_numa_domain();
+unsigned int arts_get_current_numa_domain(void);
 
 /**
  * @brief Return the total number of NUMA domains.
  * @return Number of NUMA domains. Returns 1 when HWLOC is not available.
  */
-unsigned int arts_get_total_numa_domains();
+unsigned int arts_get_total_numa_domains(void);
 
 /**
  * @brief GPUs visible to this rank (per-rank count).
  */
-unsigned int arts_get_gpus_per_rank();
+unsigned int arts_get_gpus_per_rank(void);
 
 /** @brief Return a monotonic timestamp in nanoseconds.  Its origin is
  *  unspecified, so only the difference of two stamps taken on one rank means
  *  anything. */
-uint64_t arts_get_time_stamp();
+uint64_t arts_get_time_stamp(void);
 
 /** @} */ /* end util */
 

@@ -11,8 +11,6 @@ identified by a 64-bit **Globally Unique Identifier** (GUID).
 Bitfield Layout
 ---------------
 
-.. code-block:: text
-
 An EDT's or an event's GUID:
 
 .. code-block:: text
@@ -26,28 +24,80 @@ A data block's name:
 
 .. code-block:: text
 
-   ┌───────────────┬─────────────┬───────────────┬────────────────────┐
-   │ rank + 1 (12) │ szhint (10) │    seq (36)   │  six clear bits    │
-   └───────────────┴─────────────┴───────────────┴────────────────────┘
-    Bits 63–52       Bits 51–42     Bits 41–6        Bits 5–0
+   ┌───────────────┬─────────────┬──────────────────────────────────┐
+   │ rank + 1 (12) │ class (10)  │           position (42)          │
+   └───────────────┴─────────────┴──────────────────────────────────┘
+    Bits 63–52       Bits 51–42            Bits 41–0
 
 - **rank + 1** (12 bits): the home node of the object plus one, so a run has
-  at most 4 094 nodes.  A word whose rank field is zero names nothing:
-  ``NULL_GUID`` and every small value have it.  The field 4 095 appears only
+  at most 4 094 nodes (``ARTS_RANK_LIMIT``).  A word whose rank field is
+  zero names nothing: ``NULL_GUID`` and every small value have it.  The field 4 095 appears only
   in the start word of a round-robin range.
 - **key** (50 bits) of an EDT or an event: node-local unique key.  GUID-range
   arithmetic steps in units of the key, so a range's *i*-th member on one
   rank is its start word plus ``i << 2``, which never reaches the tag.
 - **tag** (2 bits) of an EDT or an event: the lowest bit is set, and bit 1
   tells an EDT (``11``) from an event (``01``).
-- **szhint** and **seq** of a data block: a bound on the block's size and a
-  sequence number of its home; the six lowest bits of a block's name are
-  clear.
+- **class** of a data block: the size hint of its length, a floating-point
+  ``[exp:5 | man:5]`` count of 64-byte granules rounded up, so no block of a
+  class is longer than the class's **bound**.  Classes 0 to 1 022 exist;
+  class 0 holds the blocks of size zero, and the largest encodable length,
+  ``ARTS_DB_SIZE_MAX``, is the last class.  A class's **stride** is its bound in
+  bytes, and 64 for class 0.
+- **position** of a data block: a byte position in the class's space on the
+  block's home.  A block's name, the **start** that :c:func:`arts_db_create`
+  returns, has a position that is a multiple of the class's stride, so its six
+  lowest bits are clear.  The other words of the block follow it: the word
+  *start* + *k*, for *k* below the block's length, names the block and its
+  byte *k* (every *k* below the stride reduces to the same start).
 
 No bit of a GUID is a kind.  :c:func:`arts_guid_get_kind` decodes the kind of
 an object's own name: the reserved kind for a word whose rank field is zero,
 a data block when the lowest bit is clear, otherwise an event (tag ``01``) or
-an EDT (tag ``11``).  It cannot tell a value from a name.
+an EDT (tag ``11``).  It cannot tell a value from a name, and it answers for a
+data block's start only: a word inside a block may have its lowest bit set,
+and then reads as an event's.
+
+.. _words-of-a-block:
+
+Words of a data block
+~~~~~~~~~~~~~~~~~~~~~
+
+Any word of a data block names the block.  Every entry that takes a data
+block accepts one: a dependence slot (``depv[i].guid`` keeps the word the slot
+was satisfied with, and ``depv[i].ptr`` is the address of the byte it names,
+the block's base plus the word's offset), :c:func:`arts_db_release`,
+:c:func:`arts_db_downgrade_release`, :c:func:`arts_db_publish` and
+:c:func:`arts_db_destroy`.  A value that only travels (a satisfy's data, an
+event's value, a task's result) is carried as given.
+:c:func:`arts_add_dependence` reads its source by the lowest bit of the word,
+so it takes a block by its start.  Two slots of one task that name one block
+by different words hold the block once.
+
+Five inline queries in ``arts.h`` decode a word, pure functions of it that say
+nothing of whether the block exists:
+
+- ``arts_db_start(word)`` is the block's start and ``arts_db_offset(word)`` the
+  byte the word names, its position less the start's;
+- ``arts_db_stride(word)`` and ``arts_db_size_bound(word)`` are the stride and
+  the bound of the word's class (the bound is 0 for class 0);
+- ``arts_db_home(word)`` is the home rank.
+
+They are meaningful on a word of a block's form: a rank field from 1 to
+``ARTS_RANK_LIMIT`` and a class below ``ARTS_DB_CLASS_COUNT`` (the class
+field's all-ones value, 1 023, is no class).  ``ARTS_WORD_RANK_SHIFT``,
+``ARTS_WORD_CLASS_SHIFT``, ``ARTS_WORD_POSITION_MASK``,
+``ARTS_DB_BOUND_OF_HINT`` and ``ARTS_DB_STRIDE_OF_HINT`` are the field
+positions and the class arithmetic the queries are made of.
+
+A word names a byte of its block, so its offset is below the block's length.
+A word past the block's length, and a word of a block that was destroyed, name
+nothing defined: a normal build does not detect them, and a Debug build stops
+the run on a word past the length wherever the block's exact length is known.
+An entry that takes a DataBlock reduces whatever word it is given, so handing
+it a word that is no block's (an EDT's or an event's GUID, or any other value)
+is a program error with an undefined outcome: such a word can reduce to the
+start of a live block.
 
 Inspecting GUIDs
 ----------------
@@ -62,6 +112,9 @@ Inspecting GUIDs
 
 ``arts_guid_get_rank(NULL_GUID)`` is 4 095, which is no rank of any run, and
 ``arts_guid_is_local(NULL_GUID)`` is false.
+
+For a data block, :c:func:`arts_guid_get_rank` and :c:func:`arts_guid_is_local`
+answer the block's home for any word of the block.
 
 GUID Ranges
 -----------
@@ -244,10 +297,10 @@ state that rank keeps for it, made the first time the rank touches the block
 and never by a create.
 
 The name is issued at the block's home.  A create whose home is the creator's
-own rank mints the GUID, installs the block and returns, and sends nothing.  A
+own rank issues the name, installs the block and returns, and sends nothing.  A
 create whose home is another rank sends the home one request, and its creating
-worker sleeps until the home's answer arrives: the home mints the GUID,
-installs the block and answers with the GUID, and the creator then installs
+worker sleeps until the home's answer arrives: the home issues the name,
+installs the block and answers with the name, and the creator then installs
 its own descriptor on its rank (a create under ``ARTS_DB_PROP_NO_ACQUIRE``
 makes none) and returns.  Both installs are of a GUID that no reservation but
 its create's can hold yet.  The answer is the one message that carries the
@@ -275,7 +328,7 @@ learns its name, and a caching rank before the request that makes the home
 name it), and one that finds no block ends the run with an error naming the
 block.  Labeled GUIDs, and
 destroying and creating one GUID again, are there to run OCR programs that use
-them; they exist for events and EDTs only, since a data block's GUID comes
+them; they exist for events and EDTs only, since a data block's name comes
 from its create and names one block.
 
 A GUID carries no generation.  Telling one generation of a label from the

@@ -120,7 +120,7 @@ int main(void) {
 
   /* ---- 1. Serial install-or-fail. ---- */
   {
-    arts_guid_t g = ARTS_GUID_DB_MAKE(0, 0, 12345);
+    arts_guid_t g = arts_db_name_make(0, 0, 12345);
     arts_route_item_t *item = arts_route_table_search_for_empty(g_mirror, g);
     if (!item) {
       FAIL("1: search_for_empty NULL\n");
@@ -173,7 +173,7 @@ int main(void) {
 
   /* ---- 1b. NULL-deleter cb never frees. ---- */
   {
-    arts_guid_t g = ARTS_GUID_DB_MAKE(0, 0, 22222);
+    arts_guid_t g = arts_db_name_make(0, 0, 22222);
     arts_route_item_t *item = arts_route_table_search_for_empty(g_mirror, g);
     int *C = (int *)malloc(sizeof(int));
     *C = 0xC;
@@ -191,7 +191,7 @@ int main(void) {
 
   /* ---- 2. Concurrent install_data storm (one winner). ---- */
   {
-    arts_guid_t g = ARTS_GUID_DB_MAKE(0, 0, 33333);
+    arts_guid_t g = arts_db_name_make(0, 0, 33333);
     arts_route_item_t *item = arts_route_table_search_for_empty(g_mirror, g);
     pthread_t tids[S_THREADS];
     s_ctx_t ctx[S_THREADS];

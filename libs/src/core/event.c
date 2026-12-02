@@ -687,9 +687,11 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
                (unsigned long)source, (unsigned long)destination, slot);
   }
   /* The lowest bit is set in every event's and EDT's GUID and clear in every
-   * block's name.  A source with it clear is no event: it satisfies the
-   * destination at once with the value as it stands (NULL_GUID, a block's
-   * name or any other value), the mode saying what the value is. */
+   * block's start: a block is taken here by its start, and a word inside a
+   * block at an odd offset reads as an event's GUID.  A source with the bit
+   * clear is no event: it satisfies the destination at once with the value as
+   * it stands (NULL_GUID, a block's start or any other value), the mode saying
+   * what the value is. */
   if (!ARTS_GUID_IS_FLAT(source)) {
     if (dest_kind == ARTS_GUID_EDT) {
       arts_edt_satisfy_slot(destination, slot, source, access_mode);

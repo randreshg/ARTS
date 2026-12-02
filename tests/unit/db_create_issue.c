@@ -23,6 +23,7 @@
  *     it is;
  *   - readers on c and on h, which read P1;
  *   - a destroyer on c, after both readers.
+ * Every name is a start of the class of its block's length.
  * A zero-size block's pointer is NULL on every rank.  Every creator gives its
  * block's name to one collector EDT as the value of a DB_MODE_NULL slot, and
  * the names must be pairwise distinct.  After all destroys every rank's route
@@ -296,8 +297,12 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (arts_guid_get_rank(g) != sc.h) {
     fail("the name's rank field is not the home", s);
   }
-  if (arts_db_szhint_bound(g) < sc.size) {
+  if (arts_db_size_bound(g) < sc.size) {
     fail("the name's size bound does not cover the size", s);
+  }
+  if (arts_db_start(g) != g ||
+      ARTS_GUID_DB_GET_SZHINT(g) != arts_db_szhint_encode(sc.size)) {
+    fail("the name is not a start of its length's class", s);
   }
   if (sc.hold && sc.size > 0u) {
     if (p == NULL) {

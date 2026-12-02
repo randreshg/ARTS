@@ -110,22 +110,22 @@ static inline uint64_t arts_gpu_db_image_size(const struct arts_db_s *db) {
          atomic_load_explicit(&db->cache.db_size, memory_order_relaxed);
 }
 
-/* The descriptor behind slot `slot` of `edt`.  A subtype that keeps its
- * payload inline has its descriptor immediately before the slot pointer; a
- * payload that lives in a coherence buffer does not, so that descriptor is
- * reachable only by name and comes back under a reference `hold` the caller
- * must release (NULL when none was taken, which arts_shared_release
- * accepts). */
+/* The descriptor behind slot `slot` of `edt`, from the slot's acquire
+ * record (the block's start and the payload's base, never the slot's word or
+ * pointer, which can name a byte inside the block).  A subtype that keeps its
+ * payload inline has its descriptor immediately before the base; a payload
+ * that lives in a coherence buffer does not, so that descriptor is reachable
+ * only by name and comes back under a reference `hold` the caller must
+ * release (NULL when none was taken, which arts_shared_release accepts). */
 static inline struct arts_db_s *arts_gpu_dep_db(const struct arts_edt_s *edt,
                                                 uint32_t slot,
                                                 arts_shared_ptr_t *hold) {
-  const arts_edt_dep_t *dep = &((const arts_edt_dep_t *)arts_get_depv(
-      (void *)edt))[slot];
-  if (arts_dep_subtype(edt, slot) != ARTS_DB) {
+  const struct arts_dep_acq_s *rec = &edt->dep_acq[slot];
+  if (rec->subtype != ARTS_DB) {
     *hold = NULL;
-    return (struct arts_db_s *)dep->ptr - 1;
+    return (struct arts_db_s *)rec->ptr - 1;
   }
-  *hold = arts_route_table_lookup_db(dep->guid);
+  *hold = arts_route_table_lookup_db(rec->start);
   return (struct arts_db_s *)arts_shared_get(*hold);
 }
 

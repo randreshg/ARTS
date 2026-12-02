@@ -284,7 +284,6 @@ int main(void) {
   }
   free(arts_node_info.keys);
   arts_node_info.keys = NULL;
-  arts_guid_generator_cleanup();
   printf("installs=%ld  O1 premature_free=%ld  O2 orphaned_install=%ld  "
          "O3 crossguid=%ld\n",
          atomic_load_explicit(&n_installs, memory_order_relaxed), p, o2, x);

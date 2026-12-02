@@ -139,7 +139,8 @@
 #endif
 
 /** 128-bit unsigned integer type (used for 128-bit CAS in lock-free queues).
- *  Not available under NVCC — CUDA does not support 128-bit integers. */
+ *  Withheld from CUDA units, which compile no user of it; nvcc compiles
+ *  unsigned __int128 in host code. */
 #ifndef __CUDACC__
 __extension__ typedef unsigned __int128 arts_uint128_t;
 #endif

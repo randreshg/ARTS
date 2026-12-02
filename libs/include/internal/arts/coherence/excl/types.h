@@ -200,7 +200,7 @@ extern "C" {
 /* Sentinel for "no pending migration target". */
 #define ARTS_EXCL_NO_TARGET                                                    \
   ((uint32_t)((1u << CACHE_OWNER_MT_BITS) - 1)) /* 0x3FFF */
-static_assert(ARTS_GUID_RANK_COUNT_MAX <= ARTS_EXCL_NO_TARGET,
+static_assert(ARTS_RANK_LIMIT <= ARTS_EXCL_NO_TARGET,
               "migrate_target holds every rank below its sentinel");
 
 /* The fields in place, for the arbiter's transitions of the word.  The
@@ -240,13 +240,13 @@ static_assert(ARTS_GUID_RANK_COUNT_MAX <= ARTS_EXCL_NO_TARGET,
  * w and r count the write and read requests the home has taken in whose turn
  * has not come back.  A rank has one request out per axis, and a count runs
  * ahead of the ranks only by releases still on their way, so each count
- * holds one request of each of ARTS_GUID_RANK_COUNT_MAX ranks. */
+ * holds one request of each of ARTS_RANK_LIMIT ranks. */
 #define EXCL_STATE_R_BITS 22
 #define EXCL_STATE_W_BITS 22
 #define EXCL_STATE_R_MASK ((uint64_t)0x3fffffULL)
 #define EXCL_STATE_W_MASK ((uint64_t)0x3fffffULL)
-static_assert(EXCL_STATE_R_MASK >= ARTS_GUID_RANK_COUNT_MAX &&
-                  EXCL_STATE_W_MASK >= ARTS_GUID_RANK_COUNT_MAX,
+static_assert(EXCL_STATE_R_MASK >= ARTS_RANK_LIMIT &&
+                  EXCL_STATE_W_MASK >= ARTS_RANK_LIMIT,
               "each count holds one request per rank");
 #define EXCL_STATE_R(s) ((uint32_t)((s) & EXCL_STATE_R_MASK))
 #define EXCL_STATE_W(s)                                                        \
@@ -337,10 +337,10 @@ static_assert(EXCL_STATE_R_MASK >= ARTS_GUID_RANK_COUNT_MAX &&
 #define EXCL_STATE_W_MASK ((uint64_t)((1ULL << EXCL_STATE_W_BITS) - 1))
 #define EXCL_STATE_OWNER_MASK ((uint64_t)((1ULL << EXCL_STATE_OWNER_BITS) - 1))
 #define EXCL_STATE_PHASE_MASK ((uint64_t)0x3ULL)
-static_assert(EXCL_STATE_OWNER_MASK >= ARTS_GUID_RANK_COUNT_MAX - 1u,
+static_assert(EXCL_STATE_OWNER_MASK >= ARTS_RANK_LIMIT - 1u,
               "owner holds every rank");
-static_assert(EXCL_STATE_R_MASK >= ARTS_GUID_RANK_COUNT_MAX &&
-                  EXCL_STATE_W_MASK >= ARTS_GUID_RANK_COUNT_MAX,
+static_assert(EXCL_STATE_R_MASK >= ARTS_RANK_LIMIT &&
+                  EXCL_STATE_W_MASK >= ARTS_RANK_LIMIT,
               "each count holds one request per rank");
 
 /* Phase constants. */

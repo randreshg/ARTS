@@ -21,7 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "arts/gas/guid.h" /* arts_db_szhint_bound */
+#include "arts.h" /* arts_db_size_bound */
 #include "arts/memory/regpool.h"
 #include "arts/system/print.h"  /* ARTS_ERROR (unadvertisable landing) */
 #include "arts/transport/net.h" /* arts_net_rdzv_local / _txid_next */
@@ -441,11 +441,11 @@ void arts_db_buf_ref_release_cb(void *arg) {
 
 uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *cache) {
   /* The exact size once this rank has learned it (from any wire-carried
-   * declaration), else the GUID's encoded upper bound — good enough to size
-   * a first-fetch landing.  0 = advertise no landing, only for a zero-size
-   * block. */
+   * declaration), else the bound of the name's size class — good enough to
+   * size a first-fetch landing.  0 = advertise no landing, only for a
+   * zero-size block. */
   uint64_t size = atomic_load_explicit(&cache->db_size, memory_order_relaxed);
-  return size ? size : arts_db_szhint_bound(cache->db_guid);
+  return size ? size : arts_db_size_bound(cache->db_guid);
 }
 
 void arts_db_buf_prepare_inplace(struct arts_db_cache_s *cache,

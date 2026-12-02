@@ -159,8 +159,7 @@ extern "C" {
 #define INV_ROUND_OPEN ((uintptr_t)1)
 /* Roster words of the whole rank space: a round keeps one target mask per
  * word on its stack. */
-#define INV_ROUND_MAX_WORDS                                                    \
-  ((unsigned int)((ARTS_GUID_RANK_COUNT_MAX + 63u) / 64u))
+#define INV_ROUND_MAX_WORDS ((unsigned int)((ARTS_RANK_LIMIT + 63u) / 64u))
 
 static_assert(INV_CACHE_RO_SHIFT + INV_CACHE_ST_BITS == 64,
               "cache word must pack to exactly 64 bits");

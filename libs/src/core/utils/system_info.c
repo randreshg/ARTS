@@ -44,31 +44,35 @@
 #include "arts/system/threads.h"
 #include "arts/system/topology.h"
 
-arts_guid_t arts_edt_get_current_guid() {
+arts_guid_t arts_edt_get_current_guid(void) {
   if (arts_current_edt) {
     return arts_current_edt->guid;
   }
   return NULL_GUID;
 }
 
-unsigned int arts_get_current_rank() { return arts_global_rank_id; }
+unsigned int arts_get_current_rank(void) { return arts_global_rank_id; }
 
-unsigned int arts_get_total_ranks() { return arts_global_rank_count; }
+unsigned int arts_get_total_ranks(void) { return arts_global_rank_count; }
 
-unsigned int arts_get_workers_per_rank() {
+unsigned int arts_get_workers_per_rank(void) {
   return arts_node_info.worker_thread_count;
 }
 
-unsigned int arts_get_total_workers() {
+unsigned int arts_get_total_workers(void) {
   return arts_get_workers_per_rank() * arts_get_total_ranks();
 }
 
-unsigned int arts_get_current_worker() { return arts_thread_info.group_pos; }
+unsigned int arts_get_current_worker(void) {
+  return arts_thread_info.group_pos;
+}
 
-unsigned int arts_get_current_numa_domain() {
+unsigned int arts_get_current_numa_domain(void) {
   return arts_thread_info.numa_domain_id;
 }
 
-unsigned int arts_get_total_numa_domains() { return arts_numa_domain_count; }
+unsigned int arts_get_total_numa_domains(void) {
+  return arts_numa_domain_count;
+}
 
-unsigned int arts_get_gpus_per_rank() { return arts_node_info.gpu; }
+unsigned int arts_get_gpus_per_rank(void) { return arts_node_info.gpu; }

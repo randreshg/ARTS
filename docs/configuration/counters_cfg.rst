@@ -146,11 +146,11 @@ DataBlock Lifecycle — Time
      - Description
    * - ``TIME_DB_CREATE``
      - Wall time of ``arts_db_create()`` on the creating thread:
-       placement, then, for a block homed on the creating rank, GUID mint,
+       placement, then, for a block homed on the creating rank, name issue,
        descriptor and payload allocation and the install; for a block homed
        on another rank, the request, the wait for the home's answer and the
        creator's descriptor and payload allocation and install (the home
-       mints the GUID and installs the block).  No payload is copied: a
+       issues the name and installs the block).  No payload is copied: a
        created block's payload is uninitialized.
 
 DataBlock Lifecycle — Count

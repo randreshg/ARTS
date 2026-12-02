@@ -137,7 +137,6 @@ add_pure_unit_src(route_item_mirror_bridge PASS_REGEX "PASS route_item_mirror_br
 add_pure_unit_src(guid_encoding_roundtrip PASS_REGEX "PASS guid_encoding_roundtrip" TIMEOUT 60)
 add_pure_unit_src(guid_from_index_overflow PASS_REGEX "PASS guid_from_index_overflow" TIMEOUT 60)
 add_pure_unit_src(guid_reserve_range PASS_REGEX "PASS guid_reserve_range" TIMEOUT 60)
-add_pure_unit_src(guid_db_seq_alloc_stress PASS_REGEX "PASS guid_db_seq_alloc_stress" TIMEOUT 120)
 # The size classes of data blocks: all 1,024 rows of the class table against
 # an independent computation (stride, reciprocal, slot count, magazine and
 # depot sizes) and the division the table serves, exact at every boundary.
@@ -1078,7 +1077,8 @@ register_single_node_test(main_rank_overflow_abort STATUS 1 TIMEOUT 60)
 arts_test_cfg(_cfg 1n_20w)
 set_tests_properties(main_rank_overflow_abort PROPERTIES
     ENVIRONMENT "ARTS_CONFIG=${_cfg};launcher=local"
-    PASS_REGULAR_EXPRESSION "exceeds GUID layout limit"
+    PASS_REGULAR_EXPRESSION
+    "Rank count 4095 exceeds GUID layout limit 4094 \\(ARTS_RANK_LIMIT\\)"
     FAIL_REGULAR_EXPRESSION "RANK_OVERFLOW_NO_ABORT")
 
 # A rank that aborts mid-run ends every peer's run, by its post or by the end

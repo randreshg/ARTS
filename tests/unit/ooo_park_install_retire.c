@@ -474,7 +474,6 @@ int main(void) {
   free(arts_node_info.keys[0]);
   free(arts_node_info.keys);
   arts_node_info.keys = NULL;
-  arts_guid_generator_cleanup();
   printf("PASS ooo_park_install_retire: A %" PRIu64 " parks (%" PRIu64
          " by the install's drain, %" PRIu64 " by a rescue), B %" PRIu64
          " (%" PRIu64 " by the retire's re-drive, %" PRIu64

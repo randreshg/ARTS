@@ -319,17 +319,19 @@ void arts_wrap_up(cudaStream_t stream, cudaError_t status, void *data) {
   const uint64_t *paramv = (uint64_t *)(edt + 1);
   arts_edt_dep_t *depv = (arts_edt_dep_t *)(paramv + paramc);
 
+  /* The device tables key a block by its start, as the launch inserted it. */
+  const struct arts_dep_acq_s *acq = edt->wrapper_edt.dep_acq;
   for (unsigned int i = 0; i < depc; i++) {
     if (depv[i].ptr) {
       if (arts_dep_subtype(&edt->wrapper_edt, i) == ARTS_DB_GPU_PIN) {
-        arts_gpu_invalidate_route_tables(depv[i].guid, gc->gpu_id);
+        arts_gpu_invalidate_route_tables(acq[i].start, gc->gpu_id);
       }
       // The return is not implemented (arts_gpu_route_table_return_db does
       // nothing), so free_db_after_gpu_run, its mark_to_delete, has no effect.
       bool mark_delete = arts_node_info.free_db_after_gpu_run;
       bool res =
-          arts_gpu_route_table_return_db(depv[i].guid, mark_delete, gc->gpu_id);
-      ARTS_DEBUG("Returning Db: %lu id: %d res: %u\n", depv[i].guid, gc->gpu_id,
+          arts_gpu_route_table_return_db(acq[i].start, mark_delete, gc->gpu_id);
+      ARTS_DEBUG("Returning Db: %lu id: %d res: %u\n", acq[i].start, gc->gpu_id,
                  res);
     }
   }
@@ -419,6 +421,9 @@ void arts_schedule_to_gpu_internal(arts_edt_t fn_ptr, uint32_t paramc,
 
   arts_gpu_edt_t *gpu_edt = (arts_gpu_edt_t *)host_gc_ptr->edt;
 
+  /* A slot's block is its record's start and base; its word can name a byte
+   * inside the block, which the kernel's pointer then names on the device. */
+  const struct arts_dep_acq_s *acq = ((struct arts_edt_s *)edt_ptr)->dep_acq;
   // Allocate space for DB on GPU and Move Data
   for (unsigned int i = 0; i < depc; ++i) {
     if (depv[i].ptr) {
@@ -437,18 +442,18 @@ void arts_schedule_to_gpu_internal(arts_edt_t fn_ptr, uint32_t paramc,
       unsigned int gpu_version;
       unsigned int time_stamp;
       void *data_ptr = arts_gpu_route_table_lookup_db(
-          depv[i].guid, arts_gpu->device, &gpu_version, &time_stamp);
+          acq[i].start, arts_gpu->device, &gpu_version, &time_stamp);
       uint64_t size = arts_gpu_db_image_size(db);
       uint64_t alloc_size = (db_subtype == ARTS_DB_GPU) ? (size * 2) : size;
       if (!data_ptr) {
         bool successful_add = false;
         ARTS_DEBUG("WRAPPER SIZE: %lu\n", alloc_size);
         arts_item_wrapper_t *wrapper = arts_gpu_route_table_reserve_item(
-            &successful_add, alloc_size, depv[i].guid, arts_gpu->device, true);
+            &successful_add, alloc_size, acq[i].start, arts_gpu->device, true);
 
         if (successful_add) // We won, so allocate and move data
         {
-          ARTS_DEBUG("Adding %lu %lu id: %d mode: %s\n", depv[i].guid,
+          ARTS_DEBUG("Adding %lu %lu id: %d mode: %s\n", acq[i].start,
                      alloc_size, arts_gpu->device,
                      GET_DB_MODE_NAME(depv[i].mode));
           data_ptr = arts_cuda_malloc(alloc_size);
@@ -472,7 +477,7 @@ void arts_schedule_to_gpu_internal(arts_edt_t fn_ptr, uint32_t paramc,
               push_data_to_stream(
                   arts_gpu->device,
                   (void *)((char *)data_ptr + sizeof(struct arts_db_s)),
-                  depv[i].ptr,
+                  acq[i].ptr,
                   (size_t)atomic_load_explicit(&db->cache.db_size,
                                                memory_order_relaxed),
                   buffered);
@@ -505,10 +510,12 @@ void arts_schedule_to_gpu_internal(arts_edt_t fn_ptr, uint32_t paramc,
         atomic_fetch_add_explicit(&hits, 1u, memory_order_relaxed);
       }
       arts_shared_release(&db_hold);
-      /* The device image is header + payload in one object, so the kernel's
-       * payload pointer is the byte after its header. */
+      /* The device image is header + payload in one object, so the block's
+       * base on the device is the byte after its header. */
       struct arts_db_s *new_db = (struct arts_db_s *)data_ptr;
-      host_depv[i].ptr = (void *)(new_db + 1);
+      host_depv[i].ptr =
+          (void *)((char *)(new_db + 1) +
+                   ((uint64_t)depv[i].guid - (uint64_t)acq[i].start));
     } else {
       ARTS_DEBUG("Depv: %u is null edt: %lu\n", i, gpu_edt->wrapper_edt.guid);
       host_depv[i].ptr = NULL;
@@ -554,12 +561,15 @@ void arts_schedule_to_gpu_internal(arts_edt_t fn_ptr, uint32_t paramc,
         arts_dep_subtype((struct arts_edt_s *)edt_ptr, i) == ARTS_DB_GPU_PIN &&
         (depv[i].mode == DB_MODE_RW || depv[i].mode == DB_MODE_MEMSET)) {
       /* This subtype keeps its payload inline, so its descriptor is the bytes
-       * before the slot pointer. */
-      struct arts_db_s *cb_db = (struct arts_db_s *)depv[i].ptr - 1;
+       * before the base; the whole payload comes back, from the device base. */
+      struct arts_db_s *cb_db = (struct arts_db_s *)acq[i].ptr - 1;
       size_t size = (size_t)(atomic_load_explicit(&cb_db->cache.db_size,
                                                   memory_order_relaxed));
-      get_data_from_stream(arts_gpu->device, depv[i].ptr, host_depv[i].ptr,
-                           size, arts_node_info.gpu_buff_on && !gpu_edt->lib);
+      void *dev_base =
+          (void *)((char *)host_depv[i].ptr -
+                   ((uint64_t)depv[i].guid - (uint64_t)acq[i].start));
+      get_data_from_stream(arts_gpu->device, acq[i].ptr, dev_base, size,
+                           arts_node_info.gpu_buff_on && !gpu_edt->lib);
     }
   }
 
@@ -1069,6 +1079,9 @@ void arts_put_in_db_from_gpu(void *ptr, arts_guid_t db_guid,
                              bool free_data) {
   unsigned int rank = arts_guid_get_rank(db_guid);
   if (rank == arts_global_rank_id) {
+    /* Any word names the block: it is looked up by its start, and `offset`
+     * counts from the block's first byte. */
+    db_guid = arts_db_start(db_guid);
     arts_shared_ptr_t db_h = arts_route_table_lookup_db(db_guid);
     struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(db_h);
     if (db) {

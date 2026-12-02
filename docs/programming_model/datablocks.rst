@@ -19,11 +19,11 @@ movement transparently.
 DB Types
 --------
 
-All DataBlocks use a single GUID kind (``ARTS_GUID_DB``): a block's name has
-its six lowest bits clear, and no bit of any GUID is a kind field (see
-:doc:`guids`).  The storage **subtype** is set at creation time via
-:c:enum:`arts_db_types_t` and determines the allocation strategy and whether
-the runtime manages coherence for the DB:
+All DataBlocks use a single GUID kind (``ARTS_GUID_DB``): a block's name, its
+start, has its six lowest bits clear, any word of the block names it, and no
+bit of any GUID is a kind field (see :doc:`guids`).  The storage **subtype**
+is set at creation time via :c:enum:`arts_db_types_t` and determines the
+allocation strategy and whether the runtime manages coherence for the DB:
 
 .. list-table::
    :header-rows: 1
@@ -135,6 +135,11 @@ Creating a DataBlock
    arts_guid_t db_guid =
        arts_db_create(&addr, 1024, ARTS_DB, ARTS_DB_PROP_NONE, NULL);
 
+   /* db_guid is the block's start and addr its first byte, 64-byte aligned
+      on every rank.  The start, or the word db_guid + k for k below the
+      block's length (it names byte k), names the block in every entry that
+      takes one. */
+
    /* Create on a specific node */
    arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
    h.rank = target_node;
@@ -183,12 +188,16 @@ EDT returns.
 
    void process(uint32_t paramc, const uint64_t *paramv,
                 uint32_t depc, arts_edt_dep_t depv[]) {
-       int *data = (int *)depv[0].ptr;   /* payload pointer */
+       int *data = (int *)depv[0].ptr;   /* the byte depv[0].guid names */
        /* ... use data ... */
    }
 
    /* Wire a read dependency: satisfies the EDT's slot 0 with the DB */
    arts_add_dependence(db_guid, edt_guid, 0, DB_MODE_RO);
+
+A slot satisfied with another word of the block (see :ref:`words-of-a-block`)
+keeps that word in ``depv[i].guid`` and receives the address of the byte it
+names in ``depv[i].ptr``: the block's base plus the word's offset.
 
 For write access, wire the dependency with ``DB_MODE_RW``; the EDT's
 writes are published when the runtime releases the DB at EDT

@@ -98,13 +98,15 @@ GUID Layout (``guid.h``)
 ------------------------
 
 The GUID is a 64-bit integer: the home rank plus one in its top 12 bits, then
-an EDT's or an event's key and tag, or a data block's size hint and sequence
-number.  No bit is a kind.  The runtime builds a GUID
-with ``ARTS_GUID_MAKE_FLAT`` (an EDT or an event) or ``ARTS_GUID_DB_MAKE`` (a
-data block), reads its home rank with ``ARTS_GUID_GET_RANK``, an EDT's or an
-event's key with ``ARTS_GUID_FLAT_KEY`` and a data block's size hint and
-sequence number with ``ARTS_GUID_DB_GET_SZHINT`` and ``ARTS_GUID_DB_GET_SEQ``,
-and reads its kind only through ``arts_guid_get_kind``.  See
+an EDT's or an event's key and tag, or a data block's size class and position.
+No bit is a kind.  The runtime builds a GUID with ``ARTS_GUID_MAKE_FLAT`` (an
+EDT or an event) or ``arts_db_name_make`` (a data block's start), reads its home
+rank with ``ARTS_GUID_GET_RANK``, an EDT's or an event's key with
+``ARTS_GUID_FLAT_KEY`` and a data block's size class with
+``ARTS_GUID_DB_GET_SZHINT``, and reads its kind only through
+``arts_guid_get_kind``.  A program decodes a data block's word with the
+queries of ``arts.h`` (``arts_db_start``, ``arts_db_offset``, ``arts_db_stride``,
+``arts_db_size_bound``, ``arts_db_home``).  See
 :doc:`/programming_model/guids` for the bit layout.
 
 

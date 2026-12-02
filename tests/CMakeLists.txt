@@ -1173,7 +1173,9 @@ endif()
 # a block's name and as the argument of a destroy.  A word whose home is no
 # rank of the run ends the run at the acquire or the destroy with a line naming
 # the word; a word homed on a rank of the run is a miss there; a destroy of
-# NULL_GUID warns and the run goes on.  The shared acquire and destroy code is
+# NULL_GUID warns and the run goes on; a release, downgrade or publish of the
+# word 1 by an EDT whose RW slot holds NULL_GUID acts on no hold and leaves the
+# slot as it was.  The shared acquire and destroy code is
 # the same in every cell, so the reference tree runs it.
 if(ARTS_TEST_REFERENCE_TREE)
     add_arts_test(db_word_names_no_block)
@@ -1187,7 +1189,10 @@ if(ARTS_TEST_REFERENCE_TREE)
         "slot_event_home_rw|1|slot_event_home_rw|data block [0-9]+: an acquire found no block on rank 0"
         "destroy_value|1|destroy_value|arts_db_destroy: 42 ${_no_home}"
         "destroy_event_home|1|destroy_event_home|data block [0-9]+: arts_db_destroy found no block on rank 0"
-        "destroy_null|0|destroy_null|arts_db_destroy called with NULL_GUID.*PASS: db_word_names_no_block destroy_null")
+        "destroy_null|0|destroy_null|arts_db_destroy called with NULL_GUID.*PASS: db_word_names_no_block destroy_null"
+        "hold_null_slot_release|0|hold_null_slot_release|PASS: db_word_names_no_block hold_null_slot_release"
+        "hold_null_slot_downgrade|0|hold_null_slot_downgrade|PASS: db_word_names_no_block hold_null_slot_downgrade"
+        "hold_null_slot_publish|0|hold_null_slot_publish|PASS: db_word_names_no_block hold_null_slot_publish")
     foreach(_row IN LISTS _shapes)
         string(REPLACE "|" ";" _parts "${_row}")
         list(GET _parts 0 _case)
@@ -1196,7 +1201,7 @@ if(ARTS_TEST_REFERENCE_TREE)
         list(GET _parts 3 _pass)
         separate_arguments(_args)
         set(_fail "FAIL:")
-        if(_case STREQUAL "destroy_null")
+        if(_case STREQUAL "destroy_null" OR _case MATCHES "^hold_null_slot_")
             set(_fail "FAIL:;QUIESCENCE-DEBUG:;Cannot send to rank")
         endif()
         arts_add_test(db_word_names_no_block_${_case} STATUS ${_status}
@@ -1211,6 +1216,61 @@ if(ARTS_TEST_REFERENCE_TREE)
     endforeach()
     unset(_shapes)
     unset(_no_home)
+endif()
+
+# db_name_class_full: the largest size class holds one name per rank, so the
+# second create of that length on one rank, whose first block is still alive,
+# ends the run with the class's own error.  Neither block takes a buffer
+# (ARTS_DB_PROP_NO_ACQUIRE).  The allocator is the same in every cell.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(db_name_class_full)
+    register_single_node_test(db_name_class_full STATUS 1 TIMEOUT 60)
+    set_tests_properties(db_name_class_full PROPERTIES
+        PASS_REGULAR_EXPRESSION
+        "arts_db_create: no name of size class 1022 \\(stride 4260607557632 bytes, 1 names\\) is free on rank 0"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endif()
+
+# db_word_past_length: a word that names a byte past its block's length ends
+# the run, at every entry that takes a block's word.  The check is a Debug
+# assertion in the code every cell shares, so the reference Debug tree runs
+# it; slot_last is the control that a word on the last byte is accepted.
+if(ARTS_TEST_REFERENCE_TREE AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_past "data block [0-9]+: word [0-9]+ names byte")
+    set(_shapes
+        "slot|1|${_past} 100, past the block's 100 bytes \\(an acquire\\)"
+        "release|1|${_past} 100, past the block's 100 bytes \\(arts_db_release\\)"
+        "downgrade|1|${_past} 100, past the block's 100 bytes \\(arts_db_downgrade_release\\)"
+        "publish|1|${_past} 100, past the block's 100 bytes \\(arts_db_publish\\)"
+        "destroy|1|${_past} 100, past the block's 100 bytes \\(arts_db_destroy\\)"
+        "zero_slot|1|${_past} 1, past the block's 0 bytes \\(an acquire\\)"
+        "zero_release|1|${_past} 1, past the block's 0 bytes \\(arts_db_release\\)"
+        "gpu_alias|1|${_past} 100, past the block's 100 bytes \\(an acquire\\)"
+        "slot_last|0|PASS: db_word_past_length slot_last")
+    set(_dep_what release arts_db_release downgrade arts_db_downgrade_release
+                  publish arts_db_publish destroy arts_db_destroy)
+    foreach(_m ro rw)
+        foreach(_c release downgrade publish destroy)
+            list(FIND _dep_what ${_c} _i)
+            math(EXPR _i "${_i} + 1")
+            list(GET _dep_what ${_i} _w)
+            list(INSERT _shapes 0 "dep_${_m}_${_c}|1|${_past} 100, past the block's 100 bytes \\(${_w}\\)")
+        endforeach()
+    endforeach()
+    foreach(_row IN LISTS _shapes)
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _case)
+        list(GET _parts 1 _status)
+        list(GET _parts 2 _pass)
+        add_arts_test(db_word_past_length_${_case} SOURCE db_word_past_length)
+        register_single_node_test(db_word_past_length_${_case}
+                                  STATUS ${_status} TIMEOUT 30 ARGS ${_case})
+        set_tests_properties(db_word_past_length_${_case} PROPERTIES
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_shapes)
+    unset(_past)
 endif()
 
 # The no-hint EDT placement by creation depth: judged creations of N EDTs at
@@ -3785,6 +3845,42 @@ foreach(_v 2n_9w_1p 2n_8w_2p 4n_4w_1p)
         PASS_REGULAR_EXPRESSION "PASS: db_create_issue"
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
+
+# db_any_word: any word of a block names it at every entry (a dependence slot,
+# release, downgrade, publish, destroy, the satisfy carrying a word), on the
+# home's rank and on another, on every arm; `words` the slots, `hold` the calls
+# that end a hold, and the calls that keep one: `downgrade` registers where a
+# reader on another rank is admitted once the caller's write hold has become a
+# read hold (VAL, INV, FLUSH, and EXCL under RETAIN, whose owner serves it
+# from the resident copy), `publish` where one is admitted while the caller
+# still writes (VAL, INV, FLUSH), and `near`, the same two calls with the
+# reader on the caller's rank, on the exclusion trees: under EXCL no reader
+# on another rank is admitted while a writer of the rank holds the block, and
+# under PURGE none before the rank holds nothing.  Every access of the
+# program is ordered by happens-before, so every cell, FLUSH included, runs
+# it and no ThreadSanitizer residue is reachable.
+set(_any_shapes words hold)
+if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV"
+   OR ARTS_VALIDITY STREQUAL "FLUSH")
+    list(APPEND _any_shapes downgrade publish)
+else()
+    list(APPEND _any_shapes near)
+    if(ARTS_RETENTION STREQUAL "RETAIN")
+        list(APPEND _any_shapes downgrade)
+    endif()
+endif()
+foreach(_s IN LISTS _any_shapes)
+    add_arts_test(db_any_word_${_s} SOURCE db_any_word)
+    register_single_node_test(db_any_word_${_s} TIMEOUT 120 ARGS ${_s})
+    register_multinode_test(db_any_word_${_s} TIMEOUT 180 ARGS ${_s})
+    foreach(_t db_any_word_${_s} db_any_word_${_s}_2n_9w_1p
+               db_any_word_${_s}_4n_4w_1p db_any_word_${_s}_2n_8w_2p)
+        arts_test_properties(${_t} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: db_any_word ${_s} [0-9]+ cases"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+endforeach()
+unset(_any_shapes)
 
 # shutdown_blocked_create_ends: a create homed on another rank whose answer is
 # held at the home (arts_db_create_answer_hook, after the home's install and

@@ -728,7 +728,6 @@ int main(void) {
   free(arts_node_info.keys[0]);
   free(arts_node_info.keys);
   arts_node_info.keys = NULL;
-  arts_guid_generator_cleanup();
 
   printf("PASS route_table_install_retire: single install winner, abandon "
          "keeps loser objects, retire single-flight and bound to the object "

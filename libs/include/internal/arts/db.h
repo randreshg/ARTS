@@ -87,10 +87,13 @@ extern const char *const arts_db_type_name[];
  * frames of one EDT's acquire phase (its walk, the resolution of a parked
  * slot, an alias fill) meet here and never in the
  * public dependence vector, which no frame writes until the phase ends: the
- * frame whose decrement of acquire_remaining reaches zero copies `ptr` into
- * depv[i].ptr for every slot that resolved to a payload before it schedules
- * the EDT.  A slot the acquire phase does not resolve keeps what its satisfy
- * wrote (guid, mode, NULL ptr).
+ * frame whose decrement of acquire_remaining reaches zero writes
+ * depv[i].ptr = ptr + (depv[i].guid - start), the byte the slot's word names,
+ * for every slot that resolved to a payload before it schedules the EDT.  A
+ * slot the acquire phase does not resolve keeps what its satisfy wrote (guid,
+ * mode, NULL ptr).  Everything after the zero edge that needs the block (an
+ * arm, a release, the hold's search, a GPU site) reads `start` and `ptr`
+ * here, never the slot's word or pointer.
  *
  * Every owner slot the phase hands to an arm is resolved by exactly one
  * frame: the frame that fired it, or the one frame a plane's take hands its
@@ -99,10 +102,13 @@ extern const char *const arts_db_type_name[];
  * it by acquire_remaining's RMW chain (the writer's decrement, then the zero
  * edge's) or by the publication of the slot to its resolver.
  *
- * Zero-filled storage is the unresolved state of every member. */
+ * Zero-filled storage is the unresolved state of ptr, pin and the flags;
+ * start is written for every slot when the acquire phase begins, and
+ * NULL_GUID there is a value (the start of a slot that names no block). */
 struct arts_dep_acq_s {
-  /* The slot's payload: written by the slot's one resolver before its
-   * account; read by the frame whose account reaches zero. */
+  /* The base of the slot's payload, the block's first byte: written by the
+   * slot's one resolver before its account; read by the frame whose account
+   * reaches zero, and by the release. */
   void *ptr;
   /* The descriptor pin the slot holds from its firing to its release, for
    * every storage kind.  An owner's is stored by the frame that fires it,
@@ -120,6 +126,11 @@ struct arts_dep_acq_s {
   /* Written by Debug builds only: the slot's one resolver exchanges it to 1,
    * and a second resolution aborts.  Relaxed: only its own value. */
   _Atomic(uint8_t) resolved;
+  /* The start of the block the slot's word names (arts_db_start), or the word
+   * itself for a slot the phase does not acquire: written once, by
+   * arts_dep_sort_and_classify, before anything fires; every frame reads it
+   * after that, ordered as `alias` is. */
+  arts_guid_t start;
 };
 
 /* The storage kind slot `slot` of `edt` resolved to. */
@@ -185,13 +196,16 @@ void arts_db_acquire_all(struct arts_edt_s *edt);
 bool arts_dep_is_serialized(const arts_edt_dep_t *depv, uint32_t i);
 
 /* Order one EDT's dependence vector and classify it, once, before any of it
- * fires.  `sorted` receives the visit order: by GUID (same-block deps adjacent,
- * so a serialized walk takes blocks in one global order), strongest mode first
- * within a block, ties keeping slot order.  `acq[].alias` receives the
- * classification: the first slot of each block's group owns that block's single
- * acquisition, every later slot naming it is an alias on that acquisition.
- * Slots that acquire nothing — NULL GUID, DB_MODE_NULL, a slot already
- * carrying a pointer — are neither, and are left untouched.
+ * fires.  `acq[].start` receives every slot's start: the start of the block
+ * its word names for a slot the phase acquires, the word itself for any
+ * other.  `sorted` receives the visit order: by start (same-block deps
+ * adjacent, whichever of the block's words they name, so a serialized walk
+ * takes blocks in one global order), strongest mode first within a block, ties
+ * keeping slot order.  `acq[].alias` receives the classification: the first
+ * slot of each block's group owns that block's single acquisition, every
+ * later slot naming it is an alias on that acquisition.  Slots that acquire
+ * nothing — NULL GUID, DB_MODE_NULL, a slot already carrying a pointer — are
+ * neither, and their alias bit is left untouched.
  *
  * A pure function of depv, with no runtime state behind it: the classification
  * every later frame reads is decided here and nowhere else. */
@@ -257,8 +271,8 @@ uint64_t arts_db_descriptors_ended(void);
 
 /* The two halves of a create whose home is another rank (MSG_DB_CREATE and
  * its answer, MSG_DB_CREATE_RETURN), called by the wire dispatcher on the
- * packet.  The request body runs on the home: it mints the block's name from
- * the home's counter, builds the home's descriptor for the creator the header
+ * packet.  The request body runs on the home: it issues the block's name
+ * (arts_db_name_issue), builds the home's descriptor for the creator the header
  * names (the creator as first holder and on the roster, or, for a create that
  * takes no hold, the home as the idle owner), installs it, and only then
  * answers with the name and, on the cells that have one, the creator's first

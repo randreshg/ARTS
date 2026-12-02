@@ -239,25 +239,25 @@ static void case_end(void) {
   arts_node_info.route_table[0] = NULL;
 }
 
-static arts_guid_t db_guid(uint64_t seq) {
-  return ARTS_GUID_DB_MAKE(0, 0, seq);
+static arts_guid_t db_guid(uint64_t slot) {
+  return arts_db_name_make(0, 0, slot);
 }
 
-static uint64_t g_next_seq = 1000;
+static uint64_t g_next_slot = 1000;
 
 /* A key whose window no earlier case used, and `n` more keys sharing its
  * window. */
 static arts_guid_t pick_keys(arts_guid_t *others, int n) {
-  arts_guid_t k = db_guid(g_next_seq++);
+  arts_guid_t k = db_guid(g_next_slot++);
   uint64_t w = get_route_table_key((uint64_t)k, SHIFT);
   int found = 0;
-  for (uint64_t seq = g_next_seq; found < n; seq++) {
-    arts_guid_t g = db_guid(seq);
+  for (uint64_t slot = g_next_slot; found < n; slot++) {
+    arts_guid_t g = db_guid(slot);
     if (get_route_table_key((uint64_t)g, SHIFT) == w) {
       others[found++] = g;
     }
   }
-  g_next_seq += 1u << 20; /* past every key drawn, so windows stay apart */
+  g_next_slot += 1u << 20; /* past every key drawn, so windows stay apart */
   return k;
 }
 
@@ -684,8 +684,11 @@ static uint64_t nm_flat(uint64_t field, uint64_t key, unsigned tag) {
   return (field << 52) | (key << 2) | tag;
 }
 
-static uint64_t nm_block(uint64_t field, uint64_t szhint, uint64_t seq) {
-  return (field << 52) | (szhint << 42) | (seq << 6);
+/* The start of slot `slot` of class `cls` under the rank field `field`
+ * (at least 2: the rank field is the home plus one). */
+static uint64_t nm_block(uint64_t field, uint64_t cls, uint64_t slot) {
+  return (uint64_t)ARTS_GUID_DB_WORD(field - 1u, cls,
+                                     slot * ARTS_DB_STRIDE_OF_HINT(cls));
 }
 
 /* Whether `w` is a marker by the test's own reading. */
@@ -766,7 +769,7 @@ static void case_g(void) {
       /* flat: key bits 49-48 are the word's bits 51-50 */
       name_cycle((arts_guid_t)nm_flat(fields[fi], (t << 48) | 0x35, 3));
       name_cycle((arts_guid_t)nm_flat(fields[fi], (t << 48) | 0x35, 1));
-      /* block-shaped: szhint bits 9-8 are the word's bits 51-50 */
+      /* block-shaped: class bits 9-8 are the word's bits 51-50 */
       name_cycle((arts_guid_t)nm_block(fields[fi], (t << 8) | 0x25, 77));
     }
   }
@@ -857,7 +860,6 @@ int main(void) {
   case_f();
   case_g();
   arts_route_table_node_cleanup();
-  arts_guid_generator_cleanup();
   if (g_failed) {
     return 1;
   }

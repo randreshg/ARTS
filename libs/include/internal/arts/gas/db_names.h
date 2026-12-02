@@ -87,7 +87,7 @@ extern "C" {
  *  of a block, and its one-past-end word, keeps the block's rank and class
  *  fields. */
 static inline uint64_t arts_db_class_slots(unsigned int cls) {
-  const uint64_t positions = (uint64_t)1 << ARTS_GUID_DB_SZHINT_SHIFT;
+  const uint64_t positions = (uint64_t)1 << ARTS_WORD_CLASS_SHIFT;
   const uint64_t stride = ARTS_DB_STRIDE_OF_HINT(cls);
   return positions / stride - (positions % stride == 0 ? 1u : 0u);
 }
