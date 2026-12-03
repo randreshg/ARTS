@@ -59,6 +59,7 @@
 #include "arts/defs.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* ctx tls */
+#include "arts/event.h"       /* the teardown's channel view */
 #include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
@@ -441,7 +442,8 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * must be empty now but for what the exempt EDTs hold.  Reports (does not
    * abort); compiled out below DEBUG log level — see the check's
    * definition. */
-  arts_db_debug_quiescence_check(exempt, queued_edts);
+  arts_db_debug_quiescence_check(exempt, queued_edts,
+                                 arts_event_debug_channel_check());
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   /* Information beside the landing figure: destroy rounds this rank started
    * and has not ended, apart from its landings and its live blocks. */

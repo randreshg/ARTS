@@ -538,10 +538,13 @@ struct arts_teardown_exempt_s {
  * QUIESCENCE-DEBUG markers for states the protocol can never leave behind
  * and, after a shutdown that abandoned no work, for residues a quiescent run
  * must not leave either.  ab_queued is how many runnable EDTs the shutdown left
- * in the deques.  Its body is empty below ARTS_LOG_LEVEL DEBUG: the walk exists
- * only where its messages do. */
+ * in the deques; other_viol counts the unreachable states the caller found
+ * outside the block walk, which the summary adds to its own.  Its body is
+ * empty below ARTS_LOG_LEVEL DEBUG: the walk exists only where its messages
+ * do. */
 void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
-                                    unsigned int ab_queued);
+                                    unsigned int ab_queued,
+                                    unsigned int other_viol);
 #endif /* ARTS_DEBUG_TEARDOWN */
 
 /* The teardown sweep's per-arm rows, run once for each coherent descriptor it

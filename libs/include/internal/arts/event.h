@@ -46,14 +46,22 @@ extern "C" {
 #include <assert.h>                   /* static_assert */
 #include <stddef.h>                   /* offsetof */
 
-/** Dep node — one per registered dependent or, on a channel's data_queue,
- *  one per unpaired satisfy (`target` its data GUID).  Allocated via
- *  arts_malloc / freed via arts_free. */
+/* What a channel node is; the simple arm's nodes carry ARTS_CHANNEL_NONE. */
+enum arts_channel_op {
+  ARTS_CHANNEL_NONE,
+  ARTS_CHANNEL_SATISFY,
+  ARTS_CHANNEL_DEPEND,
+  ARTS_CHANNEL_TRY
+};
+
+/** Dep node — one per registered dependent or, on a channel, one per
+ *  operation that is queued or waits (`target` a satisfy's data GUID).
+ *  Allocated via arts_malloc / freed via arts_free. */
 struct arts_event_dep_s {
   arts_lf_link_t link; /* MUST be first (link = node addr) */
-  /* What `target` is, as its registration stated it: ARTS_GUID_EDT or
-   * ARTS_GUID_EVENT.  A channel's data node carries ARTS_GUID_LAST. */
+  /* What `target` is, read only on a dependent's node. */
   arts_guid_kind_t kind;
+  uint8_t op;                 /* enum arts_channel_op */
   arts_guid_t target;         /* destination GUID */
   uint32_t slot;              /* destination slot */
   arts_db_access_mode_t mode; /* dep mode (preserved across signal) */
@@ -119,6 +127,13 @@ void arts_event_create_enter(const struct arts_msg_object_blob_packet_s *packet,
  * (`arts_ooo_retire`), so a duplicate destroy finds its event already
  * retired. */
 void arts_send_event_destroy(arts_guid_t guid);
+
+#ifdef ARTS_DEBUG_TEARDOWN
+/* The teardown walk's view of the channel events: how many installed
+ * channels rest in a state no run leaves, each printed as a QUIESCENCE-DEBUG
+ * line; run once every other runtime thread has stopped. */
+unsigned int arts_event_debug_channel_check(void);
+#endif
 
 #ifdef __cplusplus
 }

@@ -65,6 +65,11 @@
 
 /* ---- compile-time invariants (per compilation; drift fires here) --------- */
 
+static_assert(sizeof(struct arts_event_dep_s) == 32,
+              "a channel node is 32 bytes");
+static_assert(sizeof(struct arts_event_s) == ARTS_CACHE_LINE_SIZE,
+              "an event is one cache line");
+
 /* Discriminator is the first byte. */
 static_assert(offsetof(struct arts_event_s, is_channel) == 0,
               "is_channel must be first");
@@ -240,11 +245,13 @@ static void print_fingerprint(void) {
   MEMBER(event_t, simple.deps_stack);
   MEMBER(event_t, channel);
   MEMBER(event_t, channel.state);
-  MEMBER(event_t, channel.data_queue);
-  MEMBER(event_t, channel.dep_queue);
+  MEMBER(event_t, channel.ops);
+  MEMBER(event_t, channel.waiting_head);
+  MEMBER(event_t, channel.waiting_tail);
   TYPE(event_dep_t);
   MEMBER(event_dep_t, link);
   MEMBER(event_dep_t, kind);
+  MEMBER(event_dep_t, op);
   MEMBER(event_dep_t, target);
   MEMBER(event_dep_t, slot);
   MEMBER(event_dep_t, mode);

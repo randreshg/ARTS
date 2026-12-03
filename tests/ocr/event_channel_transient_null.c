@@ -4,18 +4,18 @@
 ******************************************************************************/
 
 /* event_channel_transient_null — a CHANNEL event pairs every satisfy with
- * exactly one dependence, however the two queues are contended.
+ * exactly one dependence, however the arrivals are contended.
  *
- * A producer links its node into the channel's queue before it bumps the
- * matching count, so a drainer can pop a node whose successor link is still
- * in flight and read it as NULL.  It must retry, never drop the partner it
- * already popped: a dropped node strands a consumer, a count decremented
- * without its node wraps and spins the drainer.
+ * A producer links its node into the channel's one arrival queue before it
+ * counts it, so the holder that pops can reach a node whose successor link is
+ * still in flight and read it as NULL.  It must retry, never drop the node it
+ * already counted: a dropped node strands a consumer, and a count spent
+ * without its node strands a dependence.
  *
  * Two storms on channel events, all satisfies and dependences issued by EDTs
  * with no dependences, so the workers run them concurrently.  Each kind's EDTs
  * are spread over the ranks by their index within the kind, so on several
- * ranks both queues of a channel take satisfies and dependences from the
+ * ranks a channel's arrival queue takes satisfies and dependences from the
  * home's own workers and, as messages, from every other rank:
  *  (1) M_ITERS events, each with K_PAIRS single-satisfy EDTs (each its own
  *      data block) and K_PAIRS single-dependence EDTs;

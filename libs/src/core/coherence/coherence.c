@@ -1079,7 +1079,8 @@ static bool walk_exempt_db(const struct arts_teardown_exempt_s *ex,
 
 #ifdef ARTS_DEBUG_TEARDOWN
 void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
-                                    unsigned int ab_queued) {
+                                    unsigned int ab_queued,
+                                    unsigned int other_viol) {
 #if ARTS_LOG_LEVEL >= 3
   /* Runs only once every other runtime thread has stopped: the stopper's
    * acquire of each thread's stop orders every write before it, so each load
@@ -1092,7 +1093,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
                (long long)arts_db_landings_outstanding());
   }
 #endif
-  unsigned int viol = 0;
+  unsigned int viol = other_viol;
   const unsigned int nt = (unsigned int)arts_guid_table_count;
   /* Whether this shutdown was quiescent, named by contributor so a log's
    * reader knows why a residue went unreported.  Every one is pending work
@@ -1565,6 +1566,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
 #else
   (void)ex;
   (void)ab_queued;
+  (void)other_viol;
 #endif /* ARTS_LOG_LEVEL >= 3 */
 }
 #endif /* ARTS_DEBUG_TEARDOWN */

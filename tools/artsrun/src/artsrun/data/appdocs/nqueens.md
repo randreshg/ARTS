@@ -343,7 +343,7 @@ not change per-round parallelism.
 - Memory is not the limiting factor (8-byte DBs, destroyed on consumption);
   size for total EDT count and remote-acquire volume, not footprint.  Upper
   bound at `20 16 1 6`, assuming the whole leaf frontier were live at once
-  (it is not): 788,724 EDTs × ~200 B + 721,635 events × ~128 B + 721,635 DBs ×
+  (it is not): 788,724 EDTs × ~200 B + 721,635 events × ~64 B + 721,635 DBs ×
   (8 B + descriptor + route entry, ~200 B) + the summers' dependence arrays ≈
   **0.4 GB**, against a 190 GB per-node budget.  Memory never binds this row.
 - **The hinted tier is what the app is for — but its evidence is

@@ -212,10 +212,12 @@ struct arts_event_dep_s;
  *      is silently absorbed.
  *
  *  CHANNEL semantics (`is_channel == 1`):
- *    - One packed word counts the unpaired satisfies and dependences; a
- *      pairable word (both counts non-zero) is a drain in progress.
- *    - The drainer pops one node from each queue per pair, signals, and
- *      subtracts the pairs it served.
+ *    - One arrival queue holds every satisfy, dependence and try in arrival
+ *      order.
+ *    - One count of the queued operations is also the role: whoever holds
+ *      it while it is non-zero decides the queue's nodes, in order.
+ *    - The waiting side (unmatched satisfies or unmatched dependences) is
+ *      the role holder's alone.
  *    - No auto-destroy; only explicit `arts_event_destroy`. */
 struct arts_event_s {
   uint8_t is_channel; /* discriminator: 0=simple, 1=channel */
@@ -254,19 +256,25 @@ struct arts_event_s {
       arts_lf_stack_t deps_stack; /* Treiber stack of pending consumers */
     } simple;
     struct {
-      /* [deps:32 | sat:32]: the unpaired dependences and satisfies, each
-       * counted after its node is pushed.  While the event is live only
-       * acq_rel RMWs touch it: a producer's fetch_add claims the drain when
-       * its result makes the word pairable (both fields non-zero); the
-       * drainer's fetch_sub of the pairs it served keeps the drain iff its
-       * result is still pairable.  So a pairable word is exactly a drain in
-       * progress, and this RMW chain orders every counted node's push, and
-       * the queues' consumer-owned tails, before the next drainer's pops.
-       * The deleter's Debug check reads it relaxed, at strong == 0, ordered
-       * after every handler by the reference count. */
+      /* The pushes on `ops` that were counted and that no holder has
+       * subtracted yet.  A count is not tied to its own node: a holder's view
+       * of n entitles it to the n oldest nodes on `ops`.  While the event is
+       * live only acq_rel RMWs touch the word: a producer's fetch_add takes
+       * the role when it reads 0; the holder's fetch_sub of the pops it
+       * decided keeps the role iff its result is non-zero.  So the role is
+       * held exactly while the count is non-zero, and this RMW chain orders
+       * `ops`' consumer-owned tail and the waiting side before the next
+       * holder's pops; a node's push reaches whichever holder pops it by the
+       * link's release and the pop's acquire.  The deleter's Debug check and
+       * the teardown walk read it relaxed, after every handler. */
       _Atomic(uint64_t) state;
-      arts_mpsc_t data_queue; /* satisfy FIFO */
-      arts_mpsc_t dep_queue;  /* dependence FIFO */
+      arts_mpsc_t ops; /* satisfies, dependences and tries, in arrival order */
+      /* The waiting side, oldest first: all satisfies or all dependences,
+       * never a try.  Plain, touched only by the role holder and ordered by
+       * `state`; the deleter and the teardown walk read it after every
+       * handler. */
+      arts_lf_link_t *waiting_head;
+      arts_lf_link_t *waiting_tail;
     } channel;
   };
 } ARTS_ALIGNED_MAX;

@@ -673,9 +673,9 @@ u8 ocrEventCreateParams(ocrGuid_t *guid, ocrEventTypes_t eventType,
   }
   if (eventType == OCR_EVENT_CHANNEL_T && params != NULL) {
     /* OCR 1.2 §B.5.2: nbSat and nbDeps are restricted to 1.  ARTS enforces
-     * that constraint at the shim — generalized values would require a
-     * non-trivial change to the channel drain loop (currently fires one
-     * data-dep pair per generation). */
+     * that constraint at the shim — generalized values would require
+     * a non-trivial change to the channel's pairing (one satisfy with one
+     * dependence per arrival). */
     if (params->EVENT_CHANNEL.nbSat != 1 || params->EVENT_CHANNEL.nbDeps != 1) {
       (void)fprintf(stderr,
                     "[ARTS] CHANNEL nbSat=%u nbDeps=%u: only nbSat=nbDeps=1 "

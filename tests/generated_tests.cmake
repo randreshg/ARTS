@@ -78,9 +78,12 @@ add_pure_unit_src(mpsc_drain_remaining PASS_REGEX "PASS mpsc_drain_remaining" TI
 add_pure_unit_src(mpsc_rethread_stub PASS_REGEX "PASS mpsc_rethread_stub" TIMEOUT 60)
 add_pure_unit_src(mpsc_transient_empty PASS_REGEX "PASS mpsc_transient_empty" TIMEOUT 60)
 # The channel event's gate, compiled with its hooks replaced: a producer held
-# inside its push's link window, a nested satisfy, a threaded storm whose
-# drain-owned bookkeeping ThreadSanitizer judges, the word's counts at rest
-# and its field limit.
+# inside its push's link window behind and in front of a counted operation,
+# a nested add, a threaded storm of satisfies, dependences and tries whose
+# holder-owned bookkeeping ThreadSanitizer judges against the sequential
+# channel replayed over the pop log, the count spent on another producer's
+# node, the role's hand-over window, a semaphore, the state at rest and the
+# rest check's verdict on each state no run leaves.
 add_pure_unit_src(event_channel_gate PASS_REGEX "PASS event_channel_gate" TIMEOUT 60)
 add_pure_unit_src(shared_compare_exchange SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c PASS_REGEX "PASS shared_compare_exchange" TIMEOUT 60)
 add_pure_unit_src(shared_lifecycle_race SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c PASS_REGEX "PASS shared_lifecycle_race" TIMEOUT 60)
@@ -318,7 +321,7 @@ add_arts_test(group_latch_rearm)
 register_single_node_test(event_channel_transient_null TIMEOUT 60)
 # On several ranks its satisfies and dependences also reach the channel's home
 # as messages, dispatched by one progress thread or two, which can then hold
-# the drain.  No cell changes the channel gate, so the shapes register in the
+# the role.  No cell changes the channel gate, so the shapes register in the
 # reference tree; the program's own block traffic is what changes per cell,
 # and the coherence tests check that in every tree.
 if(ARTS_TEST_REFERENCE_TREE)

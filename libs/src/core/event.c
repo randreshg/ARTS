@@ -51,13 +51,13 @@
  *     absorbed while the event lingers; once it is reclaimed, a late satisfy
  *     is a destroy-contract violation (ordering incomplete) and is lossy.
  *
- *   - channel (CHANNEL only): one packed word [deps:32 | sat:32] + two
- *     mpsc FIFO queues (data_queue, dep_queue).  A satisfy pushes its node
- *     and adds to sat, an addDep pushes and adds to deps; the add that makes
- *     both fields non-zero claims the drain, which pairs the queues' fronts
- *     one generation at a time and subtracts the pairs it served, keeping the
- *     drain while the word stays pairable (event_channel.c).  No
- *     auto-destroy.
+ *   - channel (CHANNEL only): one count `state` + one mpsc arrival queue
+ *     `ops` + a waiting side.  Every operation (a satisfy, a dependence, a
+ *     try) pushes its node on `ops` and adds one to the count; the add that
+ *     reads 0 takes the role, whose holder decides the queued nodes in
+ *     arrival order against the waiting side, unmatched satisfies or
+ *     unmatched dependences, and keeps the role while its subtraction leaves
+ *     the count non-zero (event_channel.c).  No auto-destroy.
  */
 
 #include "arts/event.h"
@@ -96,8 +96,8 @@ static inline arts_event_hint_t hint_or_defaults(const arts_event_hint_t *h) {
 /* --- Per-flavor node free helpers ---------------------------------------- */
 
 /* Free a single mpsc node; every node is its own arts_malloc allocation.
- * CHANNEL queue payload is intrusive: the node IS arts_event_dep_s for both
- * data and dep entries (data uses target=guid, kind=ARTS_GUID_LAST marker). */
+ * CHANNEL queue payload is intrusive: the node is arts_event_dep_s for every
+ * operation, its `op` saying which. */
 static inline void event_node_free(arts_lf_link_t *node) { arts_free(node); }
 
 /* Free a NULL-terminated chain of nodes; returns how many it freed. */
@@ -128,8 +128,8 @@ static void event_deliver(arts_guid_kind_t kind, arts_guid_t target,
 }
 
 /* ── Signal one queued dep ─────────────────────────────────────────────
- * For CHANNEL the data argument comes from the matching data_queue pop;
- * for non-CHANNEL it is e->simple.data. */
+ * For CHANNEL the data is the matched satisfy's; for non-CHANNEL it is
+ * e->simple.data. */
 static void event_signal_one(struct arts_event_dep_s *d, arts_guid_t data) {
   event_deliver(d->kind, d->target, d->slot, d->mode, data);
 }
@@ -138,10 +138,13 @@ static void event_signal_one(struct arts_event_dep_s *d, arts_guid_t data) {
  * outside an injection tree; the link site lies inside the push's window,
  * which an injection tree widens on purpose. */
 #define EVENT_CHANNEL_FUZZ(site) ((void)(site), arts_sched_fuzz_point())
-#define EVENT_CHANNEL_LIMIT(cur)                                               \
-  ARTS_ERROR("CHANNEL: 2^31 unpaired satisfies or dependences (sat %u, "       \
-             "deps %u)",                                                       \
-             CH_SAT(cur), CH_DEPS(cur))
+
+/* A try that finds no satisfaction waiting: its slot gets NULL_GUID in
+ * DB_MODE_NULL (a try node's kind is always ARTS_GUID_EDT). */
+static void event_answer_none(struct arts_event_dep_s *d) {
+  arts_edt_satisfy_slot(d->target, d->slot, NULL_GUID, DB_MODE_NULL);
+}
+
 #include "event_channel.c" /* channel_produce — the channel arm's gate */
 
 /* --- cb deleter (route_table deleter-by-kind for ARTS_GUID_EVENT) --------- */
@@ -150,20 +153,61 @@ static void event_signal_one(struct arts_event_dep_s *d, arts_guid_t data) {
  * cb's strong refcount hits 0 (last holder released). */
 void arts_event_deleter(void *p) {
   struct arts_event_s *e = (struct arts_event_s *)p;
-  /* Drain and free any leftover queued nodes.
+  /* Free any leftover nodes.
    * strong == 0 by precondition: no producer can push after this point
    * (every producer must hold a lookup ref while pushing). */
   if (e->is_channel) {
-    uint64_t ndata =
-        event_free_chain(arts_mpsc_drain_remaining(&e->channel.data_queue));
-    uint64_t ndeps =
-        event_free_chain(arts_mpsc_drain_remaining(&e->channel.dep_queue));
-    assert(channel_quiescent(e, ndata, ndeps));
+    assert(channel_quiescent(e));
+    /* `ops` is empty at rest; the waiting side is freed undelivered. */
+    event_free_chain(arts_mpsc_drain_remaining(&e->channel.ops));
+    event_free_chain(e->channel.waiting_head);
   } else {
     event_free_chain(arts_lf_stack_drain(&e->simple.deps_stack));
   }
   arts_free(e);
 }
+
+#ifdef ARTS_DEBUG_TEARDOWN
+unsigned int arts_event_debug_channel_check(void) {
+  unsigned int found = 0;
+#if ARTS_LOG_LEVEL >= 3
+  /* Runs once every other runtime thread has stopped: the stopper's acquire
+   * of each thread's stop orders every write before it, so each load is
+   * relaxed. */
+  const unsigned int nt = (unsigned int)arts_guid_table_count;
+  for (unsigned int t = 0; t < nt; t++) {
+    arts_route_table_iterator_t iter;
+    arts_route_table_iterator_reset(&iter, arts_node_info.route_table[t]);
+    for (arts_route_item_t *item = arts_route_table_iterate(&iter);
+         item != NULL; item = arts_route_table_iterate(&iter)) {
+      arts_guid_t key = atomic_load_explicit(&item->key, memory_order_relaxed);
+      if (arts_guid_get_kind(key) != ARTS_GUID_EVENT) {
+        continue;
+      }
+      arts_shared_ptr_t h = arts_shared_slot_load(&item->value);
+      struct arts_event_s *e =
+          h != NULL ? (struct arts_event_s *)arts_shared_get(h) : NULL;
+      if (e != NULL && e->is_channel && !channel_quiescent(e)) {
+        uint64_t counted =
+            atomic_load_explicit(&e->channel.state, memory_order_relaxed);
+        bool empty =
+            e->channel.ops.tail == &e->channel.ops.stub &&
+            atomic_load_explicit(&e->channel.ops.head, memory_order_relaxed) ==
+                &e->channel.ops.stub;
+        ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu channel rests with %llu "
+                   "operation(s) counted, %s arrival queue, and a waiting "
+                   "side that may be of two kinds or hold a try",
+                   (unsigned long)key, (unsigned long long)counted,
+                   empty ? "an empty" : "a non-empty");
+        found++;
+      }
+      arts_shared_release(&h);
+    }
+  }
+#endif
+  return found;
+}
+#endif
 
 /* Publish the event cb deleter into the route_table's per-kind table at startup
  * (decoupled registration — see arts_route_table_register_deleter). */
@@ -184,8 +228,8 @@ static void event_init(struct arts_event_s *e, const arts_event_hint_t *h) {
 
   if (e->is_channel) {
     atomic_init(&e->channel.state, 0u);
-    arts_mpsc_init(&e->channel.data_queue);
-    arts_mpsc_init(&e->channel.dep_queue);
+    arts_mpsc_init(&e->channel.ops);
+    e->channel.waiting_head = e->channel.waiting_tail = NULL;
   } else {
     /* auto_destroy promises every consumer bound before the fire; counted
      * promises exactly nb_deps of them will.  They are contradictory, so a
@@ -349,12 +393,13 @@ void arts_event_destroy(arts_guid_t guid) {
 
 /* Allocate (one arts_malloc per node) and populate an mpsc node. */
 static struct arts_event_dep_s *event_node_alloc(arts_guid_kind_t kind,
-                                                 arts_guid_t target,
+                                                 uint8_t op, arts_guid_t target,
                                                  uint32_t slot,
                                                  arts_db_access_mode_t mode) {
   struct arts_event_dep_s *node =
       (struct arts_event_dep_s *)arts_malloc(sizeof(struct arts_event_dep_s));
   node->kind = kind;
+  node->op = op;
   node->target = target;
   node->slot = slot;
   node->mode = mode;
@@ -417,9 +462,9 @@ void arts_handler_event_satisfy_slot(void *item, void *vargs) {
     if (slot != ARTS_EVENT_LATCH_DECR_SLOT) {
       ARTS_ERROR("CHANNEL: only DECR (slot 0) satisfy supported");
     }
-    struct arts_event_dep_s *node =
-        event_node_alloc(ARTS_GUID_LAST, data_guid, 0, DB_MODE_NULL);
-    channel_produce(event, &event->channel.data_queue, node, CH_SAT_ONE);
+    struct arts_event_dep_s *node = event_node_alloc(
+        ARTS_GUID_RESERVED, ARTS_CHANNEL_SATISFY, data_guid, 0, DB_MODE_NULL);
+    channel_produce(event, node);
     return;
   }
 
@@ -548,9 +593,9 @@ void arts_handler_event_add_dependence(void *item, void *vargs) {
   arts_guid_kind_t dest_kind = a->kind;
 
   if (event->is_channel) {
-    struct arts_event_dep_s *node =
-        event_node_alloc(dest_kind, destination, slot, access_mode);
-    channel_produce(event, &event->channel.dep_queue, node, CH_DEP_ONE);
+    struct arts_event_dep_s *node = event_node_alloc(
+        dest_kind, ARTS_CHANNEL_DEPEND, destination, slot, access_mode);
+    channel_produce(event, node);
     return;
   }
 
@@ -592,8 +637,8 @@ void arts_handler_event_add_dependence(void *item, void *vargs) {
      * FIRED between our decision and our push; re-check and drain so our dep
      * is not stranded.  addDep never advances fire_st — only the FIRING
      * claimer, who wrote simple.data, may publish. */
-    struct arts_event_dep_s *dep =
-        event_node_alloc(dest_kind, destination, slot, access_mode);
+    struct arts_event_dep_s *dep = event_node_alloc(
+        dest_kind, ARTS_CHANNEL_NONE, destination, slot, access_mode);
     /* Push then re-check, against the publisher's PUBLISH CAS then drain
      * (event_simple_step, drain_simple_chain): both sides RMW deps_stack
      * with acq_rel, so whichever is later on the stack's head sees the other
@@ -778,8 +823,8 @@ void arts_handler_event_create(void *item_v, void *args_v) {
   e->self_cb = NULL;
   if (e->is_channel) {
     atomic_init(&e->channel.state, 0u);
-    arts_mpsc_init(&e->channel.data_queue);
-    arts_mpsc_init(&e->channel.dep_queue);
+    arts_mpsc_init(&e->channel.ops);
+    e->channel.waiting_head = e->channel.waiting_tail = NULL;
   } else {
     uint64_t state;
     memcpy(&state, image + offsetof(struct arts_event_s, simple.state),

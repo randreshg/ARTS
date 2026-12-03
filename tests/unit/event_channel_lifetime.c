@@ -7,8 +7,11 @@
 /// @brief Verifies that CHANNEL events do NOT auto-destroy regardless of
 ///        the number of fire generations.  Only explicit arts_event_destroy
 ///        tears the event down, and a channel destroyed while it still
-///        queues unpaired satisfies, or unpaired dependences, frees them
-///        (a Debug build checks that its count matches what it frees).
+///        holds unpaired satisfies, or unpaired dependences, frees them (a
+///        Debug build asserts that a destroyed channel is at rest: no
+///        operation counted, an empty arrival queue, a waiting side of one
+///        kind).  A channel registered as its own dependent passes a satisfy
+///        through itself once per registration.
 
 #include "arts.h"
 #include "arts/gas/route_table.h"
@@ -20,6 +23,8 @@
 #define N_GENS 100
 #define N_PAIRED 3
 #define N_UNPAIRED 5
+#define N_PASSES 3
+#define PASSED_WORD ((arts_guid_t)42)
 
 static void noop_dep(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                      arts_edt_dep_t depv[]) {
@@ -27,6 +32,22 @@ static void noop_dep(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
+}
+
+/* Receives the word after it passed through the channel N_PASSES times. */
+static void check_word(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                       arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  if (depv[0].guid != PASSED_WORD || depv[0].ptr != NULL ||
+      depv[0].mode != DB_MODE_NULL) {
+    arts_printf("FAIL: the word after %d passes through the channel is %lu "
+                "(expected %lu)\n",
+                N_PASSES, (unsigned long)depv[0].guid,
+                (unsigned long)PASSED_WORD);
+    arts_test_fail();
+  }
 }
 
 /* Gated on the noop EDTs' group. */
@@ -127,9 +148,23 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
 
+  /* A channel that is its own dependent N_PASSES times: each delivery issues
+   * the next satisfy on the same channel from inside the delivery. */
+  arts_guid_t ch_self = arts_event_create(&hint);
+  for (int i = 0; i < N_PASSES; i++) {
+    arts_event_add_dependence_to_event(ch_self, ch_self,
+                                       ARTS_EVENT_LATCH_DECR_SLOT);
+  }
+  arts_guid_t checker = arts_edt_create(
+      check_word, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+  arts_add_dependence(ch_self, checker, 0, DB_MODE_NULL);
+  arts_event_satisfy_slot(ch_self, PASSED_WORD, ARTS_EVENT_LATCH_DECR_SLOT);
+  arts_event_destroy(ch_self);
+
   arts_printf(
       "  PASS: CHANNEL persistent across %d fires; destroyed explicitly, "
-      "also with %d unpaired satisfies or dependences queued\n",
+      "also with %d unpaired satisfies or dependences queued; a "
+      "self-registered channel passes a word through itself\n",
       N_GENS, N_UNPAIRED);
   arts_guid_t f =
       arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});

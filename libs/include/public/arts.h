@@ -440,9 +440,9 @@ typedef struct {
   /** Initial latch counter.  Default 1.  Fires when a LATCH_DECR satisfy
    *  (one decrement per satisfy) brings it to exactly 0. */
   int32_t latch;
-  /** If true, this is a CHANNEL event: multi-fire FIFO with paired
-   *  satisfy/dep queues.  All other hint fields except `rank` and `guid`
-   *  are ignored.  Default false. */
+  /** If true, this is a CHANNEL event: a multi-fire FIFO that pairs
+   *  satisfies with dependents in arrival order.  All other hint fields
+   *  except `rank` and `guid` are ignored.  Default false. */
   bool channel;
   /** Pre-reserved GUID.  NULL_GUID = auto-allocate (default).  When non-zero,
    *  it is an event GUID (@c ARTS_GUID_EVENT); a GUID of another kind ends
@@ -934,7 +934,8 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
  * may be re-created afterward (the destroyed slot is indistinguishable
  * from an uninitialized slot). Any in-flight satisfies / add_dependences for
  * this GUID are routed through the OoO queue automatically.  @c NULL_GUID
- * names no event: the call does nothing and sends nothing.
+ * names no event: the call does nothing and sends nothing.  A channel's
+ * unmatched satisfactions and dependences are freed undelivered.
  */
 void arts_event_destroy(arts_guid_t guid);
 

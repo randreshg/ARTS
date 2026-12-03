@@ -352,7 +352,7 @@ for a trend.
 | plane | count | bytes each (upper bound) | at `t = 224` |
 |---|---|---|---|
 | tile payload | `t(t+1)/2` | `ts²·8` | 2.016 GB (`≈ 4·ds²`, independent of `ts`) |
-| event objects | `t(t+1)/2·(t+1)` | 224 = 128 (`arts_event_s`) + 32 (shared cb) + 64 (route slot) | 1.27 GB |
+| event objects | `t(t+1)/2·(t+1)` | 160 = 64 (`arts_event_s`) + 32 (shared cb) + 64 (route slot) | 0.91 GB |
 | task objects | `t + t(t-1) + C(t,3) + t(t+1)/2 + 2` (the generators are the `t(t+1)/2` term) | 384 = 128 (`arts_edt_s`) + `8·paramc` (≤ 40) + `40·depc` (≤ 120) + 32 + 64 | 739 MB |
 | pending dep nodes | ≤ one per `ocrAddDependence` | 32 (`arts_event_dep_s`) | ≤ 180 MB |
 
@@ -366,7 +366,7 @@ below as the ceiling.)
 Nothing on the event or task plane is ever destroyed, so those two are
 whole-run resident; the payload plane is also its own peak, since no kernel
 creates a replacement DB. Summed at the catalog arguments the object planes are
-**~2.2 GB** against **2.016 GB** of payload — about **4.2 GB**, and under
+**~1.8 GB** against **2.016 GB** of payload — about **3.8 GB**, and under
 10 GB even at a 2x allowance for allocator slack and coherence bookkeeping.
 That is **~2-4% of the 190 GB per-node budget**, and the bound is `O(t³)` in
 objects against `O(t²·ts²)` in payload, so `ds` would have to grow far past
