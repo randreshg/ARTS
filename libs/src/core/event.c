@@ -694,15 +694,22 @@ static void event_dependence_source_check(arts_guid_t event,
   }
 }
 
-void arts_event_add_dependence_to_edt(arts_guid_t event, arts_guid_t edt,
-                                      uint32_t slot,
-                                      arts_db_access_mode_t mode) {
-  event_dependence_source_check(event, edt, slot);
+/* A typed entry's destination: an EDT, checked on the calling rank, which is
+ * the only rank that can tell the program. */
+static void event_dependence_edt_check(arts_guid_t event, arts_guid_t edt,
+                                       uint32_t slot) {
   if (arts_guid_get_kind(edt) != ARTS_GUID_EDT) {
     ARTS_ERROR("dependence from %lu to %lu (slot %u): the destination is not "
                "an EDT",
                (unsigned long)event, (unsigned long)edt, slot);
   }
+}
+
+void arts_event_add_dependence_to_edt(arts_guid_t event, arts_guid_t edt,
+                                      uint32_t slot,
+                                      arts_db_access_mode_t mode) {
+  event_dependence_source_check(event, edt, slot);
+  event_dependence_edt_check(event, edt, slot);
   arts_event_add_dependence_on(NULL, event, edt, ARTS_GUID_EDT, slot, mode);
 }
 
@@ -716,6 +723,35 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
   }
   arts_event_add_dependence_on(NULL, event, dest_event, ARTS_GUID_EVENT, slot,
                                DB_MODE_NULL);
+}
+
+void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
+                                      uint32_t slot,
+                                      arts_db_access_mode_t mode) {
+  event_dependence_source_check(channel, edt, slot);
+  event_dependence_edt_check(channel, edt, slot);
+  unsigned int rank = arts_guid_get_rank(channel);
+  if (rank != arts_global_rank_id) {
+    arts_send_event_try_dependence(channel, edt, slot, rank, mode);
+    return;
+  }
+  struct arts_ooo_args_event_try_dep_s a = {
+      .channel = channel, .edt = edt, .slot = slot, .mode = mode};
+  arts_ooo_dispatch_or_defer_guid(channel, OOO_EVENT_TRY_DEPENDENCE, &a,
+                                  sizeof(a));
+}
+
+void arts_handler_event_try_dependence(void *item, void *vargs) {
+  struct arts_event_s *event = (struct arts_event_s *)item;
+  const struct arts_ooo_args_event_try_dep_s *a =
+      (const struct arts_ooo_args_event_try_dep_s *)vargs;
+  if (!event->is_channel) {
+    ARTS_ERROR("dependence from %lu to %lu (slot %u): the event is not a "
+               "channel",
+               (unsigned long)a->channel, (unsigned long)a->edt, a->slot);
+  }
+  channel_produce(event, event_node_alloc(ARTS_GUID_EDT, ARTS_CHANNEL_TRY,
+                                          a->edt, a->slot, a->mode));
 }
 
 /* ── arts_add_dependence ──────────────────────────────────────────── */
@@ -773,6 +809,19 @@ void arts_send_event_add_dependence(arts_guid_t source, arts_guid_t destination,
   packet.kind = kind;
   arts_fill_packet_header(&packet.header, sizeof(packet),
                           MSG_EVENT_ADD_DEPENDENCE);
+  arts_transport_send_async((int)rank, (char *)&packet, sizeof(packet));
+}
+
+void arts_send_event_try_dependence(arts_guid_t channel, arts_guid_t edt,
+                                    uint32_t slot, unsigned int rank,
+                                    arts_db_access_mode_t mode) {
+  struct arts_msg_event_try_dependence_packet_s packet;
+  packet.channel = channel;
+  packet.edt = edt;
+  packet.slot = slot;
+  packet.mode = mode;
+  arts_fill_packet_header(&packet.header, sizeof(packet),
+                          MSG_EVENT_TRY_DEPENDENCE);
   arts_transport_send_async((int)rank, (char *)&packet, sizeof(packet));
 }
 

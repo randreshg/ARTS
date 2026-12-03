@@ -430,9 +430,9 @@ typedef enum {
  *     `auto_destroy`, or when a declared `nb_deps` consumer count reaches
  *     zero.  A satisfy past the fire is silently absorbed while the event
  *     lingers.
- *   - channel — multi-fire FIFO; each satisfy is paired with one
- *     `add_dependence` in arrival order.  All fields except `rank` and
- *     `guid` are ignored.
+ *   - channel — multi-fire FIFO; it pairs satisfies with dependences and
+ *     tries in arrival order.  All fields except `rank` and `guid` are
+ *     ignored.
  *  @{ */
 typedef struct {
   /** Target node rank.  ARTS_HINT_CURRENT_RANK = current node (default). */
@@ -441,8 +441,8 @@ typedef struct {
    *  (one decrement per satisfy) brings it to exactly 0. */
   int32_t latch;
   /** If true, this is a CHANNEL event: a multi-fire FIFO that pairs
-   *  satisfies with dependents in arrival order.  All other hint fields
-   *  except `rank` and `guid` are ignored.  Default false. */
+   *  satisfies with dependences and tries in arrival order.  All other hint
+   *  fields except `rank` and `guid` are ignored.  Default false. */
   bool channel;
   /** Pre-reserved GUID.  NULL_GUID = auto-allocate (default).  When non-zero,
    *  it is an event GUID (@c ARTS_GUID_EVENT); a GUID of another kind ends
@@ -499,7 +499,8 @@ typedef struct {
                        .nb_deps = (n),                                         \
                        .guid = NULL_GUID})
 
-/** OCR CHANNEL_T — multi-fire FIFO event. */
+/** OCR CHANNEL_T — multi-fire FIFO event that pairs satisfies with
+ *  dependences and tries in arrival order. */
 #define ARTS_EVENT_HINT_CHANNEL                                                \
   ((arts_event_hint_t){                                                        \
       .rank = ARTS_HINT_CURRENT_RANK, .channel = true, .guid = NULL_GUID})
@@ -797,12 +798,12 @@ void arts_edt_set_result(arts_guid_t result_guid);
  * the route-slot detach cannot free it mid-flight).  The EDT's run state is
  * therefore NOT the constraint.
  *
- * The caller MUST NOT access the EDT's GUID via arts_add_dependence or
- * arts_event_add_dependence_to_edt (as destination) or arts_edt_satisfy*
- * concurrently with, or after, the destroy: using a destroyed GUID is
- * undefined, and a satisfy racing the destroy is the one genuinely unsafe
- * interleaving.  In practice the safe pattern is to cancel a just-created EDT
- * before wiring any dependence into it.
+ * The caller MUST NOT access the EDT's GUID via arts_add_dependence,
+ * arts_event_add_dependence_to_edt or arts_event_try_dependence_to_edt (as
+ * destination) or arts_edt_satisfy* concurrently with, or after, the destroy:
+ * using a destroyed GUID is undefined, and a satisfy racing the destroy is the
+ * one genuinely unsafe interleaving.  In practice the safe pattern is to
+ * cancel a just-created EDT before wiring any dependence into it.
  *
  * A completed EDT needs no destroy: its completion retires its GUID, and a
  * destroy that reaches the home after that waits for the GUID's next install.
@@ -898,10 +899,10 @@ void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
  * fire is served at once from the data the event keeps while it lingers:
  * until @c arts_event_destroy, and not on an @c auto_destroy event, which is
  * reclaimed at its fire, nor on a counted event whose declared dependents
- * have all registered.  A @c channel event has no such state: it pairs each
- * registration with one satisfy, in FIFO order.  Home-routed: the event's
- * home rank does the work (forwarded via MSG_EVENT_ADD_DEPENDENCE when
- * @p event is remote).
+ * have all registered.  A @c channel event has no such state: it gives each
+ * registration one satisfy, in the arrival order of its satisfies,
+ * dependences and tries.  Home-routed: the event's home rank does the work
+ * (forwarded via MSG_EVENT_ADD_DEPENDENCE when @p event is remote).
  *
  * The entry, not the GUID, tells the event's home what its dependent is, so
  * the calling rank checks both names first: an @p event that is not an event
@@ -928,14 +929,42 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
                                         arts_guid_t dest_event, uint32_t slot);
 
 /**
+ * @brief Try a channel for an EDT's slot, without queueing.
+ *
+ * Home-routed, like @c arts_event_add_dependence_to_edt: at the home of
+ * @p channel, in the one arrival order of the channel's satisfies,
+ * dependences and tries, the oldest satisfy no dependence or try has taken is
+ * delivered to @p edt's @p slot with @p mode, as a dependence registered at
+ * that moment would receive it; when none is left, the slot is satisfied with
+ * @c NULL_GUID in @c DB_MODE_NULL and the try leaves nothing on the channel.
+ * In @c DB_MODE_NULL a taken satisfy whose data is @c NULL_GUID reads like a
+ * try that took nothing; a program that must tell them apart tries in
+ * @c DB_MODE_RO or @c DB_MODE_RW, or satisfies the channel with non-null
+ * words.
+ *
+ * A try that reaches the home while no event is installed under @p channel
+ * waits, as a dependence does, for the next create of that GUID and is
+ * decided against it; with no later create it is never answered.
+ *
+ * The calling rank checks both names first: a @p channel that is not an
+ * event or an @p edt that is not an EDT ends the run with a fatal error
+ * naming both GUIDs.  That the event is a channel is checked at its home,
+ * which ends the run there with a fatal error naming both GUIDs and the slot,
+ * since the caller, possibly on another rank, cannot be told.
+ */
+void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
+                                      uint32_t slot,
+                                      arts_db_access_mode_t mode);
+
+/**
  * @brief Release a generic event.
  *
  * Removes the route_table entry via atomic claim-and-NULL.  The same GUID
  * may be re-created afterward (the destroyed slot is indistinguishable
- * from an uninitialized slot). Any in-flight satisfies / add_dependences for
- * this GUID are routed through the OoO queue automatically.  @c NULL_GUID
- * names no event: the call does nothing and sends nothing.  A channel's
- * unmatched satisfactions and dependences are freed undelivered.
+ * from an uninitialized slot). Any in-flight satisfies, add_dependences and
+ * tries for this GUID are routed through the OoO queue automatically.
+ * @c NULL_GUID names no event: the call does nothing and sends nothing.  A
+ * channel's unmatched satisfactions and dependences are freed undelivered.
  */
 void arts_event_destroy(arts_guid_t guid);
 

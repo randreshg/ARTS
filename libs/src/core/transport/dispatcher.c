@@ -109,6 +109,17 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                                     sizeof(a));
     break;
   }
+  case MSG_EVENT_TRY_DEPENDENCE: {
+    struct arts_msg_event_try_dependence_packet_s *pack =
+        (struct arts_msg_event_try_dependence_packet_s *)(packet);
+    struct arts_ooo_args_event_try_dep_s a = {.channel = pack->channel,
+                                              .edt = pack->edt,
+                                              .slot = pack->slot,
+                                              .mode = pack->mode};
+    arts_ooo_dispatch_or_defer_guid(pack->channel, OOO_EVENT_TRY_DEPENDENCE, &a,
+                                    sizeof(a));
+    break;
+  }
   case MSG_EDT_CREATE: {
     ARTS_DEBUG("EDT Create Received");
     struct arts_msg_object_blob_packet_s *pack =

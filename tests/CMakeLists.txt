@@ -103,6 +103,10 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     null_guid_names_nothing
     edt_null_guid_db_mode
     event_channel_lifetime
+    event_channel_try
+    event_channel_lock
+    event_channel_semaphore
+    event_try_refused_at_home
     multinode_edt
     multinode_event_types
     launcher_children_inherit_stdout
@@ -1140,6 +1144,10 @@ arts_add_dependence_refusals(to_edt "the source is not an event"
     null-edt db-edt edt-edt)
 arts_add_dependence_refusals(to_edt "the destination is not an EDT"
     event-null event-db event-event)
+arts_add_dependence_refusals(try "the source is not an event"
+    null-edt db-edt edt-edt)
+arts_add_dependence_refusals(try "the destination is not an EDT"
+    event-null event-db event-event)
 arts_add_dependence_refusals(to_event "the source is not an event"
     null-event db-event edt-event)
 arts_add_dependence_refusals(to_event "the destination is not an event"
@@ -1167,6 +1175,52 @@ foreach(_t null_guid_names_nothing null_guid_names_nothing_2n_9w_1p)
         FAIL_REGULAR_EXPRESSION
         "FAIL:;QUIESCENCE-DEBUG:;Cannot send to rank")
 endforeach()
+
+# The try of a channel: its answer is the oldest unmatched satisfy in the try's
+# mode, or NULL_GUID in DB_MODE_NULL with nothing left on the channel, decided
+# in the one arrival order of the channel's home.  The lock and the semaphore
+# drive the same decision from setters, testers and holders on every rank, the
+# fuzz variants with two progress threads.  Their shutdowns are quiescent, so a
+# marker of the teardown's walk fails them.
+register_single_node_test(event_channel_try TIMEOUT 30)
+register_multinode_test(event_channel_try TIMEOUT 60)
+register_single_node_test(event_channel_lock TIMEOUT 60)
+register_multinode_test(event_channel_lock TIMEOUT 120)
+register_single_node_test(event_channel_semaphore TIMEOUT 60)
+register_multinode_test(event_channel_semaphore TIMEOUT 120)
+if(ARTS_DEBUG_INJECTION)
+    arts_test_cfg(_cfg 2n_8w_2p)
+    foreach(_p event_channel_lock event_channel_semaphore)
+        arts_add_multinode_test(${_p}_2n_8w_2p_fuzz COMMAND ${_p})
+        arts_test_properties(${_p}_2n_8w_2p_fuzz PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 240
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_SCHED_FUZZ=25")
+    endforeach()
+endif()
+foreach(_p event_channel_try event_channel_lock event_channel_semaphore)
+    set(_variants ${_p} ${_p}_2n_9w_1p ${_p}_4n_4w_1p ${_p}_2n_8w_2p)
+    if(ARTS_DEBUG_INJECTION AND NOT _p STREQUAL "event_channel_try")
+        list(APPEND _variants ${_p}_2n_8w_2p_fuzz)
+    endif()
+    arts_test_properties(${_variants} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: ${_p}"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+
+# A try of an event that is no channel is fatal at the event's home: in the
+# caller's own process on one rank, and on two in the last rank, whose exit the
+# spawner reports.
+register_single_node_test(event_try_refused_at_home TIMEOUT 30 STATUS 1)
+set_tests_properties(event_try_refused_at_home PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "dependence from [0-9]+ to [0-9]+ \\(slot 3\\): the event is not a channel")
+register_multinode_test(event_try_refused_at_home TIMEOUT 30 STATUS 1
+                        VARIANTS 2n_9w_1p)
+arts_test_properties(event_try_refused_at_home_2n_9w_1p PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "dependence from [0-9]+ to [0-9]+ \\(slot 3\\): the event is not a channel")
 endif()
 
 # db_word_names_no_block: a word that names no data block, in a slot that takes

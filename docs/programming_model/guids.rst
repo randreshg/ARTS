@@ -233,7 +233,7 @@ whose route slot the object occupies:
 
 - **The slot is empty:** the create installs its object, then replays the
   messages that reached the GUID before it (a satisfy, a dependence, a
-  destroy).
+  channel's try, a destroy).
 - **The slot holds a live object:** the create waits, parked on the slot.
   Nothing is replaced, dropped or reported.  When the occupant's life ends —
   its destroy, or, for an EDT, its completion — the parked create installs
@@ -329,9 +329,9 @@ returns a block's name to its size class when the block's destroy round ends,
 and a later create of the class on that rank may issue it for another block.  The
 name of a block of a GPU kind (``ARTS_DB_GPU``, ``ARTS_DB_GPU_PIN``) is never
 returned.
-Destroy, dependence, satisfy and acquire are fire-and-forget, as is the create
-of an event or an EDT; a data-block create whose home is another rank waits
-for the home's answer; that create, a release (an explicit one, the one a
+Destroy, dependence, try, satisfy and acquire are fire-and-forget, as is the
+create of an event or an EDT; a data-block create whose home is another rank
+waits for the home's answer; that create, a release (an explicit one, the one a
 destroy runs on its caller's own hold, or the EDT's end), a downgrade and a
 publish are the only points where a coherence protocol may wait, so no task's
 time includes a round trip it does not need; a message for an EDT or an event
@@ -347,13 +347,13 @@ from its create and names one block at a time.
 
 A GUID carries no generation.  Telling one generation of a label from the
 next would need every message that names the GUID — satisfies, dependences,
-EDT parameters, coherence messages — to carry the generation as well, the
-piggybacked state the coherence protocols are designed without, or a create
+tries, EDT parameters, coherence messages — to carry the generation as well,
+the piggybacked state the coherence protocols are designed without, or a create
 or destroy that waits for a reply.  Neither is provided, so in a program
 that reuses a label a message meant for one generation can be applied to
-another: a satisfy or dependence registration that reaches the slot while the
-previous generation is still installed (before the event's destroy or the
-EDT's completion) is applied to it.  A program written to ARTS's model,
+another: a satisfy, a dependence registration or a try that reaches the slot
+while the previous generation is still installed (before the event's destroy
+or the EDT's completion) is applied to it.  A program written to ARTS's model,
 with a fresh GUID for every object, never meets this.  Where an OCR program
 reuses a label, or creates one label from two tasks (undefined, above), the
 fix belongs in the program: one creator per label, and a fresh label for

@@ -227,6 +227,7 @@ void arts_handler_event_satisfy_slot(void *i, void *a) { noncreate(i, a); }
 void arts_handler_edt_create(void *i, void *a) { unexpected(i, a); }
 void arts_handler_edt_satisfy_slot(void *i, void *a) { unexpected(i, a); }
 void arts_handler_event_add_dependence(void *i, void *a) { unexpected(i, a); }
+void arts_handler_event_try_dependence(void *i, void *a) { unexpected(i, a); }
 void arts_handler_edt_destroy(void *i, void *a) { unexpected(i, a); }
 void arts_handler_event_destroy(void *i, void *a) { unexpected(i, a); }
 

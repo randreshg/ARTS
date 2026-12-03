@@ -138,8 +138,10 @@ _Static_assert(MSG_DB_FLUSH_ANNOUNCE == 43,
 _Static_assert(MSG_DB_FLUSH_CTS == 44, "ordinal MSG_DB_FLUSH_CTS drifted");
 _Static_assert(MSG_DB_CACHE_DESTROY_ACK == 45,
                "ordinal MSG_DB_CACHE_DESTROY_ACK drifted");
-_Static_assert(MSG_COUNT == 46,
-               "MSG_COUNT drifted (wire-compat: must be 46 in all configs)");
+_Static_assert(MSG_EVENT_TRY_DEPENDENCE == 46,
+               "ordinal MSG_EVENT_TRY_DEPENDENCE drifted");
+_Static_assert(MSG_COUNT == 47,
+               "MSG_COUNT drifted (wire-compat: must be 47 in all configs)");
 
 /* ===== (1b) the bootstrap address frame is wire too, and its header
  * transfer's size is computed from offsetof(addr) on BOTH sides of the
@@ -180,6 +182,20 @@ _Static_assert(sizeof(struct arts_msg_add_dependence_packet_s) == 44,
                "add_dependence sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_add_dependence_packet_s, kind) == 40,
                "add_dependence kind drifted");
+_Static_assert(sizeof(struct arts_msg_event_try_dependence_packet_s) == 40,
+               "event_try_dependence sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_event_try_dependence_packet_s,
+                        channel) == 16,
+               "event_try_dependence channel drifted");
+_Static_assert(offsetof(struct arts_msg_event_try_dependence_packet_s, edt) ==
+                   24,
+               "event_try_dependence edt drifted");
+_Static_assert(offsetof(struct arts_msg_event_try_dependence_packet_s, slot) ==
+                   32,
+               "event_try_dependence slot drifted");
+_Static_assert(offsetof(struct arts_msg_event_try_dependence_packet_s, mode) ==
+                   36,
+               "event_try_dependence mode drifted");
 _Static_assert(sizeof(struct arts_msg_edt_satisfy_slot_packet_s) == 40,
                "edt_satisfy_slot sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_event_satisfy_slot_packet_s) == 36,

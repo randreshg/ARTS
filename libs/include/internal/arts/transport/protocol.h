@@ -165,6 +165,9 @@ enum arts_msg_type {
    * whether its lookup hit or missed, echoing the home's token. */
   MSG_DB_CACHE_DESTROY_ACK,
 
+  /* A try of a channel for an EDT's slot, routed to the channel's home. */
+  MSG_EVENT_TRY_DEPENDENCE,
+
   MSG_COUNT, /* sentinel — keep last: the number of message types */
 };
 
@@ -199,6 +202,17 @@ struct ARTS_PACKED arts_msg_add_dependence_packet_s {
   uint32_t slot;
   arts_db_access_mode_t mode;
   arts_guid_kind_t kind;
+};
+
+/* A try of the channel `channel` for `edt`'s `slot`: the channel's home answers
+ * it with the oldest unmatched satisfy in `mode`, or NULL_GUID in
+ * DB_MODE_NULL. */
+struct ARTS_PACKED arts_msg_event_try_dependence_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t channel;
+  arts_guid_t edt;
+  uint32_t slot;
+  arts_db_access_mode_t mode;
 };
 
 /* A satisfy carries a GUID/value reference only — fixed size, no trailing

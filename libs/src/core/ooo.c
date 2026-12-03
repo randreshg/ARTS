@@ -45,9 +45,10 @@
 #include <string.h> /* memcpy (OoO payload alloc) */
 
 #include "arts.h"
-#include "arts/edt.h"   /* arts_handler_edt_satisfy_slot[_ptr], arts_get_depv */
+#include "arts/edt.h" /* arts_handler_edt_create / satisfy_slot / destroy */
 #include "arts/edt_context.h" /* arts_current_edt (the force-defer check) */
-#include "arts/event.h" /* arts_handler_event_satisfy_slot / add_dependence */
+#include "arts/event.h" /* arts_handler_event_satisfy_slot / add_dependence /
+                           try_dependence */
 #include "arts/gas/route_table.h"
 #include "arts/system/print.h" /* ARTS_WARN / ARTS_INFO */
 #include "arts/system/schedfuzz.h"
@@ -99,7 +100,7 @@
 /* ===== g_ooo_table — kind → replay handler ================================
  * Each handler replays the operation against the now-installed target: the
  * operation's pure (item, args) body (arts_handler_edt_satisfy_slot,
- * arts_handler_event_satisfy_slot, arts_handler_db_*, ...), which runs on the
+ * arts_handler_event_satisfy_slot, ...), which runs on the
  * acquired object, or a driver entry whose own lookup HITs during a drain
  * (drain runs post-install) and takes its inline hit path.  Neither re-enters
  * dispatch_or_defer for the drained GUID — so a replay is one level deep,
@@ -107,13 +108,13 @@
  * pure bodies, and the slot for the create bodies. */
 
 /* EDT satisfy + destroy handlers live in edt.c
- * (arts_handler_edt_satisfy_slot[_ptr], arts_handler_edt_destroy) — pure cores
+ * (arts_handler_edt_satisfy_slot, arts_handler_edt_destroy) — pure cores
  * that write the acquired EDT's dep slot / detach the slot on destroy. */
 
-/* Event satisfy / add-dependence / destroy handlers live in event.c
- * (arts_handler_event_satisfy_slot / arts_handler_event_add_dependence /
- * arts_handler_event_destroy) — pure cores that operate on the acquired
- * event. */
+/* Event satisfy / add-dependence / try-dependence / destroy handlers live in
+ * event.c (arts_handler_event_satisfy_slot, arts_handler_event_add_dependence,
+ * arts_handler_event_try_dependence, arts_handler_event_destroy) — pure cores
+ * that operate on the acquired event. */
 
 /* Event/EDT destroy replay bodies are the wire handlers themselves
  * (arts_handler_event_destroy / arts_handler_edt_destroy) — pure (item, args)
@@ -128,6 +129,7 @@ static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_EVENT_SATISFY_SLOT] = arts_handler_event_satisfy_slot,
     [OOO_EDT_SATISFY_SLOT] = arts_handler_edt_satisfy_slot,
     [OOO_EVENT_ADD_DEPENDENCE] = arts_handler_event_add_dependence,
+    [OOO_EVENT_TRY_DEPENDENCE] = arts_handler_event_try_dependence,
     [OOO_EDT_DESTROY] = arts_handler_edt_destroy,
     [OOO_EVENT_DESTROY] = arts_handler_event_destroy,
 };

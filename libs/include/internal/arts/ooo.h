@@ -87,6 +87,7 @@ enum arts_ooo_kind {
   OOO_EVENT_SATISFY_SLOT, /* → arts_handler_event_satisfy_slot */
   OOO_EDT_SATISFY_SLOT,     /* → arts_handler_edt_satisfy_slot */
   OOO_EVENT_ADD_DEPENDENCE, /* → arts_handler_event_add_dependence */
+  OOO_EVENT_TRY_DEPENDENCE, /* → arts_handler_event_try_dependence */
   /* Lifecycle destroy replay kinds (before-create wire reorder): a DESTROY that
    * reaches home ahead of the object's CREATE defers here and replays once the
    * create handler installs+drains. */
@@ -186,6 +187,13 @@ struct arts_ooo_args_event_add_dep_s {
   uint32_t slot;
   arts_db_access_mode_t mode;
   arts_guid_kind_t kind; /* what `destination` is: an EDT or an event */
+};
+
+struct arts_ooo_args_event_try_dep_s {
+  arts_guid_t channel;
+  arts_guid_t edt;
+  uint32_t slot;
+  arts_db_access_mode_t mode;
 };
 
 /* Event / EDT destroy replay (before-create reorder): the guid is enough to

@@ -72,6 +72,7 @@ static_assert(offsetof(struct arts_event_dep_s, link) == 0,
 /* OoO replay handlers (g_ooo_table) — operate on the acquired event. */
 void arts_handler_event_satisfy_slot(void *item, void *args);
 void arts_handler_event_add_dependence(void *item, void *args);
+void arts_handler_event_try_dependence(void *item, void *args);
 void arts_handler_event_destroy(void *item, void *args);
 /* OOO_EVENT_CREATE body: installs the event the args carry into the empty
  * slot of its GUID (`item`), or parks the create behind an object that took
@@ -109,6 +110,9 @@ void arts_event_add_dependence_on(arts_shared_ptr_t h, arts_guid_t source,
 void arts_send_event_add_dependence(arts_guid_t source, arts_guid_t destination,
                                     arts_guid_kind_t kind, uint32_t slot,
                                     unsigned int rank,
+                                    arts_db_access_mode_t mode);
+void arts_send_event_try_dependence(arts_guid_t channel, arts_guid_t edt,
+                                    uint32_t slot, unsigned int rank,
                                     arts_db_access_mode_t mode);
 void arts_send_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
                                   uint32_t slot);

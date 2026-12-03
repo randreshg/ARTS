@@ -13,14 +13,17 @@
  *   - arts_event_add_dependence_to_edt: a source that is not an event, or a
  *     destination that is not an EDT;
  *   - arts_event_add_dependence_to_event: a source or a destination that is
- *     not an event.
+ *     not an event;
+ *   - arts_event_try_dependence_to_edt: a source that is not an event, or a
+ *     destination that is not an EDT (that the event is a channel is checked
+ *     at its home, not here).
  *
- * argv[1] names the entry (polymorphic, to_edt, to_event) and argv[2] the pair
- * as "<source>-<destination>", each of null, db, event, edt or oddvalue.  Every
- * word but null and oddvalue is a live object the test made: a data block it
- * created and released, an event, an EDT that waits for a dependence nothing
- * satisfies; oddvalue is the word 5, which has its lowest bit set and names
- * no object.
+ * argv[1] names the entry (polymorphic, to_edt, to_event, try) and argv[2]
+ * the pair as "<source>-<destination>", each of null, db, event, edt or
+ * oddvalue.  Every word but null and oddvalue is a live object the test made:
+ * a data block it created and released, an event, an EDT that waits for a
+ * dependence nothing satisfies; oddvalue is the word 5, which has its lowest
+ * bit set and names no object.
  * A call that is let through returns, and the run then ends with status 0 and
  * without the error line.
  */
@@ -95,9 +98,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_add_dependence_to_edt(source, destination, 3, DB_MODE_NULL);
   } else if (strcmp(entry, "to_event") == 0) {
     arts_event_add_dependence_to_event(source, destination, 3);
+  } else if (strcmp(entry, "try") == 0) {
+    arts_event_try_dependence_to_edt(source, destination, 3, DB_MODE_NULL);
   } else {
     arts_printf("FAIL: add_dependence_refused: '%s' is none of polymorphic, "
-                "to_edt, to_event\n",
+                "to_edt, to_event, try\n",
                 entry);
     arts_abort(2);
   }
