@@ -46,6 +46,7 @@
 #include <string.h>
 
 #include "arts/edt_context.h" /* arts_current_edt + run-start/end ctx hooks */
+#include "arts/edt_queue.h"   /* each operation's admission */
 #include "arts/event.h"       /* arts_event_create_held, arts_event_*_on */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
@@ -124,12 +125,64 @@ void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
   }
 }
 
+/* An EDT create's install or send, with what it needs at its turn: the built
+ * object, the create's until the engine installs it or the send takes it, and
+ * the fresh reservation of a minted GUID (NULL for a GUID the caller named). */
+struct edt_install_s {
+  struct arts_edt_s *edt;
+  arts_route_item_t *slot;
+  arts_guid_t guid;
+  unsigned int rank;
+};
+static_assert(sizeof(struct edt_install_s) <= ARTS_EDT_QUEUE_ARGS,
+              "an EDT create's install fits a queued operation");
+
+/* Its own code takes everything from its arguments; the engine it enters runs
+ * on the thread that runs the frame, the caller at the call or the holder of
+ * the creating EDT's queue at its turn, and uses that thread's own state as
+ * any handler's dispatch does. */
+static inline void edt_install(struct arts_edt_s *edt, arts_route_item_t *slot,
+                               arts_guid_t guid, unsigned int rank) {
+  if (rank != arts_global_rank_id) {
+    arts_send_object_blob(rank, guid, (void *)edt,
+                          (unsigned int)arts_edt_total_size(edt),
+                          MSG_EDT_CREATE, arts_free);
+    return;
+  }
+  /* The engine installs this very object; it is the create's until then. */
+  struct arts_ooo_args_create_local_s a = {
+      .size = ARTS_OOO_CREATE_ADOPT, .guid = guid, .descriptor = edt};
+  if (slot != NULL) {
+    arts_ooo_dispatch_or_defer(slot, NULL, OOO_EDT_CREATE, guid, &a, sizeof(a));
+  } else {
+    arts_ooo_dispatch_or_defer_guid(guid, OOO_EDT_CREATE, &a, sizeof(a));
+  }
+}
+
+static void edt_install_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct edt_install_s in;
+  memcpy(&in, args, sizeof(in));
+  edt_install(in.edt, in.slot, in.guid, in.rank);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void edt_install_queued(
+    struct arts_edt_queue_s *q, struct arts_edt_s *edt, arts_route_item_t *slot,
+    arts_guid_t guid, unsigned int rank) {
+  struct edt_install_s in = {
+      .edt = edt, .slot = slot, .guid = guid, .rank = rank};
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_SYNC_OP, guid, edt_install_run, &in,
+                       sizeof(in));
+}
+
 /*
  * arts_edt_create_core — build an EDT (header + paramv + depv), assign its
  * GUID, copy its parameters and join its group, then hand it to its
  * home: a remote home receives the serialized image; on the local home the
  * built object itself enters the OoO engine, where the OOO_EDT_CREATE body
- * installs it (or parks it behind a live occupant of the GUID).
+ * installs it (or parks it behind a live occupant of the GUID).  The hand-off
+ * is a synchronizing operation of the creating EDT on the new GUID; the rest,
+ * the group's join INCR included, runs at the call.
  */
 bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
                           arts_guid_t *guid, unsigned int rank,
@@ -221,7 +274,11 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
      * thread), except under a GPU wrapper with invalidations outstanding:
      * there the INCR is held back until the wrapper's drain and goes by GUID,
      * so the member's DECR can overtake it.  The member's reference is taken
-     * all the same. */
+     * all the same.  The INCR asks no admission: one that runs before its
+     * turn only delays a fire, and the creator lowers a group's latch only
+     * after its last direct create of a member (the group's contract; its own
+     * end's DECR follows its body), so no queued operation of the creator
+     * lowers this latch first. */
     arts_event_satisfy_slot_on(group, parent_group, NULL_GUID,
                                ARTS_EVENT_LATCH_INCR_SLOT);
   }
@@ -267,6 +324,7 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   /* Counted before the EDT can be seen, so a record taken at an end it causes
    * includes the create. */
   INCREMENT_NUM_EDT_CREATE_BY(1);
+  struct arts_edt_queue_s *q = creator != NULL ? creator->q : NULL;
   if (rank != arts_global_rank_id) {
     /* Remote EDT: serialise and send to the target node.  A task's
      * serialized form is the one control message whose size the PROGRAM
@@ -281,19 +339,30 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
                  (unsigned long long)ARTS_NET_MSG_MAX);
     }
     ARTS_INFO("EDT[Guid:%lu] remote move to rank %u", *guid, rank);
-    arts_send_object_blob(rank, *guid, (void *)edt,
-                          (unsigned int)arts_edt_total_size(edt),
-                          MSG_EDT_CREATE, arts_free);
+    if (q != NULL) {
+      edt_install_queued(q, edt, NULL, *guid, rank);
+    } else {
+      arts_send_object_blob(rank, *guid, (void *)edt,
+                            (unsigned int)arts_edt_total_size(edt),
+                            MSG_EDT_CREATE, arts_free);
+    }
   } else {
     /* The engine installs this very object; it is the create's until then. */
     struct arts_ooo_args_create_local_s a = {
         .size = ARTS_OOO_CREATE_ADOPT, .guid = *guid, .descriptor = edt};
     if (minted) {
-      /* Minted above and named to no one yet. */
+      /* Minted above and named to no one yet: reserved before the caller
+       * learns the GUID, even when the install takes its turn later. */
       arts_route_item_t *slot;
       arts_route_table_reserve_fresh(*guid, &slot);
-      arts_ooo_dispatch_or_defer(slot, NULL, OOO_EDT_CREATE, *guid, &a,
-                                 sizeof(a));
+      if (q != NULL) {
+        edt_install_queued(q, edt, slot, *guid, rank);
+      } else {
+        arts_ooo_dispatch_or_defer(slot, NULL, OOO_EDT_CREATE, *guid, &a,
+                                   sizeof(a));
+      }
+    } else if (q != NULL) {
+      edt_install_queued(q, edt, NULL, *guid, rank);
     } else {
       arts_ooo_dispatch_or_defer_guid(*guid, OOO_EDT_CREATE, &a, sizeof(a));
     }
@@ -369,8 +438,13 @@ static void arts_edt_free(struct arts_edt_s *edt) {
    * every lifetime end (run completion, cancel, destroy) with no double
    * free.  The group reference goes here too, after every frame that borrowed
    * it (the body, the completion's or a destroy's DECR) has dropped its count
-   * on the EDT. */
+   * on the EDT.  So does the queue block (NULL for an EDT that never cut):
+   * until the EDT's last count, which the queue's FINAL put-down or a record's
+   * continuation may drop, a closer holding a count may still claim it. */
   arts_shared_release(&edt->group_ref);
+  if (edt->q != NULL) {
+    arts_edt_queue_free(edt->q);
+  }
   arts_free(edt->dep_acq);
   arts_free(edt);
 }
@@ -432,16 +506,11 @@ void arts_send_edt_destroy(unsigned int home_rank, arts_guid_t guid) {
   arts_transport_send_async((int)home_rank, (char *)&packet, sizeof(packet));
 }
 
-/* arts_edt_destroy — API: destroy an EDT by GUID.
- *   NULL_GUID    → nothing: it names no EDT, and nothing is routed by it;
- *   home != self → MSG_EDT_DESTROY wire (handler runs on the home rank);
- *   home == self → dispatch_or_defer (run the destroy body on the live EDT, or
- *                  defer on the slot until the EDT installs — symmetric with
- * the RX path and the satisfy path's local-home branch). */
-void arts_edt_destroy(arts_guid_t guid) {
-  if (guid == NULL_GUID) {
-    return;
-  }
+/* The destroy's routing.  Its own code takes everything from its argument;
+ * what it calls (the out-of-order engine, a group's fire that readies an EDT)
+ * runs on the thread that runs the frame, at the call or at its turn, and uses
+ * that thread's own state. */
+static void edt_destroy_route(arts_guid_t guid) {
   /* A GUID's home rank is authoritative; an EDT homed elsewhere is destroyed
    * at its home (the route_table entry + group accounting live there).
    */
@@ -452,6 +521,40 @@ void arts_edt_destroy(arts_guid_t guid) {
   }
   struct arts_ooo_args_edt_destroy_s a = {.guid = guid};
   arts_ooo_dispatch_or_defer_guid(guid, OOO_EDT_DESTROY, &a, sizeof(a));
+}
+
+static void edt_destroy_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  arts_guid_t guid;
+  memcpy(&guid, args, sizeof(guid));
+  edt_destroy_route(guid);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void edt_destroy_queued(
+    struct arts_edt_queue_s *q, arts_guid_t guid) {
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_SYNC_OP, guid, edt_destroy_run, &guid,
+                       sizeof(guid));
+}
+
+/* arts_edt_destroy — API: destroy an EDT by GUID.
+ *   NULL_GUID    → nothing: it names no EDT, and nothing is routed by it;
+ *   home != self → MSG_EDT_DESTROY wire (handler runs on the home rank);
+ *   home == self → dispatch_or_defer (run the destroy body on the live EDT, or
+ *                  defer on the slot until the EDT installs — symmetric with
+ * the RX path and the satisfy path's local-home branch).
+ * A synchronizing operation of the running EDT: the destroyed EDT's home
+ * DECRs its group in its stead, which can fire the group, so the destroy
+ * waits behind every live entry of the running EDT. */
+void arts_edt_destroy(arts_guid_t guid) {
+  if (guid == NULL_GUID) {
+    return;
+  }
+  struct arts_edt_queue_s *q = arts_current_edt_queue();
+  if (q != NULL) {
+    edt_destroy_queued(q, guid);
+  } else {
+    edt_destroy_route(guid);
+  }
 }
 
 void *arts_get_depv(void *edt_ptr) {
@@ -471,20 +574,22 @@ void *arts_get_depv(void *edt_ptr) {
 /*
  * arts_edt_satisfy_slot — Satisfy one dependency slot on an EDT.
  *
- * Four dispatch paths:
+ * Five dispatch paths:
  *   1. GPU LC invalidation drain (current EDT has pending device-replica
  * invalidations) → force-defer on the wrapper's slot so the replay is ordered
  * after it drains.
- *   2. Local EDT found in route table → write the dep slot and
+ *   2. An operation of the running EDT that its queue does not admit at the
+ *      call → appended there; at its turn it takes path 3, 4 or 5.
+ *   3. Local EDT found in route table → write the dep slot and
  *      atomically decrement depc_needed.  If this was the last
  *      dependency (depc_needed hits 0), call arts_handle_ready_edt.
- *   3. Local EDT NOT found (still RESERVED or not yet created) →
+ *   4. Local EDT NOT found (still RESERVED or not yet created) →
  *      dispatch_or_defer on its slot; replayed when the EDT installs.
- *   4. Remote EDT → forward the signal over the network.
+ *   5. Remote EDT → forward the signal over the network.
  *
- * The OoO replay re-issues arts_edt_satisfy_slot for the target, so the inline
- * hit path above (case 2) IS the single copy of the satisfy logic — the OoO
- * handler does not duplicate it.
+ * Paths 3 and 4 run the OoO body arts_handler_edt_satisfy_slot on the
+ * installed EDT, at once or when it installs, and its edt_apply_satisfy is the
+ * single copy of the satisfy logic.
  */
 
 /* Defer a satisfy on `edt_guid`'s slot (dispatch-or-defer).  A satisfy
@@ -553,7 +658,39 @@ void arts_handler_edt_satisfy_slot(void *item, void *vargs) {
   edt_apply_satisfy((struct arts_edt_s *)item, a->slot, a->data_guid, a->mode);
 }
 
-/* arts_edt_satisfy_slot — OCR-standard API: supply depv[slot] on an EDT.
+/* The satisfy's routing.  Its own code takes everything from its arguments;
+ * what it calls (the out-of-order engine, a satisfy that readies the EDT) runs
+ * on the thread that runs the frame, at the call or at its turn, and uses that
+ * thread's own state. */
+static void edt_satisfy_route(arts_guid_t edt_guid, uint32_t slot,
+                              arts_guid_t data_guid,
+                              arts_db_access_mode_t mode) {
+  if (arts_guid_get_rank(edt_guid) == arts_global_rank_id) {
+    /* Local home: acquire-or-defer; the handler supplies the dep slot. */
+    edt_defer_satisfy(edt_guid, data_guid, slot, mode);
+  } else {
+    /* Remote home: the satisfy message carries the reference. */
+    arts_send_edt_satisfy_slot(edt_guid, data_guid, slot, mode);
+  }
+}
+
+static void edt_satisfy_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct arts_ooo_args_edt_satisfy_s a;
+  memcpy(&a, args, sizeof(a));
+  edt_satisfy_route(a.edt_guid, a.slot, a.data_guid, a.mode);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void edt_satisfy_queued(
+    struct arts_edt_queue_s *q, arts_guid_t edt_guid, uint32_t slot,
+    arts_guid_t data_guid, arts_db_access_mode_t mode) {
+  struct arts_ooo_args_edt_satisfy_s a = {
+      .edt_guid = edt_guid, .data_guid = data_guid, .slot = slot, .mode = mode};
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_SYNC_OP, edt_guid, edt_satisfy_run, &a,
+                       sizeof(a));
+}
+
+/* Supply depv[slot] on an EDT; with `op`, as an operation of the running EDT.
  *   NULL_GUID as the EDT → nothing, before any count: it names no EDT, and
  *                  nothing is routed by it;
  *   home == self → dispatch_or_defer (acquire the EDT → run the handler, or
@@ -561,17 +698,22 @@ void arts_handler_edt_satisfy_slot(void *item, void *vargs) {
  *   home != self → MSG_EDT_SATISFY_SLOT wire (handler runs on the home rank);
  *   GPU LC (wrapper has outstanding device-replica invalidations) →
  * force-defer on the wrapper's slot; the replay re-signals this EDT after
- * drain. The satisfy logic lives once in edt_apply_satisfy (the handler);
- * this entry only routes. */
-void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
-                           arts_guid_t data_guid, arts_db_access_mode_t mode) {
+ * drain;
+ *   `op`, an operation of the running EDT that its queue does not admit at
+ * the call → at its turn, behind the entries live there.
+ * The satisfy logic lives once in edt_apply_satisfy (the handler); this only
+ * routes. */
+static ARTS_ALWAYS_INLINE void
+edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid,
+                 arts_db_access_mode_t mode, bool op) {
   if (edt_guid == NULL_GUID) {
     return;
   }
   TIME_EDT_SIGNAL_START();
   INCREMENT_NUM_EDT_SIGNAL_BY(1);
 
-  if (arts_current_edt && arts_current_edt->invalidate_count > 0) {
+  struct arts_edt_s *self = arts_current_edt;
+  if (self && self->invalidate_count > 0) {
     /* GPU LC: hold the satisfy until the GPU wrapper EDT's invalidations
      * drain — force-push on the wrapper's slot so the re-signal of this EDT
      * replays only after the wrapper's invalidations drain. */
@@ -579,16 +721,26 @@ void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
                                             .data_guid = data_guid,
                                             .slot = slot,
                                             .mode = mode};
-    arts_ooo_push_guid(arts_current_edt->guid, OOO_EDT_SATISFY_SLOT, &a,
-                       sizeof(a));
-  } else if (arts_guid_get_rank(edt_guid) == arts_global_rank_id) {
-    /* Local home: acquire-or-defer; the handler supplies the dep slot. */
-    edt_defer_satisfy(edt_guid, data_guid, slot, mode);
+    arts_ooo_push_guid(self->guid, OOO_EDT_SATISFY_SLOT, &a, sizeof(a));
+  } else if (op && self != NULL && self->q != NULL) {
+    edt_satisfy_queued(self->q, edt_guid, slot, data_guid, mode);
   } else {
-    /* Remote home: the satisfy message carries the reference. */
-    arts_send_edt_satisfy_slot(edt_guid, data_guid, slot, mode);
+    edt_satisfy_route(edt_guid, slot, data_guid, mode);
   }
   TIME_EDT_SIGNAL_STOP();
+}
+
+/* arts_edt_satisfy_slot — OCR-standard API: supply depv[slot] on an EDT, as
+ * a synchronizing operation of the running EDT. */
+void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
+                           arts_guid_t data_guid, arts_db_access_mode_t mode) {
+  edt_satisfy_slot(edt_guid, slot, data_guid, mode, true);
+}
+
+void arts_edt_satisfy_slot_deliver(arts_guid_t edt_guid, uint32_t slot,
+                                   arts_guid_t data_guid,
+                                   arts_db_access_mode_t mode) {
+  edt_satisfy_slot(edt_guid, slot, data_guid, mode, false);
 }
 
 #ifdef ARTS_USE_GPU
@@ -670,6 +822,7 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
     edt->rw_sorted = NULL;
     edt->self_cb = NULL;
     edt->group_ref = NULL;
+    edt->q = NULL;
   }
   /* A group homed on another rank is joined through a local LATCH
    * proxy whose fire carries the DECR to it; one homed here is decremented

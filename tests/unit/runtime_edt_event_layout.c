@@ -75,7 +75,13 @@ static_assert(offsetof(struct arts_event_s, is_channel) == 0,
               "is_channel must be first");
 
 /* EDT layout is fixed-prefix; the trailing arrays are computed, never declared,
- * so sizeof(struct arts_edt_s) must be exactly the prefix size. */
+ * so sizeof(struct arts_edt_s) must be exactly the prefix size.  The prefix is
+ * two cache lines and starts on one (ARTS_ALIGNED_MAX): a member that does not
+ * fit the padding grows the allocation of every EDT. */
+static_assert(alignof(struct arts_edt_s) == ARTS_CACHE_LINE_SIZE,
+              "an EDT starts on a cache line");
+static_assert(sizeof(struct arts_edt_s) == 2 * ARTS_CACHE_LINE_SIZE,
+              "an EDT's fixed prefix is two cache lines");
 
 static void check_event_layout(void) {
   /* Structural facts that pin the layout regardless of host: the whole
@@ -231,6 +237,7 @@ static void print_fingerprint(void) {
   MEMBER(edt_t, dep_acq);
   MEMBER(edt_t, acquire_remaining);
   MEMBER(edt_t, invalidate_count);
+  MEMBER(edt_t, q);
   MEMBER(edt_t, self_cb);
 
   TYPE(event_t);

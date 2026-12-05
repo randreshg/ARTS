@@ -55,6 +55,7 @@
 #include "arts/counter/Preamble.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_current_edt + created-DB tracking */
+#include "arts/edt_queue.h"   /* each operation's admission */
 #include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
@@ -842,7 +843,31 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
 }
 
 static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
-                                         const char *what);
+                                         const char *what, bool keep);
+
+/* A destroy at its turn: the block's start and the handle the released hold
+ * kept (NULL for none), which the destroy drops once sent. */
+struct db_destroy_op_s {
+  arts_guid_t start;
+  arts_shared_ptr_t held;
+};
+static_assert(sizeof(struct db_destroy_op_s) <= ARTS_EDT_QUEUE_ARGS,
+              "a destroy fits a queued operation");
+
+static void db_destroy_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct db_destroy_op_s op;
+  memcpy(&op, args, sizeof(op));
+  arts_send_db_destroy(op.start, op.held);
+  arts_shared_release(&op.held);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void db_destroy_queued(
+    struct arts_edt_queue_s *q, arts_guid_t start, arts_shared_ptr_t held) {
+  struct db_destroy_op_s op = {.start = start, .held = held};
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_RETIRE_OP, start, db_destroy_run, &op,
+                       sizeof(op));
+}
 
 /*
  * arts_db_destroy — destroy a DataBlock system-wide, from any rank.
@@ -860,7 +885,9 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
  * is no rank of this run names no block and ends the run here, before any
  * hold or table is searched.  Any other word names the block of its start,
  * which keeps the word's rank field and so is never NULL_GUID: the hold is
- * searched and the destroy sent by that start.
+ * searched and the destroy sent by that start.  The implicit release is a
+ * data operation of the running EDT on the block, and the destroy a retire
+ * operation on it, behind every live operation of that EDT on the block.
  */
 void arts_db_destroy(arts_guid_t guid) {
   if (guid == NULL_GUID) {
@@ -877,9 +904,15 @@ void arts_db_destroy(arts_guid_t guid) {
   /* Implicit release (OCR ocrDbDestroy semantics): the hold is released
    * first, and the handle it held is kept across the destroy. */
   arts_guid_t start = arts_db_start(guid);
-  arts_shared_ptr_t held = db_release_hold(guid, start, "arts_db_destroy");
-  arts_send_db_destroy(start, held);
-  arts_shared_release(&held);
+  arts_shared_ptr_t held =
+      db_release_hold(guid, start, "arts_db_destroy", true);
+  struct arts_edt_queue_s *q = arts_current_edt_queue();
+  if (q != NULL) {
+    db_destroy_queued(q, start, held);
+  } else {
+    arts_send_db_destroy(start, held);
+    arts_shared_release(&held);
+  }
 }
 
 void arts_db_miss(arts_guid_t db_guid, const char *what) {
@@ -1822,9 +1855,63 @@ static arts_shared_ptr_t release_one_dep(const struct arts_dep_release_s *dep,
   return db_pin;
 }
 
+/* A dependence slot's release at its turn: the slot's release view and the
+ * pin the release consumes, both taken out of the slot at the call. */
+struct db_dep_release_op_s {
+  struct arts_dep_release_s dep;
+  arts_shared_ptr_t pin;
+  bool gpu;
+};
+static_assert(sizeof(struct db_dep_release_op_s) <= ARTS_EDT_QUEUE_ARGS,
+              "a slot's release fits a queued operation");
+
+static void db_dep_release_run(struct arts_edt_queue_entry_s *turn,
+                               void *args) {
+  (void)turn;
+  struct db_dep_release_op_s op;
+  memcpy(&op, args, sizeof(op));
+  arts_shared_ptr_t pin = release_one_dep(&op.dep, op.pin, op.gpu);
+  arts_shared_release(&pin);
+}
+
+/* Slot i's release by an EDT that has a queue, as db_dep_release runs it;
+ * out of line, as every *_queued function is.  At its turn it consumes the
+ * pin, and the caller gets a copy of it with `keep` and NULL without. */
+static ARTS_ATTRIBUTE(__noinline__) arts_shared_ptr_t
+    db_dep_release_queued(struct arts_edt_s *edt, const arts_edt_dep_t *depv,
+                          uint32_t i, bool gpu, bool keep) {
+  struct db_dep_release_op_s op = {.dep = dep_release_of(edt, depv, i),
+                                   .pin = dep_release_pin(edt, i),
+                                   .gpu = gpu};
+  if (arts_edt_queue_at_call(edt->q, ARTS_EDT_QUEUE_DATA_OP, op.dep.guid)) {
+    return release_one_dep(&op.dep, op.pin, gpu);
+  }
+  /* The kept copy is taken before the frame is appended: a holder on another
+   * thread may run it, and drop the pin, as soon as it is. */
+  arts_shared_ptr_t kept = keep ? arts_shared_copy(op.pin) : NULL;
+  arts_edt_queue_append(edt->q, op.dep.guid, db_dep_release_run, &op,
+                        sizeof(op));
+  return kept;
+}
+
+/* Slot i's release, a data operation of `edt` on the slot's block (its
+ * recorded start): release_one_dep at the call when the EDT's queue admits
+ * it, returning the pin for the caller to release or keep; else at its
+ * turn. */
+static ARTS_ALWAYS_INLINE arts_shared_ptr_t
+db_dep_release(struct arts_edt_s *edt, const arts_edt_dep_t *depv, uint32_t i,
+               bool gpu, bool keep) {
+  if (edt->q != NULL) {
+    return db_dep_release_queued(edt, depv, i, gpu, keep);
+  }
+  struct arts_dep_release_s dep = dep_release_of(edt, depv, i);
+  return release_one_dep(&dep, dep_release_pin(edt, i), gpu);
+}
+
 /*
  * arts_release_dbs — Release DB dependencies after EDT execution completes.
- * Thin loop over depv calling the single-source-of-truth release_one_dep.
+ * Thin loop over depv calling the single-source-of-truth release_one_dep,
+ * each slot's release a data operation of the EDT on the slot's block.
  */
 void arts_release_dbs(struct arts_edt_s *edt, bool gpu) {
   uint32_t depc = edt->depc;
@@ -1838,8 +1925,7 @@ void arts_release_dbs(struct arts_edt_s *edt, bool gpu) {
      * (arts_dep_sort_and_classify): an alias slot drops only its buffer ref,
      * the owner also releases the single coherence hold.  See
      * struct arts_dep_acq_s / release_one_dep. */
-    struct arts_dep_release_s dep = dep_release_of(edt, depv, i);
-    arts_shared_ptr_t pin = release_one_dep(&dep, dep_release_pin(edt, i), gpu);
+    arts_shared_ptr_t pin = db_dep_release(edt, depv, i, gpu, false);
     arts_shared_release(&pin);
   }
 }
@@ -1874,6 +1960,46 @@ static arts_shared_ptr_t release_one_created(struct arts_created_db_s *entry) {
     }
   }
   return entry->db;
+}
+
+static void db_created_release_run(struct arts_edt_queue_entry_s *turn,
+                                   void *args) {
+  (void)turn;
+  struct arts_created_db_s entry;
+  memcpy(&entry, args, sizeof(entry));
+  arts_shared_ptr_t h = release_one_created(&entry);
+  arts_shared_release(&h);
+}
+static_assert(sizeof(struct arts_created_db_s) <= ARTS_EDT_QUEUE_ARGS,
+              "a created hold's release fits a queued operation");
+
+/* A created hold's release by an EDT whose queue is `q` (not NULL), as
+ * db_dep_release_queued runs a slot's. */
+static ARTS_ATTRIBUTE(__noinline__) arts_shared_ptr_t
+    db_created_release_queued(struct arts_edt_queue_s *q,
+                              struct arts_created_db_s entry, bool keep) {
+  arts_guid_t start =
+      ((const struct arts_db_s *)arts_shared_get(entry.db))->cache.db_guid;
+  if (arts_edt_queue_at_call(q, ARTS_EDT_QUEUE_DATA_OP, start)) {
+    return release_one_created(&entry);
+  }
+  /* The kept copy is taken before the frame is appended: a holder on another
+   * thread may run it, and drop the handle, as soon as it is. */
+  arts_shared_ptr_t kept = keep ? arts_shared_copy(entry.db) : NULL;
+  arts_edt_queue_append(q, start, db_created_release_run, &entry,
+                        sizeof(entry));
+  return kept;
+}
+
+/* A created hold's release, the entry already off the thread's list: a data
+ * operation of the EDT whose queue is `q` on the entry's block, as
+ * db_dep_release runs a slot's. */
+static ARTS_ALWAYS_INLINE arts_shared_ptr_t db_created_release(
+    struct arts_created_db_s *entry, struct arts_edt_queue_s *q, bool keep) {
+  if (q != NULL) {
+    return db_created_release_queued(q, *entry, keep);
+  }
+  return release_one_created(entry);
 }
 
 /* Index of the created-list entry whose block's name is `start`, scanned from
@@ -1955,14 +2081,17 @@ static uint32_t db_dep_owner(const struct arts_edt_s *edt,
  * per-mode, per-subtype and route-table-ref rules live in exactly one
  * place.  The slot/entry is marked released after the unwind so the
  * epilogue (arts_release_dbs / arts_release_created_dbs) skips it cleanly.
- * Returns the handle the released hold held on the block's descriptor (the
- * created-list entry, or the owner slot's pin), which the caller releases;
- * NULL when the EDT held nothing.  `word` is the caller's word, `start` its
- * block's start (arts_db_start), by which both paths search; a start of
- * NULL_GUID is no hold.
+ * The search and the mark run at the call; each hold's release is a data
+ * operation of the running EDT on the block.  Returns the handle the released
+ * hold held on the block's descriptor (the created-list entry, or the owner
+ * slot's pin), which the caller releases, when the release ran at the call;
+ * when it takes its turn later, a copy of that handle with `keep` and NULL
+ * without.  NULL when the EDT held nothing.  `word` is the caller's word,
+ * `start` its block's start (arts_db_start), by which both paths search; a
+ * start of NULL_GUID is no hold.
  */
 static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
-                                         const char *what) {
+                                         const char *what, bool keep) {
   if (start == NULL_GUID) {
     return NULL;
   }
@@ -1976,7 +2105,7 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
     DB_WORD_CHECK(word, start,
                   (const struct arts_db_s *)arts_shared_get(entry.db), what);
     arts_vector_swap_remove(list, c);
-    return release_one_created(&entry);
+    return db_created_release(&entry, arts_current_edt_queue(), keep);
   }
 
   /* Path 2: the owner slot, then every alias of it.  The aliases retire with
@@ -1995,9 +2124,7 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
   DB_WORD_CHECK(word, start, dep_db_of(&edt->dep_acq[owner]), what);
   /* The flag arts_prep_dbs ran this EDT's slots with. */
   bool gpu = edt->edt_type == ARTS_EDT_GPU;
-  struct arts_dep_release_s dep = dep_release_of(edt, depv, owner);
-  arts_shared_ptr_t held =
-      release_one_dep(&dep, dep_release_pin(edt, owner), gpu);
+  arts_shared_ptr_t held = db_dep_release(edt, depv, owner, gpu, keep);
   depv[owner].guid = NULL_GUID;
   depv[owner].ptr = NULL;
   depv[owner].mode = DB_MODE_NULL;
@@ -2007,8 +2134,7 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
       continue;
     }
     /* buffer ref + descriptor pin only */
-    dep = dep_release_of(edt, depv, i);
-    arts_shared_ptr_t pin = release_one_dep(&dep, dep_release_pin(edt, i), gpu);
+    arts_shared_ptr_t pin = db_dep_release(edt, depv, i, gpu, false);
     arts_shared_release(&pin);
     depv[i].guid = NULL_GUID;
     depv[i].ptr = NULL;
@@ -2022,7 +2148,7 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
  * releases. */
 void arts_db_release(arts_guid_t guid) {
   arts_shared_ptr_t held =
-      db_release_hold(guid, arts_db_start(guid), "arts_db_release");
+      db_release_hold(guid, arts_db_start(guid), "arts_db_release", false);
   arts_shared_release(&held);
 }
 
@@ -2071,6 +2197,51 @@ static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
   return true;
 }
 
+/* A hold's write half at its turn — a downgrade's join and write release, or
+ * a publish: the descriptor, borrowed under the hold's own reference (the
+ * created entry's handle, or the slot's pin), which only a later operation of
+ * the EDT on the block releases, so after this one; and the slot's payload
+ * base, NULL for a created hold. */
+struct db_write_half_op_s {
+  struct arts_db_s *db;
+  void *ptr;
+  bool created;
+};
+static_assert(sizeof(struct db_write_half_op_s) <= ARTS_EDT_QUEUE_ARGS,
+              "a write half fits a queued operation");
+
+static void db_downgrade_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct db_write_half_op_s op;
+  memcpy(&op, args, sizeof(op));
+  arts_db_join_read(&op.db->cache);
+  if (op.created) {
+    arts_db_release_created(&op.db->cache);
+  } else {
+    arts_db_release_rw(&op.db->cache, op.ptr);
+  }
+}
+
+static void db_publish_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct db_write_half_op_s op;
+  memcpy(&op, args, sizeof(op));
+  if (op.created) {
+    arts_db_publish_created(&op.db->cache);
+  } else {
+    arts_db_publish_rw(&op.db->cache, op.ptr);
+  }
+}
+
+/* A write half of an EDT that has a queue: `run` is db_downgrade_run or
+ * db_publish_run. */
+static ARTS_ATTRIBUTE(__noinline__) void db_write_half_queued(
+    struct arts_edt_queue_s *q, arts_guid_t start, arts_edt_queue_run_t run,
+    struct arts_db_s *db, void *ptr, bool created) {
+  struct db_write_half_op_s op = {.db = db, .ptr = ptr, .created = created};
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_DATA_OP, start, run, &op, sizeof(op));
+}
+
 /*
  * arts_db_downgrade_release — turn the calling EDT's write hold on one DB into
  * a read hold: the hold's write release runs exactly as arts_db_release would
@@ -2094,7 +2265,9 @@ static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
  *
  * The record gates the write release, so a second call finds a read hold and
  * does nothing.  A GPU kind carries no DB-level coherence: its slot is only
- * rewritten, and its created hold left as it is.
+ * rewritten, and its created hold left as it is.  The storage and the record
+ * are taken at the call; the join and the write release are one data
+ * operation of the running EDT on the block, at the call or at its turn.
  */
 void arts_db_downgrade_release(arts_guid_t guid) {
   struct db_hold_ref_s h;
@@ -2110,8 +2283,13 @@ void arts_db_downgrade_release(arts_guid_t guid) {
     /* Nothing below adds to or removes from this thread's list, so `entry`
      * stays valid across the release. */
     entry->read = arts_db_buf_acquire(&db->cache);
-    arts_db_join_read(&db->cache);
-    arts_db_release_created(&db->cache);
+    struct arts_edt_queue_s *q = arts_current_edt_queue();
+    if (q != NULL) {
+      db_write_half_queued(q, h.start, db_downgrade_run, db, NULL, true);
+    } else {
+      arts_db_join_read(&db->cache);
+      arts_db_release_created(&db->cache);
+    }
     entry->read_only = true;
     return;
   }
@@ -2126,8 +2304,13 @@ void arts_db_downgrade_release(arts_guid_t guid) {
   if (edt->dep_acq[owner].subtype == ARTS_DB) {
     struct arts_db_s *db =
         (struct arts_db_s *)arts_shared_get(dep_release_pin(edt, owner));
-    arts_db_join_read(&db->cache);
-    arts_db_release_rw(&db->cache, edt->dep_acq[owner].ptr);
+    if (edt->q != NULL) {
+      db_write_half_queued(edt->q, h.start, db_downgrade_run, db,
+                           edt->dep_acq[owner].ptr, false);
+    } else {
+      arts_db_join_read(&db->cache);
+      arts_db_release_rw(&db->cache, edt->dep_acq[owner].ptr);
+    }
   }
   for (uint32_t i = 0; i < depc; i++) {
     if (edt->dep_acq[i].start == h.start && depv[i].mode == DB_MODE_RW) {
@@ -2142,7 +2325,8 @@ void arts_db_downgrade_release(arts_guid_t guid) {
  * arts_db_publish_created) and nothing else.  The hold is found as
  * arts_db_downgrade_release finds it.  No slot, entry or pin is written, so the
  * hold ends as it would have.  A GPU kind carries no DB-level coherence and is
- * left as it is.
+ * left as it is.  The write half is a data operation of the running EDT on the
+ * block, at the call or at its turn.
  */
 void arts_db_publish(arts_guid_t guid) {
   struct db_hold_ref_s h;
@@ -2152,7 +2336,12 @@ void arts_db_publish(arts_guid_t guid) {
   if (h.entry != NULL) {
     struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h.entry->db);
     if (!h.entry->read_only && db->db_type == ARTS_DB) {
-      arts_db_publish_created(&db->cache);
+      struct arts_edt_queue_s *q = arts_current_edt_queue();
+      if (q != NULL) {
+        db_write_half_queued(q, h.start, db_publish_run, db, NULL, true);
+      } else {
+        arts_db_publish_created(&db->cache);
+      }
     }
     return;
   }
@@ -2160,14 +2349,20 @@ void arts_db_publish(arts_guid_t guid) {
       h.edt->dep_acq[h.owner].subtype == ARTS_DB) {
     struct arts_db_s *db =
         (struct arts_db_s *)arts_shared_get(dep_release_pin(h.edt, h.owner));
-    arts_db_publish_rw(&db->cache, h.edt->dep_acq[h.owner].ptr);
+    if (h.edt->q != NULL) {
+      db_write_half_queued(h.edt->q, h.start, db_publish_run, db,
+                           h.edt->dep_acq[h.owner].ptr, false);
+    } else {
+      arts_db_publish_rw(&db->cache, h.edt->dep_acq[h.owner].ptr);
+    }
   }
 }
 
 /*
  * arts_release_created_dbs — EDT epilogue helper: release every entry in
  * the thread-local created_db_list that hasn't already been explicitly
- * released by arts_db_release.
+ * released by arts_db_release.  Every entry leaves the list here; each
+ * release is a data operation of the running EDT on the entry's block.
  */
 void arts_release_created_dbs(void) {
   /* Epilogue: whatever is still on the list was never released.  Drain from
@@ -2177,13 +2372,15 @@ void arts_release_created_dbs(void) {
    * a Debug build reports when the next EDT starts, rather than a livelock
    * here. */
   arts_vector_t *list = arts_get_created_db_list();
+  struct arts_edt_s *self = arts_current_edt;
   for (uint64_t remaining = arts_vector_count(list); remaining > 0;
        remaining--) {
     uint64_t last = arts_vector_count(list) - 1;
     struct arts_created_db_s entry =
         *(struct arts_created_db_s *)arts_vector_at(list, last);
     arts_vector_swap_remove(list, last);
-    arts_shared_ptr_t h = release_one_created(&entry);
+    arts_shared_ptr_t h =
+        db_created_release(&entry, self != NULL ? self->q : NULL, false);
     arts_shared_release(&h);
   }
 }

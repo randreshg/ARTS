@@ -79,8 +79,9 @@ enum arts_edt_queue_stage_e {
 /* What the producer issues, by the question its admission asks. */
 enum arts_edt_queue_class_e {
   /* A synchronizing operation: a satisfy, a dependence registration, an EDT
-   * create's install or send, the completion satisfy, the group DECR.  Runs
-   * at the call only when no entry is live. */
+   * create's install or send, another EDT's destroy (its home DECRs the
+   * destroyed EDT's group), the completion satisfy, the group DECR.  Runs at
+   * the call only when no entry is live. */
   ARTS_EDT_QUEUE_SYNC_OP = 1,
   /* The EDT's own GUID retire at its end.  No entry names the EDT, yet it
    * asks as a synchronizing operation: the EDT stays installed while any cut
@@ -91,8 +92,8 @@ enum arts_edt_queue_class_e {
    * release, an EDT-end release.  Runs at the call when no live entry names
    * the block. */
   ARTS_EDT_QUEUE_DATA_OP,
-  /* A retire of another object, obj its GUID: the destroy of a block, an
-   * event or another EDT.  Runs at the call when no live entry names obj. */
+  /* A retire of another object, obj its GUID: the destroy of a block or of
+   * an event.  Runs at the call when no live entry names obj. */
   ARTS_EDT_QUEUE_RETIRE_OP,
   /* An obtain (a create's GUID or name, a reservation, an object build, an
    * event create's install) or a query.  Depends on no earlier operation of
@@ -213,6 +214,24 @@ static inline bool arts_edt_queue_at_call(struct arts_edt_queue_s *q,
 void arts_edt_queue_append(struct arts_edt_queue_s *q, arts_guid_t obj,
                            arts_edt_queue_run_t run, const void *args,
                            size_t size);
+
+/* An operation that never opens a cut, for an EDT that cut (q not NULL): its
+ * frame `run` on the `size` bytes of `args` runs at once, with no entry
+ * (turn NULL), when the admission lets the operation of class cls on obj run
+ * at the call, and otherwise is appended to run at its turn.  An entry calls
+ * it from a function of its own that is never inlined, so the entry's path for
+ * an EDT with no queue carries none of it. */
+static inline void arts_edt_queue_issue(struct arts_edt_queue_s *q,
+                                        enum arts_edt_queue_class_e cls,
+                                        arts_guid_t obj,
+                                        arts_edt_queue_run_t run, void *args,
+                                        size_t size) {
+  if (arts_edt_queue_at_call(q, cls, obj)) {
+    run(NULL, args);
+  } else {
+    arts_edt_queue_append(q, obj, run, args, size);
+  }
+}
 
 /* Opens a cut for the operation a frame runs, taking a reference on the EDT
  * for the record, and returns the record with due 1, the frame's own unit,

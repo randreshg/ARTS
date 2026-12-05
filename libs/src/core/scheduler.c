@@ -41,6 +41,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "arts/counter/Preamble.h"
@@ -49,6 +50,7 @@
 #include "arts/defs.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_set/unset_thread_local_edt_info */
+#include "arts/edt_queue.h"   /* the end's operations and END claim */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/system/print.h"
@@ -147,6 +149,29 @@ void arts_handle_ready_edt(struct arts_edt_s *edt) {
   arts_db_acquire_all(edt);
 }
 
+/* The EDT's own retire at its turn, under the runnable-phase reference: the
+ * run path's until its END claim, the queue's from then until FINAL.  Run by
+ * the producer itself, holding the baton before its END claim, it is under
+ * the run path's. */
+static void edt_retire_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct arts_edt_s *edt;
+  memcpy(&edt, args, sizeof(edt));
+  arts_edt_delete(edt);
+}
+
+/* The retire of an EDT that has a queue: at the call when the queue admits
+ * it, else at its turn.  Out of line, so that an EDT that never cut carries
+ * none of it. */
+static ARTS_ATTRIBUTE(__noinline__) void edt_retire_queued(
+    struct arts_edt_s *edt) {
+  if (arts_edt_queue_at_call(edt->q, ARTS_EDT_QUEUE_OWN_RETIRE, edt->guid)) {
+    arts_edt_delete(edt);
+  } else {
+    arts_edt_queue_append(edt->q, edt->guid, edt_retire_run, &edt, sizeof(edt));
+  }
+}
+
 void arts_run_edt(struct arts_edt_s *edt) {
   uint32_t depc = edt->depc;
   arts_edt_dep_t *depv =
@@ -177,9 +202,13 @@ void arts_run_edt(struct arts_edt_s *edt) {
 
   INCREMENT_NUM_EDT_FINISH_BY(1);
 
-  /* Release DBs before signaling completion.  No message order between a
+  /* The end is the EDT's last operations, issued in this order: the releases
+   * (each a data operation on its block), the retire, the completion satisfy
+   * and the group DECR (each after every earlier operation of the EDT).
+   *
+   * Release DBs before signaling completion.  No message order between a
    * release and the completion signal is relied on: each arm's release
-   * returns only once a later acquirer is bound to see the writes — an arm
+   * completes only once a later acquirer is bound to see the writes — an arm
    * that publishes or invalidates at release waits for the home's
    * acknowledgement; where the bytes stay at this rank (OWNER, a
    * retained right) the home sends that acquirer here; under exclusion the
@@ -194,9 +223,13 @@ void arts_run_edt(struct arts_edt_s *edt) {
    * generation and satisfy it at once, and those messages must find this
    * generation gone rather than run against it.  The runnable-phase ref taken
    * in arts_handle_ready_edt keeps the EDT alive past the detach, and its
-   * release below is the last drop that runs the deleter. */
+   * last drop, here or at the queue's FINAL put-down, runs the deleter. */
   arts_shared_ptr_t sref = edt->self_cb;
-  arts_edt_delete(edt);
+  if (edt->q != NULL) {
+    edt_retire_queued(edt);
+  } else {
+    arts_edt_delete(edt);
+  }
 
   /* Completion event: satisfied only now, after every release above, so a
    * consumer it wakes cannot acquire one of this EDT's data blocks before
@@ -217,7 +250,12 @@ void arts_run_edt(struct arts_edt_s *edt) {
                              1000000000ULL) +
                             (end_time.tv_nsec - start_time.tv_nsec)));
 #endif
-  arts_shared_release(&sref);
+  /* An EDT that never cut drops its runnable-phase reference here; otherwise
+   * the END claim hands it to the queue, and this frame touches the EDT no
+   * more. */
+  if (edt->q == NULL || arts_edt_queue_end(edt->q)) {
+    arts_shared_release(&sref);
+  }
 }
 
 inline struct arts_edt_s *arts_runtime_steal_from_network() {

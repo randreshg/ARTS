@@ -769,7 +769,11 @@ int arts_exit_status(void) {
                   arts_app_exit_status());
 }
 
-/* The program ends the run (origin APP): the calling thread never returns. */
+/* The program ends the run (origin APP): the calling thread never returns.
+ * Neither this nor arts_abort is an operation the calling EDT's queue orders:
+ * each runs at the call whatever the EDT has parked, and once the rank's end
+ * began no queue runs a parked operation, so the EDT's queue is abandoned with
+ * its open records and the references its parked operations hold. */
 _Noreturn void arts_shutdown(void) { arts_exit(0, ARTS_EXIT_APP); }
 
 _Noreturn void arts_abort(uint8_t error_code) {

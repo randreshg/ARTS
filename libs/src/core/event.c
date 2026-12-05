@@ -71,6 +71,7 @@ static ARTS_ALWAYS_INLINE void event_simple_step(struct arts_event_s *e,
 #include "arts.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_current_edt */
+#include "arts/edt_queue.h"   /* each operation's admission */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/ooo.h"
@@ -115,15 +116,19 @@ static uint64_t event_free_chain(arts_lf_link_t *chain) {
 
 /* Deliver `data` to one dependent.  `kind` is what the registration said the
  * dependent is, ARTS_GUID_EDT or ARTS_GUID_EVENT: it is never read from
- * `target`. */
+ * `target`.  A delivery is the effect of an operation that already took its
+ * turn, never an operation of the EDT the calling thread runs, so it runs at
+ * once whatever that EDT's queue holds. */
 static void event_deliver(arts_guid_kind_t kind, arts_guid_t target,
                           uint32_t slot, arts_db_access_mode_t mode,
                           arts_guid_t data) {
   if (kind == ARTS_GUID_EDT) {
-    arts_edt_satisfy_slot(target, slot, data, mode);
+    arts_edt_satisfy_slot_deliver(target, slot, data, mode);
   } else {
     assert(kind == ARTS_GUID_EVENT);
-    arts_event_satisfy_slot(target, data, slot);
+    if (target != NULL_GUID) {
+      arts_event_satisfy_slot_on(NULL, target, data, slot);
+    }
   }
 }
 
@@ -142,7 +147,7 @@ static void event_signal_one(struct arts_event_dep_s *d, arts_guid_t data) {
 /* A try that finds no satisfaction waiting: its slot gets NULL_GUID in
  * DB_MODE_NULL (a try node's kind is always ARTS_GUID_EDT). */
 static void event_answer_none(struct arts_event_dep_s *d) {
-  arts_edt_satisfy_slot(d->target, d->slot, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot_deliver(d->target, d->slot, NULL_GUID, DB_MODE_NULL);
 }
 
 #include "event_channel.c" /* channel_produce — the channel arm's gate */
@@ -372,16 +377,10 @@ void arts_handler_event_destroy(void *item_v, void *args_v) {
   }
 }
 
-/* arts_event_destroy — API: destroy an event by GUID.
- *   NULL_GUID    → nothing: it names no event, and nothing is routed by it;
- *   home != self → MSG_EVENT_DESTROY wire (handler runs on the home rank);
- *   home == self → dispatch_or_defer (run the destroy body, or defer on the
- *                  slot until the event installs — symmetric with the RX path
- *                  and the satisfy path's local-home branch). */
-void arts_event_destroy(arts_guid_t guid) {
-  if (guid == NULL_GUID) {
-    return;
-  }
+/* The destroy's routing.  Its own code takes everything from its argument;
+ * what it calls (the out-of-order engine) runs on the thread that runs the
+ * frame, at the call or at its turn, and uses that thread's own state. */
+static void event_destroy_route(arts_guid_t guid) {
   unsigned int rank = arts_guid_get_rank(guid);
   if (rank != arts_global_rank_id) {
     arts_send_event_destroy(guid);
@@ -389,6 +388,39 @@ void arts_event_destroy(arts_guid_t guid) {
   }
   struct arts_ooo_args_event_destroy_s a = {.guid = guid};
   arts_ooo_dispatch_or_defer_guid(guid, OOO_EVENT_DESTROY, &a, sizeof(a));
+}
+
+static void event_destroy_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  arts_guid_t guid;
+  memcpy(&guid, args, sizeof(guid));
+  event_destroy_route(guid);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void event_destroy_queued(
+    struct arts_edt_queue_s *q, arts_guid_t guid) {
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_RETIRE_OP, guid, event_destroy_run,
+                       &guid, sizeof(guid));
+}
+
+/* arts_event_destroy — API: destroy an event by GUID.
+ *   NULL_GUID    → nothing: it names no event, and nothing is routed by it;
+ *   home != self → MSG_EVENT_DESTROY wire (handler runs on the home rank);
+ *   home == self → dispatch_or_defer (run the destroy body, or defer on the
+ *                  slot until the event installs — symmetric with the RX path
+ *                  and the satisfy path's local-home branch).
+ * A retire operation of the running EDT: it waits behind that EDT's live
+ * operations on the same event. */
+void arts_event_destroy(arts_guid_t guid) {
+  if (guid == NULL_GUID) {
+    return;
+  }
+  struct arts_edt_queue_s *q = arts_current_edt_queue();
+  if (q != NULL) {
+    event_destroy_queued(q, guid);
+  } else {
+    event_destroy_route(guid);
+  }
 }
 
 /* Allocate (one arts_malloc per node) and populate an mpsc node. */
@@ -537,6 +569,22 @@ static ARTS_ALWAYS_INLINE void event_simple_step(struct arts_event_s *e,
   }
 }
 
+/* The satisfy's routing.  Its own code takes everything from its arguments;
+ * what it calls (the out-of-order engine, a fire that readies an EDT) runs on
+ * the thread that runs the frame, at the call or at its turn, and uses that
+ * thread's own state. */
+static void event_satisfy_route(arts_shared_ptr_t h, arts_guid_t event_guid,
+                                arts_guid_t data_guid, uint32_t slot) {
+  if (arts_guid_get_rank(event_guid) != arts_global_rank_id) {
+    assert(h == NULL);
+    arts_send_event_satisfy_slot(event_guid, data_guid, slot);
+  } else {
+    struct arts_ooo_args_event_satisfy_s a = {
+        .event_guid = event_guid, .data_guid = data_guid, .slot = slot};
+    arts_ooo_dispatch_on(h, OOO_EVENT_SATISFY_SLOT, event_guid, &a, sizeof(a));
+  }
+}
+
 /* arts_event_satisfy_slot — entity-specific API: satisfy an event's slot.
  *   home == self → arts_ooo_dispatch_on: inline on a live handle the caller
  *                  holds, otherwise the GUID path (acquire →
@@ -546,27 +594,61 @@ static ARTS_ALWAYS_INLINE void event_simple_step(struct arts_event_s *e,
  *   GPU LC invalidation drain → force-defer on the GPU wrapper's slot. */
 void arts_event_satisfy_slot_on(arts_shared_ptr_t h, arts_guid_t event_guid,
                                 arts_guid_t data_guid, uint32_t slot) {
-  struct arts_ooo_args_event_satisfy_s a = {
-      .event_guid = event_guid, .data_guid = data_guid, .slot = slot};
   if (arts_current_edt && arts_current_edt->invalidate_count > 0) {
+    struct arts_ooo_args_event_satisfy_s a = {
+        .event_guid = event_guid, .data_guid = data_guid, .slot = slot};
     arts_ooo_push_guid(arts_current_edt->guid, OOO_EVENT_SATISFY_SLOT, &a,
                        sizeof(a));
-  } else if (arts_guid_get_rank(event_guid) != arts_global_rank_id) {
-    assert(h == NULL);
-    arts_send_event_satisfy_slot(event_guid, data_guid, slot);
   } else {
-    arts_ooo_dispatch_on(h, OOO_EVENT_SATISFY_SLOT, event_guid, &a, sizeof(a));
+    event_satisfy_route(h, event_guid, data_guid, slot);
   }
 }
 
+/* A satisfy at its turn: the handle the issuing EDT keeps until it has run,
+ * and the satisfy's arguments. */
+struct event_satisfy_op_s {
+  arts_shared_ptr_t h;
+  arts_guid_t event_guid;
+  arts_guid_t data_guid;
+  uint32_t slot;
+};
+static_assert(sizeof(struct event_satisfy_op_s) <= ARTS_EDT_QUEUE_ARGS,
+              "a satisfy fits a queued operation");
+
+static void event_satisfy_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct event_satisfy_op_s op;
+  memcpy(&op, args, sizeof(op));
+  event_satisfy_route(op.h, op.event_guid, op.data_guid, op.slot);
+}
+
+ARTS_ATTRIBUTE(__noinline__)
+void arts_event_satisfy_slot_queued(struct arts_edt_queue_s *q,
+                                    arts_shared_ptr_t h, arts_guid_t event_guid,
+                                    arts_guid_t data_guid, uint32_t slot) {
+  if (arts_edt_queue_at_call(q, ARTS_EDT_QUEUE_SYNC_OP, event_guid)) {
+    arts_event_satisfy_slot_on(h, event_guid, data_guid, slot);
+    return;
+  }
+  struct event_satisfy_op_s op = {
+      .h = h, .event_guid = event_guid, .data_guid = data_guid, .slot = slot};
+  arts_edt_queue_append(q, event_guid, event_satisfy_run, &op, sizeof(op));
+}
+
 /* NULL_GUID as the event names none: nothing is satisfied, and nothing is
- * routed by it. */
+ * routed by it.  Any other event is satisfied as a synchronizing operation of
+ * the running EDT. */
 void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
                              uint32_t slot) {
   if (event_guid == NULL_GUID) {
     return;
   }
-  arts_event_satisfy_slot_on(NULL, event_guid, data_guid, slot);
+  struct arts_edt_queue_s *q = arts_current_edt_queue();
+  if (q != NULL) {
+    arts_event_satisfy_slot_queued(q, NULL, event_guid, data_guid, slot);
+  } else {
+    arts_event_satisfy_slot_on(NULL, event_guid, data_guid, slot);
+  }
 }
 
 /* OCR-aligned convenience wrapper: satisfy slot 0 (LATCH_DECR), NULL_GUID as
@@ -682,6 +764,51 @@ void arts_event_add_dependence_on(arts_shared_ptr_t h, arts_guid_t source,
   arts_ooo_dispatch_on(h, OOO_EVENT_ADD_DEPENDENCE, source, &a, sizeof(a));
 }
 
+/* A registration at its turn. */
+struct event_dependence_op_s {
+  arts_guid_t source;
+  arts_guid_t destination;
+  uint32_t slot;
+  arts_db_access_mode_t mode;
+  arts_guid_kind_t kind;
+};
+static_assert(sizeof(struct event_dependence_op_s) <= ARTS_EDT_QUEUE_ARGS,
+              "a registration fits a queued operation");
+
+static void event_dependence_run(struct arts_edt_queue_entry_s *turn,
+                                 void *args) {
+  (void)turn;
+  struct event_dependence_op_s op;
+  memcpy(&op, args, sizeof(op));
+  arts_event_add_dependence_on(NULL, op.source, op.destination, op.kind,
+                               op.slot, op.mode);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void event_dependence_queued(
+    struct arts_edt_queue_s *q, arts_guid_t source, arts_guid_t destination,
+    arts_guid_kind_t kind, uint32_t slot, arts_db_access_mode_t mode) {
+  struct event_dependence_op_s op = {.source = source,
+                                     .destination = destination,
+                                     .slot = slot,
+                                     .mode = mode,
+                                     .kind = kind};
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_SYNC_OP, source, event_dependence_run,
+                       &op, sizeof(op));
+}
+
+/* A dependent's registration on the event `source`, as a synchronizing
+ * operation of the running EDT on that event; the caller checked both kinds. */
+static void event_dependence_issue(arts_guid_t source, arts_guid_t destination,
+                                   arts_guid_kind_t kind, uint32_t slot,
+                                   arts_db_access_mode_t mode) {
+  struct arts_edt_queue_s *q = arts_current_edt_queue();
+  if (q != NULL) {
+    event_dependence_queued(q, source, destination, kind, slot, mode);
+  } else {
+    arts_event_add_dependence_on(NULL, source, destination, kind, slot, mode);
+  }
+}
+
 /* A typed entry's source: only the calling rank can tell the program that it
  * named no event, so the entry ends the run there, before anything is sent. */
 static void event_dependence_source_check(arts_guid_t event,
@@ -710,7 +837,7 @@ void arts_event_add_dependence_to_edt(arts_guid_t event, arts_guid_t edt,
                                       arts_db_access_mode_t mode) {
   event_dependence_source_check(event, edt, slot);
   event_dependence_edt_check(event, edt, slot);
-  arts_event_add_dependence_on(NULL, event, edt, ARTS_GUID_EDT, slot, mode);
+  event_dependence_issue(event, edt, ARTS_GUID_EDT, slot, mode);
 }
 
 void arts_event_add_dependence_to_event(arts_guid_t event,
@@ -721,15 +848,16 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
                "an event",
                (unsigned long)event, (unsigned long)dest_event, slot);
   }
-  arts_event_add_dependence_on(NULL, event, dest_event, ARTS_GUID_EVENT, slot,
-                               DB_MODE_NULL);
+  event_dependence_issue(event, dest_event, ARTS_GUID_EVENT, slot,
+                         DB_MODE_NULL);
 }
 
-void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
-                                      uint32_t slot,
-                                      arts_db_access_mode_t mode) {
-  event_dependence_source_check(channel, edt, slot);
-  event_dependence_edt_check(channel, edt, slot);
+/* The try's routing.  Its own code takes everything from its arguments; what
+ * it calls (the out-of-order engine, a channel's answer that readies an EDT)
+ * runs on the thread that runs the frame, at the call or at its turn, and uses
+ * that thread's own state. */
+static void event_try_route(arts_guid_t channel, arts_guid_t edt, uint32_t slot,
+                            arts_db_access_mode_t mode) {
   unsigned int rank = arts_guid_get_rank(channel);
   if (rank != arts_global_rank_id) {
     arts_send_event_try_dependence(channel, edt, slot, rank, mode);
@@ -739,6 +867,36 @@ void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
       .channel = channel, .edt = edt, .slot = slot, .mode = mode};
   arts_ooo_dispatch_or_defer_guid(channel, OOO_EVENT_TRY_DEPENDENCE, &a,
                                   sizeof(a));
+}
+
+static void event_try_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct arts_ooo_args_event_try_dep_s a;
+  memcpy(&a, args, sizeof(a));
+  event_try_route(a.channel, a.edt, a.slot, a.mode);
+}
+
+static ARTS_ATTRIBUTE(__noinline__) void event_try_queued(
+    struct arts_edt_queue_s *q, arts_guid_t channel, arts_guid_t edt,
+    uint32_t slot, arts_db_access_mode_t mode) {
+  struct arts_ooo_args_event_try_dep_s a = {
+      .channel = channel, .edt = edt, .slot = slot, .mode = mode};
+  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_SYNC_OP, channel, event_try_run, &a,
+                       sizeof(a));
+}
+
+/* A synchronizing operation of the running EDT on the channel. */
+void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
+                                      uint32_t slot,
+                                      arts_db_access_mode_t mode) {
+  event_dependence_source_check(channel, edt, slot);
+  event_dependence_edt_check(channel, edt, slot);
+  struct arts_edt_queue_s *q = arts_current_edt_queue();
+  if (q != NULL) {
+    event_try_queued(q, channel, edt, slot, mode);
+  } else {
+    event_try_route(channel, edt, slot, mode);
+  }
 }
 
 void arts_handler_event_try_dependence(void *item, void *vargs) {
@@ -772,7 +930,8 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
    * block at an odd offset reads as an event's GUID.  A source with the bit
    * clear is no event: it satisfies the destination at once with the value as
    * it stands (NULL_GUID, a block's start or any other value), the mode saying
-   * what the value is. */
+   * what the value is; the satisfy's entry is the operation the running EDT
+   * issues. */
   if (!ARTS_GUID_IS_FLAT(source)) {
     if (dest_kind == ARTS_GUID_EDT) {
       arts_edt_satisfy_slot(destination, slot, source, access_mode);
@@ -791,9 +950,9 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
    * destination's kind; an event destination takes no mode.  The mode rides
    * on the satisfy at fire time (stored in the waiter node), so nothing is
    * sent to the destination up front. */
-  arts_event_add_dependence_on(NULL, source, destination, dest_kind, slot,
-                               dest_kind == ARTS_GUID_EDT ? access_mode
-                                                          : DB_MODE_NULL);
+  event_dependence_issue(source, destination, dest_kind, slot,
+                         dest_kind == ARTS_GUID_EDT ? access_mode
+                                                    : DB_MODE_NULL);
 }
 
 void arts_send_event_add_dependence(arts_guid_t source, arts_guid_t destination,

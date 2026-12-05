@@ -39,7 +39,7 @@
 #include "arts/edt_context.h"
 
 #include "arts.h"
-#include "arts/event.h" /* arts_event_satisfy_slot_on */
+#include "arts/event.h" /* arts_event_satisfy_slot_on, _queued */
 #include "arts/system/print.h"
 #include "arts/utils/shared.h"
 #include "arts/utils/vector.h"
@@ -99,15 +99,23 @@ void arts_unset_thread_local_edt_info(bool decr_group) {
    * - Joined/inherited group: balances the INCR emitted at create time.
    * - Cross-node proxy group: counter==0 fires the latch, propagating
    *   DECR to the parent's group via the dep registered at allocation.
-   * The DECR runs through the EDT's group reference (by GUID when it holds
-   * none), borrowed under the run path's count on the EDT; the EDT's free
-   * releases it.  A DECR that fires the group, and the auto-destroy retire
-   * that follows, run on an event the reference keeps.  `arts_current_edt` is
-   * still valid here (cleared below). */
-  if (decr_group && arts_current_edt && arts_current_edt->group != NULL_GUID) {
-    arts_event_satisfy_slot_on(arts_current_edt->group_ref,
-                               arts_current_edt->group, NULL_GUID,
-                               ARTS_EVENT_LATCH_DECR_SLOT);
+   * The DECR is a synchronizing operation of the EDT, its last: at the call
+   * when its queue admits it, else at its turn after every earlier one.  It
+   * runs through the EDT's group reference (by GUID when it holds none),
+   * borrowed under the EDT's runnable-phase reference, which the run path or
+   * the queue keeps until the DECR has run; the EDT's free releases it.  A
+   * DECR that fires the group, and the auto-destroy retire that follows, run
+   * on an event the reference keeps.  `arts_current_edt` is still valid here
+   * (cleared below). */
+  struct arts_edt_s *self = arts_current_edt;
+  if (decr_group && self && self->group != NULL_GUID) {
+    if (self->q != NULL) {
+      arts_event_satisfy_slot_queued(self->q, self->group_ref, self->group,
+                                     NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+    } else {
+      arts_event_satisfy_slot_on(self->group_ref, self->group, NULL_GUID,
+                                 ARTS_EVENT_LATCH_DECR_SLOT);
+    }
   }
   arts_current_edt = NULL;
 }

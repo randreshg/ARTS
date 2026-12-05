@@ -101,6 +101,15 @@ arts_shared_ptr_t arts_event_create_held(const arts_event_hint_t *hint,
  * destination takes no mode (DB_MODE_NULL). */
 void arts_event_satisfy_slot_on(arts_shared_ptr_t h, arts_guid_t event_guid,
                                 arts_guid_t data_guid, uint32_t slot);
+/* A satisfy as an operation of the running EDT whose queue is `q` (not
+ * NULL; an EDT that never cut calls arts_event_satisfy_slot_on itself): at
+ * the call, as arts_event_satisfy_slot_on, when the queue admits it, else at
+ * its turn, routed as that entry routes one, with no GPU hold.  `h` (NULL for
+ * none) is borrowed and stays valid until the satisfy has run: a reference
+ * the EDT holds until it is freed is one. */
+void arts_event_satisfy_slot_queued(struct arts_edt_queue_s *q,
+                                    arts_shared_ptr_t h, arts_guid_t event_guid,
+                                    arts_guid_t data_guid, uint32_t slot);
 void arts_event_add_dependence_on(arts_shared_ptr_t h, arts_guid_t source,
                                   arts_guid_t destination,
                                   arts_guid_kind_t kind, uint32_t slot,

@@ -3637,7 +3637,51 @@ foreach(_t completion_event_before_group
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 
+# edt_queue_entries_parked: on a running single-node runtime an EDT opens a cut
+# on each of six blocks and then issues one operation of every entry; while
+# the cuts are open nothing that must wait takes effect and the queue holds
+# the waiting operations in program order, and when another thread closes
+# them the queue runs them, each judged by what it changes.  The queue and the
+# entries' admission are the same in every cell, so the reference tree and its
+# twins run it.  The second target runs the shape in which the run ends while
+# a cut is open and an operation is parked.  The unit reads the debug
+# reference counts only where the runtime library has them.
+add_arts_test(edt_queue_entries_parked)
+add_arts_test(edt_queue_entries_parked_shutdown SOURCE edt_queue_entries_parked)
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _parked_bt)
+if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_parked_bt}}" MATCHES "-DNDEBUG")
+    foreach(_t edt_queue_entries_parked edt_queue_entries_parked_shutdown)
+        target_compile_definitions(${_t} PRIVATE
+            ARTS_TEST_RUNTIME_NDEBUG_UNSET=1)
+    endforeach()
 endif()
+unset(_parked_bt)
+register_single_node_test(edt_queue_entries_parked TIMEOUT 60)
+register_single_node_test(edt_queue_entries_parked_shutdown TIMEOUT 30
+                          ARGS shutdown)
+foreach(_t edt_queue_entries_parked edt_queue_entries_parked_shutdown)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: edt_queue_entries_parked"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+
+endif()
+
+# edt_queue_end_order: an EDT's end releases what it still holds before it
+# satisfies its completion event.  A successor the EDT satisfied after an
+# explicit release and the completion event's consumer read the released bytes
+# of blocks the EDT acquired and of one it created, and the group fires after
+# both members' bodies.  Every access of a block is ordered by a release and a
+# satisfy, so every cell, CDAG included, runs it.
+add_arts_test(edt_queue_end_order)
+register_single_node_test(edt_queue_end_order TIMEOUT 30)
+register_multinode_test(edt_queue_end_order TIMEOUT 60)
+foreach(_t edt_queue_end_order edt_queue_end_order_2n_9w_1p
+        edt_queue_end_order_4n_4w_1p edt_queue_end_order_2n_8w_2p)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: edt_queue_end_order"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
 
 # group_nested_chain_writes: a group a remote member opens and chains into its
 # current group, its rank's proxy of the outer group, keeps the outer group

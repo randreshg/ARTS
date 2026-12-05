@@ -61,6 +61,14 @@ extern "C" {
  */
 extern ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 
+/* The queue of the EDT this thread runs (arts/edt_queue.h): NULL when it runs
+ * none or its EDT never cut.  The producer's own plain read of a field only it
+ * writes. */
+static inline struct arts_edt_queue_s *arts_current_edt_queue(void) {
+  struct arts_edt_s *self = arts_current_edt;
+  return self != NULL ? self->q : NULL;
+}
+
 /* Run-start / run-end context management (called from the EDT run path). */
 void arts_set_thread_local_edt_info(struct arts_edt_s *edt);
 /* `decr_group`: emit the EDT's own group DECR here; false when the

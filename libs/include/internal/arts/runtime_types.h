@@ -73,6 +73,8 @@ extern "C" {
  *  entirely by the runtime.  User code should not manipulate them directly.
  *  @{ */
 
+struct arts_edt_queue_s; /* arts/edt_queue.h */
+
 /** Internal EDT descriptor. */
 struct arts_edt_s {
   arts_edt_t func_ptr; /**< User function to execute. */
@@ -169,6 +171,15 @@ struct arts_edt_s {
                                       wrapper EDT: set while it is private,
                                       cleared after its host function, which
                                       the stream orders after every read. */
+  /* The EDT's queue (arts/edt_queue.h): NULL until its first cut, then the
+   * block that holds its operations parked behind its open cuts, freed with
+   * the EDT.  Written only by the thread that runs the EDT's body and then
+   * its end, which reads it to ask each operation's admission; read also by
+   * arts_edt_free, on the thread that drops the EDT's last count.  The write
+   * is made before the END claim, whose put-down drops the runnable-phase
+   * reference, and every count's decrement is acq_rel, so it is ordered before
+   * that read.  An image received from another rank starts with NULL. */
+  struct arts_edt_queue_s *q;
   /* Non-owning alias to this EDT's own route-table control block, armed
    * before the install publishes the EDT, so before it can become runnable;
    * cleared on a lost install, and NULL in an EDT built from a received
