@@ -27,7 +27,6 @@
 
 #include "arts/utils/stdatomic_compat.h"
 #include <assert.h>
-#include <semaphore.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -449,18 +448,18 @@ static void lock_release_landed_discard(void *arg) {
 }
 
 /* PUBLISH_CTS, to the releaser whose release carried no landing: the home's
- * stable buffer, advertised in place, and the releaser's cv echoed.  Never a
+ * stable buffer, advertised in place, and the releaser's cut echoed.  Never a
  * self-send: the home's own releases commit in place. */
 void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
                               const struct arts_rdzv_landing_s *landing,
-                              uint64_t cv) {
+                              uint64_t cut) {
   struct arts_msg_publish_cts_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_PUBLISH_CTS);
   p.db_guid = db_guid;
   p.landing.addr = landing->addr;
   p.landing.key = landing->key;
   p.landing.txid = landing->txid;
-  p.cv = cv;
+  p.cut = cut;
   arts_transport_send_async((int)releaser_rank, (char *)&p, sizeof(p));
 }
 #endif /* ARTS_USE_CXL */
@@ -509,7 +508,7 @@ void arts_handler_db_excl_release(void *item_v, void *args_v) {
     }
     landing.txid = arts_net_rdzv_txid_next();
     arts_db_buf_release(&buf_h);
-    arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cv);
+    arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cut);
     return;
   }
   if (mode == DB_MODE_RW && a->data_size > 0 && a->rdzv_txid != 0) {
@@ -1326,12 +1325,12 @@ static void excl_grant_on(struct arts_db_s *db,
 
 /* ===== arts_send_db_excl_release ========================================
  * Send EXCL_RELEASE to the home.  An RW release's bytes travel by PUT ahead
- * of this packet, which carries their size and the landing's txid; cv is
+ * of this packet, which carries their size and the landing's txid; cut is
  * nonzero only on the landing-less announce, where it is the address of the
- * releaser's rendezvous and the home echoes it in the PUBLISH_CTS.  Nothing
+ * releaser's cut record and the home echoes it in the PUBLISH_CTS.  Nothing
  * acknowledges a release.  RO carries none of these.  Never a self-send. */
 void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
-                               arts_db_access_mode_t mode, uint64_t cv,
+                               arts_db_access_mode_t mode, uint64_t cut,
                                uint64_t data_size, uint64_t rdzv_txid) {
   uint64_t ds = (mode == DB_MODE_RW) ? data_size : 0u;
   /* The home's own releases commit in place on the descriptor they hold
@@ -1347,7 +1346,7 @@ void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
   p.db_guid = db_guid;
   p.mode = (uint32_t)mode;
   p.pad = 0;
-  p.cv = cv;
+  p.cut = cut;
   p.data_size = ds;
   p.rdzv_txid = rdzv_txid;
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
@@ -1387,7 +1386,7 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
     return;
   }
   INCREMENT_NUM_PURGE_RETURN_BY(1);
-  arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cv=*/0u,
+  arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cut=*/0u,
                             /*data_size=*/0u, /*rdzv_txid=*/0u);
   return;
 #else
@@ -1414,29 +1413,30 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
   if (ds > 0u && pub.txid == 0) {
     /* Dirty release from a hold that never received a grant (the
      * creator-seeded RW grant): no cached landing — run the announce leg.
-     * The CTS writes the landing through the echoed cv and then posts; the
-     * wait returns only after that post, so the rendezvous lives in this
-     * frame. */
-    struct arts_db_pub_rendezvous_s wr;
-    sem_init(&wr.sem, 0, 0);
-    wr.landing = ARTS_RDZV_NO_LANDING;
+     * The CTS writes the landing into this frame's cut record and then takes
+     * its unit; the frame reads the landing only after the record's zero and
+     * leaves only then. */
+    struct arts_cut_s cut;
+    arts_cut_open(&cut, ARTS_CUT_EXCL_ANNOUNCE);
+    arts_cut_charge(&cut, 1u); /* the CTS's */
     arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW,
-                              (uint64_t)(uintptr_t)&wr, ds, /*rdzv_txid=*/0u);
-    arts_db_await_ack(&wr.sem);
-    /* The post orders the reply's landing stores before these reads, and a
-     * CTS reply always carries a landing. */
-    assert(wr.landing.txid != 0);
+                              (uint64_t)(uintptr_t)&cut, ds, /*rdzv_txid=*/0u);
+    if (!arts_cut_frame_drop(&cut)) {
+      arts_db_await_ack(&cut);
+    }
+    /* A CTS reply always carries a landing. */
+    assert(cut.landing.txid != 0);
     /* buf_h transfers into the PUT's local completion, which pins the source
-     * bytes until the fabric drains them.  The commit carries cv 0 and
+     * bytes until the fabric drains them.  The commit carries cut 0 and
      * nothing acknowledges it: the home pairs {packet, write completion} on
      * its own side and commits + grants from there, so waiting here would
      * only serve the pin the callback already holds. */
-    arts_net_put_payload((int)home, wr.landing.addr, wr.landing.key,
-                         wr.landing.txid, data, ds, arts_db_buf_ref_release_cb,
+    arts_net_put_payload((int)home, cut.landing.addr, cut.landing.key,
+                         cut.landing.txid, data, ds, arts_db_buf_ref_release_cb,
                          (void *)buf_h);
-    arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cv=*/0u, ds,
-                              wr.landing.txid);
-    sem_destroy(&wr.sem);
+    arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cut=*/0u, ds,
+                              cut.landing.txid);
+    arts_cut_close(&cut);
     return;
   }
   if (ds > 0u && pub.txid != 0) {
@@ -1451,13 +1451,13 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
      * bytes until the fabric drains them. */
     arts_net_put_payload((int)home, pub.addr, pub.key, pub.txid, data, ds,
                          arts_db_buf_ref_release_cb, (void *)buf_h);
-    arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cv=*/0u, ds,
+    arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cut=*/0u, ds,
                               pub.txid);
     return; /* buf_h transferred to the PUT */
   }
   /* Data-less release: nothing is in flight from this buffer, so the send
    * carries the whole release and the local ref drops here. */
-  arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cv=*/0u,
+  arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW, /*cut=*/0u,
                             /*data_size=*/0u, /*rdzv_txid=*/0u);
   arts_db_buf_release(&buf_h);
 #endif /* ARTS_USE_CXL */
@@ -1472,7 +1472,7 @@ static void lock_send_release_ro(struct arts_db_cache_s *cache) {
     return;
   }
   INCREMENT_NUM_PURGE_RETURN_BY(1);
-  arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RO, /*cv=*/0u,
+  arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RO, /*cut=*/0u,
                             /*data_size=*/0u, /*rdzv_txid=*/0u);
 }
 

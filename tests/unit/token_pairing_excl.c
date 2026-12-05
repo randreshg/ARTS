@@ -162,6 +162,7 @@ static void self_leave(void);
   } while (0)
 
 #include "coherence/coherence.c"
+#include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/excl/directory.c"
 #include "coherence/grantreq_queue.c"

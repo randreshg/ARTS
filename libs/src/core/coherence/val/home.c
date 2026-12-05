@@ -8,7 +8,6 @@
  * Contains NO protocol/read-source preprocessor logic.
  */
 #include <assert.h>
-#include <semaphore.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -397,7 +396,7 @@ struct pub_landed_ctx_s {
   arts_shared_ptr_t db_h;
   uint64_t version;
   unsigned int releaser;
-  uint64_t cv;
+  uint64_t cut;
   uint64_t token; /* the releaser's flight's */
   bool returns_grant;
 };
@@ -417,14 +416,14 @@ static void pub_landed_cb(void *arg) {
      * a version this release has not moved past.  The publish's
      * acknowledgement leaves with the hand-back's answer, once the home has
      * applied it. */
-    struct arts_db_grant_return_reply_s reply = {.cv = ctx->cv,
+    struct arts_db_grant_return_reply_s reply = {.cut = ctx->cut,
                                                  .token = ctx->token,
                                                  .version = ctx->version,
                                                  .ack = true,
                                                  .credit = true};
     arts_db_grant_return_arrived(db, ctx->releaser, &reply);
   } else {
-    arts_send_db_publish_ack(ctx->releaser, db, ctx->cv, ctx->version,
+    arts_send_db_publish_ack(ctx->releaser, db, ctx->cut, ctx->version,
                              /*credit=*/true, ctx->token);
   }
   arts_shared_release(&ctx->db_h);
@@ -448,7 +447,7 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
      * hand-back travels with payload legs only. */
     assert(a->returns_grant == 0u &&
            "a data-less publish never carries a hand-back");
-    arts_send_db_publish_ack(a->releaser, arts_db_of_cache(cache), a->cv,
+    arts_send_db_publish_ack(a->releaser, arts_db_of_cache(cache), a->cut,
                              a->version, /*credit=*/true, a->token);
     return;
   }
@@ -478,7 +477,7 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
     }
     landing.txid = arts_net_rdzv_txid_next();
     arts_db_buf_release(&mh);
-    arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cv);
+    arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cut);
     return;
   }
   /* Commit: the dirty bytes were PUT in place into the stable buffer.  Pair
@@ -489,7 +488,7 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
   ctx->db_h = arts_shared_copy(arts_db_of_cache(cache)->self_cb);
   ctx->version = a->version;
   ctx->releaser = a->releaser;
-  ctx->cv = a->cv;
+  ctx->cut = a->cut;
   ctx->token = a->token;
   ctx->returns_grant = (a->returns_grant != 0u);
   arts_net_rdzv_expect(a->rdzv_txid, a->data_size, pub_landed_cb,

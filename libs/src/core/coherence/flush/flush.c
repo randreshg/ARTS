@@ -9,7 +9,6 @@
  * block's value and a reader's copy is whatever the line held when it was
  * fetched.
  */
-#include <semaphore.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -372,36 +371,29 @@ void arts_db_release_ro(struct arts_db_cache_s *cache) { (void)cache; }
  * buffer ref: nothing counts readers. */
 void arts_db_join_read(struct arts_db_cache_s *cache) { (void)cache; }
 
-/* A releaser's wait for the home, in the releaser's frame: the answer (a CTS,
- * an ACK) writes its fields and posts, touching it no more, and the woken
- * releaser, which holds its pin on the descriptor, carries them into the
- * cache.  Each answer is the one post of its wait.  txid is the credit the
- * round writes with, and after the ACK the refill it returns. */
-struct flush_wait_s {
-  sem_t sem;
-  uint64_t line_addr;
-  uint64_t line_rkey;
-  uint64_t txid;
-};
-
+/* A releaser's wait for the home is a cut record in the releaser's frame
+ * with two phases, each one answer's unit: the CTS, which writes the line and
+ * the credit into the record's landing, and the ACK, which writes the refill
+ * into its txid.  The woken releaser, which holds its pin on the descriptor,
+ * carries them into the cache. */
 static void send_flush_announce(unsigned int home, arts_guid_t db_guid,
-                                struct flush_wait_s *w) {
+                                struct arts_cut_s *cut) {
   struct arts_msg_flush_announce_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_FLUSH_ANNOUNCE);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
-  p.sem = (uint64_t)(uintptr_t)w;
+  p.cut = (uint64_t)(uintptr_t)cut;
   arts_transport_send_async((int)home, (char *)&p, sizeof(p));
 }
 
 static void send_flush_commit(unsigned int home, arts_guid_t db_guid,
-                              uint64_t txid, struct flush_wait_s *w) {
+                              uint64_t txid, struct arts_cut_s *cut) {
   struct arts_msg_flush_commit_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_FLUSH_COMMIT);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.txid = txid;
-  p.sem = (uint64_t)(uintptr_t)w;
+  p.cut = (uint64_t)(uintptr_t)cut;
   arts_transport_send_async((int)home, (char *)&p, sizeof(p));
 }
 
@@ -418,35 +410,45 @@ static void send_flush_commit(unsigned int home, arts_guid_t db_guid,
  * bytes. */
 static void flush_write_back(struct arts_db_cache_s *cache, void *payload) {
   unsigned int home = arts_guid_get_rank(cache->db_guid);
-  struct flush_wait_s w;
-  sem_init(&w.sem, 0, 0);
-  w.txid = atomic_exchange_explicit(&cache->flush_txid, (uint64_t)0,
-                                    memory_order_acquire);
-  if (w.txid != 0) {
-    w.line_addr =
+  struct arts_cut_s cut;
+  arts_cut_open(&cut, ARTS_CUT_WRITE_BACK);
+  cut.landing.txid = atomic_exchange_explicit(&cache->flush_txid, (uint64_t)0,
+                                              memory_order_acquire);
+  if (cut.landing.txid != 0) {
+    cut.landing.addr =
         atomic_load_explicit(&cache->home_line_addr, memory_order_relaxed);
-    w.line_rkey =
+    cut.landing.key =
         atomic_load_explicit(&cache->home_line_rkey, memory_order_relaxed);
   } else {
-    send_flush_announce(home, cache->db_guid, &w);
-    arts_db_await_ack(&w.sem);
-    if (w.txid == 0) {
+    arts_cut_charge(&cut, 1u); /* the CTS's */
+    send_flush_announce(home, cache->db_guid, &cut);
+    if (!arts_cut_frame_drop(&cut)) {
+      arts_db_await_ack(&cut);
+    }
+    if (cut.landing.txid == 0) {
       /* The CTS's one sender answers only with a credit. */
       ARTS_ERROR("flush: guid %lu: the home answered a write-back's announce "
                  "with no credit",
                  (unsigned long)cache->db_guid);
     }
-    learn_line(cache, w.line_addr, w.line_rkey, 0);
+    learn_line(cache, cut.landing.addr, cut.landing.key, 0);
+    /* The CTS phase took due to zero: the ACK phase re-opens it with the
+     * frame's own unit. */
+    arts_cut_charge(&cut, 1u);
   }
   arts_net_put_payload(
-      (int)home, w.line_addr, w.line_rkey, w.txid, payload,
+      (int)home, cut.landing.addr, cut.landing.key, cut.landing.txid, payload,
       atomic_load_explicit(&cache->db_size, memory_order_relaxed), NULL, NULL);
-  send_flush_commit(home, cache->db_guid, w.txid, &w);
-  arts_db_await_ack(&w.sem);
-  if (w.txid != 0) {
-    atomic_store_explicit(&cache->flush_txid, w.txid, memory_order_release);
+  arts_cut_charge(&cut, 1u); /* the ACK's */
+  send_flush_commit(home, cache->db_guid, cut.landing.txid, &cut);
+  if (!arts_cut_frame_drop(&cut)) {
+    arts_db_await_ack(&cut);
   }
-  sem_destroy(&w.sem);
+  if (cut.landing.txid != 0) {
+    atomic_store_explicit(&cache->flush_txid, cut.landing.txid,
+                          memory_order_release);
+  }
+  arts_cut_close(&cut);
 }
 
 /* A dependence's write release has no count edge on this arm, so its release
@@ -510,12 +512,12 @@ void arts_db_publish_created(struct arts_db_cache_s *cache) {
 /* ===== the home takes a flush ============================================ */
 
 static void send_flush_ack(unsigned int releaser, arts_guid_t db_guid,
-                           uint64_t sem, uint64_t next_txid) {
+                           uint64_t cut, uint64_t next_txid) {
   struct arts_msg_flush_ack_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_FLUSH_ACK);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
-  p.sem = sem;
+  p.cut = cut;
   p.next_txid = next_txid;
   arts_transport_send_async((int)releaser, (char *)&p, sizeof(p));
 }
@@ -540,7 +542,7 @@ static bool line_credential(struct arts_db_cache_s *cache, uint64_t *addr,
 struct flush_landed_ctx_s {
   arts_shared_ptr_t db_h; /* the home descriptor the commit arrived on */
   unsigned int releaser;
-  uint64_t sem;
+  uint64_t cut;
 };
 
 static void flush_landed_cb(void *arg) {
@@ -555,7 +557,7 @@ static void flush_landed_cb(void *arg) {
       line_credential(&db->cache, &addr, &rkey)) {
     next = arts_net_rdzv_txid_next();
   }
-  send_flush_ack(ctx->releaser, db->cache.db_guid, ctx->sem, next);
+  send_flush_ack(ctx->releaser, db->cache.db_guid, ctx->cut, next);
   arts_shared_release(&ctx->db_h);
   arts_free(ctx);
 }
@@ -577,7 +579,7 @@ void arts_handler_db_flush_commit(void *item_v, void *args_v) {
       (struct flush_landed_ctx_s *)arts_malloc(sizeof(*ctx));
   ctx->db_h = arts_shared_copy(((struct arts_db_s *)item_v)->self_cb);
   ctx->releaser = a->releaser;
-  ctx->sem = a->sem;
+  ctx->cut = a->cut;
   arts_net_rdzv_expect(
       a->txid,
       atomic_load_explicit(&((struct arts_db_s *)item_v)->cache.db_size,
@@ -586,9 +588,9 @@ void arts_handler_db_flush_commit(void *item_v, void *args_v) {
 }
 
 void arts_handler_db_flush_ack(const struct arts_db_flush_ack_args_s *a) {
-  struct flush_wait_s *w = (struct flush_wait_s *)(uintptr_t)a->sem;
-  w->txid = a->next_txid;
-  sem_post(&w->sem);
+  struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)a->cut;
+  cut->landing.txid = a->next_txid;
+  (void)arts_cut_unit(cut);
 }
 
 /* The credit-less write-back's first leg, on the home descriptor the
@@ -616,7 +618,7 @@ void arts_handler_db_flush_announce(void *item_v, void *args_v) {
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_FLUSH_CTS);
   p.header.rank = arts_global_rank_id;
   p.db_guid = a->db_guid;
-  p.sem = a->sem;
+  p.cut = a->cut;
   p.line_addr = addr;
   p.line_rkey = rkey;
   p.txid = arts_net_rdzv_txid_next();
@@ -624,11 +626,11 @@ void arts_handler_db_flush_announce(void *item_v, void *args_v) {
 }
 
 void arts_handler_db_flush_cts(const struct arts_db_flush_cts_args_s *a) {
-  struct flush_wait_s *w = (struct flush_wait_s *)(uintptr_t)a->sem;
-  w->line_addr = a->line_addr;
-  w->line_rkey = a->line_rkey;
-  w->txid = a->txid;
-  sem_post(&w->sem);
+  struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)a->cut;
+  cut->landing.addr = a->line_addr;
+  cut->landing.key = a->line_rkey;
+  cut->landing.txid = a->txid;
+  (void)arts_cut_unit(cut);
 }
 
 /* ===== create leaves ===================================================== */

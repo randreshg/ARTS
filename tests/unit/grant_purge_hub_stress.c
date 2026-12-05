@@ -36,6 +36,7 @@ static _Atomic(uint64_t) g_reclaims;
 #define INCREMENT_NUM_GRANT_BATON_RECLAIM_BY(v)                                \
   atomic_fetch_add_explicit(&g_reclaims, (v), memory_order_relaxed)
 
+#include "coherence/cut.c"
 #include "coherence/grant_purge.c"
 #include "coherence/grantreq_queue.c"
 
@@ -86,7 +87,7 @@ void arts_sched_fuzz_point(void) {
   }
 }
 #endif
-void arts_db_await_ack(sem_t *cv) { (void)cv; }
+void arts_db_await_ack(struct arts_cut_s *cut) { (void)cut; }
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { (void)b; }
 void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int r) {
   (void)db;
@@ -161,19 +162,19 @@ enum { MSG_REQUEST, MSG_RETURN };
 struct msg {
   int type;
   unsigned int rank;
-  uint64_t cv;
+  uint64_t cut;
 };
 #define MBOX 64
 static pthread_mutex_t g_mbox_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct msg g_mbox[MBOX];
 static unsigned int g_mbox_head, g_mbox_tail;
 
-static void post(int type, unsigned int rank, uint64_t cv) {
+static void post(int type, unsigned int rank, uint64_t cut) {
   pthread_mutex_lock(&g_mbox_mu);
   if (g_mbox_tail - g_mbox_head == MBOX) {
     fail("mailbox overflow");
   }
-  g_mbox[g_mbox_tail++ % MBOX] = (struct msg){type, rank, cv};
+  g_mbox[g_mbox_tail++ % MBOX] = (struct msg){type, rank, cut};
   pthread_mutex_unlock(&g_mbox_mu);
 }
 
@@ -208,7 +209,7 @@ static void *progress(void *arg) {
       arts_db_grant_request_arrived(&g_db->cache, g_db, m.rank);
     } else {
       struct arts_db_grant_return_reply_s reply = {
-          .cv = m.cv, .token = 0u, .version = 0u, .ack = true, .credit = false};
+          .cut = m.cut, .token = 0u, .version = 0u, .ack = true, .credit = false};
       arts_db_grant_return_arrived(g_db, m.rank, &reply);
     }
   }
@@ -243,7 +244,7 @@ void arts_db_send_grant_response(struct arts_db_cache_s *c, unsigned int t,
   atomic_fetch_add_explicit(&g_grants_to[t], 1u, memory_order_release);
 }
 
-void arts_send_db_publish_ack(unsigned int r, struct arts_db_s *db, uint64_t cv,
+void arts_send_db_publish_ack(unsigned int r, struct arts_db_s *db, uint64_t cut,
                               uint64_t v, bool credit, uint64_t token) {
   (void)db;
   (void)v;
@@ -256,7 +257,7 @@ void arts_send_db_publish_ack(unsigned int r, struct arts_db_s *db, uint64_t cv,
   /* A rank has one hand-back out at a time, so its replies come back in the
    * order it sent them; each carries its own sequence number. */
   uint64_t n = atomic_load_explicit(&g_acks_to[r], memory_order_relaxed);
-  if (cv != (((uint64_t)r << 32) | n)) {
+  if (cut != (((uint64_t)r << 32) | n)) {
     fail("an acknowledgement carries another hand-back's reply");
   }
   atomic_fetch_add_explicit(&g_acks_to[r], 1u, memory_order_release);

@@ -137,6 +137,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     regpool_decline_record
     rdzv_payload_flood
     await_ack_never_escapes
+    cut_record_units
 )
 
 # Pins an assertion of the runtime (edt.c's remote group guard), which
@@ -1855,6 +1856,20 @@ set_tests_properties(config_flux_setup PROPERTIES
 register_pure_unit_test(await_ack_never_escapes TIMEOUT 30)
 set_tests_properties(await_ack_never_escapes PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS await_ack_never_escapes")
+# A cut record's two counters under two and three threads: one zero per
+# counter, the frame's drop at zero meaning every answer came, a second zero an
+# assertion (forked children, where the library is compiled without NDEBUG:
+# this directory unsets it for every test, so the program learns the runtime's
+# flags from here).  It links the runtime library and starts no runtime.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _cut_units_bt)
+if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_cut_units_bt}}" MATCHES "-DNDEBUG")
+    target_compile_definitions(cut_record_units PRIVATE
+        ARTS_TEST_RUNTIME_NDEBUG_UNSET=1)
+endif()
+unset(_cut_units_bt)
+register_pure_unit_test(cut_record_units TIMEOUT 60)
+set_tests_properties(cut_record_units PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS cut_record_units")
 # Occupies one port of a block, declared through its own bind and by a real
 # listener, and checks the selector moves off the block.  It wraps bind and
 # fopen (the ephemeral port range) at link time.

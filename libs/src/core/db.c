@@ -40,7 +40,6 @@
 #include "arts/db.h"
 
 #include <assert.h>
-#include <semaphore.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -574,31 +573,19 @@ static void db_create_enter(struct arts_db_s *db, arts_guid_t guid,
   *addr = acquires ? arts_db_user_ptr(db) : NULL;
 }
 
-/* The rendezvous of a create homed on another rank, in the creating worker's
- * frame.  The request names it by address (cv); the answer, on a progress
- * thread of this rank, writes the name (and the credit) into it, then posts
- * `sem` and touches it no more.  The worker reads the fields only after its
- * wait returned, which the post orders after those writes, and leaves the
- * frame only then. */
-struct db_create_rendezvous_s {
-  sem_t sem;
-  arts_guid_t db_guid;
-#if DB_CREATE_CREDIT
-  uint64_t credit_addr; /* the credit is zero where the home minted none */
-  uint64_t credit_rkey;
-  uint64_t credit_txid;
-#endif
-};
-
 /* A create of a coherent block homed on another rank, whose home issues the
- * name.  The creating worker sends the request and sleeps in
- * arts_db_await_ack until the answer posts its rendezvous; nothing else
- * waits.  The answer waits for no EDT: the home's progress thread issues,
- * builds, installs and answers, and this rank's progress thread dispatches
- * the answer.  Before the request the creator mints only its block's slot (the
- * CXL store); after the answer an acquiring creator builds its descriptor
- * here, so its buffer is placed for its first user, installs it and holds it,
- * while one that takes no hold builds nothing and is on no roster. */
+ * name.  The creating worker opens a cut record in its frame, which the
+ * request names by address (cut), sends the request and sleeps in
+ * arts_db_await_ack until the answer, on a progress thread of this rank, has
+ * written the name (and the credit, zero where the home minted none) into
+ * the record and taken its unit; nothing else waits.  The worker reads the
+ * record only after that unit and leaves the frame only then.  The answer
+ * waits for no EDT: the home's progress thread issues, builds, installs and
+ * answers, and this rank's progress thread dispatches the answer.  Before
+ * the request the creator mints only its block's slot (the CXL store); after
+ * the answer an acquiring creator builds its descriptor here, so its buffer
+ * is placed for its first user, installs it and holds it, while one that
+ * takes no hold builds nothing and is on no roster. */
 static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
                                     bool acquires, void **addr) {
   /* A progress thread asleep here could be the thread that must dispatch the
@@ -608,11 +595,12 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
 #ifdef ARTS_USE_CXL
   uint64_t slot = arts_db_cxl_slot_mint(len);
 #endif
-  struct db_create_rendezvous_s rv;
-  sem_init(&rv.sem, 0, 0);
+  struct arts_cut_s cut;
+  arts_cut_open(&cut, ARTS_CUT_CREATE);
+  arts_cut_charge(&cut, 1u); /* the answer's */
   struct arts_msg_db_create_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CREATE);
-  p.cv = (uint64_t)(uintptr_t)&rv;
+  p.cut = (uint64_t)(uintptr_t)&cut;
   p.db_size = len;
 #ifdef ARTS_USE_CXL
   p.cxl_addr = slot;
@@ -620,9 +608,10 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
   p.flags = acquires ? ARTS_DB_PROP_NONE : ARTS_DB_PROP_NO_ACQUIRE;
   memset(p.pad, 0, sizeof(p.pad));
   arts_transport_send_async((int)home, (char *)&p, sizeof(p));
-  arts_db_await_ack(&rv.sem);
-  sem_destroy(&rv.sem);
-  arts_guid_t guid = rv.db_guid;
+  if (!arts_cut_frame_drop(&cut)) {
+    arts_db_await_ack(&cut);
+  }
+  arts_guid_t guid = cut.name;
 #ifndef NDEBUG
   if (arts_guid_get_rank(guid) != home ||
       ARTS_GUID_DB_GET_SZHINT(guid) != arts_db_szhint_encode(len) ||
@@ -634,6 +623,7 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
 #endif
   if (!acquires) {
     *addr = NULL;
+    arts_cut_close(&cut);
     return guid;
   }
   /* The cache-only descriptor: arts_db_cache_stub_size() spans cache +
@@ -658,27 +648,28 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
                         /*data_payload=*/NULL, len);
   }
 #if DB_CREATE_CREDIT
-  if (rv.credit_txid != 0) {
+  if (cut.landing.txid != 0) {
     /* Taught as by every teacher of the credit: addr and rkey, then the txid
      * with release. */
 #if defined(ARTS_VALIDITY_FLUSH)
-    atomic_store_explicit(&db->cache.home_line_addr, rv.credit_addr,
+    atomic_store_explicit(&db->cache.home_line_addr, cut.landing.addr,
                           memory_order_relaxed);
-    atomic_store_explicit(&db->cache.home_line_rkey, rv.credit_rkey,
+    atomic_store_explicit(&db->cache.home_line_rkey, cut.landing.key,
                           memory_order_relaxed);
-    atomic_store_explicit(&db->cache.flush_txid, rv.credit_txid,
+    atomic_store_explicit(&db->cache.flush_txid, cut.landing.txid,
                           memory_order_release);
 #else
-    atomic_store_explicit(&db->cache.home_pub_addr, rv.credit_addr,
+    atomic_store_explicit(&db->cache.home_pub_addr, cut.landing.addr,
                           memory_order_relaxed);
-    atomic_store_explicit(&db->cache.home_pub_rkey, rv.credit_rkey,
+    atomic_store_explicit(&db->cache.home_pub_rkey, cut.landing.key,
                           memory_order_relaxed);
-    atomic_store_explicit(&db->cache.home_pub_txid, rv.credit_txid,
+    atomic_store_explicit(&db->cache.home_pub_txid, cut.landing.txid,
                           memory_order_release);
 #endif
   }
 #endif
   db_create_enter(db, guid, true, addr);
+  arts_cut_close(&cut);
   return guid;
 }
 
@@ -704,7 +695,7 @@ void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p) {
 #endif
   struct arts_msg_db_create_return_packet_s a;
   arts_fill_packet_header(&a.header, sizeof(a), MSG_DB_CREATE_RETURN);
-  a.cv = p->cv;
+  a.cut = p->cut;
   a.db_guid = guid;
 #if DB_CREATE_CREDIT
   a.credit_addr = 0;
@@ -737,15 +728,14 @@ void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p) {
 
 void arts_handler_db_create_return(
     const struct arts_msg_db_create_return_packet_s *p) {
-  struct db_create_rendezvous_s *rv =
-      (struct db_create_rendezvous_s *)(uintptr_t)p->cv;
-  rv->db_guid = p->db_guid;
+  struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)p->cut;
+  cut->name = p->db_guid;
 #if DB_CREATE_CREDIT
-  rv->credit_addr = p->credit_addr;
-  rv->credit_rkey = p->credit_rkey;
-  rv->credit_txid = p->credit_txid;
+  cut->landing.addr = p->credit_addr;
+  cut->landing.key = p->credit_rkey;
+  cut->landing.txid = p->credit_txid;
 #endif
-  sem_post(&rv->sem);
+  (void)arts_cut_unit(cut);
 }
 
 /*

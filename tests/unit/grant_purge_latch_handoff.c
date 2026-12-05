@@ -29,6 +29,7 @@
  * PURE test: no arts_rt, no ports; the scripted hand-back runs on a second
  * thread, which runs only while this one waits for it.
  */
+#include "coherence/cut.c"
 #include "coherence/grant_purge.c"
 
 #include "arts/system/shutdown.h"
@@ -94,7 +95,7 @@ void arts_sched_fuzz_point(void) {
   }
 }
 #endif
-void arts_db_await_ack(sem_t *cv) { (void)cv; }
+void arts_db_await_ack(struct arts_cut_s *cut) { (void)cut; }
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { (void)b; }
 /* The drained writers stay live when a scenario asks: the drain adds the
  * hold a woken home writer would take. */
@@ -205,18 +206,18 @@ static int g_in_send;
 static unsigned int g_granted[QCAP];
 static int g_grants, g_acks;
 static unsigned int g_ack_to[QCAP];
-static uint64_t g_ack_cv[QCAP];
+static uint64_t g_ack_cut[QCAP];
 static int g_ack_by_helper[QCAP];
 /* Accepts on this thread that a request from rank 2 follows, still to come. */
 static int g_ack_requests;
 
-static void hand_back_cv(unsigned int holder, uint64_t cv) {
+static void hand_back_cut(unsigned int holder, uint64_t cut) {
   struct arts_db_grant_return_reply_s reply = {
-      .cv = cv, .token = 0u, .version = 2u, .ack = true, .credit = false};
+      .cut = cut, .token = 0u, .version = 2u, .ack = true, .credit = false};
   arts_db_grant_return_arrived(g_db, holder, &reply);
 }
 
-static void hand_back(unsigned int holder) { hand_back_cv(holder, 7u); }
+static void hand_back(unsigned int holder) { hand_back_cut(holder, 7u); }
 
 /* A GRANT_REQUEST reaching the home: queued, then the retention's
  * answer (arts_handler_db_grant_request). */
@@ -230,7 +231,7 @@ static void request(unsigned int rank) {
 static unsigned int g_helper_for = ~0u;
 static void *helper_main(void *arg) {
   t_helper = 1;
-  hand_back_cv((unsigned int)(uintptr_t)arg, 21u);
+  hand_back_cut((unsigned int)(uintptr_t)arg, 21u);
   return NULL;
 }
 #endif
@@ -270,7 +271,7 @@ void arts_db_send_grant_response(struct arts_db_cache_s *c, unsigned int t,
     hand_back(t);
   }
 }
-void arts_send_db_publish_ack(unsigned int r, struct arts_db_s *db, uint64_t cv,
+void arts_send_db_publish_ack(unsigned int r, struct arts_db_s *db, uint64_t cut,
                               uint64_t v, bool credit, uint64_t token) {
   (void)db;
   (void)v;
@@ -281,7 +282,7 @@ void arts_send_db_publish_ack(unsigned int r, struct arts_db_s *db, uint64_t cv,
   helper = t_helper;
 #endif
   g_ack_to[g_acks % QCAP] = r;
-  g_ack_cv[g_acks % QCAP] = cv;
+  g_ack_cut[g_acks % QCAP] = cut;
   g_ack_by_helper[g_acks % QCAP] = helper;
   g_acks++;
   if (!helper && g_ack_requests > 0) {
@@ -304,7 +305,7 @@ static void reset(void) {
   g_ack_requests = 0;
   memset(g_granted, 0xff, sizeof(g_granted));
   memset(g_ack_to, 0xff, sizeof(g_ack_to));
-  memset(g_ack_cv, 0, sizeof(g_ack_cv));
+  memset(g_ack_cut, 0, sizeof(g_ack_cut));
   memset(g_ack_by_helper, 0, sizeof(g_ack_by_helper));
 }
 
@@ -452,16 +453,16 @@ static int latch_taken_before_claim(int again) {
   request(1u);
   g_ack_requests = again ? 2 : 1;
   g_helper_for = 2u;
-  hand_back_cv(1u, 11u);
-  int rc = expect(g_acks == 2 && g_ack_to[1] == 2u && g_ack_cv[1] == 21u &&
+  hand_back_cut(1u, 11u);
+  int rc = expect(g_acks == 2 && g_ack_to[1] == 2u && g_ack_cut[1] == 21u &&
                       !g_ack_by_helper[1],
                   "the holder takes the latched hand-back before its claim");
   if (again) {
     rc |= expect(g_grants == 3 && g_granted[2] == 2u,
                  "the rank is granted again before the hand-back's claim");
     g_release_at_next = 1;
-    hand_back_cv(2u, 22u);
-    rc |= expect(g_acks == 3 && g_ack_to[2] == 2u && g_ack_cv[2] == 22u &&
+    hand_back_cut(2u, 22u);
+    rc |= expect(g_acks == 3 && g_ack_to[2] == 2u && g_ack_cut[2] == 22u &&
                      g_ack_by_helper[2],
                  "the held consume accepts the later hand-back, its reply");
   } else {
@@ -469,7 +470,7 @@ static int latch_taken_before_claim(int again) {
     rc |= expect(g_acks == 2 && g_grants == 2,
                  "a consume that finds the latch empty accepts nothing");
   }
-  rc |= expect(g_ack_to[0] == 1u && g_ack_cv[0] == 11u, what);
+  rc |= expect(g_ack_to[0] == 1u && g_ack_cut[0] == 11u, what);
   rc |= at_rest(what, ARTS_GRANT_SEED_IDLE);
   free(g_db);
   return rc;

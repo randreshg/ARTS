@@ -45,7 +45,7 @@
  *     FLUSH's answers resolve nothing: a fetch response reaches the block
  *     through the parked EDT it names, and an ACK or a CTS wakes the
  *     releaser, which holds its pin.  Nor does a create's answer, which
- *     reaches the creating worker through the rendezvous its cv names.
+ *     reaches the creating worker through the cut record its cut names.
  *
  * Self-sends.  On this rank a block has one descriptor, which the sending
  * caller holds, so a sender whose target is this rank acts on it and never
@@ -69,7 +69,6 @@
 #include "arts/coherence/handlers.h"
 
 #include <assert.h>
-#include <semaphore.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

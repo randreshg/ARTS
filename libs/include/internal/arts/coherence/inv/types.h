@@ -375,7 +375,7 @@ struct arts_db_s {
   /* The reply the returner waits on, owned by the latched return: written
    * before the latch CAS publishes the slot, read by the latch's one
    * consumer after its consuming CAS. */
-  uint64_t pending_return_cv;
+  uint64_t pending_return_cut;
   uint64_t pending_return_token;
   uint64_t pending_return_version;
   uint8_t pending_return_ack;

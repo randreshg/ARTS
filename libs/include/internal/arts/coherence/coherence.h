@@ -25,9 +25,9 @@
 extern "C" {
 #endif
 
+#include "arts/coherence/cut.h" /* struct arts_cut_s — arts_db_await_ack */
 #include "arts/utils/stdatomic_compat.h"
 
-#include <semaphore.h> /* sem_t — arts_db_await_ack signature */
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -454,21 +454,6 @@ void arts_db_join_read(struct arts_db_cache_s *cache);
  * helpers.  These are the genuinely shared coherence internals the per-model
  * handler bodies reuse; they carry no model #ifdef. */
 
-/* Releaser-side reply rendezvous: the wait state a blocked releaser parks on
- * until the home answers one message.  Its ADDRESS travels as the wire `cv`
- * and the answer posts it by pointer identity: the PUBLISH_CTS to a publish
- * announce ({VAL,INV}·HOME, EXCL·PURGE·HOME's landing-less release),
- * whose handler writes `landing` before posting (sem_post is the
- * release/acquire edge), or the PUBLISH_ACK to a grant return sent on its own
- * ({VAL,INV}·PURGE), which posts it alone.  It lives in the releaser's
- * frame: the releaser leaves its wait only after the one post, and the
- * answer touches it no more once posted.  `sem` MUST be the first member:
- * the ACK path posts (sem_t *)cv directly, so &wr == &wr.sem. */
-struct arts_db_pub_rendezvous_s {
-  sem_t sem; /* FIRST — cv posts resolve to this address */
-  struct arts_rdzv_landing_s landing;
-};
-
 /* Synchronous publish to the DB's home: the releases of {VAL,INV}·HOME,
  * which ship the payload, and INV·OWNER's release, whose publish is
  * control-only (the invalidation-round request).  Registers the caller as a
@@ -492,8 +477,8 @@ bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
  *               flight word (`last`: its release won the hand-back claim)
  *   ACK         a flight's acknowledgement entered its handler, before its
  *               drain
- *   LOOKED      that handler posted what a drain covered, before its landing
- *               CAS or its relaunch
+ *   LOOKED      that handler took the unit of each waiter a drain covered,
+ *               before its landing CAS or its relaunch
  *   LANDED      that handler landed the flight
  *   RELAUNCHED  that handler's relaunch left
  * `version` is the pushed waiter's (PUSHED) or the acknowledged flight's. */
@@ -515,11 +500,13 @@ extern void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
 #endif
 #endif
 
-/* Block on the caller's semaphore until the matching reply posts it; returns
- * only then, whatever the shutdown does.  The one blocking wait of a release,
- * in every arm that has one, and of a create whose home is another rank, for
- * the home's answer. */
-void arts_db_await_ack(sem_t *cv);
+/* Sleep on the record's semaphore until the unit that takes one of its
+ * counters to zero posts it; returns only then, whatever the shutdown does.
+ * Called by the record's frame after its own drop on that counter left an
+ * answer owed (cut.h).  The one blocking wait of a release, in every arm
+ * that has one, and of a create whose home is another rank, for the home's
+ * answer. */
+void arts_db_await_ack(struct arts_cut_s *cut);
 
 #ifdef ARTS_DEBUG_TEARDOWN
 /* What the walk below exempts: the EDTs that called the rank's end, which
@@ -930,7 +917,7 @@ void arts_pending_rw_chain_wake(arts_lf_link_t *chain,
  * leg_landed: a payload leg's landing at the home, before its stamp.  The
  *         leg's rank holds the write right.
  * arrived: the home side of a hand-back, however it travelled.  `reply` is
- *         what the returner waits on — the standalone form's rendezvous, or
+ *         what the returner waits on — the standalone form's cut record, or
  *         the carried form's publish acknowledgement — and is sent by
  *         whoever APPLIES the hand-back, never on its arrival alone. */
 bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
@@ -938,8 +925,8 @@ bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
 void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried);
 void arts_db_grant_leg_landed(struct arts_db_s *db);
 struct arts_db_grant_return_reply_s {
-  uint64_t cv;      /* echoed verbatim */
-  uint64_t token;   /* a carried publish's flight token (cv 0), else 0 */
+  uint64_t cut;     /* echoed verbatim */
+  uint64_t token;   /* a carried publish's flight token (cut 0), else 0 */
   uint64_t version; /* the covering version of a carried publish, else 0 */
   bool ack;         /* the returner waits on a reply */
   bool credit;      /* the reply refills the returner's in-place credit */

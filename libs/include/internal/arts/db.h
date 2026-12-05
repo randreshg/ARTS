@@ -277,8 +277,8 @@ uint64_t arts_db_descriptors_ended(void);
  * takes no hold, the home as the idle owner), installs it, and only then
  * answers with the name and, on the cells that have one, the creator's first
  * credit.  The answer body runs on the creator's rank: it writes the name and
- * the credit into the creating worker's rendezvous the packet's cv names and
- * posts it, looking nothing up.  Neither waits for an EDT. */
+ * the credit into the creating worker's cut record the packet's cut names and
+ * takes its unit, looking nothing up.  Neither waits for an EDT. */
 struct arts_msg_db_create_packet_s;
 struct arts_msg_db_create_return_packet_s;
 void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p);

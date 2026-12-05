@@ -71,14 +71,17 @@ static void send_grant_return(struct arts_db_cache_s *cache) {
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_GRANT_RETURN);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
-  /* In this frame: the acknowledgement posts it once, and the wait returns
-   * only after that post. */
-  struct arts_db_pub_rendezvous_s wr;
-  sem_init(&wr.sem, 0, 0);
-  p.cv = (uint64_t)(uintptr_t)&wr;
+  /* In this frame: the acknowledgement takes its one unit, and the wait
+   * returns only after that unit. */
+  struct arts_cut_s cut;
+  arts_cut_open(&cut, ARTS_CUT_GRANT_RETURN);
+  arts_cut_charge(&cut, 1u);
+  p.cut = (uint64_t)(uintptr_t)&cut;
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
-  arts_db_await_ack(&wr.sem);
-  sem_destroy(&wr.sem);
+  if (!arts_cut_frame_drop(&cut)) {
+    arts_db_await_ack(&cut);
+  }
+  arts_cut_close(&cut);
 }
 
 /* ===== THE TAIL ========================================================== */
@@ -267,7 +270,7 @@ accept: {
    * no later hand-back can overwrite it before the serve below issues the next
    * grant. */
   struct arts_db_grant_return_reply_s reply = {
-      .cv = db->pending_return_cv,
+      .cut = db->pending_return_cut,
       .token = db->pending_return_token,
       .version = db->pending_return_version,
       .ack = db->pending_return_ack != 0u,
@@ -305,8 +308,8 @@ accept: {
    * here, by the latch's single consumer, so exactly one reply leaves per
    * hand-back whichever actor applied it. */
   if (reply.ack) {
-    arts_send_db_publish_ack(latched, db, reply.cv, reply.version, reply.credit,
-                             reply.token);
+    arts_send_db_publish_ack(latched, db, reply.cut, reply.version,
+                             reply.credit, reply.token);
   }
   arts_sched_fuzz_point(); /* widen the accept<->serve window */
   goto serve;
@@ -345,7 +348,7 @@ void arts_db_grant_return_arrived(
    * publication by the latch CAS's release, and read by whichever actor's
    * consuming CAS takes the slot — that CAS reads the value this one wrote,
    * so it synchronizes with it. */
-  db->pending_return_cv = reply->cv;
+  db->pending_return_cut = reply->cut;
   db->pending_return_token = reply->token;
   db->pending_return_version = reply->version;
   db->pending_return_ack = reply->ack ? 1u : 0u;
@@ -386,15 +389,15 @@ void arts_db_grant_return_arrived(
 
 /* The standalone vehicle's arrival.  A hand-back that rode a publish reaches
  * arts_db_grant_return_arrived from that publish's landing instead; there is
- * one acceptance, and the vehicle is not part of it.  cv 0 is a return nobody
- * waits on, so it is owed no reply. */
+ * one acceptance, and the vehicle is not part of it.  cut 0 is a return
+ * nobody waits on, so it is owed no reply. */
 void arts_handler_db_grant_return(void *item_v, void *args_v) {
   struct arts_db_grant_return_args_s *a =
       (struct arts_db_grant_return_args_s *)args_v;
-  struct arts_db_grant_return_reply_s reply = {.cv = a->cv,
+  struct arts_db_grant_return_reply_s reply = {.cut = a->cut,
                                                .token = 0u,
                                                .version = 0u,
-                                               .ack = (a->cv != 0u),
+                                               .ack = (a->cut != 0u),
                                                .credit = false};
   arts_db_grant_return_arrived((struct arts_db_s *)item_v, a->returner, &reply);
 }

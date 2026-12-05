@@ -105,6 +105,7 @@ static void self_leave(void);
   } while (0)
 
 #include "coherence/coherence.c"
+#include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
 #include "coherence/grant_queue.c"
@@ -1273,7 +1274,7 @@ static void home_buffer(uint64_t version) {
 /* The holder's hand-back, accepted at the home. */
 static void hand_back(void) {
   struct arts_db_grant_return_reply_s reply = {
-      .cv = 0u, .token = 0u, .version = 0u, .ack = false, .credit = false};
+      .cut = 0u, .token = 0u, .version = 0u, .ack = false, .credit = false};
   arts_db_grant_return_arrived(g_db, REQ, &reply);
 }
 #else
@@ -1409,7 +1410,7 @@ static void write_claim_given_back(void) {
 static void ack_hand_back(void) {
   const struct arts_msg_grant_return_packet_s *r =
       (const struct arts_msg_grant_return_packet_s *)g_sent[g_nsent - 1].buf;
-  struct arts_db_publish_ack_args_s a = {.db_guid = r->db_guid, .cv = r->cv};
+  struct arts_db_publish_ack_args_s a = {.db_guid = r->db_guid, .cut = r->cut};
   arts_handler_db_publish_ack(&a);
 }
 #else
@@ -2413,14 +2414,20 @@ static void home_flight_relaunch_lands(void) {
 #endif
   atomic_store_explicit(&cache->pub_flight, 1u, memory_order_relaxed);
   arts_db_axis_take(g_db);
+  struct arts_cut_s cut;
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  arts_cut_charge(&cut, 1u);
   struct arts_db_pub_waiter_s *w =
       (struct arts_db_pub_waiter_s *)calloc(1, sizeof(*w));
   w->version = 2u;
-  sem_init(&w->sem, 0, 0);
+  w->cut = &cut;
   arts_lf_stack_push(&cache->pub_waiters, &w->link);
+  if (arts_cut_frame_drop(&cut)) {
+    fail("the frame's drop found the waiter's unit already taken");
+  }
   struct arts_db_publish_ack_args_s a = {.db_guid = cache->db_guid,
                                          .token = arts_db_token(g_db),
-                                         .cv = 0u,
+                                         .cut = 0u,
                                          .version = 1u};
   arts_shared_ptr_t h = g_db->self_cb;
   arts_shared_release(&h);
@@ -2436,10 +2443,10 @@ static void home_flight_relaunch_lands(void) {
     fail("the relaunched round retired no copy");
   }
 #endif
-  if (sem_trywait(&w->sem) != 0) {
+  if (sem_trywait(&cut.sem) != 0) {
     fail("the release behind the flight was not woken");
   }
-  sem_destroy(&w->sem);
+  arts_cut_close(&cut);
   free(w);
   end_dropped(0);
 }
@@ -2456,7 +2463,7 @@ static void write_self_front(void) {
     fail("the home's own request left the rank");
   }
   struct arts_db_grant_return_reply_s reply = {
-      .cv = 0u, .token = 0u, .version = 0u, .ack = false, .credit = false};
+      .cut = 0u, .token = 0u, .version = 0u, .ack = false, .credit = false};
   arts_db_grant_return_arrived(g_db, REQ, &reply);
   end(1);
 }
@@ -2483,7 +2490,7 @@ static void flight_retired(void) {
   retire();
   struct arts_db_publish_ack_args_s a = {.db_guid = g_db->cache.db_guid,
                                          .token = arts_db_token(g_db),
-                                         .cv = 0u,
+                                         .cut = 0u,
                                          .version = 1u};
   arts_handler_db_publish_ack(&a);
   end(0);

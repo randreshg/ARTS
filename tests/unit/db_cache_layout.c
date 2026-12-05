@@ -155,6 +155,9 @@ static void print_fingerprint(void) {
   MEMBER(rw_waiter_t, edt_guid);
 #endif
   MEMBER(rw_waiter_t, slot);
+#if ARTS_DB_CENSUS
+  MEMBER(rw_waiter_t, census_held);
+#endif
 #ifndef ARTS_VALIDITY_FLUSH
   TYPE(grantreq_node_t);
   MEMBER(grantreq_node_t, next);
@@ -202,6 +205,9 @@ static void print_fingerprint(void) {
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   MEMBER(cache_t, reader_pool);
+#if defined(ARTS_READ_SOURCE_OWNER) && ARTS_DB_CENSUS
+  MEMBER(cache_t, census_install_remote);
+#endif
 #ifdef ARTS_VALIDITY_INV
   MEMBER(cache_t, owed_ack_token);
 #endif
@@ -215,6 +221,9 @@ static void print_fingerprint(void) {
   MEMBER(reader_node_t, edt);
 #ifdef ARTS_DEBUG_WAKE_GUID
   MEMBER(reader_node_t, edt_guid);
+#endif
+#if ARTS_DB_CENSUS
+  MEMBER(reader_node_t, census_held);
 #endif
 #endif
 #ifdef ARTS_VALIDITY_EXCL
@@ -268,7 +277,7 @@ static void print_fingerprint(void) {
   MEMBER(db_t, pending_install_owner);
 #else
   MEMBER(db_t, pending_return_from);
-  MEMBER(db_t, pending_return_cv);
+  MEMBER(db_t, pending_return_cut);
   MEMBER(db_t, pending_return_token);
   MEMBER(db_t, pending_return_version);
   MEMBER(db_t, pending_return_ack);

@@ -493,3 +493,43 @@ reference  arts_db_names_census   load  iw                  -/1  -
 reference  arts_db_names_census   load  fw                  -/1  -
 reference  arts_db_names_teardown load  names_issued_count  -/1  -
 reference  arts_db_names_teardown store names_issued_count  -/1  -
+
+# ---- The cut record (libs/src/core/coherence/cut.c) -----------------------
+#
+# An answer's unit publishes the name and landing it wrote to the frame that
+# does not sleep: the frame's own drop reads the last unit with the acquire
+# half of the same word, and a frame that sleeps is woken by the post of the
+# unit that read it.  The close publishes the record's end.  A charge carries
+# nothing: it precedes the push or send that exposes its answer.  The record's
+# words are initialised before the record is shared.
+reference  arts_cut_unit            rmw    due   1/1  acq_rel
+reference  arts_cut_frame_drop      rmw    due   1/1  acq_rel
+reference  arts_cut_cts_unit        rmw    cts   1/1  acq_rel
+reference  arts_cut_cts_frame_drop  rmw    cts   1/1  acq_rel
+reference  arts_cut_close           store  done  1/1  release
+reference  arts_cut_charge          rmw    due   -/1  -
+reference  arts_cut_cts_charge      rmw    cts   -/1  -
+reference  arts_cut_open            init   due   -/1  -
+reference  arts_cut_open            init   cts   -/1  -
+reference  arts_cut_open            init   done  -/1  -
+
+# The destroy round's count shares the name `due`.  The finish's acq_rel
+# read-modify-write is the round's end.  The others carry nothing: the init and
+# the begin's store run before the count is shared, each charge precedes the
+# notice that exposes the answer it counts while the frame's own unit keeps the
+# count above zero, and the sweep runs after every other thread has stopped.
+reference  arts_db_destroy_finish         rmw    due  1/1  acq_rel
+reference  arts_db_destroy_charge         rmw    due  -/1  -
+reference  arts_db_destroy_round_init     init   due  -/1  -
+reference  arts_db_destroy_begin          store  due  -/1  -
+reference  arts_db_retired_home_sweep     load   due  -/1  -
+reference  arts_db_retired_home_sweep     store  due  -/1  -
+
+# The regpool's round words are named `done` as well: the open's store runs
+# before the round is shared; the work's acq_rel read-modify-write is the
+# round's finish edge (the add that reaches the chunk count reads every chunk's
+# store to failed).  Both are markers because the system allocator compiles the
+# pool out, where a required row would find no definition: the add's order is
+# not judged here.
+reference  regpool_round_work  rmw    done  -/1  -
+reference  regpool_round_open  store  done  -/1  -

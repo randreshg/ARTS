@@ -19,16 +19,19 @@
  *      serialized slot handed to the resume worklist is counted down by the
  *      drain, after the walk.
  *
- *   3. Release path and the PUBLISH_ACK rendezvous.  Wait/wake mechanism: a
- *      releaser registers a {sem, version} waiter in its own frame on the
- *      cache and waits on it (arts_db_await_ack); at most one publish flight
- *      is in the air per (DB, rank), and its final PUBLISH_ACK wakes every
- *      waiter whose version that flight covers.  The announce leg's CTS is
- *      matched by pointer identity instead: the releaser's rendezvous address
- *      rides the packet and is echoed back — no per-cache seq state, no
- *      busy-wait.  A waiter returns only after its post, and no poster
- *      touches a node after posting it, so every rendezvous outlives every
- *      write into it.
+ *   3. Release path and the PUBLISH_ACK.  Wait/wake mechanism: a releaser
+ *      opens a cut record in its own frame and registers a {version, record}
+ *      waiter node on the cache (and, when it claims the flight, a gate node
+ *      at the flight's stamp), each node one unit of the record; at most one
+ *      publish flight is in the air per (DB, rank), and its final PUBLISH_ACK
+ *      takes the unit of every node whose version that flight covers.  The
+ *      announce leg's CTS is matched by pointer identity instead: the
+ *      record's address rides the packet and is echoed back, and the CTS
+ *      takes the unit of the record's CTS counter — no per-cache seq state,
+ *      no busy-wait.  The releaser sleeps (arts_db_await_ack) until the unit
+ *      that takes a counter to zero posts, and no answer touches a node or
+ *      the record after its own unit, so the record outlives every write into
+ *      it.
  *
  *   4. Destroy lifecycle (the cache destructor).  Final teardown
  *      is driven by the cb (shared-ptr) deferred-free model: the slot's
@@ -474,11 +477,11 @@ void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
  *
  * A release that must not return before the home has answered, and a create
  * whose home is another rank until the home's answer brings the block's name,
- * block on a semaphore that the answer posts.  Compiled for every arm;
- * declared in coherence/coherence.h so the arm TUs and the create can invoke
- * it. */
-void arts_db_await_ack(sem_t *cv) {
-  while (sem_wait(cv) != 0) {
+ * sleep on their cut record's semaphore, which the unit that takes one of its
+ * counters to zero posts.  Compiled for every arm; declared in
+ * coherence/coherence.h so the arm TUs and the create can invoke it. */
+void arts_db_await_ack(struct arts_cut_s *cut) {
+  while (sem_wait(&cut->sem) != 0) {
     if (errno != EINTR) {
       ARTS_ERROR("coherence: a reply wait failed: %s", strerror(errno));
     }
@@ -520,8 +523,8 @@ void arts_db_self_live(struct arts_db_s *db, const char *what) {
  * decrement and its transfer/publish decision after it differ per protocol),
  * so their whole bodies live in each arm's own TU.  The write half of VAL·HOME and of
  * INV under either read source calls arts_db_publish_sync below for the
- * synchronous-PUBLISH rendezvous (INV's publish doubles as its
- * invalidation-round request). */
+ * synchronous PUBLISH (INV's publish doubles as its invalidation-round
+ * request). */
 
 /* ===== publish flight machine (write-combining publish) ============
  *
@@ -547,10 +550,12 @@ void arts_db_self_live(struct arts_db_s *db, const char *what) {
 #define ARTS_PUB_FLYING 1u
 #define ARTS_PUB_DIRTY 2u
 
+/* A releaser's node on pub_waiters: one unit of its record, taken once a
+ * publish >= `version` is ACKed. */
 struct arts_db_pub_waiter_s {
-  arts_lf_link_t link; /* FIRST — Treiber membership */
-  uint64_t version;    /* wake once a publish >= this version is ACKed */
-  sem_t sem;
+  arts_lf_link_t link;    /* FIRST — Treiber membership */
+  uint64_t version;       /* covered once a publish >= this is ACKed */
+  struct arts_cut_s *cut; /* the releaser's record */
 };
 
 /* INV·OWNER publishes control only: none of its
@@ -594,10 +599,10 @@ static bool pub_flight_carries_payload(struct arts_db_cache_s *cache) {
  * leg, which blocks) vs a completing ACK (progress thread — the ACK that
  * launched it just refilled the credit, so needing to block there means the
  * refill chain is broken, which is fatal).  `gate` is the claiming releaser's
- * storage for this flight's gate node (below), in a frame that outlives the
- * gate's post; NULL exactly when may_block is false.  `returns_grant`: the
- * commit leg carries the hand-back, which only the claimer that owes it
- * passes. */
+ * storage for this flight's gate node (below), naming the releaser's record,
+ * in a frame that outlives the gate's unit; NULL exactly when may_block is
+ * false.  `returns_grant`: the commit leg carries the hand-back, which only
+ * the claimer that owes it passes. */
 static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                              uint64_t fallback_version,
                              struct arts_db_pub_waiter_s *gate,
@@ -637,7 +642,7 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
    * ACK lands. */
   if (gate != NULL) {
     gate->version = version;
-    sem_init(&gate->sem, 0, 0);
+    arts_cut_charge(gate->cut, 1u); /* the gate's, before its push */
     arts_lf_stack_push(&cache->pub_waiters, &gate->link);
   }
   if (!pub_flight_carries_payload(cache) || buf == NULL) {
@@ -656,7 +661,7 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
     }
 #endif
     arts_db_buf_release(&buf_h);
-    arts_send_db_publish(arts_db_of_cache(cache), version, /*cv=*/0,
+    arts_send_db_publish(arts_db_of_cache(cache), version, /*cut=*/0,
                          /*data_size=*/0, /*rdzv_txid=*/0, /*rdzv_cookie=*/0,
                          /*return_grant=*/false);
     return;
@@ -675,7 +680,7 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
         atomic_load_explicit(&cache->home_pub_addr, memory_order_relaxed),
         atomic_load_explicit(&cache->home_pub_rkey, memory_order_relaxed), txid,
         buf->data, db_size, arts_db_buf_ref_release_cb, (void *)buf_h);
-    arts_send_db_publish(arts_db_of_cache(cache), version, /*cv=*/0, db_size,
+    arts_send_db_publish(arts_db_of_cache(cache), version, /*cut=*/0, db_size,
                          txid, /*rdzv_cookie=*/0, returns_grant);
     return;
   }
@@ -687,40 +692,44 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
   }
   INCREMENT_NUM_PUB_CTS_FALLBACK_BY(1);
   /* Credit-less first flight: announce -> blocked CTS wait -> PUT -> commit.
-   * The CTS reply writes the landing through the echoed cv and then posts;
-   * the wait returns only after that post, so the rendezvous lives in this
-   * frame. */
-  struct arts_db_pub_rendezvous_s wr;
-  sem_init(&wr.sem, 0, 0);
-  wr.landing = ARTS_RDZV_NO_LANDING;
+   * The CTS reply writes the landing into the claimer's record and then takes
+   * the unit of its CTS counter; the frame reads the landing only after that
+   * counter's zero.  The frame's unit on due keeps the record's other units
+   * from posting meanwhile. */
+  struct arts_cut_s *cut = gate->cut;
+  arts_cut_cts_charge(cut);
   arts_send_db_publish(arts_db_of_cache(cache), version,
-                       (uint64_t)(uintptr_t)&wr, db_size, /*rdzv_txid=*/0,
+                       (uint64_t)(uintptr_t)cut, db_size, /*rdzv_txid=*/0,
                        /*rdzv_cookie=*/0, /*return_grant=*/false);
-  arts_db_await_ack(&wr.sem);
-  /* The post orders the reply's landing stores before these reads, and a
-   * CTS reply always carries a landing. */
-  assert(wr.landing.txid != 0);
-  arts_net_put_payload((int)home_rank, wr.landing.addr, wr.landing.key,
-                       wr.landing.txid, buf->data, db_size,
+  if (!arts_cut_cts_frame_drop(cut)) {
+    arts_db_await_ack(cut);
+  }
+  /* A CTS reply always carries a landing. */
+  assert(cut->landing.txid != 0);
+  arts_net_put_payload((int)home_rank, cut->landing.addr, cut->landing.key,
+                       cut->landing.txid, buf->data, db_size,
                        arts_db_buf_ref_release_cb, (void *)buf_h);
-  arts_send_db_publish(arts_db_of_cache(cache), version, /*cv=*/0, db_size,
-                       wr.landing.txid, wr.landing.cookie, returns_grant);
-  /* The commit carries cv 0 — the final ACK completes the FLIGHT, not this
-   * rendezvous. */
-  sem_destroy(&wr.sem);
+  /* The commit carries cut 0 — the final ACK completes the FLIGHT, through
+   * its waiter nodes, not through the wire. */
+  arts_send_db_publish(arts_db_of_cache(cache), version, /*cut=*/0, db_size,
+                       cut->landing.txid, cut->landing.cookie, returns_grant);
 #endif
 }
 
 bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
                           bool hand_back) {
-  /* The waiter node and the gate live in this frame: a drain pops a node
-   * before it posts it and touches it no more, and both waits below return
-   * only after their posts. */
+  /* The record, the waiter node and the gate live in this frame: a drain
+   * pops a node before it takes the node's unit and touches it no more, and
+   * the wait below returns only after the record's last unit. */
+  struct arts_cut_s cut;
   struct arts_db_pub_waiter_s w;
   struct arts_db_pub_waiter_s gate;
   bool gated = false;
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
   w.version = version;
-  sem_init(&w.sem, 0, 0);
+  w.cut = &cut;
+  gate.cut = &cut;
+  arts_cut_charge(&cut, 1u); /* the waiter's, before its push */
   arts_lf_stack_push(&cache->pub_waiters, &w.link);
   PUB_STEP(cache->db_guid, PUSHED, version, hand_back);
   arts_sched_fuzz_point(); /* widen the push<->flight-claim window */
@@ -753,28 +762,28 @@ bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
       break;
     }
   }
-  arts_db_await_ack(&w.sem);
-  sem_destroy(&w.sem);
-  if (gated) {
-    arts_db_await_ack(&gate.sem);
-    sem_destroy(&gate.sem);
+  /* The waiter's unit, and the gate's when this frame claimed, may come from
+   * different ACKs; the frame goes on only after both. */
+  if (!arts_cut_frame_drop(&cut)) {
+    arts_db_await_ack(&cut);
   }
+  arts_cut_close(&cut);
   return gated && hand_back;
 }
 
 /* The PUBLISH_ACK answer, shared by every publishing arm (the wire and the
- * home's own releaser).  cv != 0 is the pointer-identity sem-post of a grant
+ * home's own releaser).  cut != 0 is the pointer-identity unit of a grant
  * return sent on its own (PURGE): it names no descriptor and resolves
- * nothing.  cv == 0 is the completion of a publish flight, control-only ones
+ * nothing.  cut == 0 is the completion of a publish flight, control-only ones
  * included, on the descriptor its token names: record the refilled credit,
- * wake every waiter the ACKed version covers, and either relaunch (uncovered
- * waiters remain — their releases landed after the flight's version stamp)
- * or land the flight.  A DIRTY bit set after the drain forces a
+ * take the unit of every waiter the ACKed version covers, and either relaunch
+ * (uncovered waiters remain — their releases landed after the flight's
+ * version stamp) or land the flight.  A DIRTY bit set after the drain forces a
  * re-examination before landing, so a waiter registered mid-completion is
  * never stranded. */
 void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
-  if (a->cv != 0) {
-    sem_post((sem_t *)(uintptr_t)a->cv);
+  if (a->cut != 0) {
+    (void)arts_cut_unit((struct arts_cut_s *)(uintptr_t)a->cut);
     return;
   }
   struct arts_db_s *db = arts_db_from_token(a->token, a->db_guid);
@@ -833,7 +842,7 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
                                                  memory_order_relaxed);
       struct arts_db_pub_waiter_s *w = (struct arts_db_pub_waiter_s *)chain;
       if (w->version <= a->version) {
-        sem_post(&w->sem);
+        (void)arts_cut_unit(w->cut);
       } else {
         atomic_store_explicit(&chain->next, uncovered, memory_order_relaxed);
         uncovered = chain;
@@ -1156,8 +1165,8 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
         (void)quiescent;
 #ifdef ARTS_VALIDITY_FLUSH
         /* FLUSH keeps no wait structure on a descriptor — a blocked release
-         * waits on a semaphore in its own frame that the home's answer posts
-         * — so a walk has nothing to report. */
+         * waits on a cut record in its own frame, whose unit the home's
+         * answer takes — so a walk has nothing to report. */
 #else
         struct arts_db_cache_s *c = &db->cache;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)

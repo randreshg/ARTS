@@ -39,6 +39,7 @@
  * PURE test: no arts_rt, no ports, no threads.
  */
 #include "coherence/coherence.c"
+#include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
 #include "coherence/grant_queue.c"
@@ -483,7 +484,7 @@ static void release_at_home(unsigned int releaser, uint64_t version) {
       .releaser = releaser,
       .db_guid = GUID_SIZED,
       .version = version,
-      .cv = 0u,
+      .cut = 0u,
       .data_size = 0u,
       .rdzv_txid = 0u,
       .rdzv_cookie = 0u,

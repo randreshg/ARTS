@@ -74,7 +74,7 @@
  *     response reaches the block through the parked EDT it names, and an ACK or
  *     a CTS wakes the releaser, which holds its own pin.  Nor does a create's
  *     answer (CREATE_RETURN), which reaches the creating worker through the
- *     rendezvous its cv names. */
+ *     cut record its cut names. */
 
 #ifndef ARTS_COHERENCE_HANDLERS_H
 #define ARTS_COHERENCE_HANDLERS_H
@@ -118,7 +118,7 @@ struct arts_db_grant_request_args_s {
 struct arts_db_grant_return_args_s {
   unsigned int returner;
   arts_guid_t db_guid;
-  uint64_t cv;
+  uint64_t cut;
 };
 
 struct arts_db_snapshot_request_args_s {
@@ -148,8 +148,8 @@ struct arts_db_publish_args_s {
   unsigned int releaser;
   arts_guid_t db_guid;
   uint64_t version;
-  uint64_t cv; /* announce only: the releaser's rendezvous, echoed in the
-                * PUBLISH_CTS; 0 on every other leg */
+  uint64_t cut; /* announce only: the releaser's cut record, echoed in the
+                 * PUBLISH_CTS; 0 on every other leg */
   uint64_t data_size;
   uint64_t rdzv_txid;
   uint64_t rdzv_cookie;
@@ -206,10 +206,10 @@ struct arts_db_cache_destroy_args_s {
   uint32_t cancelled;
 };
 
-/* arts_handler_db_publish_ack args.  Two wake planes coexist: cv != 0 is
- * the pointer-identity sem-post of a grant return sent on its own (PURGE) —
+/* arts_handler_db_publish_ack args.  Two wake planes coexist: cut != 0 is
+ * the pointer-identity unit of a grant return sent on its own (PURGE) —
  * cache-independent, so a torn-down cache never strands the blocked
- * returner; cv == 0 is the flight-completion plane of every publish flight,
+ * returner; cut == 0 is the flight-completion plane of every publish flight,
  * control-only ones included (the body drains the version-covered waiter
  * stack of the releaser descriptor the token names).  version is the
  * published version the ACK covers; the credit triple is the home's next
@@ -217,8 +217,8 @@ struct arts_db_cache_destroy_args_s {
  * flight's ACK carries. */
 struct arts_db_publish_ack_args_s {
   arts_guid_t db_guid;
-  uint64_t token; /* the flight's, echoed (cv == 0 only) */
-  uint64_t cv; /* a standalone grant return's rendezvous, or 0 */
+  uint64_t token; /* the flight's, echoed (cut == 0 only) */
+  uint64_t cut; /* a standalone grant return's cut record, or 0 */
   uint64_t version;
   uint64_t credit_addr;
   uint64_t credit_rkey;
@@ -244,14 +244,14 @@ struct arts_db_flush_commit_args_s {
   unsigned int releaser;
   arts_guid_t db_guid;
   uint64_t txid;
-  uint64_t sem;
+  uint64_t cut;
 };
 struct arts_db_flush_ack_args_s {
-  uint64_t sem;
+  uint64_t cut;
   uint64_t next_txid;
 };
 struct arts_db_flush_cts_args_s {
-  uint64_t sem;
+  uint64_t cut;
   uint64_t line_addr;
   uint64_t line_rkey;
   uint64_t txid;
@@ -267,11 +267,11 @@ struct arts_db_fetch_request_args_s {
   struct arts_rdzv_landing_s rdzv; /* the requester's private copy, advertised */
 };
 /* The credit-less write-back's announce: the releaser's identity and the
- * wait in its frame the home's CTS posts. */
+ * cut record in its frame whose unit the home's CTS takes. */
 struct arts_db_flush_announce_args_s {
   unsigned int releaser;
   arts_guid_t db_guid;
-  uint64_t sem;
+  uint64_t cut;
 };
 /* The home's bodies of a fetch, of a write-back's announce and of its
  * commit, on the home descriptor the dispatcher resolved.  The announce's
@@ -283,10 +283,10 @@ void arts_handler_db_flush_announce(void *item_v, void *args_v);
 void arts_handler_db_flush_commit(void *item_v, void *args_v);
 /* Answers to this rank's own rounds, which resolve nothing.  A fetch response
  * reaches the block through the parked EDT its cookie names (that slot's
- * descriptor pin).  An ACK or a CTS writes into the releaser's wait and posts
- * it; the woken releaser, which holds its pin, carries the credit and the
- * line into the cache.  A CTS always carries a credit: a home that cannot
- * name its line ends the run instead of answering. */
+ * descriptor pin).  An ACK or a CTS writes into the releaser's cut record and
+ * takes its unit; the woken releaser, which holds its pin, carries the credit
+ * and the line into the cache.  A CTS always carries a credit: a home that
+ * cannot name its line ends the run instead of answering. */
 void arts_handler_db_fetch_response(
     const struct arts_db_fetch_response_args_s *a);
 void arts_handler_db_flush_ack(const struct arts_db_flush_ack_args_s *a);
@@ -392,9 +392,9 @@ void arts_db_rdzv_discard_landing(uint64_t txid, uint64_t len,
  * (sentinel withdrawal / transfer trigger); a home whose grants come back
  * unasked sends no INVALIDATE at all. */
 void arts_handler_db_grant_invalidate(void *item_v, void *args_v);
-/* PUBLISH_ACK (an answer when cv == 0).  cv != 0 wakes a standalone grant
- * return's pointer-identity sem, naming no descriptor; cv == 0 runs flight
- * completion on the releaser descriptor the token names (credit record,
+/* PUBLISH_ACK (an answer when cut == 0).  cut != 0 takes the unit of a
+ * standalone grant return's cut record, naming no descriptor; cut == 0 runs
+ * flight completion on the releaser descriptor the token names (credit record,
  * covered-waiter drain, trailing-flight decision), or drops the flight's
  * count on a retired one. */
 void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a);
@@ -456,9 +456,9 @@ void arts_send_db_grant_confirm(struct arts_db_s *db, uint64_t home_token);
  * in a one-rank run, or with the home's own request under HOME, which asks
  * for the permission alone. */
 void arts_send_db_grant_request(struct arts_db_cache_s *cache);
-/* cv: nonzero only on an announce — the address of the releaser's
- * rendezvous (arts_db_pub_rendezvous_s; sem first) as uint64_t, forwarded
- * verbatim and echoed back in the PUBLISH_CTS for pointer-identity wakeup; a
+/* cut: nonzero only on an announce — the address of the releaser's cut
+ * record (struct arts_cut_s) as uint64_t, forwarded verbatim and echoed back
+ * in the PUBLISH_CTS, whose unit reaches it by pointer identity; a
  * commit and a data-less publish carry 0, and their ACK completes the
  * releaser's publish flight.  Every send is control-only: a same-rank send is
  * the ordering round of a releaser whose buffer is the canonical copy, and a
@@ -469,24 +469,24 @@ void arts_send_db_grant_request(struct arts_db_cache_s *cache);
  * earlier than the moment these bytes have landed. */
 /* db is the releaser's descriptor, which the caller holds; the home is its
  * GUID's rank.  The packet names db as the flight's token. */
-void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
+void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
                           uint64_t data_size, uint64_t rdzv_txid,
                           uint64_t rdzv_cookie, bool return_grant);
 /* PUBLISH_CTS: home → releaser, advertising the home's stable buffer, in
  * place, as the landing for an announced dirty publish or a landing-less
- * EXCL·PURGE release (cv echoed verbatim).  Each of the two fills the packet
+ * EXCL·PURGE release (cut echoed verbatim).  Each of the two fills the packet
  * in its own landing's layout: senders.c for the HOME publish,
  * excl/purge.c for EXCL·PURGE. */
 void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
                                 const struct arts_rdzv_landing_s *landing,
-                                uint64_t cv);
+                                uint64_t cut);
 /* db is the home's descriptor, which the caller holds (the releaser's own
  * when releaser_rank is this rank).  credit mints and attaches the next
  * publish credit for releaser_rank (stable-buffer {addr, rkey} + a fresh rdzv
  * txid); without it (or for a data-less / self-rank / single-rank ACK) the
- * credit is zero.  token is the flight's, echoed (0 with a nonzero cv). */
+ * credit is zero.  token is the flight's, echoed (0 with a nonzero cut). */
 void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
-                              uint64_t cv, uint64_t version, bool credit,
+                              uint64_t cut, uint64_t version, bool credit,
                               uint64_t token);
 /* db: the home's descriptor, which the caller holds, named by the message's
  * home token; new_owner_rank: rank home selected as next owner;
@@ -704,16 +704,16 @@ struct arts_db_excl_request_args_s {
   uint64_t token;                  /* the requester's answer token */
 };
 /* EXCL_RELEASE: data_size is an RW release's byte count (0 for RO releases).
- * cv: nonzero only on an RW release's landing-less announce — the address of
- * the releaser's rendezvous, forwarded verbatim in the PUBLISH_CTS so
- * the releaser wakes by pointer identity.  No acknowledgement answers a
+ * cut: nonzero only on an RW release's landing-less announce — the address of
+ * the releaser's cut record, forwarded verbatim in the PUBLISH_CTS so its
+ * unit reaches the record by pointer identity.  No acknowledgement answers a
  * release. */
 struct arts_db_excl_release_args_s {
   unsigned int releaser; /* rank that sent MSG_DB_EXCL_RELEASE */
   arts_guid_t db_guid;
   arts_db_access_mode_t mode; /* DB_MODE_RO or DB_MODE_RW */
   uint64_t data_size;         /* 0 for RO; >0 for RW publish */
-  uint64_t cv;                /* RW announce: rendezvous address; else 0 */
+  uint64_t cut;               /* RW announce: cut record address; else 0 */
   /* An RW release's payload was PUT into its landing (the grant's pub, or the
    * one a PUBLISH_CTS named), the home's stable buffer; rdzv_txid echoes it
    * and the home pairs the packet with the write completion by it. */
@@ -772,15 +772,15 @@ void arts_send_db_excl_grant(struct arts_db_s *db, unsigned int requester_rank,
                              const struct arts_rdzv_landing_s *pub,
                              arts_shared_ptr_t src_h, uint64_t data_size,
                              uint64_t token);
-/* arts_send_db_excl_release: cv is nonzero only on an RW release's
- * landing-less announce — the address of the releaser's rendezvous,
+/* arts_send_db_excl_release: cut is nonzero only on an RW release's
+ * landing-less announce — the address of the releaser's cut record,
  * which the home echoes in the PUBLISH_CTS to unblock the releaser; nothing
  * acknowledges a release.  A remote RW release PUTs the dirty bytes into its
  * landing (the grant's `pub`, or the one the PUBLISH_CTS named) first and
  * echoes the landing's txid here.  Never sent to this rank's own home, whose
  * releases commit in place. */
 void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
-                               arts_db_access_mode_t mode, uint64_t cv,
+                               arts_db_access_mode_t mode, uint64_t cut,
                                uint64_t data_size, uint64_t rdzv_txid);
 
 #ifdef ARTS_RETENTION_RETAIN

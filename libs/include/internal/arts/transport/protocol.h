@@ -135,7 +135,7 @@ enum arts_msg_type {
                           request back if you no longer have them */
 
   MSG_DB_CREATE_RETURN, /* home -> creator, after the home's install: the
-                         * create's answer, to the rendezvous its request
+                         * create's answer, to the cut record its request
                          * named (no lookup), with the block's GUID and, on
                          * the cells whose creator writes into a home buffer,
                          * that buffer as the creator's first credit. */
@@ -260,8 +260,8 @@ struct ARTS_PACKED arts_msg_time_sync_resp_packet_s {
  * MR protection key; `txid` pairs the write completion with the metadata
  * packet (0 = no landing advertised / no payload moves); `cookie` is an opaque
  * advertiser-local handle (its landing-buffer pointer) echoed VERBATIM back in
- * the metadata packet — the same trust model as the publish `cv` semaphore
- * address, valid only on the advertiser rank.  It travels in the cells whose
+ * the metadata packet — the same trust model as a `cut` record's address,
+ * valid only on the advertiser rank.  It travels in the cells whose
  * requests advertise a fresh buffer (VAL, INV, FLUSH); an EXCL landing is the
  * advertiser's stable buffer, which the answer's token names, and has none. */
 struct ARTS_PACKED arts_msg_rdzv_landing_s {
@@ -358,16 +358,17 @@ struct ARTS_PACKED arts_msg_grant_response_packet_s {
  *   data_size == 0                : data-less publish (a zero-size block, or an
  *       INV release that only asks for its invalidation round) — nothing
  *       lands; home ACKs once it has processed it.
- * cv: on an announce, the address of the releaser's rendezvous (sem +
- * landing slot), valid only at the releaser rank, which home echoes verbatim
- * in PUBLISH_CTS so the releaser matches by pointer identity (no seq
- * tracking).  0 on a commit and a data-less publish: their ACK completes the
- * releaser's publish flight, named by the flight's token. */
+ * cut: on an announce, the address of the releaser's cut record (its CTS
+ * counter and landing), valid only at the releaser rank, which home echoes
+ * verbatim in PUBLISH_CTS so the answer reaches the record by pointer
+ * identity (no seq tracking).  0 on a commit and a data-less publish: their
+ * ACK completes the releaser's publish flight, named by the flight's
+ * token. */
 struct ARTS_PACKED arts_msg_publish_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t version;
-  uint64_t cv;
+  uint64_t cut;
   uint64_t data_size;
   uint64_t rdzv_txid;
   uint64_t rdzv_cookie;
@@ -385,19 +386,19 @@ struct ARTS_PACKED arts_msg_publish_packet_s {
 
 /* PUBLISH_CTS — home → releaser: the home landing for an announced dirty
  * publish ({VAL,INV}·HOME) or a landing-less EXCL·PURGE release.
- * cv is echoed verbatim; the releaser-side handler writes the landing into
- * the blocked releaser's rendezvous and posts it. */
+ * cut is echoed verbatim; the releaser-side handler writes the landing into
+ * the releaser's cut record and takes the CTS's unit. */
 struct ARTS_PACKED arts_msg_publish_cts_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   struct arts_msg_rdzv_landing_s landing;
-  uint64_t cv;
+  uint64_t cut;
 };
 
 struct ARTS_PACKED arts_msg_publish_ack_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  uint64_t cv;      /* a standalone grant return's rendezvous address, forwarded
+  uint64_t cut;     /* a standalone grant return's cut record, forwarded
                      * verbatim; 0 for a publish flight (a hand-back riding its
                      * commit included), whose ACK is named by `token` */
   uint64_t version; /* highest version this ACK covers (a publish flight) */
@@ -410,7 +411,7 @@ struct ARTS_PACKED arts_msg_publish_ack_packet_s {
   uint64_t credit_rkey;
   uint64_t credit_txid;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-  uint64_t token; /* the flight's, echoed (unused when cv != 0) */
+  uint64_t token; /* the flight's, echoed (unused when cut != 0) */
 #endif
 };
 
@@ -439,16 +440,16 @@ struct ARTS_PACKED arts_msg_grant_invalidate_packet_s {
 #endif
 };
 
-/* GRANT_RETURN: holder → home. Body = db_guid(8) + cv(8); the returner is
+/* GRANT_RETURN: holder → home. Body = db_guid(8) + cut(8); the returner is
  * the header's rank.  No bytes ride it: the right is handed back whole, and a
  * writer's bytes went home with its release's publish (a writer that holds no
  * buffer wrote none). */
 struct ARTS_PACKED arts_msg_grant_return_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  /* The returner's wait, posted once the home has applied the hand-back;
-   * 0 = nobody waits. */
-  uint64_t cv;
+  /* The returner's cut record, whose unit the home's answer takes once the
+   * home has applied the hand-back; 0 = nobody waits. */
+  uint64_t cut;
 };
 
 /* GRANT_CONFIRM_ACK: home → new owner C. No version: C already holds its
@@ -517,17 +518,17 @@ struct ARTS_PACKED arts_msg_snapshot_response_packet_s {
 };
 
 /* DB_CREATE — creator -> home, no trailing payload.  Body:
- *   cv(8) + db_size(8) [+ cxl_addr(8) under ARTS_USE_CXL] + flags(2)
+ *   cut(8) + db_size(8) [+ cxl_addr(8) under ARTS_USE_CXL] + flags(2)
  *   + pad[6]  =  24 bytes, or 32 under ARTS_USE_CXL,
  * 8-aligned either way.  Only ARTS_DB is homed on another rank, so the
- * request names no storage kind.  cv is the address of the creating worker's
- * rendezvous, valid only at the creator, which the answer echoes verbatim.
+ * request names no storage kind.  cut is the address of the creating worker's
+ * cut record, valid only at the creator, which the answer echoes verbatim.
  * The block's slot is named by its address alone.  The one conditional
  * member makes the layout build-conditional: every rank in a run must be
  * built alike. */
 struct ARTS_PACKED arts_msg_db_create_packet_s {
   struct arts_msg_header_s header;
-  uint64_t cv;
+  uint64_t cut;
   uint64_t db_size;
 #ifdef ARTS_USE_CXL
   uint64_t cxl_addr; /* the block's slot, 0 for a zero-size block */
@@ -608,7 +609,7 @@ struct ARTS_PACKED arts_msg_grant_confirm_packet_s {
 };
 
 /* CREATE_RETURN — home -> creator, the answer to one DB_CREATE, on every
- * cell: cv echoed, the GUID the home issued and, where the creator writes
+ * cell: cut echoed, the GUID the home issued and, where the creator writes
  * into a buffer the home owns (VAL and INV under HOME, and FLUSH), the
  * credit triple, which mirrors the publish-ACK refill fields (zero when the
  * home minted none: a zero-size block, a create that acquires nothing, a
@@ -616,7 +617,7 @@ struct ARTS_PACKED arts_msg_grant_confirm_packet_s {
  * layout follow the cell: every rank in a run must be built alike. */
 struct ARTS_PACKED arts_msg_db_create_return_packet_s {
   struct arts_msg_header_s header;
-  uint64_t cv;
+  uint64_t cut;
   arts_guid_t db_guid;
 #if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
     defined(ARTS_VALIDITY_FLUSH)
@@ -683,8 +684,8 @@ struct ARTS_PACKED arts_msg_excl_release_packet_s {
   arts_guid_t db_guid;
   uint32_t mode;
   uint32_t pad; /* keeps the fields below 8-aligned; written 0 */
-  uint64_t cv; /* RW announce only: the releaser's rendezvous, echoed in
-                * the PUBLISH_CTS; nothing acknowledges a release */
+  uint64_t cut; /* RW announce only: the releaser's cut record, echoed in
+                 * the PUBLISH_CTS; nothing acknowledges a release */
   /* RW dirty payload travels by PUT into the grant's `pub` landing, the
    * home's stable buffer; these echo that landing's txid and count the landed
    * bytes.  txid==0 = data-less release (RO, or a zero-size block). */
@@ -814,12 +815,12 @@ struct ARTS_PACKED arts_msg_flush_commit_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t txid; /* the credit the PUT carried as its immediate */
-  uint64_t sem;  /* releaser's wait semaphore, echoed by the ACK */
+  uint64_t cut;  /* the releaser's cut record, echoed by the ACK */
 };
 struct ARTS_PACKED arts_msg_flush_ack_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  uint64_t sem;
+  uint64_t cut;
   uint64_t next_txid; /* the refilled credit; 0 (a home not live, or a line
                          it cannot name) leaves none: the releaser's next
                          write-back announces, which ends the run */
@@ -827,12 +828,12 @@ struct ARTS_PACKED arts_msg_flush_ack_packet_s {
 struct ARTS_PACKED arts_msg_flush_announce_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  uint64_t sem;
+  uint64_t cut;
 };
 struct ARTS_PACKED arts_msg_flush_cts_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  uint64_t sem;
+  uint64_t cut;
   uint64_t line_addr;
   uint64_t line_rkey;
   uint64_t txid; /* never 0: a home that cannot name its line ends the run

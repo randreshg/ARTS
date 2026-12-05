@@ -33,6 +33,7 @@
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
+#include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/flush/flush.c"
 #include "utils/shared.c"
@@ -233,7 +234,7 @@ void arts_db_buf_release(arts_shared_ptr_t *h) {
 }
 
 /* The write-back's announce, recorded where the wire sender would build it. */
-static uint64_t g_announce_sem;
+static uint64_t g_announce_cut;
 static int g_announces;
 void arts_transport_send_async(int rank, char *message, unsigned int length) {
   (void)length;
@@ -243,21 +244,21 @@ void arts_transport_send_async(int rank, char *message, unsigned int length) {
       rank != (int)HOME) {
     reached(__func__);
   }
-  g_announce_sem = ((struct arts_msg_flush_announce_packet_s *)message)->sem;
+  g_announce_cut = ((struct arts_msg_flush_announce_packet_s *)message)->cut;
   g_announces++;
 }
 
 /* The wait the announce names answers with no credit: the home's CTS writes a
- * zero txid into it and posts. */
-void arts_db_await_ack(sem_t *cv) {
+ * zero landing into the record and takes its unit. */
+void arts_db_await_ack(struct arts_cut_s *cut) {
   if (g_mode != MODE_WRITE_BACK || g_announces != 1 ||
-      (uint64_t)(uintptr_t)cv != g_announce_sem) {
+      (uint64_t)(uintptr_t)cut != g_announce_cut) {
     reached(__func__);
   }
-  struct flush_wait_s *w = (struct flush_wait_s *)cv;
-  w->line_addr = 0;
-  w->line_rkey = 0;
-  w->txid = 0;
+  cut->landing.addr = 0;
+  cut->landing.key = 0;
+  cut->landing.txid = 0;
+  (void)arts_cut_unit(cut);
 }
 
 /* ---- the homes, their retire and the notices ---- */
@@ -771,7 +772,7 @@ static void announce_without_line(void) {
   g_mode = MODE_ANNOUNCE;
   struct home_s *h = make_home(0, GUID_A, SIZE, CREATOR);
   struct arts_db_flush_announce_args_s a = {
-      .releaser = CREATOR, .db_guid = GUID_A, .sem = 0u};
+      .releaser = CREATOR, .db_guid = GUID_A, .cut = 0u};
   arts_handler_db_flush_announce(h->db, &a);
 }
 

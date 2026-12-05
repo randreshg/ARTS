@@ -25,7 +25,6 @@
 #include "arts/coherence/census.h"
 
 #include <assert.h>
-#include <semaphore.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -46,7 +45,7 @@
  * coherence/grant.c, shared by HOME and OWNER. */
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
+void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
                           uint64_t data_size, uint64_t rdzv_txid,
                           uint64_t rdzv_cookie, bool return_grant) {
   arts_guid_t db_guid = db->cache.db_guid;
@@ -56,7 +55,7 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.version = version;
-  p.cv = cv;
+  p.cut = cut;
   p.data_size = data_size;
   p.rdzv_txid = rdzv_txid;
   p.rdzv_cookie = rdzv_cookie;
@@ -77,7 +76,7 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
         .releaser = p.header.rank,
         .db_guid = db_guid,
         .version = version,
-        .cv = cv,
+        .cut = cut,
         .data_size = data_size,
         .rdzv_txid = 0,
         .rdzv_cookie = 0,
@@ -107,7 +106,7 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cv,
     defined(ARTS_READ_SOURCE_HOME)
 void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
                                 const struct arts_rdzv_landing_s *landing,
-                                uint64_t cv) {
+                                uint64_t cut) {
   struct arts_msg_publish_cts_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_PUBLISH_CTS);
   p.header.rank = arts_global_rank_id;
@@ -116,7 +115,7 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
   p.landing.key = landing->key;
   p.landing.txid = landing->txid;
   p.landing.cookie = landing->cookie;
-  p.cv = cv;
+  p.cut = cut;
   arts_transport_send_async((int)releaser_rank, (char *)&p, sizeof(p));
 }
 #endif /* a HOME payload publish */
@@ -129,14 +128,14 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
     (!defined(ARTS_READ_SOURCE_OWNER) || defined(ARTS_VALIDITY_INV))
 void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
-                              uint64_t cv, uint64_t version, bool credit,
+                              uint64_t cut, uint64_t version, bool credit,
                               uint64_t token) {
   arts_guid_t db_guid = db->cache.db_guid;
   struct arts_msg_publish_ack_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_PUBLISH_ACK);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
-  p.cv = cv;
+  p.cut = cut;
   p.version = version;
   p.token = token;
   p.credit_addr = 0;
@@ -172,7 +171,7 @@ void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
      * descriptor, which is this rank's one descriptor of the block). */
     struct arts_db_publish_ack_args_s args = {.db_guid = db_guid,
                                               .token = token,
-                                              .cv = cv,
+                                              .cut = cut,
                                               .version = version,
                                               .credit_addr = p.credit_addr,
                                               .credit_rkey = p.credit_rkey,

@@ -39,7 +39,6 @@
 #include "arts/transport/dispatcher.h"
 
 #include <assert.h>
-#include <semaphore.h> /* sem_post (PUBLISH_CTS inline wake) */
 #include <unistd.h>
 
 #include "arts.h"
@@ -222,7 +221,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_db_grant_return_args_s args = {
         .returner = pack->header.rank,
         .db_guid = pack->db_guid,
-        .cv = pack->cv,
+        .cut = pack->cut,
     };
     arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_RETURN");
     arts_handler_db_grant_return(arts_shared_get(h), &args);
@@ -362,9 +361,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
   case MSG_DB_CREATE_RETURN: {
     ARTS_DEBUG("Coh CREATE_RETURN Received");
-    /* An answer: it reaches the creating worker through the rendezvous its cv
-     * names, by no lookup (the creator has no descriptor of the block before
-     * it). */
+    /* An answer: it reaches the creating worker through the cut record its
+     * cut names, by no lookup (the creator has no descriptor of the block
+     * before it). */
     arts_handler_db_create_return(
         (const struct arts_msg_db_create_return_packet_s *)packet);
     break;
@@ -461,7 +460,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_flush_commit_packet_s *)(packet);
     struct arts_db_flush_commit_args_s args = {
         .releaser = pack->header.rank, .db_guid = pack->db_guid,
-        .txid = pack->txid, .sem = pack->sem};
+        .txid = pack->txid, .cut = pack->cut};
     arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_FLUSH_COMMIT");
     arts_handler_db_flush_commit(arts_shared_get(h), &args);
     arts_shared_release(&h);
@@ -470,7 +469,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   case MSG_DB_FLUSH_ACK: {
     struct arts_msg_flush_ack_packet_s *pack =
         (struct arts_msg_flush_ack_packet_s *)(packet);
-    struct arts_db_flush_ack_args_s args = {.sem = pack->sem,
+    struct arts_db_flush_ack_args_s args = {.cut = pack->cut,
                                             .next_txid = pack->next_txid};
     arts_handler_db_flush_ack(&args);
     break;
@@ -479,7 +478,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_msg_flush_announce_packet_s *pack =
         (struct arts_msg_flush_announce_packet_s *)(packet);
     struct arts_db_flush_announce_args_s args = {
-        .releaser = pack->header.rank, .db_guid = pack->db_guid, .sem = pack->sem};
+        .releaser = pack->header.rank, .db_guid = pack->db_guid, .cut = pack->cut};
     /* The leg of a write-back that found no credit.  Its sender holds the
      * block, whose home installed it before any rank learned its name, and
      * blocks until the commit's ACK, so it finds the installed block. */
@@ -493,7 +492,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_msg_flush_cts_packet_s *pack =
         (struct arts_msg_flush_cts_packet_s *)(packet);
     struct arts_db_flush_cts_args_s args = {
-        .sem = pack->sem, .line_addr = pack->line_addr,
+        .cut = pack->cut, .line_addr = pack->line_addr,
         .line_rkey = pack->line_rkey, .txid = pack->txid};
     arts_handler_db_flush_cts(&args);
     break;
@@ -549,20 +548,19 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
 #elif defined(ARTS_VALIDITY_EXCL)
   /* PUBLISH_CTS: EXCL·PURGE's landing-less RW release (a creator-seeded hold
-   * that never received a grant).  The same pointer-identity wake as the HOME
-   * publish's case below: the landing is written before the post, and the
-   * rendezvous is not touched after it. */
+   * that never received a grant).  A pointer-identity unit on the record's
+   * due counter (the HOME publish's case below takes the CTS counter's): the
+   * landing is written into the record before the unit and nothing after. */
   case MSG_DB_PUBLISH_CTS: {
     ARTS_DEBUG("Coh PUBLISH_CTS Received");
     struct arts_msg_publish_cts_packet_s *pack =
         (struct arts_msg_publish_cts_packet_s *)(packet);
-    struct arts_db_pub_rendezvous_s *wr =
-        (struct arts_db_pub_rendezvous_s *)(uintptr_t)pack->cv;
-    if (wr != NULL) {
-      wr->landing.addr = pack->landing.addr;
-      wr->landing.key = pack->landing.key;
-      wr->landing.txid = pack->landing.txid;
-      sem_post(&wr->sem);
+    struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)pack->cut;
+    if (cut != NULL) {
+      cut->landing.addr = pack->landing.addr;
+      cut->landing.key = pack->landing.key;
+      cut->landing.txid = pack->landing.txid;
+      (void)arts_cut_unit(cut);
     }
     break;
   }
@@ -572,19 +570,18 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh PUBLISH_CTS Received");
     struct arts_msg_publish_cts_packet_s *pack =
         (struct arts_msg_publish_cts_packet_s *)(packet);
-    /* An answer by pointer identity — the wake of the blocked releaser's
-     * rendezvous (sem first member).  Cache-independent: write the landing
-     * fields, THEN post (sem_post is the release/acquire edge), even if the
-     * DB is being torn down, and touch the rendezvous no more: the releaser
-     * may leave its frame as soon as the post lands. */
-    struct arts_db_pub_rendezvous_s *wr =
-        (struct arts_db_pub_rendezvous_s *)(uintptr_t)pack->cv;
-    if (wr != NULL) {
-      wr->landing.addr = pack->landing.addr;
-      wr->landing.key = pack->landing.key;
-      wr->landing.txid = pack->landing.txid;
-      wr->landing.cookie = pack->landing.cookie;
-      sem_post(&wr->sem);
+    /* An answer by pointer identity — the unit of the claimer's cut record
+     * on its CTS counter.  Cache-independent: write the landing fields, THEN
+     * take the unit (its release half publishes them to the frame), even if
+     * the DB is being torn down, and touch the record no more: the releaser
+     * goes on as soon as that counter reaches zero. */
+    struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)pack->cut;
+    if (cut != NULL) {
+      cut->landing.addr = pack->landing.addr;
+      cut->landing.key = pack->landing.key;
+      cut->landing.txid = pack->landing.txid;
+      cut->landing.cookie = pack->landing.cookie;
+      (void)arts_cut_cts_unit(cut);
     }
     break;
   }
@@ -614,7 +611,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .releaser = pack->header.rank,
         .db_guid = pack->db_guid,
         .version = pack->version,
-        .cv = pack->cv,
+        .cut = pack->cut,
         .data_size = pack->data_size,
         .rdzv_txid = pack->rdzv_txid,
         .rdzv_cookie = pack->rdzv_cookie,
@@ -631,14 +628,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh PUBLISH_ACK Received");
     struct arts_msg_publish_ack_packet_s *pack =
         (struct arts_msg_publish_ack_packet_s *)(packet);
-    /* No lookup either way.  A nonzero cv is a cache-independent
-     * pointer-identity sem-post (the rendezvous of a grant return sent on
-     * its own), which must reach the blocked returner whatever became of
-     * the block.  cv == 0 is a flight's completion, an answer on the
-     * releaser descriptor its token names. */
+    /* No lookup either way.  A nonzero cut is a cache-independent
+     * pointer-identity unit (the cut record of a grant return sent on its
+     * own), which must reach the blocked returner whatever became of the
+     * block.  cut == 0 is a flight's completion, an answer on the releaser
+     * descriptor its token names. */
     struct arts_db_publish_ack_args_s args = {.db_guid = pack->db_guid,
                                               .token = pack->token,
-                                              .cv = pack->cv,
+                                              .cut = pack->cut,
                                               .version = pack->version,
                                               .credit_addr = pack->credit_addr,
                                               .credit_rkey = pack->credit_rkey,
@@ -815,7 +812,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .db_guid = pack->db_guid,
         .mode = pack->mode,
         .data_size = pack->data_size,
-        .cv = pack->cv,
+        .cut = pack->cut,
         .rdzv_txid = pack->rdzv_txid,
     };
     /* A release's sender holds the block, whose home installed it before any

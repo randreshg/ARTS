@@ -544,10 +544,11 @@ struct arts_lock_ro_node_s {
   uint64_t token;                  /* the requester's answer token */
 };
 
-/* Per-rank DB cache for the EXCL protocol.
- * The layout is shared between PURGE and RETAIN; RETAIN adds ro_serve (the list
- * of reader ranks the owner must serve during the RO phase).  PURGE omits it
- * so sizeof(arts_db_cache_s) is unchanged in PURGE builds. */
+/* Per-rank DB cache for the EXCL protocol.  PURGE and RETAIN share every
+ * member but these: RETAIN adds ro_serve (the reader ranks the owner serves
+ * during the RO phase), the migration landing and tokens and the read
+ * grant's home token; PURGE adds the home's publish landing in rank memory,
+ * or the block's store slot in a CXL build. */
 struct arts_db_cache_s {
   /* This rank's coherence word (CACHE_* above).  After its init every write
    * is a CAS, and every RMW is acq_rel: it releases what its thread wrote

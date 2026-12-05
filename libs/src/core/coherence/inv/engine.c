@@ -25,7 +25,6 @@
 
 #include "arts/utils/stdatomic_compat.h"
 #include <assert.h>
-#include <semaphore.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -421,7 +420,7 @@ static void inv_round_finish(struct arts_db_s *db,
        * gates; its acknowledgement leaves with the hand-back's answer, once
        * the home has applied it. */
       struct arts_db_grant_return_reply_s reply = {
-          .cv = 0u,
+          .cut = 0u,
           .token = returning->token,
           .version = returning->vnew,
           .ack = true,
@@ -563,7 +562,7 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
     }
     landing.txid = arts_net_rdzv_txid_next();
     arts_db_buf_release(&mh);
-    arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cv);
+    arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cut);
     return;
   }
 #else
