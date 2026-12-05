@@ -533,3 +533,56 @@ reference  arts_db_retired_home_sweep     store  due  -/1  -
 # not judged here.
 reference  regpool_round_work  rmw    done  -/1  -
 reference  regpool_round_open  store  done  -/1  -
+
+# ---- The per-EDT queue (libs/src/core/edt_queue.c) ------------------------
+#
+# The baton `qw`: a producer's append, a closer's claim after its record's
+# done, and the producer's END claim are acq_rel fetch_adds, and the holder's
+# put-down is a CAS from the value it last looked behind, with acquire on
+# failure: a claim and a put-down are paired on the one word, so the holder
+# that fails its put-down reads every publication the newer claims carry, and
+# the claimant that reads CLAIMS 0 holds the baton and reads what the earlier
+# holder wrote.  The entry link is the one release store of the list's next
+# pointer, through the link the producer holds (the first entry's, or the
+# previous entry's); the holder reads the head link with acquire, so an entry's
+# fields are visible to the thread that runs or retires it.  `retired` counts
+# entries in list order: the holder's increment releases the entry's RETIRED
+# and what its operation did to the producer's acquire load, whose verdict "no
+# live entry" rests on it; the producer's admission carries no pair with it
+# beyond that, since a stale read only queues an operation the producer's own
+# claim then runs.  An entry's `stage` is stored RETIRED with release after
+# the entry's run and, for a CUT, its continuation, and before `retired`
+# counts it; the admission's scan loads it with acquire, so for an entry
+# retired after the scan's load of `retired` the verdict "no live entry names
+# the object" carries that entry's run and continuation.  The stage's init,
+# the holder's OP-to-CUT store and its own relaxed loads, and the sweep's load
+# carry nothing.  `done` is the cut record's word: the holder reads it with
+# acquire against the continuation's release store (cut.c), so a record is
+# retired only after its continuation's last step.  The record's `due` is
+# decremented by each answer's unit with acq_rel, and the unit that reads 1
+# runs the continuation.  The block's words are initialised before the block is
+# reachable by any other thread.
+reference  arts_edt_queue_append    rmw    qw              1/1  acq_rel
+reference  arts_edt_queue_continue  rmw    qw              1/1  acq_rel
+reference  arts_edt_queue_end       rmw    qw              1/1  acq_rel
+reference  queue_advance            rmw    qw              1/1  acq_rel/acquire
+reference  queue_make               init   qw              -/1  -
+reference  entry_link               store  tail_link       1/1  release
+reference  queue_advance            load   head_link       1/1  acquire
+reference  arts_edt_queue_open_cut  load   head_link       -/1  -
+reference  queue_live               load   retired         1/1  acquire
+reference  queue_live_names         load   retired         1/1  acquire
+reference  queue_advance            rmw    retired         1/1  release
+reference  queue_make               init   retired         -/1  -
+reference  queue_advance            store  stage           1/1  release
+reference  queue_live_names         load   stage           1/1  acquire
+reference  queue_advance            load   stage           -/2  -
+reference  arts_edt_queue_open_cut  load   stage           -/1  -
+reference  arts_edt_queue_open_cut  store  stage           -/1  -
+reference  arts_edt_queue_open_cut  init   stage           -/1  -
+reference  arts_edt_queue_append    init   stage           -/1  -
+reference  arts_edt_queue_sweep     load   stage           -/1  -
+reference  queue_advance            load   done            1/1  acquire
+reference  arts_edt_queue_sweep     load   done            -/1  -
+reference  arts_edt_queue_unit      rmw    due             1/1  acq_rel
+reference  arts_edt_queue_continue  call   arts_cut_close  -/1  -

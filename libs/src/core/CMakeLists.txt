@@ -49,8 +49,8 @@ add_subdirectory(cxl)
 # Object sources now live directly under core/ with object-name prefixes. The
 # CPU/GPU build decomposition is preserved exactly: edt.c and db.c carry the
 # CUDA paths and are recompiled via NVCC for the GPU library, the coherence TUs
-# compile as .c with ARTS_USE_GPU, and event/edt-context stay CPU-only
-# (reused as-is in GPU builds).
+# compile as .c with ARTS_USE_GPU, and the event, EDT-context and per-EDT
+# queue sources stay CPU-only (reused as-is in GPU builds).
 
 # EDT compute (edt.c carries CUDA EDT launch paths -> GPU wrapper).
 add_library(arts_compute OBJECT edt.c)
@@ -83,8 +83,9 @@ if(HWLOC_INCLUDE_DIRS)
 endif()
 arts_apply_protocol(arts_memory ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
 
-# Event + EDT execution context (CPU-only; reused as-is in GPU builds).
-add_library(arts_sync OBJECT event.c edt_context.c)
+# Event, EDT execution context and the per-EDT queue (CPU-only; reused as-is
+# in GPU builds).
+add_library(arts_sync OBJECT event.c edt_context.c edt_queue.c)
 target_link_libraries(arts_sync PRIVATE arts_interface)
 if(HWLOC_INCLUDE_DIRS)
     target_include_directories(arts_sync PRIVATE ${HWLOC_INCLUDE_DIRS})

@@ -9,9 +9,12 @@
  * own unit after its last charge.  An answer writes what it carries into the
  * record and then takes its unit.  The unit that reads 1 takes the counter to
  * zero, and only one does: when the frame's own drop is that unit, every
- * answer already came; otherwise the answer whose unit it is posts the
- * record's one semaphore, which the frame sleeps on, and touches the record
- * no more.  A unit that finds the counter at zero was never charged.
+ * answer already came.  Otherwise, on a record its frame sleeps on, the
+ * answer whose unit it is posts the record's semaphore (arts_cut_unit) and
+ * touches the record no more; on a record in an EDT's queue (edt_queue.h)
+ * the unit is arts_edt_queue_unit, which posts nothing, and the thread whose
+ * unit took the counter to zero runs the continuation.  A unit that finds
+ * the counter at zero was never charged.
  *
  * A record's address travels as an answer's `cut` and is interpreted only on
  * the rank that opened it.
@@ -45,26 +48,31 @@ enum arts_cut_site_e {
 
 struct arts_cut_s {
   /* The units owed: the frame's own and one per answer awaited.  Charged
-   * relaxed by the frame while it holds its own unit, or by the frame
-   * re-opening a record a phase took to zero (arts_cut_charge); every unit is
-   * an acq_rel fetch_sub, whose release half publishes what its thread wrote
-   * into the record and whose acquire half, in the unit that reads 1, takes
-   * every earlier unit's. */
+   * relaxed by the frame while it holds its own unit, or, to re-open a record
+   * a phase took to zero, by its frame or by a queued record's continuation
+   * (arts_cut_charge); every unit is an acq_rel fetch_sub, whose release half
+   * publishes what its thread wrote into the record and whose acquire half,
+   * in the unit that reads 1, takes every earlier unit's. */
   _Atomic(uint32_t) due;
-  /* The CTS counter of a publish flight that found no credit: the claimer
-   * frame's unit and the CTS's, both charged before the announce leaves; the
-   * same orders as due's.  The frame's unit on due keeps due above zero
-   * while the frame waits on this one. */
+  /* The CTS counter of a publish flight that found no credit, on a record
+   * its frame sleeps on: the claimer frame's unit and the CTS's, both charged
+   * before the announce leaves; the same orders as due's.  The frame's unit
+   * on due keeps due above zero while the frame waits on this one. */
   _Atomic(uint32_t) cts;
-  /* 1 once the record's last phase has ended and its frame has run what
-   * followed it there; stored with release by the close. */
+  /* 1 once the record's last phase has ended and what follows it has run:
+   * the frame's own code after its wait, or a queued record's continuation;
+   * stored with release by the close. */
   _Atomic(uint8_t) done;
   uint8_t site; /* enum arts_cut_site_e, written at the open */
+  /* 1 on a record in an EDT's queue, 0 on a record its frame sleeps on:
+   * written at the open, before the record is exposed, and read by a unit
+   * before it takes itself, while it still keeps its counter above zero. */
+  uint8_t queued;
   /* What the answer that takes a unit brings, written by it before that unit
-   * and read by the frame after the counter's zero: a create's issued name,
-   * and the landing a CTS names, the line a write-back's CTS names, or a
-   * credit an answer refills (cookie only where the cell's landing has
-   * one). */
+   * and read after the counter's zero, by the frame or by a queued record's
+   * continuation: a create's issued name, and the landing a CTS names, the
+   * line a write-back's CTS names, or a credit an answer refills (cookie only
+   * where the cell's landing has one). */
   arts_guid_t name;
   struct {
     uint64_t addr;
@@ -73,13 +81,13 @@ struct arts_cut_s {
     uint64_t cookie;
   } landing;
   /* The frame's sleep: posted only by an answer's unit that takes a counter
-   * to zero, so once per sleep. */
+   * to zero, so once per sleep; a queued record's is never posted. */
   sem_t sem;
 };
 
 /* Opens a record for one wait of `site`: due 1 (the frame's unit), the CTS
- * counter 0, done 0, the semaphore at 0.  The record is the frame's alone
- * until a charged answer exposes it. */
+ * counter 0, done 0, not queued, the semaphore at 0.  The record is the
+ * frame's alone until a charged answer exposes it. */
 void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site);
 
 /* Charges n units on due, each for an answer not yet exposed.  Called by the
@@ -87,20 +95,23 @@ void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site);
  * took to zero for its next phase, with its own unit counted in n. */
 void arts_cut_charge(struct arts_cut_s *cut, uint32_t n);
 
-/* An answer's unit on due, after the answer wrote what it brings.  Returns
- * true when it took due to zero: it has posted the semaphore and touches the
- * record no more. */
+/* An answer's unit on due of a record its frame sleeps on, after the answer
+ * wrote what it brings.  Returns true when it took due to zero: it has posted
+ * the semaphore and touches the record no more. */
 bool arts_cut_unit(struct arts_cut_s *cut);
 
 /* The frame's own unit on due, after its last charge.  True when it took due
  * to zero: every answer came and nothing posts.  False when an answer is still
- * owed, whose unit posts the semaphore. */
+ * owed: on a record its frame sleeps on, that answer's unit posts the
+ * semaphore; on a queued record, it runs the continuation, and the frame
+ * touches the record no more. */
 bool arts_cut_frame_drop(struct arts_cut_s *cut);
 
 /* The CTS counter: charged with the claimer frame's unit and the CTS's before
  * the announce leaves; the CTS's unit, after it wrote the landing; and the
  * frame's drop.  Each returns, posts and touches the record as its twin on
- * due does. */
+ * due does.  A record its frame sleeps on only: arts_cut_cts_unit refuses a
+ * queued record. */
 void arts_cut_cts_charge(struct arts_cut_s *cut);
 bool arts_cut_cts_unit(struct arts_cut_s *cut);
 bool arts_cut_cts_frame_drop(struct arts_cut_s *cut);

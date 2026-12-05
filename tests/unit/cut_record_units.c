@@ -14,10 +14,14 @@
  *     frame's sleep returned only after it, and every answer's writes are
  *     visible after the sleep;
  *   - the counters end at zero and the semaphore at zero.
- * A unit or a drop that finds a counter already at zero is an assertion
- * (checked in forked children where the runtime library keeps its
- * assertions: this directory compiles every test with NDEBUG unset, so the
- * program learns the library's flags from its registration).
+ * A unit or a drop that finds a counter already at zero is an assertion, and
+ * so is a unit of the wrong form: a record takes the unit of its form, the
+ * answers of a record its frame sleeps on take arts_cut_unit and
+ * arts_cut_cts_unit, those of a record in an EDT's queue take
+ * arts_edt_queue_unit, and a unit of the other form aborts whether or not it
+ * is the record's last (checked in forked children where the runtime library
+ * keeps its assertions: this directory compiles every test with NDEBUG unset,
+ * so the program learns the library's flags from its registration).
  *
  * Links the runtime library and starts no runtime.
  */
@@ -37,6 +41,7 @@
 
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/cut.h"
+#include "arts/edt_queue.h"
 
 #define ROUNDS 1000
 #define MAX_ANSWERS 2
@@ -271,6 +276,96 @@ static void second_zero_is_an_assertion(void) {
     }
   }
 }
+
+/* A record takes the unit of its form.  `queued` marks a record in an EDT's
+ * queue; a child marks one by hand, since no queue is involved in the check. */
+enum form_case {
+  FORM_UNIT_ON_QUEUED,
+  FORM_CTS_UNIT_ON_QUEUED,
+  FORM_QUEUE_UNIT_ON_PLAIN,
+  FORM_UNIT_ON_QUEUED_NOT_LAST,
+  FORM_QUEUE_UNIT_ON_PLAIN_NOT_LAST,
+  FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST,
+  FORM_UNIT_ON_PLAIN_NOT_LAST,
+  FORM_COUNT
+};
+
+/* The first five abort; the last two are the controls: the right unit of
+ * each form, not the record's last, runs clean. */
+static bool form_case_aborts(enum form_case how) {
+  return how < FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST;
+}
+
+static void form_child(enum form_case how) {
+  struct arts_cut_s cut;
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  switch (how) {
+  case FORM_UNIT_ON_QUEUED:
+    cut.queued = 1;
+    (void)arts_cut_unit(&cut);
+    break;
+  case FORM_CTS_UNIT_ON_QUEUED:
+    cut.queued = 1;
+    arts_cut_cts_charge(&cut);
+    (void)arts_cut_cts_unit(&cut);
+    break;
+  case FORM_QUEUE_UNIT_ON_PLAIN:
+    (void)arts_edt_queue_unit(&cut);
+    break;
+  case FORM_UNIT_ON_QUEUED_NOT_LAST:
+    cut.queued = 1;
+    arts_cut_charge(&cut, 2u);
+    (void)arts_cut_unit(&cut);
+    break;
+  case FORM_QUEUE_UNIT_ON_PLAIN_NOT_LAST:
+    arts_cut_charge(&cut, 2u);
+    (void)arts_edt_queue_unit(&cut);
+    break;
+  case FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST:
+    cut.queued = 1;
+    arts_cut_charge(&cut, 2u);
+    if (arts_edt_queue_unit(&cut)) {
+      _exit(3);
+    }
+    break;
+  default:
+    arts_cut_charge(&cut, 2u);
+    if (arts_cut_unit(&cut)) {
+      _exit(3);
+    }
+    break;
+  }
+  _exit(0);
+}
+
+static void form_is_an_assertion(void) {
+  (void)fflush(stdout);
+  for (int how = 0; how < FORM_COUNT; how++) {
+    pid_t pid = fork();
+    if (pid < 0) {
+      fail("fork", how);
+    }
+    if (pid == 0) {
+      int null = open("/dev/null", O_WRONLY);
+      if (null >= 0) {
+        (void)dup2(null, STDERR_FILENO);
+      }
+      form_child((enum form_case)how);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid) {
+      fail("waitpid", how);
+    }
+    bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+    if (form_case_aborts((enum form_case)how)
+            ? !aborted
+            : !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+      fail("a unit of the wrong form was not an assertion, or a unit of the "
+           "right form was (child index in the round field)",
+           how);
+    }
+  }
+}
 #endif
 
 int main(void) {
@@ -282,6 +377,7 @@ int main(void) {
   }
 #ifdef ARTS_TEST_RUNTIME_NDEBUG_UNSET
   second_zero_is_an_assertion();
+  form_is_an_assertion();
 #endif
   finish(0, "PASS cut_record_units");
 }

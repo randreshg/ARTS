@@ -138,6 +138,8 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     rdzv_payload_flood
     await_ack_never_escapes
     cut_record_units
+    edt_queue_seq
+    edt_queue_mt
 )
 
 # Pins an assertion of the runtime (edt.c's remote group guard), which
@@ -1870,6 +1872,16 @@ unset(_cut_units_bt)
 register_pure_unit_test(cut_record_units TIMEOUT 60)
 set_tests_properties(cut_record_units PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS cut_record_units")
+# Whitebox units of the per-EDT queue; each compiles a copy of the queue source
+# itself (assertions on) and links the runtime library.  edt_queue_mt defines
+# the step hook of the queue's decision points to force its schedules; where a
+# unit does not, a step is the schedule-fuzz point, as in the library.
+register_pure_unit_test(edt_queue_seq TIMEOUT 120)
+set_tests_properties(edt_queue_seq PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS edt_queue_seq")
+register_pure_unit_test(edt_queue_mt TIMEOUT 300)
+set_tests_properties(edt_queue_mt PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS edt_queue_mt")
 # Occupies one port of a block, declared through its own bind and by a real
 # listener, and checks the selector moves off the block.  It wraps bind and
 # fopen (the ephemeral port range) at link time.
