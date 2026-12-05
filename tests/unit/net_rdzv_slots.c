@@ -78,7 +78,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 
 #define THREADS 3
 #define ROUND 48 /* txids per round */
-#if defined(__SANITIZE_THREAD__)
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
 #define TXIDS (ROUND * 4096)
 #else
 #define TXIDS (ROUND * 21846)

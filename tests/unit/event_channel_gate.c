@@ -60,7 +60,10 @@
 #include <time.h>
 
 #define NTHREADS 4
-#if defined(__SANITIZE_THREAD__)
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
 #define STORM_OPS 20000
 #define SEM_ITERS 3000
 #else

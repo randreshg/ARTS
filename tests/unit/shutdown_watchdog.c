@@ -46,6 +46,19 @@
  * Every line of the test is one write(2) to the stderr the process was
  * started with: stdout stays locked but in record.
  * Whitebox: it reads arts_shutdown_taken() and the tree's bound.
+ *
+ * Under ThreadSanitizer the EDT that ends the run in fires, late, blocked,
+ * stderr and record never begins the end on the process's main thread
+ * (off_main_thread): the tool runs an asynchronous signal's handler at once
+ * only on a thread inside a blocking call it intercepts, and otherwise at
+ * that thread's next intercepted call or atomic operation, which a thread
+ * waiting inside stdio's lock or a FIFO's open never reaches; and the kernel
+ * offers a process timer's signal to the main thread first unless the expiry
+ * interrupts another of the process's threads.  An end stuck on the main
+ * thread would keep the watchdog's handler pending for good, which is the
+ * tool's limit and not the watchdog's.  A fault's end needs no such care: the
+ * tool runs a synchronous signal's handler with every signal blocked, so the
+ * timer's signal goes to another thread.
  */
 
 #ifndef _GNU_SOURCE
@@ -61,6 +74,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -109,12 +123,38 @@ static void wait_for_take(void) {
   }
 }
 
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+
+/* False when the calling EDT, `self`, is to return at once: under
+ * ThreadSanitizer, on the main thread, it has created itself again and slept
+ * a millisecond so that another worker can take that EDT; one the main thread
+ * takes again passes itself on again, so the end begins once another worker
+ * is free. */
+static bool off_main_thread(arts_edt_t self) {
+#if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
+  if (gettid() == getpid()) {
+    arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
+    (void)arts_edt_create(self, 0, NULL, 0, &hint);
+    sleep_until(now_ns() + 1000000u);
+    return false;
+  }
+#else
+  (void)self;
+#endif
+  return true;
+}
+
 static void end_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                     arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)paramv;
   (void)depc;
   (void)depv;
+  if (!off_main_thread(end_edt)) {
+    return;
+  }
   arts_shutdown();
 }
 
@@ -126,6 +166,9 @@ static void fill_end_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
+  if (!off_main_thread(fill_end_edt)) {
+    return;
+  }
   static char chunk[4096];
   const int flags = fcntl(STDERR_FILENO, F_GETFL);
   (void)fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK);
@@ -207,7 +250,9 @@ static void observer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (g_mode == MODE_RECORD) {
     (void)unlink(g_fifo);
   }
-  _exit(1);
+  /* exit_group itself: under ThreadSanitizer _exit runs the tool's own
+   * exit-time work, which can wait on the threads this run left stuck. */
+  (void)syscall(SYS_exit_group, 1);
 }
 
 /* The program's status, which the end reads: in mode fault_spin, once the end
