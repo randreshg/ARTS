@@ -43,8 +43,9 @@
  *     destroy notice's answer reports the read grants the notice cancelled
  *     (EXCL·RETAIN), whose step on r it takes before the round's.
  *     FLUSH's answers resolve nothing: a fetch response reaches the block
- *     through the parked EDT it names, and an ACK or a CTS wakes the
- *     releaser, which holds its pin.  Nor does a create's answer, which
+ *     through the parked EDT it names, and an ACK or a CTS takes a unit of
+ *     the write-back's cut record, whose held pin keeps the descriptor.  Nor
+ *     does a create's answer, which
  *     reaches the creating worker through the cut record its cut names.
  *
  * Self-sends.  On this rank a block has one descriptor, which the sending

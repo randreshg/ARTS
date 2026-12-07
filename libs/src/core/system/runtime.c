@@ -59,6 +59,7 @@
 #include "arts/defs.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* ctx tls */
+#include "arts/edt_queue.h"   /* the teardown's sweep of open records */
 #include "arts/event.h"       /* the teardown's channel view */
 #include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
@@ -432,6 +433,24 @@ static void runtime_retired_home_report(bool writes_shut_out,
 }
 #endif
 
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) ||           \
+    __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+/* The sweep's verdict on an installed object: an EDT the shutdown abandoned
+ * (admitted, never finished) stays installed with what it holds, after the
+ * open records of its queue release what their cut answers would have.  An
+ * EDT with a queue has run its body, so it is admitted. */
+static bool runtime_sweep_keeps(arts_shared_ptr_t h) {
+  if (!arts_edt_admitted(h)) {
+    return false;
+  }
+  arts_edt_queue_sweep(((struct arts_edt_s *)arts_shared_get(h))->q);
+  return true;
+}
+#endif
+
 /* The teardown proper, once every other runtime thread has stopped and the
  * deques are gone. */
 static void
@@ -442,8 +461,9 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * must be empty now but for what the exempt EDTs hold.  Reports (does not
    * abort); compiled out below DEBUG log level — see the check's
    * definition. */
-  arts_db_debug_quiescence_check(exempt, queued_edts,
-                                 arts_event_debug_channel_check());
+  arts_db_debug_quiescence_check(
+      exempt, queued_edts, (unsigned int)arts_edt_queue_entries_live(),
+      arts_event_debug_channel_check());
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   /* Information beside the landing figure: destroy rounds this rank started
    * and has not ended, apart from its landings and its live blocks. */
@@ -476,16 +496,14 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * finished) is the one object the sweep leaves installed: it keeps the
    * blocks it acquired, and that residue is the process exit's to reclaim, so
    * when one stays, every route table is kept and the residue stays reachable
-   * through them.  Before a coherent descriptor's install count goes, the
-   * sweep hands it to its arm's rows (arts_db_sweep_open_items). */
+   * through them; the open records of its queue release their counts first
+   * (runtime_sweep_keeps).  Before a coherent descriptor's install count goes,
+   * the sweep hands it to its arm's rows (arts_db_sweep_open_items). */
   uint64_t abandoned_edts = 0;
-#ifndef __has_feature
-#define __has_feature(x) 0
-#endif
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) ||           \
     __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
   abandoned_edts =
-      arts_route_table_node_sweep(arts_edt_admitted, arts_db_sweep_detach);
+      arts_route_table_node_sweep(runtime_sweep_keeps, arts_db_sweep_detach);
 #endif
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   /* The homes retired with a destroy round or a home round still open, in

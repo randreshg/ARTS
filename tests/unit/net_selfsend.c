@@ -16,8 +16,8 @@
  *   3. 200 rapid sends -> all delivered; report any EAGAIN-ring passes (soft:
  *      the tcp provider rarely back-pressures a loopback, so this only logs)
  *   4. the ack class (the transmit class with reserved retry-ring slots) is
- *      exactly the five answers a sleeping worker waits for, over every
- *      message type
+ *      exactly the five answers a worker sleeps for or an EDT's queue waits
+ *      behind, over every message type
  *
  * Standalone: #includes net.c (its statics) and links the real regpool object
  * (registered memory for the bounce path) + libfabric; runtime externs are
@@ -107,8 +107,9 @@ static bool wait_for(int want) {
   return true;
 }
 
-/* The ack class holds exactly the answers a worker sleeps for: a release's
- * acknowledgement or landing (VAL/INV publish, FLUSH) and a create's answer. */
+/* The ack class holds exactly the answers a worker sleeps for or an EDT's
+ * queue waits behind: a release's acknowledgement or landing (VAL/INV
+ * publish, FLUSH) and a create's answer. */
 static int check_ack_class(void) {
   static const unsigned in_class[] = {MSG_DB_PUBLISH_ACK, MSG_DB_PUBLISH_CTS,
                                       MSG_DB_FLUSH_ACK, MSG_DB_FLUSH_CTS,

@@ -81,7 +81,7 @@ static void send_grant_return(struct arts_db_cache_s *cache) {
   /* In this frame: the acknowledgement takes its one unit, and the wait
    * returns only after that unit. */
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_GRANT_RETURN);
+  arts_cut_open(&cut, ARTS_CUT_GRANT_RETURN, false);
   arts_cut_charge(&cut, 1u);
   p.cut = (uint64_t)(uintptr_t)&cut;
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));

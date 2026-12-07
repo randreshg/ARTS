@@ -1417,7 +1417,7 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
      * its unit; the frame reads the landing only after the record's zero and
      * leaves only then. */
     struct arts_cut_s cut;
-    arts_cut_open(&cut, ARTS_CUT_EXCL_ANNOUNCE);
+    arts_cut_open(&cut, ARTS_CUT_EXCL_ANNOUNCE, false);
     arts_cut_charge(&cut, 1u); /* the CTS's */
     arts_send_db_excl_release(home, cache->db_guid, DB_MODE_RW,
                               (uint64_t)(uintptr_t)&cut, ds, /*rdzv_txid=*/0u);

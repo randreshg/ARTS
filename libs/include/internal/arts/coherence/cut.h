@@ -28,6 +28,7 @@ extern "C" {
 #endif
 
 #include "arts.h" /* arts_guid_t */
+#include "arts/utils/shared.h" /* arts_shared_ptr_t */
 #include "arts/utils/stdatomic_compat.h"
 
 #include <semaphore.h>
@@ -44,6 +45,16 @@ enum arts_cut_site_e {
   ARTS_CUT_EXCL_ANNOUNCE, /* an exclusive write release with no landing */
   ARTS_CUT_WRITE_BACK,    /* a write-back: its CTS, then its ACK */
   ARTS_CUT_CREATE,        /* a create whose home is another rank */
+};
+
+/* The counts a queued record's continuation acts under, taken by its frame
+ * before it exposes the first answer (NULL where the site takes none).
+ * Released by the continuation of the record's last phase or, on a record
+ * whose answer the end cut, by the queue's sweep where the teardown runs one
+ * (edt_queue.h). */
+struct arts_cut_held_s {
+  arts_shared_ptr_t pin;    /* on the block's descriptor */
+  arts_shared_ptr_t source; /* on the buffer its transfer is posted from */
 };
 
 struct arts_cut_s {
@@ -66,7 +77,8 @@ struct arts_cut_s {
   uint8_t site; /* enum arts_cut_site_e, written at the open */
   /* 1 on a record in an EDT's queue, 0 on a record its frame sleeps on:
    * written at the open, before the record is exposed, and read by a unit
-   * before it takes itself, while it still keeps its counter above zero. */
+   * before it takes itself, while it still keeps its counter above zero, and
+   * by the close.  It names the live member of the union below. */
   uint8_t queued;
   /* What the answer that takes a unit brings, written by it before that unit
    * and read after the counter's zero, by the frame or by a queued record's
@@ -80,15 +92,23 @@ struct arts_cut_s {
     uint64_t txid;
     uint64_t cookie;
   } landing;
-  /* The frame's sleep: posted only by an answer's unit that takes a counter
-   * to zero, so once per sleep; a queued record's is never posted. */
-  sem_t sem;
+  /* One member is live, chosen by `queued` at the open, before the record is
+   * exposed: on a record its frame sleeps on, the frame's sleep, posted only
+   * by an answer's unit that takes a counter to zero, so once per sleep; on a
+   * queued record, which no unit posts and no frame waits on, its held
+   * counts. */
+  union {
+    sem_t sem;
+    struct arts_cut_held_s held;
+  };
 };
 
 /* Opens a record for one wait of `site`: due 1 (the frame's unit), the CTS
- * counter 0, done 0, not queued, the semaphore at 0.  The record is the
- * frame's alone until a charged answer exposes it. */
-void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site);
+ * counter 0, done 0.  A record its frame sleeps on (queued false) gets its
+ * semaphore at 0; a queued record (edt_queue.h) holds nothing yet.  The
+ * record is the frame's alone until a charged answer exposes it. */
+void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site,
+                   bool queued);
 
 /* Charges n units on due, each for an answer not yet exposed.  Called by the
  * frame while it holds its own unit, or, to re-open a record whose due a phase
@@ -116,8 +136,8 @@ void arts_cut_cts_charge(struct arts_cut_s *cut);
 bool arts_cut_cts_unit(struct arts_cut_s *cut);
 bool arts_cut_cts_frame_drop(struct arts_cut_s *cut);
 
-/* Ends a record after its last phase, every counter at zero: done is stored
- * and the semaphore destroyed. */
+/* Ends a record after its last phase, every counter at zero: done is stored,
+ * and the semaphore of a record its frame sleeps on destroyed. */
 void arts_cut_close(struct arts_cut_s *cut);
 
 #ifdef __cplusplus

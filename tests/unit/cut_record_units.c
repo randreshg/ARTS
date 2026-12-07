@@ -174,7 +174,7 @@ static uint32_t cts_of(struct arts_cut_s *cut) {
 /* The answers' counter alone: two threads (one answer) and three (two). */
 static void answers_only(unsigned int *seed, int round, int n) {
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
   if (due_of(&cut) != 1u || cts_of(&cut) != 0u) {
     fail("a record opens with due 1 and the CTS counter 0", round);
   }
@@ -193,7 +193,7 @@ static void answers_only(unsigned int *seed, int round, int n) {
  * counter cannot reach zero first. */
 static void cts_then_answers(unsigned int *seed, int round, int n) {
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
   one_counter(&cut, ANSWER_CTS, 1, seed, round);
   if (cts_of(&cut) != 0u || due_of(&cut) != 1u) {
     fail("the CTS counter ended at zero with the frame's unit still held",
@@ -218,7 +218,7 @@ enum second_zero {
 
 static void second_zero_child(enum second_zero how) {
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
   bool first;
   switch (how) {
   case SECOND_UNIT:
@@ -277,8 +277,8 @@ static void second_zero_is_an_assertion(void) {
   }
 }
 
-/* A record takes the unit of its form.  `queued` marks a record in an EDT's
- * queue; a child marks one by hand, since no queue is involved in the check. */
+/* A record takes the unit of its form.  A child opens a queued record by
+ * hand, since no queue is involved in the check. */
 enum form_case {
   FORM_UNIT_ON_QUEUED,
   FORM_CTS_UNIT_ON_QUEUED,
@@ -298,14 +298,15 @@ static bool form_case_aborts(enum form_case how) {
 
 static void form_child(enum form_case how) {
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  bool queued = how == FORM_UNIT_ON_QUEUED || how == FORM_CTS_UNIT_ON_QUEUED ||
+                how == FORM_UNIT_ON_QUEUED_NOT_LAST ||
+                how == FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST;
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, queued);
   switch (how) {
   case FORM_UNIT_ON_QUEUED:
-    cut.queued = 1;
     (void)arts_cut_unit(&cut);
     break;
   case FORM_CTS_UNIT_ON_QUEUED:
-    cut.queued = 1;
     arts_cut_cts_charge(&cut);
     (void)arts_cut_cts_unit(&cut);
     break;
@@ -313,7 +314,6 @@ static void form_child(enum form_case how) {
     (void)arts_edt_queue_unit(&cut);
     break;
   case FORM_UNIT_ON_QUEUED_NOT_LAST:
-    cut.queued = 1;
     arts_cut_charge(&cut, 2u);
     (void)arts_cut_unit(&cut);
     break;
@@ -322,7 +322,6 @@ static void form_child(enum form_case how) {
     (void)arts_edt_queue_unit(&cut);
     break;
   case FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST:
-    cut.queued = 1;
     arts_cut_charge(&cut, 2u);
     if (arts_edt_queue_unit(&cut)) {
       _exit(3);

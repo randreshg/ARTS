@@ -481,7 +481,8 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .releaser = pack->header.rank, .db_guid = pack->db_guid, .cut = pack->cut};
     /* The leg of a write-back that found no credit.  Its sender holds the
      * block, whose home installed it before any rank learned its name, and
-     * blocks until the commit's ACK, so it finds the installed block. */
+     * every destroy inside the contract waits for the write-back's cut, so it
+     * finds the installed block. */
     arts_shared_ptr_t h =
         arts_db_resolve(pack->db_guid, "MSG_DB_FLUSH_ANNOUNCE");
     arts_handler_db_flush_announce(arts_shared_get(h), &args);

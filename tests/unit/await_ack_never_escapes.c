@@ -52,7 +52,7 @@ int main(void) {
     finish(1, "FAIL await_ack_never_escapes: the shutdown point could not be "
               "taken");
   }
-  arts_cut_open(&g_cut, ARTS_CUT_CREATE);
+  arts_cut_open(&g_cut, ARTS_CUT_CREATE, false);
   arts_cut_charge(&g_cut, 1u);
   if (arts_cut_frame_drop(&g_cut)) {
     finish(1, "FAIL await_ack_never_escapes: the frame's drop found no answer "

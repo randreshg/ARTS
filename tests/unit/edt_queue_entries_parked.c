@@ -67,8 +67,8 @@
  *
  * Shapes, by argument (none: the one above):
  *   shutdown  E parks a satisfy behind its cut and ends the run: the shutdown
- *             runs at the call, so the run ends with the satisfy still
- *             parked.
+ *             runs at the call, so the run ends with the cut open and the
+ *             satisfy still parked, the rank's only live queue entries.
  */
 
 #include <sched.h>
@@ -856,11 +856,36 @@ static void shutdown_e_body(uint32_t paramc, const uint64_t *paramv,
   struct arts_edt_s *self = arts_current_edt;
   open_cut(self, CUT_P, depv[0].guid);
   arts_edt_satisfy_slot(g_probe[0].edt, 0u, NULL_GUID, DB_MODE_NULL);
+  /* The list is the open cut and the parked satisfy behind it, nothing
+   * retired; no other EDT of this run opens a cut, so they are the rank's
+   * only live entries, and the end that follows runs nothing more of E. */
+  struct arts_edt_queue_s *q = self->q;
   struct arts_edt_queue_entry_s *head =
-      atomic_load_explicit(&self->q->first, memory_order_acquire);
-  if (atomic_load_explicit(&head->next, memory_order_acquire) == NULL) {
+      atomic_load_explicit(&q->first, memory_order_acquire);
+  struct arts_edt_queue_entry_s *op =
+      atomic_load_explicit(&head->next, memory_order_acquire);
+  if (op == NULL) {
     fail("a satisfy issued under an open cut was not parked");
+  } else if (atomic_load_explicit(&head->stage, memory_order_acquire) !=
+                 ARTS_EDT_QUEUE_CUT ||
+             head->obj != arts_db_start(depv[0].guid) ||
+             atomic_load_explicit(&op->stage, memory_order_acquire) !=
+                 ARTS_EDT_QUEUE_OP ||
+             op->obj != g_probe[0].edt ||
+             atomic_load_explicit(&op->next, memory_order_acquire) != NULL) {
+    fail("the list is not the cut and the satisfy parked behind it");
   }
+  if (atomic_load_explicit(&q->retired, memory_order_acquire) != 0u ||
+      atomic_load_explicit(&head->u.cut.done, memory_order_acquire) != 0u) {
+    fail("an entry retired, or the cut closed, with its answer never given");
+  }
+#ifdef ARTS_DEBUG_TEARDOWN
+  if (arts_edt_queue_entries_live() != 2u) {
+    FAILF("the rank counts %lu live queue entries, not the cut and the parked "
+          "satisfy",
+          (unsigned long)arts_edt_queue_entries_live());
+  }
+#endif
   expect_waiting(g_probe[0].edt, "the EDT whose satisfy was parked");
   if (arts_test_status() == 0) {
     arts_printf("PASS: edt_queue_entries_parked shutdown at the call with one "

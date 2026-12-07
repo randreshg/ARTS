@@ -70,7 +70,8 @@
  *     the home's self-send call one answer body.
  *     FLUSH's own answers resolve nothing either: a fetch
  *     response reaches the block through the parked EDT it names, and an ACK or
- *     a CTS wakes the releaser, which holds its own pin.  Nor does a create's
+ *     a CTS takes a unit of the write-back's cut record, whose held pin keeps
+ *     the descriptor.  Nor does a create's
  *     answer (CREATE_RETURN), which reaches the creating worker through the
  *     cut record its cut names. */
 
@@ -265,7 +266,7 @@ struct arts_db_fetch_request_args_s {
   struct arts_rdzv_landing_s rdzv; /* the requester's private copy, advertised */
 };
 /* The credit-less write-back's announce: the releaser's identity and the
- * cut record in its frame whose unit the home's CTS takes. */
+ * cut record in the releasing EDT's queue whose unit the home's CTS takes. */
 struct arts_db_flush_announce_args_s {
   unsigned int releaser;
   arts_guid_t db_guid;
@@ -274,17 +275,21 @@ struct arts_db_flush_announce_args_s {
 /* The home's bodies of a fetch, of a write-back's announce and of its
  * commit, on the home descriptor the dispatcher resolved.  The announce's
  * sender holds the block (it is the leg of a write-back that found no
- * credit), and so does the commit's, whose write-back blocks for the ACK, so
- * inside the destroy contract each finds the block installed. */
+ * credit), and so does the commit's, and every destroy inside the contract
+ * waits for the write-back's cut to close, so each finds the block
+ * installed. */
 void arts_handler_db_fetch_request(void *item_v, void *args_v);
 void arts_handler_db_flush_announce(void *item_v, void *args_v);
 void arts_handler_db_flush_commit(void *item_v, void *args_v);
 /* Answers to this rank's own rounds, which resolve nothing.  A fetch response
  * reaches the block through the parked EDT its cookie names (that slot's
- * descriptor pin).  An ACK or a CTS writes into the releaser's cut record and
- * takes its unit; the woken releaser, which holds its pin, carries the credit
- * and the line into the cache.  A CTS always carries a credit: a home that
- * cannot name its line ends the run instead of answering. */
+ * descriptor pin).  An ACK or a CTS writes into the write-back's cut record
+ * and takes its unit; the unit that takes the record's count to zero runs the
+ * phase's continuation through the record's held pin: after the CTS it
+ * carries the line into the cache and sends the commit, after the ACK it
+ * stores the credit, and the EDT's operations parked behind the cut run.  A
+ * CTS always carries a credit: a home that cannot name its line ends the run
+ * instead of answering. */
 void arts_handler_db_fetch_response(
     const struct arts_db_fetch_response_args_s *a);
 void arts_handler_db_flush_ack(const struct arts_db_flush_ack_args_s *a);

@@ -12,12 +12,17 @@
  *     one the EDT's pointer names.  On a read hold the version of the EDT's
  *     buffer and the word do not change.
  *   EXCL (the CXL stores included): the cache word does not change.
- *   FLUSH, off the home: the write-back consumes the rank's PUT credit and
- *     its ACK leaves another, so the credit after the publish is non-zero
- *     and not the one before (a fetch's answer and a create's answer leave a
+ *   FLUSH, off the home: the publish's write-back takes the rank's PUT
+ *     credit by exchange before the call returns, so the credit after it is
+ *     not the one before (a fetch's answer and a create's answer leave a
  *     credit before any publish, so its presence alone proves nothing); a
- *     create's hold keeps its copy in the slot with no payload pending.  On
- *     the home, and on a read hold, nothing changes.
+ *     create's hold keeps its copy in the slot with no payload pending.  An
+ *     ACK leaves another credit, and the publisher's completion waits for
+ *     the ACK of its last write-back (a synchronizing operation behind the
+ *     write-back's record), so a check on the publisher's rank ordered after
+ *     that completion, and before the reader, finds a credit that is neither
+ *     0 nor the one before.  On the home, and on a read hold, nothing
+ *     changes.
  *
  * Its own bytes do not change.  A write hold then stores range B and ends;
  * a reader ordered after the EDT, on another rank when there is one, checks
@@ -310,17 +315,29 @@ static bool before_publish(struct arts_db_s *db, arts_guid_t g, const void *p,
   return true;
 }
 
+/* The block and the credit before its publish, for the check after the
+ * publisher's completion: stored by the publisher, the block last with
+ * release, and taken with acquire by the check, which the completion orders
+ * after it. */
+static uint64_t g_check_before;
+static _Atomic(arts_guid_t) g_check_block;
+
 static void after_publish(struct arts_db_s *db, const void *p, bool write,
                           const char *shape, const struct snap_s *s) {
   (void)write;
   uint64_t t = credit(db);
   if (s->writes_back) {
-    if (t == 0u || t == s->txid) {
-      printf("FAIL: " NAME " %s: the credit went from %llu to %llu, so no "
-             "write-back ran\n",
-             shape, (unsigned long long)s->txid, (unsigned long long)t);
+    /* 0 until the ACK's continuation stores the refill, a value the home
+     * mints afresh: either way not the one the exchange took. */
+    if (t == s->txid) {
+      printf("FAIL: " NAME " %s: the credit stayed %llu, so no write-back "
+             "took it\n",
+             shape, (unsigned long long)s->txid);
       arts_test_fail();
     }
+    g_check_before = s->txid;
+    atomic_store_explicit(&g_check_block, db->cache.db_guid,
+                          memory_order_release);
   } else if (t != s->txid) {
     printf("FAIL: " NAME " %s: the credit went from %llu to %llu\n", shape,
            (unsigned long long)s->txid, (unsigned long long)t);
@@ -333,6 +350,38 @@ static void after_publish(struct arts_db_s *db, const void *p, bool write,
   if (s->in_slot && !installed_is(db, p, &v)) {
     fail(shape, "after the publish the slot no longer holds the hold's bytes");
   }
+}
+/* paramv: none.  depv[0]: the publisher's completion, whose result it hands
+ * on to the reader. */
+static void credit_check_edt(uint32_t paramc, const uint64_t *paramv,
+                             uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  if (depv[0].guid != NULL_GUID) {
+    arts_edt_set_result(depv[0].guid);
+  }
+  arts_guid_t g = atomic_exchange_explicit(&g_check_block, NULL_GUID,
+                                           memory_order_acquire);
+  if (g == NULL_GUID) {
+    return; /* the publisher did not publish, and said why */
+  }
+  arts_shared_ptr_t h = NULL;
+  struct arts_db_s *db = local_db(g, &h);
+  if (db == NULL) {
+    fail("the write-back's ACK", "the publisher's rank no longer holds the "
+                                 "block's descriptor");
+    return;
+  }
+  uint64_t t = credit(db);
+  if (t == 0u || t == g_check_before) {
+    printf("FAIL: " NAME " the write-back's ACK: after the publisher's "
+           "completion the credit is %llu, the one before the publish %llu: "
+           "no ACK left a credit\n",
+           (unsigned long long)t, (unsigned long long)g_check_before);
+    arts_test_fail();
+  }
+  arts_shared_release(&h);
 }
 #endif /* FLUSH */
 
@@ -437,7 +486,23 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
       &(arts_edt_hint_t){.rank = at == 0u ? n - 1u : 0u, .group = group});
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t done = arts_event_create(&eh);
+#ifdef ARTS_VALIDITY_FLUSH
+  if (write && at != 0u) {
+    /* A write-back off the home: the credit's check runs on the publisher's
+     * rank between the publisher's completion and the reader. */
+    arts_guid_t checked = arts_event_create(&eh);
+    arts_guid_t c = arts_edt_create(
+        credit_check_edt, 0, NULL, 1,
+        &(arts_edt_hint_t){
+            .rank = at, .group = group, .completion_event = checked});
+    arts_add_dependence(done, c, 0, DB_MODE_NULL);
+    arts_add_dependence(checked, reader, 1, DB_MODE_NULL);
+  } else {
+    arts_add_dependence(done, reader, 1, DB_MODE_NULL);
+  }
+#else
   arts_add_dependence(done, reader, 1, DB_MODE_NULL);
+#endif
   uint64_t pv[2] = {s, (uint64_t)reader};
   bool created = s == S_CRE_HOME || s == S_CRE_OFF;
   arts_guid_t d = arts_edt_create(

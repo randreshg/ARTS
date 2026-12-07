@@ -2,7 +2,8 @@
  *
  * The cut record's counters and the post of its semaphore (cut.h).  A unit
  * here only posts, on a record its frame sleeps on; a queued record's answers
- * take their units with arts_edt_queue_unit.
+ * take their units with arts_edt_queue_unit, and its semaphore is never
+ * initialised, posted or destroyed.
  */
 
 #include <assert.h>
@@ -12,18 +13,24 @@
 
 #include "arts/coherence/cut.h"
 
-void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site) {
+void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site,
+                   bool queued) {
   atomic_init(&cut->due, 1u);
   atomic_init(&cut->cts, 0u);
   atomic_init(&cut->done, (uint8_t)0);
   cut->site = (uint8_t)site;
-  cut->queued = 0;
+  cut->queued = queued ? 1 : 0;
   cut->name = 0;
   cut->landing.addr = 0;
   cut->landing.key = 0;
   cut->landing.txid = 0;
   cut->landing.cookie = 0;
-  sem_init(&cut->sem, 0, 0);
+  if (queued) {
+    cut->held.pin = NULL;
+    cut->held.source = NULL;
+  } else {
+    sem_init(&cut->sem, 0, 0);
+  }
 }
 
 void arts_cut_charge(struct arts_cut_s *cut, uint32_t n) {
@@ -74,6 +81,9 @@ bool arts_cut_cts_frame_drop(struct arts_cut_s *cut) {
 }
 
 void arts_cut_close(struct arts_cut_s *cut) {
+  bool sleeps = cut->queued == 0;
   atomic_store_explicit(&cut->done, (uint8_t)1, memory_order_release);
-  sem_destroy(&cut->sem);
+  if (sleeps) {
+    sem_destroy(&cut->sem);
+  }
 }

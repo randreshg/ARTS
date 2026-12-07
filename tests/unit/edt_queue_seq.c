@@ -23,13 +23,23 @@
  *   park      a run of 10,000 operations behind one cut runs whole on the closer
  *   sweep     a swept queue with an open record and queued operations is freed
  *   rankend   an advance that finds the rank's end begun keeps the baton
+ *   rankcut   an advance stopped at the rank's end leaves the operations it
+ *             did not run and the records behind them live, a record whose
+ *             answer comes after the stop included; the end's sweep drops the
+ *             reference of the record still open alone
+ *   rankretire  the EDT's own retire runs in an advance that then stops at
+ *             the rank's end, leaving the completion live
  *   overlap   random programs of every class, answers out of order and inline
  */
 /* clang-format on */
 /*
  * The admission each operation asks is the module's own entry
- * (arts_edt_queue_at_call); q1 judges the module's answer by the pairs table
- * alone, the other shapes by the model as well.
+ * (arts_edt_queue_at_call); q1 and rankretire judge the module's answer by
+ * the pairs table alone, the other shapes by the model as well.  Where the
+ * runtime keeps the rank's balance of live queue entries (the teardown's), it
+ * must equal, after every event, the entries the model holds linked and not
+ * retired (or, for a shape with no model, the list's entries not retired), and
+ * a run that drains leaves it where it found it.
  *
  * Links the runtime library; the queue source is compiled into the unit under
  * names of its own.  A failure ends the program with status 1.
@@ -45,6 +55,8 @@
 #define arts_edt_queue_admits qt_admits
 #define arts_edt_queue_append qt_append
 #define arts_edt_queue_open_cut qt_open_cut
+#define arts_edt_queue_open_frame_cut qt_open_frame_cut
+#define arts_edt_queue_entries_live qt_entries_live
 #define arts_edt_queue_unit qt_unit
 #define arts_edt_queue_continue qt_continue
 #define arts_edt_queue_end qt_end
@@ -276,6 +288,10 @@ struct fx {
   /* Judged by the pairs table alone: no model, no admission comparison. */
   bool oracle_only;
   int freed;
+  /* The retire's frame begins the rank's end once it ran. */
+  bool end_at_retire;
+  /* The rank's balance of live entries when the fixture was made. */
+  uint64_t live_base;
   struct model m;
 };
 
@@ -304,6 +320,9 @@ static void fx_init(struct fx *f, const struct op *prog, int nops) {
   f->cb = arts_shared_make(f, fx_deleter);
   (void)arts_shared_copy(f->cb); /* R, the runnable phase's */
   m_init(&f->m, prog, nops);
+#ifdef ARTS_DEBUG_TEARDOWN
+  f->live_base = qt_entries_live();
+#endif
   g_fx = f;
 }
 
@@ -365,6 +384,9 @@ static void fx_frame(struct fx *f, int j, struct arts_edt_queue_entry_s *turn) {
   f->eff[f->neff++] = j;
   if (o->cls == C_RETIRE_E) {
     drop(f->cb);
+    if (f->end_at_retire) {
+      qt_rank_end = true;
+    }
   }
   if (o->n0 == 0) {
     f->cst[j] = ++f->stamp;
@@ -412,7 +434,39 @@ static enum arts_edt_queue_class_e class_of(enum cls c) {
   return 0;
 }
 
+/* The entries of the fixture's list not retired, read from the list itself. */
+static uint64_t list_live(const struct fx *f) {
+  uint64_t n = 0;
+  if (f->q == NULL) {
+    return 0;
+  }
+  for (struct arts_edt_queue_entry_s *e =
+           atomic_load_explicit(&f->q->first, memory_order_relaxed);
+       e != NULL; e = atomic_load_explicit(&e->next, memory_order_relaxed)) {
+    n += atomic_load_explicit(&e->stage, memory_order_relaxed) !=
+         ARTS_EDT_QUEUE_RETIRED;
+  }
+  return n;
+}
+
+/* The rank's balance moved, since the fixture was made, by exactly `want`. */
+static void check_live(const struct fx *f, uint64_t want, int line) {
+#ifdef ARTS_DEBUG_TEARDOWN
+  if (qt_entries_live() - f->live_base != want) {
+    (void)printf("balance %llu, want %llu\n",
+                 (unsigned long long)(qt_entries_live() - f->live_base),
+                 (unsigned long long)want);
+    fail("the balance is not the entries linked and not retired", line);
+  }
+#else
+  (void)f;
+  (void)want;
+  (void)line;
+#endif
+}
+
 static void compare(struct fx *f) {
+  check_live(f, (uint64_t)(f->m.n - f->m.head), __LINE__);
   CHECK(f->neff == f->m.neff && f->ncomp == f->m.ncomp);
   for (int k = 0; k < f->neff; k++) {
     CHECK(f->eff[k] == f->m.eff[k]);
@@ -438,6 +492,9 @@ static void fx_issue(struct fx *f, int j) {
   if (!f->oracle_only) {
     m_issue(&f->m, j);
     compare(f);
+  } else {
+    /* A freed EDT took its queue with it, every entry retired. */
+    check_live(f, f->freed != 0 ? 0u : list_live(f), __LINE__);
   }
 }
 
@@ -454,6 +511,9 @@ static void fx_deliver(struct fx *f, int k) {
   f->actor = 0;
   if (!f->oracle_only) {
     compare(f);
+  } else {
+    /* A freed EDT took its queue with it, every entry retired. */
+    check_live(f, f->freed != 0 ? 0u : list_live(f), __LINE__);
   }
 }
 
@@ -508,6 +568,8 @@ static void run_program(const struct op *prog, int nops, unsigned *rng,
     has_retire_e = has_retire_e || prog[j].cls == C_RETIRE_E;
   }
   pairs_oracle(&f);
+  /* Drained: every entry linked was retired. */
+  check_live(&f, 0u, __LINE__);
   if (!has_retire_e) {
     CHECK(f.freed == 0);
     drop(f.cb);
@@ -759,11 +821,14 @@ static void shape_rankend(void) {
   qt_rank_end = true;
   fx_deliver(&f, 0);
   CHECK(f.neff == 1 && f.ncomp == 1);
+  /* The two operations the advance did not run. */
+  check_live(&f, 2u, __LINE__);
   uint64_t w = atomic_load_explicit(&f.q->qw, memory_order_relaxed);
   CHECK((w & ARTS_EDT_QUEUE_CLAIMS) != 0u && (w & ARTS_EDT_QUEUE_FINAL) == 0u);
   fx_issue(&f, 3);
   fx_issue(&f, 4);
   fx_end(&f);
+  check_live(&f, 3u, __LINE__);
   /* Only the data operation on block 1 ran, at its call: op 0's cut on that
    * block is retired and no queued operation names it. */
   CHECK(f.neff == 2 && f.eff[1] == 3);
@@ -771,6 +836,93 @@ static void shape_rankend(void) {
   CHECK((w & ARTS_EDT_QUEUE_CLAIMS) != 0u && (w & ARTS_EDT_QUEUE_FINAL) == 0u);
   qt_rank_end = false;
   drop(f.cb);
+  drop(f.cb);
+  CHECK(f.freed == 1);
+  fx_free(&f);
+}
+
+/* The pool slot of the answer the operation still owes. */
+static int pool_index_of(const struct fx *f, int op) {
+  for (int k = 0; k < f->npool; k++) {
+    if (f->pool[k].op == op) {
+      return k;
+    }
+  }
+  CHECK(!"no answer of that operation is owed");
+  return -1;
+}
+
+/* An advance that stops at the rank's end leaves live exactly the operations
+ * it did not run and the records behind them: two opened at the call behind
+ * a parked operation, one whose answer, coming after the stop, closes it
+ * without retiring it, since no holder runs again, and one still open.  The
+ * end's sweep drops the EDT reference of the open record alone: the closed
+ * one's continuation dropped its own. */
+static void shape_rankcut(void) {
+  struct op prog[5] = {
+      OP(C_DATA, 1, 1, 0, false, false), OP(C_SYNC, 0, 0, 0, false, false),
+      OP(C_DATA, 2, 1, 0, false, false), OP(C_DATA, 3, 1, 0, false, false),
+      OP(C_SYNC, 0, 0, 0, false, false)};
+  struct fx f;
+  fx_init(&f, prog, 5);
+  f.allow_incomplete = true;
+  for (int j = 0; j < 5; j++) {
+    fx_issue(&f, j);
+  }
+  /* Blocks 2's and 3's releases ran at their call and appended their records
+   * behind the parked operation. */
+  CHECK(f.neff == 3 && f.eff[1] == 2 && f.eff[2] == 3);
+  check_live(&f, 5u, __LINE__);
+  qt_rank_end = true;
+  fx_deliver(&f, pool_index_of(&f, 0));
+  CHECK(f.neff == 3 && f.ncomp == 1);
+  check_live(&f, 4u, __LINE__);
+  fx_deliver(&f, pool_index_of(&f, 2));
+  CHECK(f.ncomp == 2 && f.neff == 3);
+  check_live(&f, 4u, __LINE__);
+  fx_end(&f);
+  check_live(&f, 4u, __LINE__);
+  /* The EDT's counts: the install's, the runnable phase's and the open
+   * record's; the sweep drops the last, and the run's end the other two. */
+  qt_sweep(f.q);
+  CHECK(f.freed == 0);
+  qt_rank_end = false;
+  drop(f.cb);
+  CHECK(f.freed == 0);
+  drop(f.cb);
+  CHECK(f.freed == 1);
+  fx_free(&f);
+}
+
+/* The EDT's own retire runs in an advance that then stops at the rank's end:
+ * the EDT is installed nowhere, and its completion, never run, stays live in
+ * the queue. */
+static void shape_rankretire(void) {
+  struct op prog[4] = {OP(C_DATA, 1, 1, 0, false, false),
+                       OP(C_SYNC, 0, 0, 0, false, false),
+                       OP(C_RETIRE_E, OBJ_E, 0, 0, false, false),
+                       OP(C_SYNC, 0, 0, 0, false, false)};
+  struct fx f;
+  fx_init(&f, prog, 4);
+  f.oracle_only = true;
+  f.allow_incomplete = true;
+  f.end_at_retire = true;
+  for (int j = 0; j < 4; j++) {
+    fx_issue(&f, j);
+  }
+  CHECK(f.neff == 1);
+  check_live(&f, 4u, __LINE__);
+  fx_deliver(&f, 0);
+  CHECK(qt_rank_end);
+  CHECK(f.neff == 3 && f.eff[1] == 1 && f.eff[2] == 2);
+  CHECK(list_live(&f) == 1u);
+  check_live(&f, 1u, __LINE__);
+  CHECK(f.freed == 0);
+  fx_end(&f);
+  check_live(&f, 1u, __LINE__);
+  CHECK(f.freed == 0);
+  qt_rank_end = false;
+  /* The runnable phase's count, which no FINAL put-down drops. */
   drop(f.cb);
   CHECK(f.freed == 1);
   fx_free(&f);
@@ -787,7 +939,8 @@ int main(int argc, char **argv) {
   } shapes[] = {{"q1", shape_q1},       {"q2", shape_q2},
                 {"cec", shape_cec},     {"ced", shape_ced},
                 {"pairs", shape_pairs}, {"park", shape_park},
-                {"sweep", shape_sweep}, {"rankend", shape_rankend}};
+                {"sweep", shape_sweep}, {"rankend", shape_rankend},
+                {"rankcut", shape_rankcut}, {"rankretire", shape_rankretire}};
   bool ran = false;
   for (size_t k = 0; k < sizeof shapes / sizeof shapes[0]; k++) {
     if (all || strcmp(shape, shapes[k].name) == 0) {

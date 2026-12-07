@@ -2368,7 +2368,7 @@ static void home_flight_relaunch_lands(void) {
   atomic_store_explicit(&cache->pub_flight, 1u, memory_order_relaxed);
   arts_db_axis_take(g_db);
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
   arts_cut_charge(&cut, 1u);
   struct arts_db_pub_waiter_s *w =
       (struct arts_db_pub_waiter_s *)calloc(1, sizeof(*w));

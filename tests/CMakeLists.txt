@@ -1791,9 +1791,16 @@ endif()
 # and a second destroy tells no rank again; the destroy round it starts keeps
 # the descriptor and its home line until the last answer.  Only this arm
 # compiles that teardown, so the test is built and registered in the FLUSH
-# tree alone.
+# tree alone.  flush_write_back_chain: the arm's write-back, through the
+# arm's source, the queue's and the cut record's, with the wire stubbed: every
+# order of the CTS and the ACK against the frame's and the CTS phase's drops,
+# the record's count at each send, each phase's continuation run once by the
+# unit that takes the last count, the credit, the record's held counts, and
+# the operations parked behind the record run after the ACK's continuation;
+# only this arm compiles it too.
 if(ARTS_VALIDITY STREQUAL "FLUSH")
     arts_grant_home_unit(flush_home_teardown 30)
+    arts_grant_home_unit(flush_write_back_chain 30)
 endif()
 # The destroy round's last decrement under real threads, through the round's
 # own source: two answers let go together on a round's last two units, and
@@ -3645,8 +3652,11 @@ endforeach()
 # them the queue runs them, each judged by what it changes.  The queue and the
 # entries' admission are the same in every cell, so the reference tree and its
 # twins run it.  The second target runs the shape in which the run ends while
-# a cut is open and an operation is parked.  The unit reads the debug
-# reference counts only where the runtime library has them.
+# a cut is open and an operation is parked: those two entries are the rank's
+# only live ones when its end begins, so where the teardown's walk runs (the
+# teardown at log level 3) its verdict is the walk's count line with exactly
+# them as the work the end left undone, and nothing else undone.  The unit
+# reads the debug reference counts only where the runtime library has them.
 add_arts_test(edt_queue_entries_parked)
 add_arts_test(edt_queue_entries_parked_shutdown SOURCE edt_queue_entries_parked)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _parked_bt)
@@ -3660,11 +3670,26 @@ unset(_parked_bt)
 register_single_node_test(edt_queue_entries_parked TIMEOUT 60)
 register_single_node_test(edt_queue_entries_parked_shutdown TIMEOUT 30
                           ARGS shutdown)
-foreach(_t edt_queue_entries_parked edt_queue_entries_parked_shutdown)
-    arts_test_properties(${_t} PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS: edt_queue_entries_parked"
-        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
-endforeach()
+arts_test_properties(edt_queue_entries_parked PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS: edt_queue_entries_parked"
+    FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+# The shutdown shape leaves a cut and a parked operation live, so its end is
+# not quiescent: the walk's count line is legal, a violation and every skip
+# form are not.  The unit prints its verdict before it ends the run and the
+# walk its line after the stop, on another stream, so the pass item admits
+# either order.
+set(_parked_pass "PASS: edt_queue_entries_parked shutdown")
+if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+    set(_parked_walk
+        "QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: queued_edts=0 ooo=0 admitted_edts=0 queued_ops=2\\)")
+    set(_parked_pass "(${_parked_pass}.*${_parked_walk}|${_parked_walk}.*${_parked_pass})")
+    unset(_parked_walk)
+endif()
+arts_test_properties(edt_queue_entries_parked_shutdown PROPERTIES
+    PASS_REGULAR_EXPRESSION "${_parked_pass}"
+    FAIL_REGULAR_EXPRESSION
+    "FAIL:;QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+unset(_parked_pass)
 
 endif()
 

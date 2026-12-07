@@ -38,19 +38,23 @@
 ******************************************************************************/
 
 /// @file shutdown_blocked_release_ends.c
-/// @brief A release waiting for its publish or write-back to be acknowledged
-///        stays blocked when the shutdown overtakes the acknowledgement, and
-///        every rank still ends.
+/// @brief A release whose publish or write-back awaits the home's answer
+///        never gets it when the shutdown overtakes that answer, and every
+///        rank still ends.
 ///
-/// A release that publishes, or writes back, synchronously blocks until the
-/// home answers.  A publish flight's acknowledgement completes the flight and
-/// wakes every waiter whose version it covers; the clear-to-send that names a
-/// landing in the home's copy to a releasing rank that holds none, FLUSH's
-/// acknowledgement and a PURGE grant return name their waiter by pointer.
-/// Once a rank's shutdown begins, that answer may never arrive (the home has
-/// ended, or its answer is dropped at the closed send gate): the releaser then
-/// stays blocked until the process ends.  Nothing on the way out waits for
-/// it, so every rank still ends, with the status the shutdown gives it.
+/// A release that publishes, or writes back, awaits the home's answer: its
+/// worker sleeps until it comes, or, where the release opens a cut in its
+/// EDT's queue instead (FLUSH), the call returns and the EDT's later
+/// synchronizing operations and its later operations on the block are held
+/// until it comes.  A publish flight's acknowledgement completes the flight
+/// and wakes every waiter whose version it covers; the clear-to-send that
+/// names a landing in the home's copy to a releasing rank that holds none,
+/// FLUSH's acknowledgement and a PURGE grant return name what awaits them by
+/// pointer.  Once a rank's shutdown begins, that answer may never arrive (the
+/// home has ended, or its answer is dropped at the closed send gate): a
+/// sleeping releaser then stays blocked until the process ends, and the
+/// operations held behind a cut never run.  Nothing on the way out waits for
+/// either, so every rank still ends, with the status the shutdown gives it.
 ///
 /// First a warmup of completed cross-rank write hand-offs of one block, every
 /// hop gated on the previous hop's completion event, in which each release off
@@ -81,8 +85,14 @@
 /// one block with no order among them are outside CDAG; that form runs only
 /// where the OCR model holds.
 ///
-/// Correct behavior is every rank ending with status 0, a releaser still
-/// blocked when the shutdown comes included.
+/// With the argument "nocreate" the burst leaves the away creators out, so
+/// the end leaves no create homed on another rank pending: where a release
+/// that awaits the home's answer opens a cut in its EDT's queue instead of
+/// putting its worker to sleep, no thread of any rank is still in a runtime
+/// call when the end stops it.
+///
+/// Correct behavior is every rank ending with status 0, a release still
+/// unanswered when the shutdown comes included.
 
 #include "arts.h"
 
@@ -169,28 +179,35 @@ static void start_shutdown(void) {
   arts_edt_create(shutdown_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0});
 }
 
+/* The program's forms, by argument. */
+enum { FORM_PLAIN, FORM_CONTENDED, FORM_NOCREATE };
+
 /* Gated on the pre-burst writes' group.  paramv = the BURST blocks written
- * ahead, then the BURST blocks nobody has written.  The burst: one more write
- * per written block and a first write per fresh block, off their home,
- * interleaved with the away creators, so every kind of release is in flight
- * when the shutdown comes.  No group: shutdown_edt is its own. */
+ * ahead, then the BURST blocks nobody has written, then the form.  The burst:
+ * one more write per written block and a first write per fresh block, off
+ * their home, interleaved with the away creators but in the form without
+ * them, so every kind of release is in flight when the shutdown comes.  No
+ * group: shutdown_edt is its own. */
 static void burst_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
   unsigned int nranks = arts_get_total_ranks();
+  bool creators = paramv[2u * BURST] != FORM_NOCREATE;
   for (unsigned int h = 0; h < BURST; h++) {
     write_once((arts_guid_t)paramv[h], away_rank(h, nranks), NULL_GUID);
     write_once((arts_guid_t)paramv[BURST + h], away_rank(h, nranks), NULL_GUID);
-    arts_edt_create(away_creator_edt, 0, NULL, 0,
-                    &(arts_edt_hint_t){.rank = away_rank(h, nranks)});
+    if (creators) {
+      arts_edt_create(away_creator_edt, 0, NULL, 0,
+                      &(arts_edt_hint_t){.rank = away_rank(h, nranks)});
+    }
   }
   start_shutdown();
 }
 
 /* paramv of a warmup round: the round, the warmup's block, the form. */
-enum { P_ROUND, P_DB, P_CONTENDED, P_COUNT };
+enum { P_ROUND, P_DB, P_FORM, P_COUNT };
 
 static void warmup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]);
@@ -222,7 +239,7 @@ static void warmup(const uint64_t *paramv) {
       prev = oe;
     }
     uint64_t next[P_COUNT] = {paramv[P_ROUND] + 1u, paramv[P_DB],
-                              paramv[P_CONTENDED]};
+                              paramv[P_FORM]};
     arts_guid_t n = arts_edt_create(warmup_edt, P_COUNT, next, 1,
                                     &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(group, n, 0, DB_MODE_NULL);
@@ -230,7 +247,7 @@ static void warmup(const uint64_t *paramv) {
     return;
   }
 
-  if (paramv[P_CONTENDED]) {
+  if (paramv[P_FORM] == FORM_CONTENDED) {
     /* Every writer of the warmup's block at once, several per rank.  No
      * group: shutdown_edt is its own. */
     for (unsigned int h = 0; h < BURST; h++) {
@@ -242,7 +259,7 @@ static void warmup(const uint64_t *paramv) {
   /* Each burst block is written once, ahead of the burst, on the rank that
    * writes it again in the burst; the fresh blocks are written by no rank
    * until the burst. */
-  uint64_t blocks[2u * BURST];
+  uint64_t blocks[2u * BURST + 1u];
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -252,7 +269,8 @@ static void warmup(const uint64_t *paramv) {
     write_once(b, away_rank(h, nranks), group);
     blocks[BURST + h] = (uint64_t)create_counter();
   }
-  arts_guid_t n = arts_edt_create(burst_edt, 2u * BURST, blocks, 1,
+  blocks[2u * BURST] = paramv[P_FORM];
+  arts_guid_t n = arts_edt_create(burst_edt, 2u * BURST + 1u, blocks, 1,
                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_NULL);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -274,12 +292,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   int argc = (int)paramv[0];
   char **argv = (char **)paramv[1];
-  bool contended = argc > 1 && strcmp(argv[1], "contended") == 0;
+  uint64_t form = FORM_PLAIN;
+  if (argc > 1 && strcmp(argv[1], "contended") == 0) {
+    form = FORM_CONTENDED;
+  } else if (argc > 1 && strcmp(argv[1], "nocreate") == 0) {
+    form = FORM_NOCREATE;
+  }
 
   arts_printf("=== shutdown_blocked_release_ends%s ===\n",
-              contended ? " contended" : "");
+              form == FORM_CONTENDED  ? " contended"
+              : form == FORM_NOCREATE ? " nocreate"
+                                      : "");
 
-  uint64_t pv[P_COUNT] = {0u, (uint64_t)create_counter(), contended ? 1u : 0u};
+  uint64_t pv[P_COUNT] = {0u, (uint64_t)create_counter(), form};
   warmup(pv);
 }
 

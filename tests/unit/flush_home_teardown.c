@@ -26,10 +26,9 @@
  * the home before its first notice, the deleter clears the node, and the
  * thread's prune frees it.
  *
- * Two checks end the run, each in a forked child that must exit through
- * arts_exit with status 1 after the plane's own line: the home's announce
- * handler on a block whose line it cannot name (no CTS leaves), and a
- * write-back with no credit whose announce is answered with none.
+ * One check ends the run, in a forked child that must exit through arts_exit
+ * with status 1 after the plane's own line: the home's announce handler on a
+ * block whose line it cannot name, before any CTS leaves.
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
@@ -167,6 +166,13 @@ UNREACHED(void arts_db_acquire_resolved(struct arts_edt_s *edt,
                                         unsigned int slot))
 UNREACHED(void *arts_db_acquire_local(struct arts_db_cache_s *cache))
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
+UNREACHED(struct arts_cut_s *arts_edt_queue_open_frame_cut(
+    arts_guid_t obj, enum arts_cut_site_e site))
+UNREACHED(bool arts_edt_queue_unit(struct arts_cut_s *cut))
+UNREACHED(void arts_edt_queue_continue(struct arts_cut_s *cut,
+                                       arts_edt_queue_cont_t cont))
+UNREACHED(void arts_transport_send_async(int rank, char *message,
+                                         unsigned int length))
 UNREACHED(void arts_send_db_cache_destroy_ack(unsigned int home_rank,
                                               arts_guid_t db_guid,
                                               uint64_t home_token,
@@ -182,15 +188,14 @@ UNREACHED(void arts_dep_waiter_check(const struct arts_edt_s *edt,
 ARTS_THREAD_LOCAL uint8_t arts_db_census_serve;
 #endif
 
-/* ---- the calls only the two ending checks reach ----
+/* ---- the calls only the ending check reaches ----
  *
  * Every one is reached from nowhere else, and a child that reaches one
  * outside its mode fails.  A child sets the mode before it acts. */
 
 enum child_mode {
   MODE_NONE,
-  MODE_ANNOUNCE, /* the home's handler: nothing may leave */
-  MODE_WRITE_BACK /* a releaser with no credit: its announce is recorded */
+  MODE_ANNOUNCE /* the home's handler: nothing may leave */
 };
 static enum child_mode g_mode;
 
@@ -231,34 +236,6 @@ void arts_db_buf_release(arts_shared_ptr_t *h) {
     reached(__func__);
   }
   arts_shared_release(h);
-}
-
-/* The write-back's announce, recorded where the wire sender would build it. */
-static uint64_t g_announce_cut;
-static int g_announces;
-void arts_transport_send_async(int rank, char *message, unsigned int length) {
-  (void)length;
-  if (g_mode != MODE_WRITE_BACK ||
-      ((struct arts_msg_header_s *)message)->message_type !=
-          MSG_DB_FLUSH_ANNOUNCE ||
-      rank != (int)HOME) {
-    reached(__func__);
-  }
-  g_announce_cut = ((struct arts_msg_flush_announce_packet_s *)message)->cut;
-  g_announces++;
-}
-
-/* The wait the announce names answers with no credit: the home's CTS writes a
- * zero landing into the record and takes its unit. */
-void arts_db_await_ack(struct arts_cut_s *cut) {
-  if (g_mode != MODE_WRITE_BACK || g_announces != 1 ||
-      (uint64_t)(uintptr_t)cut != g_announce_cut) {
-    reached(__func__);
-  }
-  cut->landing.addr = 0;
-  cut->landing.key = 0;
-  cut->landing.txid = 0;
-  (void)arts_cut_unit(cut);
 }
 
 /* ---- the homes, their retire and the notices ---- */
@@ -776,27 +753,14 @@ static void announce_without_line(void) {
   arts_handler_db_flush_announce(h->db, &a);
 }
 
-static void write_back_without_credit(void) {
-  g_mode = MODE_WRITE_BACK;
-  struct home_s *h = make_home(0, GUID_A, SIZE, HOME);
-  arts_global_rank_id = CREATOR;
-  char payload[SIZE] = {0};
-  arts_db_release_rw(&h->db->cache, payload);
-}
-
 /* The home's announce handler on a block whose line it cannot name ends the
- * run with the fetch's own error before any CTS leaves, and a write-back
- * whose announce is answered with no credit ends it in the releaser. */
+ * run with the fetch's own error before any CTS leaves. */
 static void ending_checks(void) {
   begin("an announce at a home that cannot name its line ends the run", 4u);
   expect_ends(announce_without_line,
               "home line is not fabric-registered",
               "the announce handler did not end the run before a CTS");
-  begin("a write-back answered with no credit ends the run", 4u);
-  expect_ends(write_back_without_credit,
-              "the home answered a write-back's announce with no credit",
-              "the zero-credit answer did not end the run");
-  printf("ok   %s\n", "the announce and the zero-credit write-back end the run");
+  printf("ok   %s\n", g_scenario);
 }
 
 int main(void) {

@@ -3,12 +3,14 @@
  * FLUSH: the one protocol of the CDAG memory model.  The home holds a
  * block's single payload line.  A non-home acquire, in either mode, lands a
  * private copy of the line for the acquiring EDT alone; a non-home RW release
- * writes that copy back into the line and returns once the home has seen it
- * land.  Nothing is validated, combined, versioned or invalidated: the program
- * keeps a block's write acquisitions exclusive, so the last write-back is the
- * block's value and a reader's copy is whatever the line held when it was
- * fetched.
+ * writes that copy back into the line and returns at once, and the releasing
+ * EDT's later synchronizing operations and later operations on the block wait
+ * in its queue until the home has seen the copy land.  Nothing is validated,
+ * combined, versioned or invalidated: the program keeps a block's write
+ * acquisitions exclusive, so the last write-back is the block's value and a
+ * reader's copy is whatever the line held when it was fetched.
  */
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -20,6 +22,7 @@
 #include "arts/counter/Preamble.h"
 #include "arts/db.h"
 #include "arts/edt.h"
+#include "arts/edt_queue.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/memory/regpool.h"
@@ -371,11 +374,15 @@ void arts_db_release_ro(struct arts_db_cache_s *cache) { (void)cache; }
  * buffer ref: nothing counts readers. */
 void arts_db_join_read(struct arts_db_cache_s *cache) { (void)cache; }
 
-/* A releaser's wait for the home is a cut record in the releaser's frame
- * with two phases, each one answer's unit: the CTS, which writes the line and
- * the credit into the record's landing, and the ACK, which writes the refill
- * into its txid.  The woken releaser, which holds its pin on the descriptor,
- * carries them into the cache. */
+/* A write-back's wait for the home is a cut record in the releasing EDT's
+ * queue (edt_queue.h) with two phases, each one answer's unit: the CTS, which
+ * writes the line and the credit into the record's landing, and the ACK,
+ * which writes the refill into its txid.  The record's held pin keeps the
+ * descriptor the refill is stored into, and its held source the buffer the
+ * PUT is posted from; the ACK phase's continuation releases both.  The PUT
+ * takes a reference of its own on that buffer, which its local completion
+ * releases: the fabric orders nothing between that completion and the home's
+ * ACK, so the record's reference cannot stand in for it. */
 static void send_flush_announce(unsigned int home, arts_guid_t db_guid,
                                 struct arts_cut_s *cut) {
   struct arts_msg_flush_announce_packet_s p;
@@ -397,62 +404,97 @@ static void send_flush_commit(unsigned int home, arts_guid_t db_guid,
   arts_transport_send_async((int)home, (char *)&p, sizeof(p));
 }
 
-/* The write-back round every non-home RW release or publish runs: the bytes
- * at `payload` into the home's line, then the wait for the home's ACK.  The
- * credit is consumed with one exchange; a write-back that finds none asks for
- * one first, and the home's CTS always carries one (a home that cannot name
- * its line ends the run instead of answering).  An ACK whose refill is 0 (a
- * home not live, or a line it cannot name) leaves no credit, so this rank's
- * next write-back announces, and that announce ends the run.
- *
- * The source must stay valid for the whole call — the caller's hold on the
- * bytes is what keeps it so, and the call returns only once the home has the
- * bytes. */
-static void flush_write_back(struct arts_db_cache_s *cache, void *payload) {
-  unsigned int home = arts_guid_get_rank(cache->db_guid);
-  struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_WRITE_BACK);
-  cut.landing.txid = atomic_exchange_explicit(&cache->flush_txid, (uint64_t)0,
-                                              memory_order_acquire);
-  if (cut.landing.txid != 0) {
-    cut.landing.addr =
-        atomic_load_explicit(&cache->home_line_addr, memory_order_relaxed);
-    cut.landing.key =
-        atomic_load_explicit(&cache->home_line_rkey, memory_order_relaxed);
-  } else {
-    arts_cut_charge(&cut, 1u); /* the CTS's */
-    send_flush_announce(home, cache->db_guid, &cut);
-    if (!arts_cut_frame_drop(&cut)) {
-      arts_db_await_ack(&cut);
-    }
-    if (cut.landing.txid == 0) {
-      /* The CTS's one sender answers only with a credit. */
-      ARTS_ERROR("flush: guid %lu: the home answered a write-back's announce "
-                 "with no credit",
-                 (unsigned long)cache->db_guid);
-    }
-    learn_line(cache, cut.landing.addr, cut.landing.key, 0);
-    /* The CTS phase took due to zero: the ACK phase re-opens it with the
-     * frame's own unit. */
-    arts_cut_charge(&cut, 1u);
-  }
-  arts_net_put_payload(
-      (int)home, cut.landing.addr, cut.landing.key, cut.landing.txid, payload,
-      atomic_load_explicit(&cache->db_size, memory_order_relaxed), NULL, NULL);
-  arts_cut_charge(&cut, 1u); /* the ACK's */
-  send_flush_commit(home, cache->db_guid, cut.landing.txid, &cut);
-  if (!arts_cut_frame_drop(&cut)) {
-    arts_db_await_ack(&cut);
-  }
-  if (cut.landing.txid != 0) {
-    atomic_store_explicit(&cache->flush_txid, cut.landing.txid,
+/* The ACK phase's continuation: the refill becomes this rank's credit for
+ * the block, and the bytes and the descriptor are let go.  An ACK whose refill
+ * is 0 (a home not live, or a line it cannot name) leaves no credit, so this
+ * rank's next write-back announces, and that announce ends the run. */
+static bool write_back_acked(struct arts_cut_s *cut) {
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->held.pin);
+  if (cut->landing.txid != 0) {
+    atomic_store_explicit(&db->cache.flush_txid, cut->landing.txid,
                           memory_order_release);
   }
-  arts_cut_close(&cut);
+  arts_shared_release(&cut->held.source);
+  arts_shared_release(&cut->held.pin);
+  return false;
+}
+
+/* The PUT of the buffer's bytes into the line the record's landing names,
+ * under its credit, then the commit, whose ACK is charged before it leaves.
+ * The caller owns one unit of the record, dropped last: true when that drop
+ * took due to zero, the ACK having come already, and the caller runs the ACK
+ * phase's continuation; false when the ACK's handler will, and the caller
+ * touches the record no more. */
+static bool write_back_commit(struct arts_cut_s *cut) {
+  struct arts_db_cache_s *cache =
+      &((struct arts_db_s *)arts_shared_get(cut->held.pin))->cache;
+  const struct arts_db_buffer_s *b =
+      (const struct arts_db_buffer_s *)arts_shared_get(cut->held.source);
+  unsigned int home = arts_guid_get_rank(cache->db_guid);
+  arts_net_put_payload(
+      (int)home, cut->landing.addr, cut->landing.key, cut->landing.txid,
+      b->data, atomic_load_explicit(&cache->db_size, memory_order_relaxed),
+      arts_db_buf_ref_release_cb, (void *)arts_shared_copy(cut->held.source));
+  arts_cut_charge(cut, 1u); /* the ACK's */
+  send_flush_commit(home, cache->db_guid, cut->landing.txid, cut);
+  return arts_cut_frame_drop(cut);
+}
+
+/* The CTS phase's continuation: the line the CTS named is learned, and the
+ * ACK phase opens on the record with this continuation's own unit. */
+static bool write_back_cleared(struct arts_cut_s *cut) {
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->held.pin);
+  if (cut->landing.txid == 0) {
+    /* The CTS's one sender answers only with a credit. */
+    ARTS_ERROR("flush: guid %lu: the home answered a write-back's announce "
+               "with no credit",
+               (unsigned long)db->cache.db_guid);
+  }
+  learn_line(&db->cache, cut->landing.addr, cut->landing.key, 0);
+  arts_cut_charge(cut, 1u);
+  if (!write_back_commit(cut)) {
+    return true;
+  }
+  return write_back_acked(cut);
+}
+
+/* The write-back every non-home RW release or publish runs: the bytes of `b`
+ * into the home's line, and a cut that holds the releasing EDT's later
+ * synchronizing operations and its later operations on the block until the
+ * home's ACK.  The frame returns at once.  The credit is consumed with one
+ * exchange; a write-back that finds none asks for one first, and the home's
+ * CTS always carries one (a home that cannot name its line ends the run
+ * instead of answering). */
+static void flush_write_back(struct arts_db_cache_s *cache,
+                             struct arts_db_buffer_s *b) {
+  struct arts_cut_s *cut =
+      arts_edt_queue_open_frame_cut(cache->db_guid, ARTS_CUT_WRITE_BACK);
+  struct arts_db_s *db = arts_db_of_cache(cache);
+  assert(db->self_cb != NULL && "a held block's descriptor has its handle");
+  cut->held.pin = arts_shared_copy(db->self_cb);
+  cut->held.source = arts_shared_copy(b->cb);
+  cut->landing.txid = atomic_exchange_explicit(&cache->flush_txid, (uint64_t)0,
+                                               memory_order_acquire);
+  if (cut->landing.txid != 0) {
+    cut->landing.addr =
+        atomic_load_explicit(&cache->home_line_addr, memory_order_relaxed);
+    cut->landing.key =
+        atomic_load_explicit(&cache->home_line_rkey, memory_order_relaxed);
+    if (write_back_commit(cut)) {
+      arts_edt_queue_continue(cut, write_back_acked);
+    }
+    return;
+  }
+  arts_cut_charge(cut, 1u); /* the CTS's */
+  send_flush_announce(arts_guid_get_rank(cache->db_guid), cache->db_guid, cut);
+  if (arts_cut_frame_drop(cut)) {
+    arts_edt_queue_continue(cut, write_back_cleared);
+  }
 }
 
 /* A dependence's write release has no count edge on this arm, so its release
- * and its publish are this write-back alone. */
+ * and its publish are this write-back alone.  `payload` is the hold's buffer
+ * data. */
 static ARTS_ALWAYS_INLINE void dep_write_back(struct arts_db_cache_s *cache,
                                               void *payload) {
   if (payload == NULL) {
@@ -462,7 +504,7 @@ static ARTS_ALWAYS_INLINE void dep_write_back(struct arts_db_cache_s *cache,
       atomic_load_explicit(&cache->db_size, memory_order_relaxed) == 0) {
     return; /* the line was written in place, or there are no bytes */
   }
-  flush_write_back(cache, payload);
+  flush_write_back(cache, arts_db_buf_from_data(payload));
 }
 
 void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
@@ -477,7 +519,7 @@ static ARTS_ALWAYS_INLINE void
 created_write_back(struct arts_db_cache_s *cache, struct arts_db_buffer_s *b) {
   if (b != NULL &&
       atomic_load_explicit(&cache->db_size, memory_order_relaxed) > 0) {
-    flush_write_back(cache, b->data);
+    flush_write_back(cache, b);
   }
 }
 
@@ -570,9 +612,11 @@ static void flush_landed_discard(void *arg) {
   arts_free(ctx);
 }
 
-/* The commit's releaser holds the block and blocks for this commit's ACK, so
- * no destroy inside the contract precedes it: the dispatcher resolved the
- * installed home. */
+/* No destroy inside the contract precedes the commit: the releasing EDT's own
+ * destroy of the block waits in its queue behind the write-back's cut, and
+ * any other EDT's destroy is ordered after it by an event, which the releasing
+ * EDT's satisfies, completion and group decrement deliver only once that cut
+ * closed.  So the dispatcher resolved the installed home. */
 void arts_handler_db_flush_commit(void *item_v, void *args_v) {
   struct arts_db_flush_commit_args_s *a = (struct arts_db_flush_commit_args_s *)args_v;
   struct flush_landed_ctx_s *ctx =
@@ -587,18 +631,26 @@ void arts_handler_db_flush_commit(void *item_v, void *args_v) {
       flush_landed_cb, flush_landed_discard, ctx);
 }
 
+/* An answer to this rank's own write-back names an open record, kept by the
+ * record's own reference on its EDT.  The unit that takes due to zero runs
+ * the phase's continuation and, when it finds the EDT's queue free, every
+ * operation of the EDT parked behind the cut, on this thread. */
 void arts_handler_db_flush_ack(const struct arts_db_flush_ack_args_s *a) {
   struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)a->cut;
   cut->landing.txid = a->next_txid;
-  (void)arts_cut_unit(cut);
+  if (arts_edt_queue_unit(cut)) {
+    arts_edt_queue_continue(cut, write_back_acked);
+  }
 }
 
 /* The credit-less write-back's first leg, on the home descriptor the
  * dispatcher resolved.  Its releaser holds the block (the announce leaves
  * from inside a release, a downgrade or a publish of a write hold, which came
  * from a create, whose home installed the block before answering, or from a
- * fetch, which the installed home answered) and blocks until the commit's
- * ACK, so no destroy inside the contract precedes it.  The answer always
+ * fetch, which the installed home answered), and no destroy inside the
+ * contract precedes it: the releasing EDT's own destroy of the block waits
+ * behind the write-back's cut, and any other EDT's is ordered after that cut
+ * closed, as for the commit.  The answer always
  * carries a credit: a zero-size block never announces (its release has no
  * bytes to move), so the credential fails only when the home cannot name its
  * line, and that ends the run, as it does at a fetch, before any CTS
@@ -630,7 +682,9 @@ void arts_handler_db_flush_cts(const struct arts_db_flush_cts_args_s *a) {
   cut->landing.addr = a->line_addr;
   cut->landing.key = a->line_rkey;
   cut->landing.txid = a->txid;
-  (void)arts_cut_unit(cut);
+  if (arts_edt_queue_unit(cut)) {
+    arts_edt_queue_continue(cut, write_back_cleared);
+  }
 }
 
 /* ===== create leaves ===================================================== */
@@ -651,14 +705,16 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db) { (void)db; }
 
 /* ===== destroy =========================================================== */
 
-/* The teardown is immediate: a read release sends nothing and a write-back
- * blocks until the home ACKs it, so under the destroy contract nothing a
- * release sends can arrive after the destroy.  The slot return comes first,
- * and only the destroy whose return detached the block starts the destroy
- * round (coherence.h) and tells the sharers, so its CACHE_DESTROYs leave once
- * however many destroys arrive; the roster is read after the detach, under the
- * count the destroy runs under, and each sharer is charged before its notice
- * leaves.  The home line stays in the descriptor until its destructor. */
+/* The teardown is immediate: a read release sends nothing, and a write-back's
+ * cut holds its EDT's later synchronizing operations and its destroy of the
+ * block until the home ACKs the write-back, so under the destroy contract
+ * nothing a release sends can arrive after the destroy.  The slot return
+ * comes first, and only the destroy whose return detached the block starts
+ * the destroy round (coherence.h) and tells the sharers, so its
+ * CACHE_DESTROYs leave once however many destroys arrive; the roster is read
+ * after the detach, under the count the destroy runs under, and each sharer
+ * is charged before its notice leaves.  The home line stays in the
+ * descriptor until its destructor. */
 void arts_db_destroy_arrived(struct arts_db_s *db) {
   if (!arts_db_destroy_begin(db)) {
     return;

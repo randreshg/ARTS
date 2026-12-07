@@ -608,8 +608,9 @@ back, unconditionally.
      - Drop the copy
    * - Release RW
      - Nothing (writes were already in place)
-     - PUT the copy into the home line, send the commit, block until the
-       home's ACK, then drop the copy
+     - PUT the copy into the home line, send the commit and return; the
+       home's ACK, once handled, drops the copy (a rank that holds no credit
+       announces first: see below)
    * - Publish
      - Nothing (writes are already in place)
      - Write the copy back as a Release RW does, and keep it as the EDT's
@@ -626,13 +627,28 @@ moves it back, one round trip each.
 
 A write-back writes through a credential for the home's line that its rank
 holds, which the home's ACK of the previous write-back refills.  A write-back
-that finds no credit first sends the home an announce and waits for the home's
-CTS, which always carries one; the announce's sender holds the block, so its
-home is installed, and a home that cannot name its line ends the run rather
-than answer without a credit.  A write-back whose CTS arrives with no credit
-is a runtime defect and ends the run.  An ACK whose refill is 0 (a home not
-live, or a line it cannot name) leaves no credit, so the rank's next
-write-back sends the announce.
+that finds no credit first sends the home an announce and does not wait for the
+home's CTS, which always carries one: the PUT and the commit follow it.  The
+announce's sender holds the block, so its home is installed, and a home that
+cannot name its line ends the run rather than answer without a credit.  A
+write-back whose CTS arrives with no credit is a runtime defect and ends the
+run.  An ACK whose refill is 0 (a home not live, or a line it cannot name)
+leaves no credit, so the rank's next write-back sends the announce.
+
+No worker waits for the home during a write-back: the call sends the PUT and
+the commit, or the announce when the rank holds no credit, and returns without
+waiting for an answer.  The ACK refills the credit and, for a release, drops
+the copy.  Until the ACK has been handled, the releasing EDT's later
+synchronizing operations (a satisfy, a dependence registration, an EDT create,
+another EDT's destroy, its own completion) and its later operations on the
+block (a later release, downgrade or publish of it, its destroy) do not take
+effect: the runtime holds them, in program order, and runs them once the ACK
+has been handled.  An operation that only obtains something (a data-block or
+event create, a GUID reservation) is not held, and neither is a release of
+another block or a destroy of another block or of an event, unless an earlier
+operation of the EDT still held names the same block or event.  A run's end
+does not wait for the ACK: when the end overtakes it, the operations held
+behind the write-back never run.
 
 A private copy per EDT, rather than one shared line per rank, closes a
 lost-update window: with a single shared line, an RO fetch issued before a

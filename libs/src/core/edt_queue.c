@@ -10,7 +10,9 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "arts/edt_context.h" /* arts_current_edt */
 #include "arts/edt_queue.h"
+#include "arts/system/print.h" /* ARTS_ERROR */
 #include "arts/system/schedfuzz.h"
 #include "arts/system/shutdown.h"
 #include "arts/utils/malloc.h"
@@ -46,6 +48,24 @@ enum arts_edt_queue_step_e {
 #endif
 #ifndef ARTS_EDT_QUEUE_RANK_END
 #define ARTS_EDT_QUEUE_RANK_END() arts_shutdown_taken()
+#endif
+
+/* The entry whose frame this thread runs at its turn, NULL while it runs
+ * none: written by the holder around each frame and read by the frame on the
+ * same thread. */
+static ARTS_THREAD_LOCAL struct arts_edt_queue_entry_s *tl_turn = NULL;
+
+#ifdef ARTS_DEBUG_TEARDOWN
+/* The rank's live entries: incremented where an entry is linked, before its
+ * link, and decremented where an entry is retired, so for each entry the
+ * increment happens before the decrement and the balance never goes below
+ * zero.  Relaxed: it only counts, and its one reader runs after every other
+ * thread stopped. */
+static _Atomic(uint64_t) queue_entries_live = 0;
+
+uint64_t arts_edt_queue_entries_live(void) {
+  return atomic_load_explicit(&queue_entries_live, memory_order_relaxed);
+}
 #endif
 
 static struct arts_edt_queue_entry_s *entry_of(struct arts_cut_s *cut) {
@@ -101,6 +121,10 @@ static struct arts_edt_queue_entry_s *entry_take(struct arts_edt_queue_s *q) {
 
 static void entry_link(struct arts_edt_queue_s *q,
                        struct arts_edt_queue_entry_s *e) {
+#ifdef ARTS_DEBUG_TEARDOWN
+  (void)atomic_fetch_add_explicit(&queue_entries_live, 1u,
+                                  memory_order_relaxed);
+#endif
   atomic_store_explicit(q->tail_link, e, memory_order_release);
   q->tail_link = &e->next;
   if (q->scan == NULL) {
@@ -204,8 +228,7 @@ struct arts_cut_s *arts_edt_queue_open_cut(struct arts_edt_queue_s **qp,
 #endif
     ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_P3_REF);
     (void)arts_shared_copy(q->cb);
-    arts_cut_open(&turn->u.cut, site);
-    turn->u.cut.queued = 1;
+    arts_cut_open(&turn->u.cut, site, true);
     ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_P3_CONVERT);
     atomic_store_explicit(&turn->stage, (uint8_t)ARTS_EDT_QUEUE_CUT,
                           memory_order_relaxed);
@@ -221,11 +244,31 @@ struct arts_cut_s *arts_edt_queue_open_cut(struct arts_edt_queue_s **qp,
   struct arts_edt_queue_entry_s *e = entry_take(q);
   atomic_init(&e->stage, (uint8_t)ARTS_EDT_QUEUE_CUT);
   e->obj = obj;
-  arts_cut_open(&e->u.cut, site);
-  e->u.cut.queued = 1;
+  arts_cut_open(&e->u.cut, site, true);
   ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_P3_LINK);
   entry_link(q, e);
   return &e->u.cut;
+}
+
+struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
+                                                 enum arts_cut_site_e site) {
+  struct arts_edt_queue_entry_s *turn = tl_turn;
+  if (turn != NULL) {
+    assert(turn->obj == obj &&
+           "a frame at its turn cuts on its entry's object");
+    return arts_edt_queue_open_cut(NULL, NULL, turn, obj, site);
+  }
+  /* At the call the thread runs the EDT's body or its end.  A GPU EDT's end
+   * runs on a thread that runs no EDT, so its frame has no queue to open a
+   * cut in. */
+  struct arts_edt_s *edt = arts_current_edt;
+  if (edt == NULL || edt->edt_type == ARTS_EDT_GPU) {
+    ARTS_ERROR("edt queue: guid %lu: an operation that awaits another rank "
+               "was issued by no EDT's body or end (a GPU EDT's end has no "
+               "queue to wait in)",
+               (unsigned long)obj);
+  }
+  return arts_edt_queue_open_cut(&edt->q, edt->self_cb, NULL, obj, site);
 }
 
 bool arts_edt_queue_unit(struct arts_cut_s *cut) {
@@ -304,7 +347,10 @@ static void queue_advance(struct arts_edt_queue_s *q, uint64_t seen) {
         memcpy(args, e->u.op.args, e->u.op.size);
         arts_edt_queue_run_t run = e->u.op.run;
         ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_H1_RUN);
+        struct arts_edt_queue_entry_s *outer = tl_turn;
+        tl_turn = e;
         run(e, args);
+        tl_turn = outer;
         ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_H1_RAN);
         stage = atomic_load_explicit(&e->stage, memory_order_relaxed);
       }
@@ -322,6 +368,10 @@ static void queue_advance(struct arts_edt_queue_s *q, uint64_t seen) {
                             memory_order_release);
       ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_H1_COUNT);
       atomic_fetch_add_explicit(&q->retired, 1u, memory_order_release);
+#ifdef ARTS_DEBUG_TEARDOWN
+      (void)atomic_fetch_sub_explicit(&queue_entries_live, 1u,
+                                      memory_order_relaxed);
+#endif
       q->head_link = &e->next;
     }
     assert((seen & ARTS_EDT_QUEUE_FINAL) == 0u &&
@@ -351,8 +401,9 @@ void arts_edt_queue_sweep(struct arts_edt_queue_s *q) {
     return;
   }
   /* Every other thread stopped before the sweep: its loads carry values only,
-   * and its drops come after the walk, since the last one may free the
-   * block. */
+   * and its drops on the EDT come after the walk, since the last one may free
+   * the block.  A record's held counts name other objects, so they go in
+   * the walk. */
   uint64_t open = 0;
   for (struct arts_edt_queue_entry_s *e =
            atomic_load_explicit(&q->first, memory_order_relaxed);
@@ -360,6 +411,8 @@ void arts_edt_queue_sweep(struct arts_edt_queue_s *q) {
     uint8_t stage = atomic_load_explicit(&e->stage, memory_order_relaxed);
     if (stage == ARTS_EDT_QUEUE_CUT &&
         atomic_load_explicit(&e->u.cut.done, memory_order_relaxed) == 0u) {
+      arts_shared_release(&e->u.cut.held.source);
+      arts_shared_release(&e->u.cut.held.pin);
       open++;
     }
   }

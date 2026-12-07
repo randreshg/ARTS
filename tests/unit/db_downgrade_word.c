@@ -6,9 +6,15 @@
  *   creator reference (every arm): after a create's hold is downgraded, its
  *     created record is read-only and its buffer ref names the buffer the
  *     create's pointer names.  FLUSH, creator off the home: the write release
- *     wrote the copy back and emptied the slot, so that ref alone keeps the
- *     copy (where the runtime keeps its debug checks, its count is exactly
- *     1).
+ *     emptied the slot at the call, and its write-back's record keeps the
+ *     copy beside the read hold until the home's ACK, and the PUT that
+ *     carried it keeps a count of its own until its local completion, which
+ *     nothing orders before the ACK.  The creator's completion waits for that
+ *     ACK (a synchronizing operation behind the record) and follows its read
+ *     hold's release, so a check ordered after the completion, on the
+ *     creator's rank, finds the copy held by a count the creator took for it
+ *     and at most the PUT's (where the runtime keeps its debug checks, 1 or
+ *     2), with the creator's bytes.
  *   EXCL: (a) the cache word goes from (GRANT, wc, rc) to (GRANT, wc - 1,
  *     rc + 1) and back to rest at the hold's release, for a dependence and a
  *     create's hold, on the home and off it; (b) an alias pair adds one
@@ -140,6 +146,41 @@ static bool await_flag(_Atomic(unsigned int) *f, const char *shape,
 
 /* ---- the creator reference ---------------------------------------------- */
 
+#ifdef ARTS_VALIDITY_FLUSH
+/* A count on the creator's copy, taken by the creator for the check after its
+ * completion: stored with release before the creator ends, taken with acquire
+ * by the check, which the completion orders after it. */
+static _Atomic(arts_shared_ptr_t) g_cref_copy;
+
+/* paramv: none.  depv[0]: the creator's completion. */
+static void cref_check_edt(uint32_t paramc, const uint64_t *paramv,
+                           uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  const char *shape = "creator reference";
+  arts_shared_ptr_t copy = atomic_exchange_explicit(
+      &g_cref_copy, (arts_shared_ptr_t)NULL, memory_order_acquire);
+  if (copy == NULL) {
+    return; /* the creator failed before its downgrade, and said so */
+  }
+#ifdef ARTS_TEST_RUNTIME_NDEBUG_UNSET
+  if (arts_shared_debug_refs(copy) > 2) {
+    fail(shape, "once the write-back was acknowledged and the read hold "
+                "released, the creator's copy is held by more than the "
+                "creator's own count and the PUT's");
+  }
+#endif
+  const struct arts_db_buffer_s *buf =
+      (const struct arts_db_buffer_s *)arts_shared_get(copy);
+  if (!holds((const uint64_t *)buf->data, 0xCEF0000u, 0, WORDS)) {
+    fail(shape, "the creator's copy changed after its downgrade");
+  }
+  arts_shared_release(&copy);
+}
+#endif
+
 /* paramv[0]: the home. */
 static void cref_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                      arts_edt_dep_t depv[]) {
@@ -176,11 +217,8 @@ static void cref_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     if (!arts_shared_slot_empty(&db->cache.buffer)) {
       fail(shape, "the write-back left the creator's slot full");
     }
-#ifdef ARTS_TEST_RUNTIME_NDEBUG_UNSET
-    if (arts_shared_debug_refs(e->read) != 1) {
-      fail(shape, "the creator's copy is held by more than the record");
-    }
-#endif
+    atomic_store_explicit(&g_cref_copy, arts_shared_copy(e->read),
+                          memory_order_release);
   }
 #else
   arts_shared_ptr_t cur = arts_db_buf_acquire(&db->cache);
@@ -685,6 +723,17 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
   case S_CREF: {
     uint64_t home = 0u;
     hint.rank = other;
+#ifdef ARTS_VALIDITY_FLUSH
+    if (other != 0u) {
+      /* The creator writes back off the home: its check runs on its rank
+       * once its completion fired. */
+      arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
+      arts_guid_t done = arts_event_create(&eh);
+      arts_guid_t check = arts_edt_create(cref_check_edt, 0, NULL, 1, &hint);
+      arts_add_dependence(done, check, 0, DB_MODE_NULL);
+      hint.completion_event = done;
+    }
+#endif
     arts_edt_create(cref_edt, 1, &home, 0, &hint);
     return;
   }

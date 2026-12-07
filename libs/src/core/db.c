@@ -597,7 +597,7 @@ static arts_guid_t db_create_remote(unsigned int home, uint64_t len,
   uint64_t slot = arts_db_cxl_slot_mint(len);
 #endif
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_CREATE);
+  arts_cut_open(&cut, ARTS_CUT_CREATE, false);
   arts_cut_charge(&cut, 1u); /* the answer's */
   struct arts_msg_db_create_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CREATE);
@@ -1360,7 +1360,12 @@ static void rw_fire_from_cursor(struct arts_edt_s *edt) {
   const struct arts_dep_acq_s *acq = edt->dep_acq;
   uint32_t depc = edt->depc;
   const uint32_t *sorted = edt->rw_sorted; /* sorted ONCE in acquire_all */
+  /* A walk can run beneath another's acquire_one_dep, on another EDT that
+   * frame made ready, and sets the signal for its own deps: both words come
+   * back as the enclosing walk left them, so that walk reads the outcome of
+   * its own dep. */
   struct arts_edt_s *prev_acquiring = tl_acquiring;
+  bool prev_inline_advanced = tl_inline_advanced;
   tl_acquiring = edt;
   while (edt->rw_cursor < depc) {
     uint32_t i = sorted[edt->rw_cursor];
@@ -1398,6 +1403,7 @@ static void rw_fire_from_cursor(struct arts_edt_s *edt) {
     /* resolved in-frame — the loop picks up the next serialized dep */
   }
   tl_acquiring = prev_acquiring;
+  tl_inline_advanced = prev_inline_advanced;
 }
 
 /* Async grant resume — see db.h.  This is the path a slot's one resolver

@@ -481,6 +481,7 @@ void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
  * counters to zero posts.  Compiled for every arm; declared in
  * coherence/coherence.h so the arm TUs and the create can invoke it. */
 void arts_db_await_ack(struct arts_cut_s *cut) {
+  assert(!cut->queued && "a queued record has no semaphore to sleep on");
   while (sem_wait(&cut->sem) != 0) {
     if (errno != EINTR) {
       ARTS_ERROR("coherence: a reply wait failed: %s", strerror(errno));
@@ -725,7 +726,7 @@ bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
   struct arts_db_pub_waiter_s w;
   struct arts_db_pub_waiter_s gate;
   bool gated = false;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH);
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
   w.version = version;
   w.cut = &cut;
   gate.cut = &cut;
@@ -1088,7 +1089,7 @@ static bool walk_exempt_db(const struct arts_teardown_exempt_s *ex,
 
 #ifdef ARTS_DEBUG_TEARDOWN
 void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
-                                    unsigned int ab_queued,
+                                    unsigned int ab_queued, unsigned int ab_ops,
                                     unsigned int other_viol) {
 #if ARTS_LOG_LEVEL >= 3
   /* Runs only once every other runtime thread has stopped: the stopper's
@@ -1118,7 +1119,11 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
    * so no poster can add to what is counted, and before anything frees it.  A
    * message from another rank still undelivered is not one: a release in
    * flight to a home strands no waiter, and a grant still owed to a requester
-   * leaves that requester's EDT admitted and unfinished. */
+   * leaves that requester's EDT admitted and unfinished.  An entry of an EDT's
+   * queue linked and not retired is one too: an operation that never ran or
+   * a cut that never closed, whose EDT may be installed nowhere (its own
+   * retire ran before the advance that would run the entry stopped at the
+   * rank's end) or be the end's caller, which the admitted count exempts. */
   unsigned int ab_ooo = 0;
   for (unsigned int t = 0; t < nt; t++) {
     ab_ooo += arts_route_table_parked_count(arts_node_info.route_table[t]);
@@ -1142,7 +1147,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
       arts_shared_release(&h);
     }
   }
-  bool walk_quiescent = (ab_queued | ab_ooo | ab_admitted) == 0u;
+  bool walk_quiescent = (ab_queued | ab_ooo | ab_admitted | ab_ops) == 0u;
   /* Blocks the exempt EDTs hold, which the walk judges as after a shutdown
    * that left work undone: their holds are never released. */
   unsigned int caller_held = 0;
@@ -1164,9 +1169,10 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
         const bool quiescent = walk_quiescent && !exempt;
         (void)quiescent;
 #ifdef ARTS_VALIDITY_FLUSH
-        /* FLUSH keeps no wait structure on a descriptor — a blocked release
-         * waits on a cut record in its own frame, whose unit the home's
-         * answer takes — so a walk has nothing to report. */
+        /* FLUSH keeps no wait structure on a descriptor — a write-back waits
+         * on a cut record in its EDT's queue, whose unit the home's answer
+         * takes, and an EDT with a record still open is admitted and
+         * unfinished — so a walk has nothing to report. */
 #else
         struct arts_db_cache_s *c = &db->cache;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
@@ -1569,12 +1575,13 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
   }
   if (viol != 0 || !walk_quiescent) {
     ARTS_DEBUG("QUIESCENCE-DEBUG: %u violation(s) (shutdown left undone: "
-               "queued_edts=%u ooo=%u admitted_edts=%u)",
-               viol, ab_queued, ab_ooo, ab_admitted);
+               "queued_edts=%u ooo=%u admitted_edts=%u queued_ops=%u)",
+               viol, ab_queued, ab_ooo, ab_admitted, ab_ops);
   }
 #else
   (void)ex;
   (void)ab_queued;
+  (void)ab_ops;
   (void)other_viol;
 #endif /* ARTS_LOG_LEVEL >= 3 */
 }
@@ -1624,7 +1631,9 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 
 /* After every other thread stopped, the words read relaxed.  Each item below
  * is an open request axis or an open round of the home (coherence.h): its
- * count is the one its cut answer would have dropped. */
+ * count is the one its cut answer would have dropped.  A write-back's pin is
+ * its record's, which the queue's sweep releases (edt_queue.h), so FLUSH
+ * counts no item here. */
 void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
   unsigned int open = 0u;
 #if defined(ARTS_VALIDITY_VAL)

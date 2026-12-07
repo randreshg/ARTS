@@ -23,7 +23,9 @@
  * FINAL and drops the EDT's runnable-phase reference, and a claim that reads
  * FINAL touches nothing but its own reference.  An advance that would run an
  * OP after the rank's end began stops there, keeping the baton: the queue is
- * abandoned, and later claims leave it as it is.
+ * abandoned, and later claims leave it as it is.  An abandoned EDT keeps what
+ * it holds until the process exits, but for the counts of its open records,
+ * which the teardown's sweep releases where one runs (arts_edt_queue_sweep).
  *
  * References on the EDT: its runnable-phase reference is the body's until its
  * END claim and the queue's from then on; each open record holds one more,
@@ -249,6 +251,16 @@ struct arts_cut_s *arts_edt_queue_open_cut(struct arts_edt_queue_s **qp,
                                            arts_guid_t obj,
                                            enum arts_cut_site_e site);
 
+/* Opens the cut of the data operation on obj whose frame the calling thread
+ * runs, as arts_edt_queue_open_cut does: at its turn, by converting the entry
+ * the holder runs, which the holder marks for the frame and restores after it
+ * (a frame's runtime call can close another EDT's cut and run that EDT's
+ * frames); at the call, by appending a CUT to the queue of the EDT the thread
+ * runs.  A GPU EDT's end runs on a thread that runs no EDT, so a frame of it
+ * that would open a cut has no queue and ends the run. */
+struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
+                                                 enum arts_cut_site_e site);
+
 /* An answer's unit on a queued record, after the answer wrote what it brings
  * into it.  True when it took due to zero: the caller runs
  * arts_edt_queue_continue, at once or after its own state transition.
@@ -270,11 +282,20 @@ void arts_edt_queue_continue(struct arts_cut_s *cut,
  * EDT unless it found the baton free, and then the producer advances first. */
 bool arts_edt_queue_end(struct arts_edt_queue_s *q);
 
-/* The end of a run that left the queue: drops the reference of every open
- * record, a CUT whose continuation never stored done.  Called once, after
- * every other thread stopped.  It frees nothing directly; its last drop may
- * free the EDT, and with it the block, which the caller touches no more. */
+/* The end of a run that left the queue: for every open record, a CUT whose
+ * continuation never stored done, releases what that continuation would
+ * have released, the record's held counts (cut.h) and its reference on the
+ * EDT.  Called once, after every other thread stopped; nothing when q is
+ * NULL.  It frees nothing directly; its last drop may free the EDT, and with
+ * it the block, which the caller touches no more. */
 void arts_edt_queue_sweep(struct arts_edt_queue_s *q);
+
+#ifdef ARTS_DEBUG_TEARDOWN
+/* The rank's entries linked and not yet retired, read by the teardown's
+ * quiescence walk after every other thread stopped: an operation that never
+ * ran or a cut that never closed. */
+uint64_t arts_edt_queue_entries_live(void);
+#endif
 
 /* Frees the block and its chunks, with the EDT, at its last reference;
  * nothing when q is NULL. */

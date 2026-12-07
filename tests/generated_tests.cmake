@@ -520,25 +520,29 @@ foreach(_v "" _2n_9w_1p _4n_4w_1p _2n_8w_2p)
 endforeach()
 endif()
 
-# A release that waits for its publish or write-back to be acknowledged, or
-# for the landing it asks the home for, stays blocked when the shutdown
-# overtakes the answer, until the process ends: nothing on the way out waits
-# for it, so every rank still ends with status 0.  A release under HOME,
-# the invalidation arm's release round and FLUSH's write-back wait for an
-# acknowledgement; a release whose bytes travel with it, from a rank that
-# holds no landing in the home's copy (a rank writing the block for the first
-# time, among others), asks for one first, and so does EXCL·PURGE's, except in
-# the store-backed trees, which write the store instead and wait for nothing.
+# A release whose publish or write-back awaits the home's acknowledgement, or
+# the landing it asks the home for, never gets it when the shutdown overtakes
+# the answer: where the release puts its worker to sleep, that worker stays
+# blocked until the process ends, and where it opens a cut in its EDT's queue
+# instead (FLUSH), the operations held behind the cut never run.  Nothing on
+# the way out waits for either, so every rank still ends with status 0.  A
+# release under HOME, the invalidation arm's release round and FLUSH's
+# write-back await an acknowledgement; a release whose bytes travel with it,
+# from a rank that holds no landing in the home's copy (a rank writing the
+# block for the first time, among others), asks for one first, and so does
+# EXCL·PURGE's, except in the store-backed trees, which write the store
+# instead and wait for nothing.
 # One rank answers itself without waiting.  Ranks 0 and 1 carry every turn;
 # the two progress threads let the shutdown overtake an answer in flight.
 # Its writes of each block are ordered, so FLUSH runs it too.  The contended
 # form (every writer of one block at once, so that a release joins its rank's
 # publish already in flight) has unordered writers and runs where a release
 # publishes: {VAL,INV}·HOME and INV.  The teardown oracle
-# sees a releaser still blocked as a thread that did not stop and skips with
-# the running-threads line; the other skip lines name a defect and fail the
-# test.  The shutdown leaves work undone by design, so the walk's markers do
-# not judge it.
+# sees a worker still blocked -- a releaser asleep for its answer, or a
+# creator asleep in its create homed on rank 0 -- as a thread that did not
+# stop and skips with the running-threads line; the other skip lines name a
+# defect and fail the test.  The shutdown leaves work undone by design, so the
+# walk's markers do not judge it.
 set(_blocked_publishes OFF)
 if(ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
    (ARTS_READ_SOURCE STREQUAL "HOME" OR ARTS_VALIDITY STREQUAL "INV"))
@@ -559,6 +563,36 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
         FAIL_REGULAR_EXPRESSION "${_blocked_fail}")
 endforeach()
 endif()
+# The form without the away creators, on the cell whose releases open a cut
+# in their EDT's queue instead of putting their worker to sleep for the
+# home's answer (FLUSH): its end leaves no create homed on another rank
+# pending either, so no thread of any rank is still in a runtime call when
+# the end stops it, and every rank's teardown runs its walk.  A skip of any
+# form, a thread still running included, fails it, and so does a walk's
+# violation; the walk's count line is legal, the shutdown leaving work undone
+# by design.  The form judges a release only in a run whose end overtakes a
+# write-back's answer, which the burst makes likely and nothing forces; that
+# the release returns with its answer outstanding is forced, on one thread,
+# by flush_write_back_chain.  The skip lines exist only with the teardown at
+# log level 3.
+if(ARTS_VALIDITY STREQUAL "FLUSH" AND ARTS_DEBUG_TEARDOWN AND
+   ARTS_LOG_LEVEL GREATER_EQUAL 3)
+foreach(_v 2n_9w_1p 2n_8w_2p)
+    arts_test_cfg(_cfg ${_v})
+    arts_add_multinode_test(shutdown_blocked_release_ends_nocreate_${_v}
+                            COMMAND shutdown_blocked_release_ends nocreate)
+    arts_test_properties(shutdown_blocked_release_ends_nocreate_${_v}
+        PROPERTIES
+        LABELS "multinode"
+        TIMEOUT 30
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION
+        "PASS: shutdown_blocked_release_ends reached shutdown"
+        FAIL_REGULAR_EXPRESSION
+        "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+endforeach()
+endif()
 if(_blocked_publishes)
 foreach(_v 2n_9w_1p 2n_8w_2p)
     arts_test_cfg(_cfg ${_v})
@@ -573,6 +607,31 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
         PASS_REGULAR_EXPRESSION
         "PASS: shutdown_blocked_release_ends reached shutdown"
         FAIL_REGULAR_EXPRESSION "${_blocked_fail}")
+endforeach()
+endif()
+
+# An EDT off two blocks' home releases a small one and then a large one, each
+# write-back opening a cut in the EDT's queue, then satisfies a slot of each
+# of 4,096 successors, half on the home and half on its own rank, and
+# releases 64 sibling blocks: a satisfy issued while a cut is open waits
+# behind it, and the thread that closes the cut runs every one waiting; a
+# successor on the home reads the large block's released bytes there and one
+# on the writer's rank fetches the small block's; the siblings' releases, of
+# other blocks, run at their call, and the EDT's end waits behind their cuts.
+# A final EDT after the group of all of them finds every successor run once
+# and the writer's bytes, and the shutdown is quiescent.  How many satisfies
+# wait follows when the answers come, which the program cannot see: a soak of
+# the queue as the runtime runs it, the long parked run being forced on one
+# thread by the queue's whitebox unit.  Registered on the cells whose releases
+# cut: FLUSH (its write acquisitions are ordered, a CDAG program).
+if(ARTS_VALIDITY STREQUAL "FLUSH")
+add_arts_test(edt_parked_run_long)
+register_multinode_test(edt_parked_run_long TIMEOUT 120
+                        VARIANTS 2n_9w_1p 2n_8w_2p)
+foreach(_v 2n_9w_1p 2n_8w_2p)
+    arts_test_properties(edt_parked_run_long_${_v} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: edt_parked_run_long 4096 successors"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 endif()
 
@@ -2315,7 +2374,7 @@ arts_route_budget_test(rw 64 1 0)
 #   FLUSH, both modes: FETCH_RESPONSE, which reaches the block through the
 #     parked EDT its cookie names; under rwremote the release's write-back,
 #     with the credit that response carried, is answered by FLUSH_ACK, which
-#     only wakes the releaser.
+#     takes a unit of the write-back's cut record and resolves nothing.
 # 3 probes, 1 pin in every cell.  Two ranks move one-sided payloads, which an
 # ARTS_MALLOC=system tree refuses.
 if(ARTS_MALLOC STREQUAL "mimalloc")

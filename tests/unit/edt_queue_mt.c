@@ -83,6 +83,8 @@
 #define arts_edt_queue_admits qt_admits
 #define arts_edt_queue_append qt_append
 #define arts_edt_queue_open_cut qt_open_cut
+#define arts_edt_queue_open_frame_cut qt_open_frame_cut
+#define arts_edt_queue_entries_live qt_entries_live
 #define arts_edt_queue_unit qt_unit
 #define arts_edt_queue_continue qt_continue
 #define arts_edt_queue_end qt_end
