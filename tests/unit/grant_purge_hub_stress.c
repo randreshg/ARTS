@@ -10,9 +10,11 @@
  *     its grant arrives, handing it back, and asking again at once, so a
  *     rank's next request can reach the home before its hand-back;
  *   - home writers, taking write turns on the local fast path while the home
- *     possesses the right, otherwise parking and opening one home request per
- *     take of the parked writers, and releasing through the count-dropping
- *     edge.
+ *     possesses the right, otherwise parking; the parked writer that claims
+ *     the write axis re-tests the word by the fast path's test and, finding
+ *     the home possessing, takes its turn and wakes every parked home writer
+ *     with a hold of its own, and otherwise opens the home's request; each
+ *     releases through the count-dropping edge.
  * Checks: the right is in one place at a time (the home's writers, or one
  * remote rank); every request is granted once and every hand-back
  * acknowledged once, with the reply it carried; no thread waits for ever (a
@@ -311,13 +313,59 @@ static void *remote_rank(void *arg) {
 
 /* ---- home writers ---- */
 
-/* The home's parked writers and its one open request: a request is opened
- * only for a writer no earlier take removed (arts_db_acquire_remote_rw). */
+/* The home's parked writers and its write axis: g_home_req_open is set by
+ * the claim of the parked writer that decides for them and cleared by the
+ * take that wakes them (its own serve, or the self front's drain), so a
+ * request is opened only for writers no earlier take removed
+ * (arts_db_acquire_remote_rw). */
 static pthread_mutex_t g_park_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_parked[WRITERS];
 static int g_home_req_open;
 static _Atomic(int) g_woken[WRITERS];
 static _Atomic(uint64_t) g_drains, g_empty_drains;
+static _Atomic(uint64_t) g_home_requests, g_home_serves;
+
+/* The fast path's test: a hold taken by one CAS from a word that
+ * possesses. */
+static bool take_turn(struct arts_db_cache_s *c) {
+  unsigned int wc = atomic_load_explicit(&c->writer_count, memory_order_acquire);
+  while ((int)wc > 0) {
+    if (atomic_compare_exchange_strong_explicit(&c->writer_count, &wc, wc + 1u,
+                                                memory_order_acq_rel,
+                                                memory_order_acquire)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* The winner's serve: its hold becomes the first waiter's, every other
+ * parked writer's hold goes on the word in one step, then each is woken. */
+static void serve_parked(struct arts_db_cache_s *c) {
+  int taken[WRITERS];
+  unsigned int k = 0u;
+  pthread_mutex_lock(&g_park_mu);
+  for (int w = 0; w < WRITERS; w++) {
+    taken[w] = g_parked[w];
+    g_parked[w] = 0;
+    k += (unsigned int)taken[w];
+  }
+  g_home_req_open = 0;
+  pthread_mutex_unlock(&g_park_mu);
+  if (k == 0u) {
+    fail("a winner's serve took no parked writer");
+    return;
+  }
+  if (k > 1u) {
+    atomic_fetch_add_explicit(&c->writer_count, k - 1u, memory_order_acq_rel);
+  }
+  atomic_fetch_add_explicit(&g_home_serves, 1u, memory_order_relaxed);
+  for (int w = 0; w < WRITERS; w++) {
+    if (taken[w]) {
+      atomic_store_explicit(&g_woken[w], 1, memory_order_release);
+    }
+  }
+}
 
 /* The self front's drain: each parked writer is woken with a hold of its
  * own. */
@@ -354,31 +402,27 @@ static void *home_writer(void *arg) {
   struct arts_db_cache_s *c = &g_db->cache;
   for (int t = 0; t < TURNS; t++) {
     /* arts_db_acquire_rw_local_fast: a positive word is possession. */
-    bool got = false;
-    unsigned int wc =
-        atomic_load_explicit(&c->writer_count, memory_order_acquire);
-    while ((int)wc > 0) {
-      if (atomic_compare_exchange_strong_explicit(&c->writer_count, &wc,
-                                                  wc + 1u, memory_order_acq_rel,
-                                                  memory_order_acquire)) {
-        got = true;
-        break;
-      }
-    }
-    if (!got) {
+    if (!take_turn(c)) {
       pthread_mutex_lock(&g_park_mu);
       g_parked[w] = 1;
-      int open = !g_home_req_open;
+      int claimed = !g_home_req_open;
       g_home_req_open = 1;
       pthread_mutex_unlock(&g_park_mu);
-      if (open) {
-        /* The home's own GRANT_REQUEST, dispatched inline; its token names
-         * the home's descriptor. */
-        arts_home_grantreq_queue_push(&g_db->pending_rw, 0u, NULL,
-                                      ARTS_GRANT_VERSION_NONE,
-                                      arts_db_token(g_db));
+      if (claimed) {
         arts_sched_fuzz_point();
-        arts_db_grant_request_arrived(c, g_db, 0u);
+        if (take_turn(c)) {
+          serve_parked(c);
+        } else {
+          atomic_fetch_add_explicit(&g_home_requests, 1u,
+                                    memory_order_relaxed);
+          /* The home's own GRANT_REQUEST, dispatched inline; its token
+           * names the home's descriptor. */
+          arts_home_grantreq_queue_push(&g_db->pending_rw, 0u, NULL,
+                                        ARTS_GRANT_VERSION_NONE,
+                                        arts_db_token(g_db));
+          arts_sched_fuzz_point();
+          arts_db_grant_request_arrived(c, g_db, 0u);
+        }
       }
       while (!atomic_exchange_explicit(&g_woken[w], 0, memory_order_acq_rel)) {
         if (atomic_load_explicit(&g_failed, memory_order_relaxed)) {
@@ -514,9 +558,14 @@ int main(void) {
   free(g_db);
   printf(
       "PASS grant_purge_hub_stress: %d ranks x %d grants, %d home writers x "
-      "%d turns; %llu self-front drains, %llu re-looks\n",
+      "%d turns; %llu home requests, %llu self-front drains, %llu serves by "
+      "a re-test, %llu re-looks\n",
       RANKS, GRANTS, WRITERS, TURNS,
+      (unsigned long long)atomic_load_explicit(&g_home_requests,
+                                               memory_order_relaxed),
       (unsigned long long)atomic_load_explicit(&g_drains, memory_order_relaxed),
+      (unsigned long long)atomic_load_explicit(&g_home_serves,
+                                               memory_order_relaxed),
       (unsigned long long)atomic_load_explicit(&g_reclaims,
                                                memory_order_relaxed));
   return 0;

@@ -60,10 +60,8 @@
  *     under the unit it consumes and takes that counting step; under
  *     EXCL·RETAIN an answer that reports a read grant its notice cancelled
  *     first takes that grant's step on r.  The wire and a self-send call the
- *     same entry, except that a self-transfer runs the GRANT_RESPONSE body
- *     (arts_db_grant_response_on) directly on the descriptor it holds, an INV
- *     self-serve checks the token's descriptor for a retire itself and runs the
- *     INV_DELIVER body (inv_deliver_on); an
+ *     same entry, except that an INV self-serve checks the token's descriptor
+ *     for a retire itself and runs the INV_DELIVER body (inv_deliver_on); an
  *     EXCL_CONFIRM self-send calls excl_confirm_answer, the body its wire entry
  *     unpacks the packet into, and a RORET to its own home runs the return's
  *     body on the descriptor its caller holds, the home's, whatever its
@@ -338,33 +336,18 @@ void arts_db_destroy_arrived(struct arts_db_s *db);
 
 /* ===== Sharer-side (response) handlers =============================== */
 
-/* GRANT_RESPONSE at new owner C (an answer): payload = the wire packet
- * (header + the owner-side version map, nothing after it); size is its total
- * bytes.  One signature for both read sources — HOME drains + runs
- * immediately, OWNER defers the RW drain to CONFIRM_ACK.  The wire entry takes
- * the descriptor from the token, loads the map (OWNER) and runs
- * arts_db_grant_response_on, or, on a retired descriptor, ends the landing
- * and drops the write request's count. */
+/* GRANT_RESPONSE at new owner C (an answer from another rank): payload = the
+ * wire packet (header + the owner-side version map, nothing after it); size
+ * is its total bytes.  One signature for both read sources — HOME drains +
+ * runs immediately, OWNER defers the RW drain to CONFIRM_ACK.  The entry takes
+ * the descriptor from the token, loads the map (OWNER) and runs the grant on
+ * it under the count of the write request it answers (a one-sided payload's
+ * pairing borrows it): under HOME the commit closes the write axis and drops
+ * that count; under OWNER the CONFIRM_ACK does, on the home rank inside the
+ * commit (in this call, or in a one-sided payload's pairing callback), so
+ * nothing runs on that count after the commit.  On a retired descriptor it
+ * ends the landing and drops the write request's count. */
 void arts_handler_db_grant_response(void *payload, size_t size);
-/* What the GRANT_RESPONSE body acts on.  No bytes ride with it: a payload
- * from another rank lands one-sided (rdzv_txid != 0), and a rank granting the
- * right to itself already holds its bytes in place. */
-struct arts_db_grant_response_args_s {
-  unsigned int sender;  /* the rank that shipped the grant */
-  uint64_t version;     /* the sender's buffer version; 0 = it held none */
-  uint64_t data_size;   /* the block's size, payload or not */
-  uint64_t rdzv_txid;   /* != 0: payload PUT into our landing; pair by txid */
-  uint64_t rdzv_cookie; /* our landing handle, echoed back; 0 = none */
-  uint64_t home_token;  /* the transfer's, for the CONFIRM; 0 = none owed */
-};
-/* The GRANT_RESPONSE body on this rank's descriptor of the block, under the
- * count of the write request it answers (a one-sided payload's pairing
- * borrows it).  Under HOME the commit closes the write axis and drops that
- * count; under OWNER the CONFIRM_ACK does, on the home rank inside the commit
- * (in this call, or in a one-sided payload's pairing callback), so no caller
- * runs on that count after the commit. */
-void arts_db_grant_response_on(struct arts_db_s *db,
-                               const struct arts_db_grant_response_args_s *a);
 /* SNAPSHOT_RESPONSE (an answer; the wire and a self-serve): the read window's
  * answer on the descriptor a->token names.  A retired descriptor only ends
  * the landing and drops the read request's count (this 1:1 response resumes
@@ -383,8 +366,8 @@ void arts_db_rdzv_discard_landing(uint64_t txid, uint64_t len,
 #endif
 /* GRANT_INVALIDATE at the holder: item_v is the holder's db_s (cache is its
  * first member), resolved by the wire dispatcher or, on the home rank, the
- * home's own descriptor under a self-send's count (arts_db_on_self); args_v
- * is an arts_db_grant_invalidate_args_s.  In both read sources the revoking
+ * home's own descriptor once arts_db_self_live found it live; args_v is an
+ * arts_db_grant_invalidate_args_s.  In both read sources the revoking
  * home names as the invalidate target (rw_holder) a rank whose cache is
  * installed (the post-install CONFIRM owner-swap) or the creator, which
  * installs before any rank can request the block, so the holder's cache is

@@ -1262,9 +1262,9 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
           viol++;
         }
         {
-          /* A write request opens only for a parked writer, and only its
-           * grant's take empties the stack, which also closes the axis: a
-           * write request out with no writer is lost. */
+          /* A write request opens only for a parked writer, and while it is
+           * out only its grant's take empties the stack, which also closes
+           * the axis: a write request out with no writer is lost. */
 #ifdef ARTS_VALIDITY_VAL
           bool rw_sent = VREQ_RW(atomic_load_explicit(
                              &c->req_state, memory_order_relaxed)) ==

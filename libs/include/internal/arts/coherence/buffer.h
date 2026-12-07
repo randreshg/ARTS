@@ -194,8 +194,8 @@ struct arts_db_buffer_s *
 arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out);
 
 /* End a landing that will never be installed, either because no payload
- * moved into it (a dedup'd response, an unused advertisement, a
- * self-transfer) or because its block was destroyed while it was out,
+ * moved into it (a dedup'd response, an unused advertisement) or because
+ * its block was destroyed while it was out,
  * whether or not a payload landed in it: it goes back to the registered pool
  * at once.  As a dedup answer this is correct only where the requester
  * provably already holds storage — an acquire that completes owes its EDT a

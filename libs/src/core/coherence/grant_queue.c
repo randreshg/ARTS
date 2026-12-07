@@ -3,9 +3,9 @@
  * The grant's cache-side RW waiter queue.
  *
  * A Treiber stack of parked write acquires.  Order is immaterial — every
- * waiter is woken when the grant arrives, so there is nothing to be fair
- * about — which is why a LIFO push/drain-all suffices here while the home's
- * request FIFO (drain-one, and therefore order-bearing) stays Vyukov.
+ * waiter a take moves out is woken, so there is nothing to be fair about —
+ * which is why a LIFO push/drain-all suffices here while the home's request
+ * FIFO (drain-one, and therefore order-bearing) stays Vyukov.
  *
  * Kept in its own translation unit so it can be linked, and unit-tested,
  * without dragging in the rest of the grant plane.
@@ -26,9 +26,16 @@
  *   Consumers — each take moves the whole chain out with one atomic
  *               exchange: a grant's drain (arts_db_grant_take_waiters, then
  *               arts_db_drain_pending_rw_after_grant, or under PURGE
- *               arts_db_grant_commit_drain), which counts the chain and adds
- *               the waiters' holds before waking any; teardown destroys what
- *               is left.
+ *               arts_db_grant_commit_drain), the merge of that drain's
+ *               re-arm (arts_db_grant_rearm), and the write axis's winner
+ *               that finds this rank holding the grant
+ *               (arts_db_acquire_remote_rw).  The drain, with its re-arm's
+ *               merges, and the winner each count what they took and add
+ *               the waiters' holds before waking any.  The three
+ *               exclude each other by the rank's write axis: a drain takes
+ *               only while the axis is SENT (its grant answers that request,
+ *               and it clears the axis after its take), the other two only
+ *               while they hold it OPEN.  Teardown destroys what is left.
  *
  * Memory: heap-allocated waiters (one malloc per producer).  chain_wake /
  * destroy free each waiter (chain_wake after its callback).  The consume order

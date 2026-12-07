@@ -1725,15 +1725,6 @@ if(ARTS_TEST_REFERENCE_TREE)
     arts_grant_home_unit(grant_retain_baton 120)
     arts_grant_home_unit(grant_owner_invalidate_overtakes_ack 30)
 endif()
-# A holder the home revokes in favour of itself ships the grant to itself,
-# and the grant body runs on its own descriptor with the bytes in place.  The
-# commit it runs is the read source's and the drains in it the protocol's
-# (and VAL·OWNER keeps the ledger the ship credits), so it registers in
-# every RETAIN tree of the migrating grant.
-if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
-   AND ARTS_RETENTION STREQUAL "RETAIN")
-    arts_grant_home_unit(grant_self_transfer 30)
-endif()
 # Each open request axis of a cache owns one count on the requester's
 # descriptor, taken where the axis opens and dropped once by whatever closes
 # it: the answer (acting on the token it echoes) or the teardown sweep.  Every
@@ -1747,6 +1738,16 @@ endif()
 # retired-home sweep beside a RETAIN·HOME tenure.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
+endif()
+# A rank that holds the write grant sends no write request: the write axis's
+# winner re-tests the word and serves the stack under its own hold, and a
+# grant's drain merges the writers its re-arm finds, forced order by order on
+# one thread.  Every drain shape is a cell's (RETAIN·HOME's install,
+# RETAIN·OWNER's CONFIRM_ACK, PURGE's commit), and the unconfirmed install and
+# the PURGE home's self front are cells' of their own, so every VAL and INV
+# tree registers it.
+if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
+    arts_grant_home_unit(grant_late_writer 30)
 endif()
 # The same accounting on EXCL, whose two axes share the cache word: the
 # retentions close them at different sites (PURGE's grant, RETAIN's
@@ -4433,20 +4434,34 @@ if(ARTS_DEBUG_TEARDOWN)
 endif()
 
 # grant_one_request_per_grant: rounds of concurrent write acquisitions of one
-# block off its home, each round starting with no write right there.  Every
-# waiter is served (the count), and where a grant is handed back at release
-# (PURGE·HOME) a Debug build asserts that no grant arrives to an
+# block off its home, the first round starting with no write right there, and
+# every round where the rank hands the right back at its idle edge (PURGE).
+# Every waiter is served (the count), and where a grant is handed back at
+# release (PURGE·HOME) a Debug build asserts that no grant arrives to an
 # empty waiting set.  Its writers are unordered, which CDAG does not admit,
 # so every other arm runs it.  On the arms that share the grant plane (VAL,
 # INV), whose decision points carry the scheduler fuzz, the shape with two
 # progress threads also runs under it where the injection hooks are compiled,
 # which widens the window between a waiter's park and the grant that takes the
-# waiting set.
+# waiting set.  Where the rank keeps the right it was granted (the VAL and INV
+# RETAIN trees) and the tree captures each rank's write requests, every
+# variant's record is checked: rank 0 asks never and rank 1 once, a writer
+# that parks after a grant took the waiting set being served on its rank by
+# the grant it missed.  A PURGE rank hands the right back whenever its count
+# reaches zero, mid-round included, so its later writers legally ask again
+# and no count is checked there.  The EXCL trees have no such request count.
 # The write right leaves rank 0 for rank 1 only, so a third rank adds nothing.
 if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
 add_arts_test(grant_one_request_per_grant)
+set(_rec "")
+arts_counters_captured(_c NUM_GRANT_MIGRATE)
+if(_c AND ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
+   ARTS_RETENTION STREQUAL "RETAIN")
+    set(_rec RECORDS 2 RECORD_CHECK record_values.cmake
+             0:NUM_GRANT_MIGRATE=0 1:NUM_GRANT_MIGRATE=1)
+endif()
 register_multinode_test(grant_one_request_per_grant TIMEOUT 120
-                        VARIANTS 2n_9w_1p 2n_8w_2p)
+                        VARIANTS 2n_9w_1p 2n_8w_2p ${_rec})
 foreach(_v 2n_9w_1p 2n_8w_2p)
     arts_test_properties(grant_one_request_per_grant_${_v} PROPERTIES
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
@@ -4455,7 +4470,7 @@ if(ARTS_DEBUG_INJECTION AND
    ARTS_VALIDITY MATCHES "^(VAL|INV)$")
     arts_test_cfg(_cfg 2n_8w_2p)
     arts_add_multinode_test(grant_one_request_per_grant_2n_8w_2p_fuzz
-                            COMMAND grant_one_request_per_grant)
+                            ${_rec} COMMAND grant_one_request_per_grant)
     arts_test_properties(grant_one_request_per_grant_2n_8w_2p_fuzz PROPERTIES
         LABELS "multinode"
         TIMEOUT 120
@@ -4463,6 +4478,78 @@ if(ARTS_DEBUG_INJECTION AND
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:"
         ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_SCHED_FUZZ=25")
 endif()
+endif()
+
+# grant_late_writer_forced: a writer whose fast path refused before its
+# rank's grant arrived is held (arts_db_grant_step_hook) until that grant's
+# drain took the stack; it then wins the write axis, finds the grant its rank
+# holds and wakes its own waiter in its own frame through the acquire
+# engine's same-thread branch, and its walk goes on to its next block.  The
+# hook's order of steps is checked on the writing rank, and where the tree
+# captures each rank's write requests the record is too: rank 1 asks once,
+# rank 0 never, since the holds keep both of rank 1's writers in one tenure.
+# The drain is a cell's (RETAIN·HOME's install, RETAIN·OWNER's CONFIRM_ACK,
+# PURGE's commit), so every VAL and INV tree with the hook registers it, two
+# ranks (one rank homes every block and holds its right from the create, and
+# reaches no drain); where the teardown walk prints, its markers fail the run
+# too.  Each hold and wait is bounded by GRANT_LATE_WRITER_HOLD_MS, which a
+# ThreadSanitizer tree scales with its TIMEOUT.  Its writers take turns on the
+# block through flags of their rank, so no residue entry is needed.
+#
+# grant_home_accept_forced: the PURGE home's writer, refused while rank 1
+# holds the right, is held after its re-test refused (UNSERVED) until rank 1's
+# hand-back is accepted (ACCEPTED) and the accepting tail put the home's
+# serving baton down; its request, committed on the word the
+# acceptance set, runs inline at the home and the tail's front wakes the
+# writer's own waiter in its own frame through the same-thread branch, its
+# walk going on to its next block.  Both ranks' order of steps is checked, and
+# where the tree captures them each rank's write requests: one each.  Only the
+# PURGE cells hand the right back, so only their trees with the hook register
+# it, two ranks.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
+    set(_hk_hold_ms 20000)
+    set(_hk_timeout 60)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_hk_hold_ms 60000)
+        set(_hk_timeout 300)
+    endif()
+    set(_hk_fail "FAIL:")
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        set(_hk_fail "FAIL:;QUIESCENCE-DEBUG:")
+    endif()
+    set(_hk_tests grant_late_writer_forced:GRANT_LATE_WRITER_HOLD_MS:2:0:1)
+    if(ARTS_RETENTION STREQUAL "PURGE")
+        list(APPEND _hk_tests grant_home_accept_forced:GRANT_HOME_ACCEPT_HOLD_MS:1:1:1)
+    endif()
+    foreach(_hk IN LISTS _hk_tests)
+        string(REPLACE ":" ";" _hk "${_hk}")
+        list(GET _hk 0 _t)
+        list(GET _hk 1 _var)
+        list(GET _hk 2 _count)
+        list(GET _hk 3 _asks0)
+        list(GET _hk 4 _asks1)
+        add_arts_test(${_t})
+        set(_rec "")
+        arts_counters_captured(_c NUM_GRANT_MIGRATE)
+        if(_c)
+            set(_rec RECORDS 2 RECORD_CHECK record_values.cmake
+                     0:NUM_GRANT_MIGRATE=${_asks0} 1:NUM_GRANT_MIGRATE=${_asks1})
+        endif()
+        register_multinode_test(${_t} TIMEOUT ${_hk_timeout}
+                                VARIANTS 2n_9w_1p 2n_8w_2p ${_rec})
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            arts_test_properties(${_t}_${_v} PROPERTIES
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};${_var}=${_hk_hold_ms}"
+                PASS_REGULAR_EXPRESSION "PASS: ${_t} count=${_count}"
+                FAIL_REGULAR_EXPRESSION "${_hk_fail}")
+        endforeach()
+    endforeach()
+    unset(_hk)
+    unset(_hk_tests)
+    unset(_hk_hold_ms)
+    unset(_hk_timeout)
+    unset(_hk_fail)
 endif()
 
 # coherence_multi_writer_dist: write turns on many blocks from every rank at

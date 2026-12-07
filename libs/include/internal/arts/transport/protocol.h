@@ -324,8 +324,7 @@ struct ARTS_PACKED arts_msg_grant_request_packet_s {
  *                    rdzv_cookie still echoes the requester's unused landing
  *                    so it can be returned.
  *
- * A rank never sends this to itself: granting the right to itself, it runs
- * the receiving body on its own descriptor, which keeps the bytes it holds. */
+ * A rank never sends this to itself: no rank is granted the right it holds. */
 struct ARTS_PACKED arts_msg_grant_response_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;

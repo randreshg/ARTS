@@ -54,6 +54,13 @@
 #include "arts/transport/protocol.h"
 #include "arts/counter/Preamble.h"
 
+#ifdef ARTS_DEBUG_INJECTION
+/* Defined once per cell by its retention's half, which every unit that runs
+ * the grant plane links (coherence.h). */
+void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
+                                uint64_t value) = NULL;
+#endif
+
 /* ===== The return wire =================================================== */
 
 /* Holder → home: "I am done; the right is yours again."  Data-less by
@@ -153,9 +160,9 @@ serve: {
             (struct arts_db_buffer_s *)(uintptr_t)self_rdzv.cookie);
       }
       /* The drain takes the waiters, then releases the coalescing flag.  A
-       * waiter pushed after the take re-requests from inside that drain: the
-       * request reaches this very tail through its self-send, finds the baton
-       * held, and its claim is counted. */
+       * home writer that parks after the take is merged into the chain by
+       * the drain's re-arm, or, winning the flag itself, re-tests the word,
+       * finds the possession and serves itself. */
       uint8_t census = arts_db_census_serving(false);
       arts_db_drain_pending_rw_after_grant(cache);
       arts_db_census_served(census);
@@ -301,6 +308,7 @@ accept: {
    * request, or that load reads the possession set here and the requester
    * claims. */
   atomic_thread_fence(memory_order_seq_cst);
+  ARTS_DB_GRANT_STEP(cache->db_guid, ACCEPTED, 0u);
   /* A release that hands the right back completes only once the home has
    * APPLIED it — possession is back — so every message of that grant is
    * retired before the releasing task can complete, and nothing the program
@@ -554,15 +562,17 @@ static void commit_wake_cb(const struct arts_db_rw_waiter_s *w, void *vctx) {
 }
 
 unsigned int arts_db_grant_commit_drain(struct arts_db_cache_s *cache) {
-  /* Take the whole chain and COUNT it before waking any of it, then convert
-   * the commit's single hold into one hold per waiter in a single step.  The
-   * count has to precede the waking: a waiter woken while the walk is still
-   * going could release, reach the edge and hand the right back, and the next
-   * waiter's hold would then land on a word that possesses nothing — a count
-   * under no owner, and a write turn on a block this rank no longer holds.
+  /* Take the whole chain, with the waiters its re-arm merged, and COUNT it
+   * before waking any of it, then convert the commit's single hold into one
+   * hold per waiter in a single step.  The count has to precede the waking: a
+   * waiter woken while the walk is still going could release, reach the edge
+   * and hand the right back, and the next waiter's hold would then land on a
+   * word that possesses nothing — a count under no owner, and a write turn on
+   * a block this rank no longer holds.
    *
-   * Nothing else can touch the count in between: PURGE has no external
-   * decrementer, and none of these waiters is runnable yet.  The point of
+   * Nothing else can take the count to zero in between: every other change
+   * is a hold's +1 before its -1, and the commit's hold stays until it
+   * becomes the first waiter's.  The point of
    * doing it this way is what the LAST of them then sees — a word carrying
    * exactly its own hold, which is the one state whose release can claim the
    * whole right and hand it back on its own publish instead of paying for a
@@ -580,7 +590,8 @@ unsigned int arts_db_grant_commit_drain(struct arts_db_cache_s *cache) {
 void arts_db_grant_commit_finish(struct arts_db_cache_s *cache,
                                  unsigned int drained) {
   /* Every grant finds at least one waiter: a request is opened only for a
-   * waiter no earlier grant took, and nothing but a grant's take removes one.
+   * waiter no earlier grant took, and while it is out nothing but its grant's
+   * take removes one.
    * The commit's hold became those waiters' holds; the last of them to
    * release closes the edge, and its hand-back rides that release's own
    * publish.  Nothing else is owed the home for this grant: the hand-back is

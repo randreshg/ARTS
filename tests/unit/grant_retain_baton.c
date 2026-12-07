@@ -6,13 +6,14 @@
  * (coherence/grantreq_queue.c), compiled in with the wire stubbed.
  *
  * Producer threads stand in for the GRANT_REQUEST handlers of ranks with one
- * write request out at a time: each pushes a request, claims the baton and
- * waits until the request is served; one of them stops between its push's
- * exchange and its link store, so a holder meets a front that is not linked
- * yet and must not wait for it.  A request whose claim were lost would leave
- * its producer waiting for ever.  A CONFIRM thread receives each
- * round's INVALIDATE and inherits the hold, as the home's CONFIRM handler
- * does.  In the OWNER shape it runs that handler itself
+ * write request out at a time, none of them the holder the home names (a
+ * rank that holds the right asks for none): each pushes a request, claims
+ * the baton and waits until the request is served; one of them stops
+ * between its push's exchange and its link store, so a holder meets a front
+ * that is not linked yet and must not wait for it.  A request whose claim
+ * were lost would leave its producer waiting for ever.  A CONFIRM thread
+ * receives each round's INVALIDATE and inherits the hold, as the home's
+ * CONFIRM handler does.  In the OWNER shape it runs that handler itself
  * (arts_handler_db_grant_confirm: the count read before the look, a
  * piggybacked next target on the CONFIRM_ACK, else the holder's step after
  * that look).  The HOME handler cannot be compiled in this cell, so the HOME
@@ -345,7 +346,8 @@ static int run(int owner_shape) {
   atomic_store_explicit(&g_counts, 0, memory_order_relaxed);
   arts_home_grantreq_queue_init(&g_db->pending_rw);
   atomic_init(&g_db->grant_baton, 0u);
-  atomic_init(&g_db->rw_holder, 0u);
+  /* The block's creator, which holds the right and so asks for none. */
+  atomic_init(&g_db->rw_holder, NPROD * PER_PROD);
   atomic_init(&g_db->pending_install_owner, 0u);
   for (unsigned int p = 0; p < NPROD; p++) {
     atomic_store_explicit(&g_next_seq[p], 0u, memory_order_relaxed);

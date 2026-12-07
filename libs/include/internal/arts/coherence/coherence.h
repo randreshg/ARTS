@@ -142,8 +142,8 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * deliveries that cause the answer order it before the answer's acq_rel
  * decrement.  The window between the CAS that opens the axis and the take is
  * covered by the count the opener runs under (the slot's pin under the
- * acquire phase's or a drain's account, a grant frame's count for a rearm,
- * the releasing EDT's pin for a flight) and,
+ * acquire phase's or a drain's account, the releasing EDT's pin for a
+ * flight) and,
  * beneath that count, by the install's hold (the control block's in_slot
  * bit).  The install's only retire is the home's teardown (on another rank,
  * the CACHE_DESTROY that teardown sends).  The request leaves only after the
@@ -194,13 +194,10 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  * request inline: PURGE's grant, RETAIN's self-grant or the owner's answer to
  * its own read request) and a publish flight (its round can end inline, the
  * PUBLISH_ACK landing the flight whose count a relaunching caller runs under)
- * take it.  So do the home's GRANT_INVALIDATE to its own rank (its holder
- * body can ship a whole transfer to this rank inline, whose CONFIRM may end
- * the tenure the caller runs under) and the EXCL·RETAIN home's FORWARD to
- * itself as owner, a hop whose wire entry pins the block by its resolution (a
- * migrate to this rank can grant the write turn and CONFIRM it inline,
- * dropping the write request's count and, when w returns to zero, the
- * home's).
+ * take it.  So does the EXCL·RETAIN home's FORWARD to itself as owner, a
+ * hop whose wire entry pins the block by its resolution (a migrate to this
+ * rank can grant the write turn and CONFIRM it inline, dropping the write
+ * request's count and, when w returns to zero, the home's).
  *
  * The new owner's CONFIRM to its own rank, an answer to the home's own
  * tenure, takes none: its body is reached through the home token and runs
@@ -219,9 +216,13 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  * whose copy a round killed) under its own axis count.
  *
  * The bodies that drop no count their caller runs under borrow the caller's
- * descriptor once arts_db_self_live found it live: a snapshot redirect and an
- * INV invalidate.  The invalidate's ack to its own home is an answer through
- * the home token, whose body runs under the round's count and drops it last.
+ * descriptor once arts_db_self_live found it live: a snapshot redirect, an
+ * INV invalidate, and the home's GRANT_INVALIDATE to its own rank, whose
+ * holder body's last access is the send of the ship its zero edge may make,
+ * to another rank: that ship's CONFIRM may end the tenure the caller runs
+ * under, on another thread, after the body is done with the descriptor.  The
+ * INV invalidate's ack to its own home is an answer through the home token,
+ * whose body runs under the round's count and drops it last.
  * A DESTROY runs on the destroyer's own reference, checked the same way, and
  * resolves the name only when the destroyer held nothing
  * (arts_send_db_destroy).  EXCL·RETAIN's RECALL keeps a miss of its own: it
@@ -497,6 +498,54 @@ enum arts_db_publish_step_e {
  * returns at once there.  It never calls the runtime for that block. */
 extern void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
                                          uint64_t version, bool last);
+/* The steps of a block's write axis on this rank, each reported by the
+ * thread that takes it:
+ *   REFUSED   the write acquire found no positive count and its waiter is
+ *             not yet pushed (the acquiring thread, inside its walk)
+ *   ASKED     the write axis's winner, its re-test refused, committed a
+ *             request that has not left yet
+ *   TAKEN     a grant's drain took the waiters and its re-arm's loop is done,
+ *             before the drain adds their holds (`value`: the merged chain's
+ *             length)
+ *   SERVED    the write axis's winner, its re-test positive, woke the waiters
+ *             it took (`value`: how many)
+ *   UNSERVED  the write axis's winner's re-test refused, before its commit:
+ *             the winner holds the axis open
+ *   ACCEPTED  (PURGE) the home's tail accepted a hand-back: possession is set
+ *             and the acceptance's fence passed, before the tail's serve
+ *             looks at its queue (the thread that consumed the latch: the
+ *             hand-back's arrival or a holder of the serving baton, a
+ *             progress thread or a home worker)
+ * `value` is 0 but at TAKEN and SERVED. */
+enum arts_db_grant_step_e {
+  ARTS_DB_GRANT_STEP_REFUSED,
+  ARTS_DB_GRANT_STEP_ASKED,
+  ARTS_DB_GRANT_STEP_TAKEN,
+  ARTS_DB_GRANT_STEP_SERVED,
+  ARTS_DB_GRANT_STEP_UNSERVED,
+  ARTS_DB_GRANT_STEP_ACCEPTED,
+};
+/* Called at each step with the block's GUID, holding no lock and no
+ * completion-queue token.  NULL unless a test sets it, before the runtime
+ * starts; it never calls the runtime.  It may hold its thread at REFUSED and
+ * at UNSERVED alone, and whether that is safe is the caller's to establish:
+ * a worker running an EDT body that readied the walk, at the walk's first
+ * dependence, never a progress thread, never with an earlier dependence of
+ * the walk held, never inside the PURGE home's tail.  At UNSERVED the rank's
+ * write axis stays open while the thread is held, which blocks no thread: a
+ * pusher whose claim meets the open axis parks and returns at once, no grant
+ * can come while no request of the rank is out, and a hand-back's acceptance
+ * never reads the axis. */
+extern void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
+                                       uint64_t value);
+#define ARTS_DB_GRANT_STEP(db, step, value)                                    \
+  do {                                                                         \
+    if (arts_db_grant_step_hook != NULL) {                                     \
+      arts_db_grant_step_hook((db), ARTS_DB_GRANT_STEP_##step, (value));       \
+    }                                                                          \
+  } while (0)
+#else
+#define ARTS_DB_GRANT_STEP(db, step, value) ((void)0)
 #endif
 #endif
 
@@ -815,8 +864,9 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db);
  * between HOME and OWNER, so it stays inline in each protocol's handler.
  *
  * arts_db_acquire_remote_rw: the remote-RW acquire path.  Pushes a
- * pending_rw waiter and kicks a GRANT_REQUEST if none is in flight —
- * returns PARK. */
+ * pending_rw waiter; the write axis's winner serves the stack under the grant
+ * when its re-test finds this rank holding one, and otherwise sends the one
+ * GRANT_REQUEST — returns PARK. */
 arts_db_acquire_result_t
 arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
                           unsigned int slot);
@@ -883,9 +933,10 @@ arts_lf_link_t *arts_pending_rw_queue_take(arts_lf_stack_t *q);
 bool arts_pending_rw_queue_pending(arts_lf_stack_t *q);
 unsigned int arts_pending_rw_chain_count(arts_lf_link_t *chain);
 /* A grant's arrival: take every waiter it serves and release the coalescing
- * flag, opening a request for any waiter pushed after the take.  The caller
- * counts and wakes the returned chain.  It closes the write axis: the caller
- * drops that axis's count at its own end (arts_db_axis_drop). */
+ * flag, then merge into the chain every waiter its re-arm finds pushed after
+ * the take, under the caller's hold, opening no request.  The caller counts
+ * and wakes the returned chain.  It closes the write axis: the caller drops
+ * that axis's count at its own end (arts_db_axis_drop). */
 arts_lf_link_t *arts_db_grant_take_waiters(struct arts_db_cache_s *cache);
 /* Hand every waiter of a taken chain to cb, then free it.  cb gets the waiter
  * itself, live for the call, and reads its EDT; this walk reads none. */
@@ -957,13 +1008,13 @@ bool arts_db_acquire_rw_local_fast(struct arts_db_cache_s *cache,
 #endif /* shared grant plane */
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-/* GRANT drain: install the granted waiters — takes every pending_rw waiter
- * and adds their holds to writer_count in one step before waking any of them.
- * Called where a write grant commits on this rank: the OWNER CONFIRM_ACK
- * handler, RETAIN's commit drain, and a PURGE home that serves its own request
- * from the head of its grant queue.  It closes the write axis
- * (arts_db_grant_take_waiters): the calling frame drops its count at its
- * end. */
+/* GRANT drain: install the granted waiters — takes every pending_rw waiter,
+ * those its re-arm finds pushed after the take included, and adds their holds
+ * to writer_count in one step before waking any of them.  Called where a
+ * write grant commits on this rank: the OWNER CONFIRM_ACK handler, RETAIN's
+ * commit drain, and a PURGE home that serves its own request from the head of
+ * its grant queue.  It closes the write axis (arts_db_grant_take_waiters):
+ * the calling frame drops its count at its end. */
 void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *cache);
 #endif /* shared grant plane */
 

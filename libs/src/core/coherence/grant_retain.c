@@ -14,6 +14,7 @@
  * function: under OWNER the CONFIRM first tries to name the next target
  * on its CONFIRM_ACK, and comes here only when it found none.
  */
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -26,6 +27,13 @@
 #include "arts/runtime_types.h"
 #include "arts/system/schedfuzz.h"
 #include "arts/counter/Preamble.h"
+
+#ifdef ARTS_DEBUG_INJECTION
+/* Defined once per cell by its retention's half, which every unit that runs
+ * the grant plane links (coherence.h). */
+void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
+                                uint64_t value) = NULL;
+#endif
 
 /* ===== Home: a request arrived ========================================= */
 
@@ -81,9 +89,14 @@ void arts_db_grant_advance(struct arts_db_cache_s *cache, struct arts_db_s *db,
    * the create returned it to the creator, which installs first, so the
    * target's cache is installed when the INVALIDATE arrives and it is never
    * deferred. */
-  arts_send_db_grant_invalidate(
-      db, atomic_load_explicit(&db->rw_holder, memory_order_acquire),
-      next_owner, &next_rdzv, next_have, next_token);
+  unsigned int holder =
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  /* The rank rw_holder names holds its sentinel until a round revokes it, so
+   * it sends no write request. */
+  assert(next_owner != holder &&
+         "the home never revokes a holder in favour of itself");
+  arts_send_db_grant_invalidate(db, holder, next_owner, &next_rdzv, next_have,
+                                next_token);
 }
 
 /* The CONFIRM of a transfer whose home was torn down meanwhile: where the

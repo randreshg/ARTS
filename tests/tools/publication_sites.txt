@@ -77,8 +77,8 @@ INV.*.*                      inv_deliver_on                       ref   inv_land
 INV.*.HOME                   arts_handler_db_publish              ref   inv_pub_landed_cb        -/1  -
 VAL.*.*                      arts_handler_db_snapshot_response    ref   snapshot_landed_cb       -/1  -
 VAL.*.HOME                   arts_handler_db_publish              ref   pub_landed_cb            -/1  -
-VAL.*.HOME,INV.*.HOME        arts_db_grant_response_on            ref   home_response_landed_cb  -/1  -
-VAL.*.OWNER,INV.*.OWNER      arts_db_grant_response_on            ref   owner_response_landed_cb -/1  -
+VAL.*.HOME,INV.*.HOME        arts_handler_db_grant_response       ref   home_response_landed_cb  -/1  -
+VAL.*.OWNER,INV.*.OWNER      arts_handler_db_grant_response       ref   owner_response_landed_cb -/1  -
 EXCL.PURGE.*                 excl_grant_on                        ref   lock_grant_landed_cb     -/1  -
 EXCL.PURGE.*                 arts_handler_db_excl_release         ref   lock_release_landed_cb   -/1  -
 EXCL.RETAIN.*                excl_deliver_on                      ref   lock_deliver_landed_cb   -/1  -
@@ -176,7 +176,18 @@ VAL.*.OWNER  arts_handler_db_acquire  load  writer_count              1/1  acqui
 # Install, then the possession edge on writer_count releases the installed
 # buffer with the right.  A writer is admitted by its exchange on the count
 # and uses the buffer the grant installed; the load before it only steers.
-VAL.*.*,INV.*.*                  arts_db_acquire_rw_local_fast  rmw   writer_count                1/1  acquire
+# The exchange is the one write-turn test, which the fast path and the write
+# axis's winner both call: the winner's exchange is the hold under which it
+# takes the stack and wakes the waiters it took, each of which uses that
+# buffer.  A grant's re-arm merges the waiters it finds into its drain's
+# chain, under the drain's own hold, by a claim, a take and a give-back.
+VAL.*.*,INV.*.*                  arts_db_grant_take_hold        rmw   writer_count                1/1  acquire
+VAL.*.*,INV.*.*                  arts_db_acquire_rw_local_fast  call  arts_db_grant_take_hold     -/1  -
+VAL.*.*,INV.*.*                  arts_db_acquire_remote_rw      call  arts_db_grant_take_hold     -/1  -
+VAL.*.*,INV.*.*                  arts_db_acquire_remote_rw      call  arts_pending_rw_queue_take  -/1  -
+VAL.*.*,INV.*.*                  arts_db_grant_rearm            call  arts_db_rw_req_claim        -/1  -
+VAL.*.*,INV.*.*                  arts_db_grant_rearm            call  arts_pending_rw_queue_take  -/1  -
+VAL.*.*,INV.*.*                  arts_db_grant_rearm            call  arts_db_rw_req_giveback     -/1  -
 VAL.*.HOME,INV.*.HOME            home_response_landed_cb        call  arts_db_buf_install_landed  -/1  -
 VAL.*.HOME,INV.*.HOME            home_response_landed_cb        call  home_response_commit        -/1  -
 VAL.*.HOME,INV.*.HOME            home_response_commit           call  arts_db_grant_install       -/1  -
@@ -304,7 +315,7 @@ VAL.*.*                          val_req_step                         load  req_
 INV.*.HOME                       inv_round_submit                     load  round_queue   -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_tail                           load  pending_return_from -/1  -
 INV.*.HOME                       inv_round_run                        load  hver          -/1  -
-INV.*.*,VAL.*.*                  arts_db_acquire_rw_local_fast        load  writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_grant_take_hold              load  writer_count  -/1  -
 reference                        net_cq_trylock                       load  g_net_cq_busy -/1  -
 reference                        arts_shared_slot_compare_exchange    load  slot          -/1  -
 reference                        arts_shared_slot_load                load  slot          -/1  -
@@ -343,6 +354,7 @@ EXCL.RETAIN.*                  arts_excl_cancel_read_grant          rmw   cache_
 # owner_response_commit's, and arts_db_grant_install is compiled and not
 # called.
 INV.*.*,VAL.*.*                  arts_db_drain_pending_rw_after_grant rmw   writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_acquire_remote_rw            rmw   writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_commit_drain           rmw   writer_count  -/1  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_commit_finish          rmw   writer_count  -/1  -
 INV.*.OWNER,VAL.*.OWNER          arts_db_grant_install                rmw   writer_count  -/1  -
@@ -378,6 +390,8 @@ VAL.*.*                            arts_handler_db_snapshot_response    load  ve
 INV.*.OWNER,VAL.*.OWNER            arts_db_grant_ship_pending           load  version       -/1  -
 INV.*.*,VAL.*.*                    arts_db_send_grant_response          load  version       -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME      arts_db_grant_leg_landed             load  writer_count  -/1  -
+INV.*.*,VAL.*.*                    arts_db_grant_rearm                  load  writer_count  -/1  -
+INV.*.*,VAL.*.*                    arts_db_acquire_remote_rw            load  writer_count  -/1  -
 
 # Other atomics of the same name, and the slot helpers that install an empty
 # or adopted buffer, never landed bytes.  The addr markers: addresses of other

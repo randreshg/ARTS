@@ -37,18 +37,20 @@
  *   write axis  closed by its answer (HOME: the grant; OWNER: the
  *               CONFIRM_ACK its CONFIRM asks for); a grant and (OWNER) a
  *               CONFIRM_ACK on a retired descriptor; a
- *               one-sided grant's pairing, live and retired; re-opened by
- *               the rearm inside a grant; claimed by a writer whose waiter a
- *               grant took inside its push window, which gives the axis back
- *               when the stack is empty and commits a second request when
- *               another writer parked since, that request's grant serving
- *               the writer (the three where the fuzz points exist); the
- *               home's own request, its grant run on the home (under PURGE
- *               served from the front of its queue) while the writer it
- *               wakes drops every other reference, and the same request
- *               served inside its own self-sent body once the right is idle
- *               at the home (RETAIN: the home revokes itself and ships the
- *               grant to itself; PURGE: it serves its own front);
+ *               one-sided grant's pairing, live and retired; a writer that
+ *               parked after a grant's take merged into that grant's drain
+ *               by its rearm, which opens no request; claimed by a writer
+ *               whose waiter a grant took inside its push window, which
+ *               gives the axis back when the stack is empty and, when
+ *               another writer parked since, re-tests the word, finds the
+ *               confirmed grant its rank holds and serves that writer,
+ *               opening no request (the three where the fuzz points exist);
+ *               the home's own request, its grant run on the home (under
+ *               PURGE served from the front of its queue) while the writer
+ *               it wakes drops every other reference; a home writer that
+ *               parked while the right was away, which finds it idle at the
+ *               home when it claims the axis and serves itself in its own
+ *               call, with no request;
  *   the home's teardown: a destroy retires the block and only then tells
  *               each rank of its roster, once; a second destroy of the same
  *               home tells no rank again;
@@ -73,8 +75,9 @@
  *               answered all the same;
  *   the home's refusal of a request from another rank that advertises no
  *               landing for a block with bytes, on either axis, ending the
- *               run with the plane's line; a zero-size block's request and
- *               the home's own write request taken in without one;
+ *               run with the plane's line; a zero-size block's request from
+ *               a rank that holds no right, and the home's own write
+ *               request, taken in without one;
  *   publish flight (where releases publish) closed by its ACK; an ACK on a
  *               retired descriptor; the home's flight relaunched by its ACK
  *               and landed inside the relaunched publish (INV: by its own
@@ -86,7 +89,9 @@
  *               the INV invalidate and VAL·OWNER's snapshot redirect, as the
  *               cell compiles them): the run ends at arts_db_miss naming the
  *               block and the message, after the one copy its own count takes
- *               or none for a liveness check, with no lookup of the name.
+ *               (the requests and the publish) or none for a liveness check
+ *               (the bodies that borrow their caller's count), with no lookup
+ *               of the name and no body run.
  * Wherever the last reference goes inside a frame, nothing may touch the
  * descriptor once its deleter ran, and a deleter may run only once every
  * self-sent body around it returned.
@@ -523,11 +528,10 @@ static void self_enter(const char *what) {
       strcmp(what, "MSG_DB_PUBLISH") != 0 &&
 #endif
 #ifdef ARTS_VALIDITY_VAL
-      strcmp(what, "MSG_DB_SNAPSHOT_REQUEST") != 0 &&
+      strcmp(what, "MSG_DB_SNAPSHOT_REQUEST") != 0) {
 #else
-      strcmp(what, "MSG_DB_INV_REQUEST") != 0 &&
+      strcmp(what, "MSG_DB_INV_REQUEST") != 0) {
 #endif
-      strcmp(what, "MSG_DB_GRANT_INVALIDATE") != 0) {
     fail("an unexpected self-send");
   }
   if (g_copy_live_calls != g_copy_live_seen + 1) {
@@ -681,9 +685,14 @@ static void db_deleter(void *p) {
  * touch allocates, which ends where the home's fields begin, and a home the
  * whole descriptor; each allocation ends at that size, so a frame that reads a
  * home field of a cache reads past its allocation. */
+/* The block's creator, which holds the right until a revocation or its
+ * hand-back moves it. */
+static unsigned int g_creator;
+
 static void begin_as(const char *name, arts_guid_t guid, bool home,
                      unsigned int creator, uint64_t size) {
   g_scenario = name;
+  g_creator = creator;
   arts_global_rank_id = home ? HOME : REQ;
   size_t sz =
       home ? sizeof(struct arts_db_s) : (size_t)arts_db_cache_stub_size();
@@ -1186,7 +1195,6 @@ static void confirm_ack_retired(void) {
 }
 #endif
 
-#ifdef ARTS_DEBUG_INJECTION
 #ifdef ARTS_VALIDITY_VAL
 #define WRITE_AXIS_IDLE VREQ_RW_IDLE
 #define WRITE_AXIS_OPEN VREQ_RW_OPEN
@@ -1221,6 +1229,7 @@ static unsigned int parked_writers(void) {
   return n;
 }
 
+#ifdef ARTS_DEBUG_INJECTION
 /* Inside a grant, between its clear of the write axis and its look at the
  * waiters: a writer that pushed after the grant's take and lost its claim
  * to the axis the grant was about to clear. */
@@ -1239,23 +1248,24 @@ static bool park_after_take(void) {
   return true;
 }
 
-/* The rearm opens that writer's request with a count of its own while the
- * grant still holds its request's; the answer to it finds the block
- * retired. */
+/* The rearm merges that writer into the grant's drain, under the grant's
+ * own hold: one request in all, both writers woken by the grant, the axis
+ * idle, and no count beyond the request's, which the grant drops. */
 static void write_rearmed(void) {
-  begin("write axis re-opened by the rearm inside a grant", GUID_SIZED, false);
+  begin("writer parked after the grant's take merged by its rearm",
+        GUID_SIZED, false);
   acquire(DB_MODE_RW);
   g_fuzz_hook = park_after_take;
   write_answer(0, false);
   confirm_ack();
-  if (g_fuzz_hook != NULL || count_sent(MSG_DB_GRANT_REQUEST) != 2 ||
-      write_request(1)->token != write_request(0)->token) {
+  if (g_fuzz_hook != NULL || count_sent(MSG_DB_GRANT_REQUEST) != 1) {
     g_fuzz_hook = NULL;
-    fail("the rearm opened no request for the writer it found");
+    fail("the rearm asked for the writer it found");
   }
-  retire();
-  write_answer(1, false);
-  end(1);
+  if (g_wakes != 2 || !write_axis_idle() || parked_writers() != 0u) {
+    fail("the grant did not serve the writer its rearm found");
+  }
+  end(2);
 }
 #endif
 
@@ -1404,97 +1414,32 @@ static void write_claim_given_back(void) {
   end(2);
 }
 
-#ifdef ARTS_RETENTION_PURGE
-/* The home's acceptance of the hand-back that just left: its ACK wakes the
- * releaser. */
-static void ack_hand_back(void) {
-  const struct arts_msg_grant_return_packet_s *r =
-      (const struct arts_msg_grant_return_packet_s *)g_sent[g_nsent - 1].buf;
-  struct arts_db_publish_ack_args_s a = {.db_guid = r->db_guid, .cut = r->cut};
-  arts_handler_db_publish_ack(&a);
-}
-#else
-/* The home's token of a revocation round, opaque to this rank. */
-#define ROUND_HOME_TOKEN ((uint64_t)0x5e1f00u)
-/* The home's revocation for this rank's nth write request while this rank
- * holds the right: it names this rank the next owner too. */
-static void revoked_for_own_request(int nth) {
-  const struct arts_msg_grant_request_packet_s *r = write_request(nth);
-  struct arts_db_grant_invalidate_args_s a = {
-      .db_guid = r->db_guid,
-      .new_owner_rank = REQ,
-      .new_owner_rdzv = {.addr = r->rdzv.addr,
-                         .key = r->rdzv.key,
-                         .txid = r->rdzv.txid,
-                         .cookie = r->rdzv.cookie},
-      .new_owner_have = r->have_version,
-      .new_owner_token = r->token,
-      .home_token = ROUND_HOME_TOKEN,
-  };
-  arts_handler_db_grant_invalidate(g_db, &a);
-}
-#endif
-
-/* The writers of this rank's first grant end their turns, and the grant of
- * its second write request arrives.  Under PURGE the last release hands the
- * right back and the home serves the request; under RETAIN the home revokes
- * this rank, the holder, naming it the next owner as well, and the last
- * release ships the grant to this rank's own descriptor (under OWNER the
- * CONFIRM_ACK then opens it). */
-static void second_grant_after_turns(void) {
-  release_buffer_hold(&g_edts[0]->edt);
-  release_buffer_hold(&g_edts[1]->edt);
-#ifdef ARTS_RETENTION_PURGE
-  arts_db_grant_release_commit(&g_db->cache);
-  g_send_hook = ack_hand_back;
-  g_send_hook_type = MSG_DB_GRANT_RETURN;
-  arts_db_grant_release_commit(&g_db->cache);
-  if (g_send_hook != NULL || count_sent(MSG_DB_GRANT_RETURN) != 1) {
-    g_send_hook = NULL;
-    fail("the last writer's release did not hand the right back");
-  }
-  write_answer(1, false);
-#else
-  revoked_for_own_request(1);
-  arts_db_grant_release_commit(&g_db->cache);
-  if (g_wakes != 2) {
-    fail("the grant shipped while a writer of this rank held its turn");
-  }
-  arts_db_grant_release_commit(&g_db->cache);
-  confirm_ack_at(1);
-#endif
-}
-
 /* The same claim, and a third writer whose own claim loses to the claimer's
- * OPEN.  Parked before the claimer's look at the stack, that look finds it
- * and the claimer commits.  Parked after the look found the stack empty, the
- * claimer gives the axis back, and its look after the give-back finds the
- * waiter: it claims again and commits.  Either way a second request leaves
- * under the descriptor's token with a count of its own, and its grant serves
- * the third writer.  The slot holds the bytes the first grant certifies as
- * current from the start. */
-static void write_claim_committed(int third_parks) {
+ * OPEN.  Parked before the claimer's look at the stack, that look finds it.
+ * Parked after the look found the stack empty, the claimer gives the axis
+ * back, and its look after the give-back finds the waiter and claims again.
+ * Either way the claimer re-tests the word, finds the confirmed grant its
+ * rank holds and serves the third writer itself: one request in all, three
+ * wakes, the axis idle, and no count beyond the request's, which the grant
+ * dropped.  The slot holds the bytes the first grant certifies as current
+ * from the start. */
+static void write_claim_serves(int third_parks) {
   begin(third_parks == THIRD_BEFORE_LOOK
-            ? "write axis committed by a claim won after the grant, a writer "
-              "parked since"
-            : "write axis claimed again after its give-back, a writer parked "
+            ? "claim won after the grant serves a writer parked since"
+            : "claim won again after its give-back serves a writer parked "
               "before the give-back",
         GUID_SIZED, false);
   home_buffer(3u);
   acquire(DB_MODE_RW);
   second_writer_meets_grant(third_parks);
-  if (count_sent(MSG_DB_GRANT_REQUEST) != 2 ||
-      write_request(1)->token != write_request(0)->token) {
-    fail("the claim's winner opened no request for the writer it found");
+  if (count_sent(MSG_DB_GRANT_REQUEST) != 1) {
+    fail("the claim's winner opened a request on the grant its rank holds");
   }
-  if (write_axis() != WRITE_AXIS_SENT || parked_writers() != 1u ||
-      g_wakes != 2) {
-    fail("the second request is not out for the third writer alone");
-  }
-  second_grant_after_turns();
   if (g_wakes != 3 || !write_axis_idle() || parked_writers() != 0u) {
-    fail("the second request's grant did not serve the third writer");
+    fail("the claim's winner did not serve the third writer");
   }
+  release_buffer_hold(&g_edts[0]->edt);
+  release_buffer_hold(&g_edts[1]->edt);
   release_buffer_hold(&g_edts[2]->edt);
   end(3);
 }
@@ -1522,24 +1467,20 @@ static void home_wake_drops_last(void) {
   end_dropped(1);
 }
 
-/* The home's own write request served inside its self-sent body: the right
- * came home and went idle, and a home writer whose fast path ran while it was
- * away takes the slow path, whose request finds it idle.  Under RETAIN the
- * request's round revokes the home itself, which ships the grant to itself;
- * under PURGE the home serves its own queue's front.  The writer the grant
- * wakes destroys the block in its body and completes, leaving only the
- * request's count, which the grant drops, and the self-send's own: the
- * deleter may run only once the request's body has returned. */
-static void home_request_served_in_body(void) {
-  begin("home's own write request served inside its self-sent body", GUID_SIZED,
-        true);
+/* A home writer whose fast path ran while the right was away parks, and
+ * when it claims the write axis the right has come home and gone idle: under
+ * RETAIN a first home writer's request revoked the holder, whose ship
+ * installed the grant here, and that writer released; under PURGE the
+ * holder's hand-back was accepted.  Its re-test finds the right and it
+ * serves itself in its own call: no request, no self-sent body, its waiter
+ * woken once, the axis idle, and no count left on the descriptor. */
+static void home_writer_serves_itself(void) {
+  begin("home writer parked while the right was away serves itself",
+        GUID_SIZED, true);
 #ifdef ARTS_RETENTION_PURGE
   hand_back();
   int wakes = 1;
 #else
-  /* A first home writer's request revokes the holder, whose ship installs
-   * the grant here, and that writer's release leaves it idle.  The home
-   * holds the bytes the self-transfer below keeps in place. */
   home_buffer(2u);
   acquire(DB_MODE_RW);
   holder_ships_to_home(0);
@@ -1547,14 +1488,18 @@ static void home_request_served_in_body(void) {
   release_buffer_hold(&g_edts[0]->edt);
   int wakes = 2;
 #endif
+  int self_sends = g_copy_live_calls;
   struct fake_edt *f = new_edt(DB_MODE_RW);
-  g_wake_drops_ref = true;
-  g_poison = true;
   (void)arts_db_acquire_remote_rw(&g_db->cache, &f->edt, 0u);
-  if (count_sent(MSG_DB_GRANT_REQUEST) != 0) {
-    fail("the home's own request left the rank");
+  if (count_sent(MSG_DB_GRANT_REQUEST) != 0 ||
+      g_copy_live_calls != self_sends) {
+    fail("the home's writer asked for the right its rank holds");
   }
-  end_dropped(wakes);
+  if (g_wakes != wakes || !write_axis_idle() || parked_writers() != 0u) {
+    fail("the home's writer did not serve itself");
+  }
+  release_buffer_hold(&f->edt);
+  end(wakes);
 }
 
 /* A write request from rank `from` that advertises no landing, as the
@@ -2084,15 +2029,15 @@ static const void *sent_alone(unsigned int type, unsigned int rank) {
              : NULL;
 }
 
-/* The home took in the write request `from` sent.  The block's creator, REQ,
- * holds the write right: under RETAIN the revocation the request opens names
- * it as the next owner; under PURGE it waits at the front of the home's queue
- * for the hand-back, and nothing leaves. */
+/* The home took in the write request `from` sent.  The block's creator
+ * holds the write right: under RETAIN the revocation the request opens goes
+ * to it and names `from` as the next owner; under PURGE the request waits at
+ * the front of the home's queue for the hand-back, and nothing leaves. */
 static bool write_taken_in(unsigned int from) {
 #ifdef ARTS_RETENTION_RETAIN
   const struct arts_msg_grant_invalidate_packet_s *iv =
       (const struct arts_msg_grant_invalidate_packet_s *)sent_alone(
-          MSG_DB_GRANT_INVALIDATE, REQ);
+          MSG_DB_GRANT_INVALIDATE, g_creator);
   return iv != NULL && iv->new_owner_rank == from &&
          iv->new_owner_token == FAR_TOKEN;
 #else
@@ -2136,13 +2081,20 @@ static bool own_write_taken_in(void) { return write_taken_in(HOME); }
 
 /* A request without a landing that the home takes in: another rank's for a
  * zero-size block, on either axis, and the home's own write request, which
- * asks for the permission alone. */
+ * asks for the permission alone.  A write request comes from a rank that
+ * holds no right: the zero-size block's from REQ while OTHER created it, the
+ * home's own while REQ did. */
 static void taken_in_bare(int how) {
   static const char *names[] = {
       "zero-size block's landing-less write request taken in",
       "zero-size block's landing-less read request taken in",
       "home's own landing-less write request taken in"};
-  begin(names[how], how == 2 ? GUID_SIZED : GUID_EMPTY, true);
+  if (how == 0) {
+    arts_global_rank_count = 3u;
+    begin_as(names[how], GUID_EMPTY, true, OTHER, SIZE);
+  } else {
+    begin(names[how], how == 2 ? GUID_SIZED : GUID_EMPTY, true);
+  }
   if (how != 2) {
     /* A zero-size block's descriptor. */
     atomic_store_explicit(&g_db->cache.db_size, 0u, memory_order_relaxed);
@@ -2155,6 +2107,7 @@ static void taken_in_bare(int how) {
                 "the home refused a request it must take in, or did not "
                 "take it in");
   end(0);
+  arts_global_rank_count = 2u;
 }
 
 #ifdef ARTS_VALIDITY_VAL
@@ -2610,14 +2563,14 @@ int main(void) {
 #ifdef ARTS_DEBUG_INJECTION
   write_rearmed();
   write_claim_given_back();
-  write_claim_committed(THIRD_BEFORE_LOOK);
-  write_claim_committed(THIRD_BEFORE_GIVE_BACK);
+  write_claim_serves(THIRD_BEFORE_LOOK);
+  write_claim_serves(THIRD_BEFORE_GIVE_BACK);
 #endif
 #ifdef ARTS_RETENTION_PURGE
   write_self_front();
 #endif
   home_wake_drops_last();
-  home_request_served_in_body();
+  home_writer_serves_itself();
   home_teardown_once();
   home_round_inline();
   home_round_empty();
@@ -2656,7 +2609,7 @@ int main(void) {
 #endif
 #ifndef ARTS_RETENTION_PURGE
   self_send_misses("a grant invalidate on a retired descriptor",
-                   "MSG_DB_GRANT_INVALIDATE", 1, miss_grant_invalidate);
+                   "MSG_DB_GRANT_INVALIDATE", 0, miss_grant_invalidate);
 #endif
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
   self_send_misses("a snapshot redirect on a retired descriptor",

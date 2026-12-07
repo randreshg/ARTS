@@ -5,19 +5,23 @@
  * number one per grant.
  *
  * Each round places WRITERS writers on a rank that is not the block's home.
- * They find no write right there and park, and the first of them asks the home
- * for it; a waiter that parks while that request is outstanding is covered
- * by the grant it will bring, and one that parks after the grant has taken
- * the waiting set must open a request of its own.  A group per round
- * lets the next round start only after every turn of this one has been
- * released, so the coalescing window opens afresh every round.
+ * Where the rank holds no write right they park, and the first of them asks
+ * the home for it; a waiter that parks while that request is outstanding is
+ * covered by the grant it will bring, and one that parks after the grant has
+ * taken the waiting set is served on its rank by the grant it missed, which
+ * its rank still holds.  A group per round lets the next round start only
+ * after every turn of this one has been released, so where a rank hands the
+ * right back at its idle edge the coalescing window opens afresh every round.
  *
  * Two oracles.  A waiter no request covers is never served, so the run does
  * not finish and the final count is never checked.  A request opened for a
  * waiter a grant already served brings a grant that finds nobody waiting,
  * which the runtime asserts against in a debug build ("every grant finds at
  * least one waiter").  The final count, WRITERS * ROUNDS, checks that every
- * turn ran exactly once.
+ * turn ran exactly once.  Where a rank keeps the right it was granted and the
+ * counter record captures each rank's write requests, the record is checked
+ * too: rank 0 asks for the right never and rank 1 once, since every writer is
+ * rank 1's and rank 0 only reads.
  */
 #include <stdatomic.h>
 #include <stdint.h>

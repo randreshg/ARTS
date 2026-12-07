@@ -179,8 +179,7 @@ struct arts_db_cache_s {
    * redundant: whichever actor drives writer_count to 0 (the INVALIDATE, or the
    * last release_rw) reads this field — a non-sentinel value names the target,
    * so that actor ships the grant to it (GRANT_RESPONSE under both read
-   * sources; a transfer to this rank runs the grant body on this descriptor
-   * instead).  Single writer per round
+   * sources).  Single writer per round
    * (home baton gate), and the decrement that reaches 0 reads the withdrawal's
    * release sequence, so the field is plain.  Shared by both read sources:
    * the INVALIDATE carries new_owner under each. */
@@ -206,9 +205,13 @@ struct arts_db_cache_s {
    * CAS: a reader's park carries its node's fields to the CAS that takes the
    * chain, and the write axis's claim and clear each pair with the pending_rw
    * stack through a seq_cst fence (arts_db_acquire_remote_rw,
-   * arts_db_grant_take_waiters).  An answer's CAS carries no fact about the
-   * bytes it answers with: its committer installed them and serves the chain
-   * it took itself, and every other reader reaches them through the slot. */
+   * arts_db_grant_rearm).  The write axis's clear also carries the grant's
+   * install on writer_count (under OWNER, the unconfirmed marker's clear too)
+   * to every later winner of the axis, whose claim acquires it before its
+   * re-test reads writer_count (arts_db_acquire_remote_rw).  An answer's CAS
+   * carries no fact about the bytes it answers with: its committer installed
+   * them and serves the chain it took itself, and every other reader reaches
+   * them through the slot. */
   _Atomic(uint64_t) req_state;
   struct arts_db_reader_pool_s reader_pool; /* nodes of the word's chains */
 #ifdef ARTS_READ_SOURCE_OWNER

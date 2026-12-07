@@ -233,10 +233,16 @@ struct arts_db_inv_pub_s {
  * A second, publication-numbering counter would be redundant: no home-issued
  * grant sequence exists for a local install count to race against. */
 struct arts_db_cache_s {
-  /* Reader plane (INV_CACHE_*).  Every modification is an acq_rel CAS from
-   * an acquire load: a parker's CAS carries its node's fields to the CAS
-   * that grabs the chain (DELIVER), and DELIVER's carries the install it
-   * follows to every acquire that then finds the copy VALID. */
+  /* Reader plane (INV_CACHE_*), and the write axis (INV_CACHE_RW_*).  Every
+   * modification is an acq_rel CAS from an acquire load: a parker's CAS
+   * carries its node's fields to the CAS that grabs the chain (DELIVER), and
+   * DELIVER's carries the install it follows to every acquire that then finds
+   * the copy VALID.  The write axis's claim and clear each pair with the
+   * pending_rw stack through a seq_cst fence (arts_db_acquire_remote_rw,
+   * arts_db_grant_rearm), and its clear carries the grant's install on
+   * writer_count (under OWNER, the unconfirmed marker's clear too) to every
+   * later winner of the axis, whose claim acquires it before its re-test
+   * reads writer_count (arts_db_acquire_remote_rw). */
   _Atomic(uint64_t) cache_state;
   /* Local writers + the ownership sentinel.  A CAS-loop "increment if > 0"
    * is the whole RW fast path: > 0 means this rank holds the grant.  Every

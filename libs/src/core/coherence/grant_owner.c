@@ -100,37 +100,23 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
                (unsigned long)db_guid, hdr->header.rank, hdr->map_entry_count);
   }
 
-  struct arts_db_grant_response_args_s a = {
-      .sender = hdr->header.rank,
-      .version = hdr->version,
-      .data_size = hdr->data_size,
-      .rdzv_txid = hdr->rdzv_txid,
-      .rdzv_cookie = hdr->rdzv_cookie,
-      .home_token = hdr->home_token,
-  };
-  arts_db_grant_response_on(db, &a);
-}
-
-void arts_db_grant_response_on(struct arts_db_s *db,
-                               const struct arts_db_grant_response_args_s *a) {
-  struct arts_db_cache_s *cache = &db->cache;
-
   /* A first touch may reach its first grant with the size still unlearned,
    * having sized its landing from the name's bound; the response's data_size
    * is the sender's descriptor size, valid payload or not. */
-  arts_db_cache_learn_size(cache, a->data_size);
+  arts_db_cache_learn_size(cache, hdr->data_size);
 
-  if (a->rdzv_txid != 0) {
+  if (hdr->rdzv_txid != 0) {
     /* Payload travels one-sided: pair this packet with the write completion
      * (either order) and install+commit when both are in. */
     struct owner_response_landed_ctx_s *ctx =
         (struct owner_response_landed_ctx_s *)arts_malloc(sizeof(*ctx));
     ctx->db = db;
-    ctx->landing = (struct arts_db_buffer_s *)(uintptr_t)a->rdzv_cookie;
-    ctx->version = a->version;
-    ctx->data_size = a->data_size;
-    ctx->home_token = a->home_token;
-    arts_net_rdzv_expect(a->rdzv_txid, a->data_size, owner_response_landed_cb,
+    ctx->landing = (struct arts_db_buffer_s *)(uintptr_t)hdr->rdzv_cookie;
+    ctx->version = hdr->version;
+    ctx->data_size = hdr->data_size;
+    ctx->home_token = hdr->home_token;
+    arts_net_rdzv_expect(hdr->rdzv_txid, hdr->data_size,
+                         owner_response_landed_cb,
                          owner_response_landed_discard, ctx);
     return;
   }
@@ -143,19 +129,19 @@ void arts_db_grant_response_on(struct arts_db_s *db,
    * none, return it to the pool when the cache already holds a buffer (its
    * bytes are at least as good as the silence that just arrived).  Then
    * commit. */
-  if (a->rdzv_cookie != 0) {
+  if (hdr->rdzv_cookie != 0) {
     /* Stamped at version 1 when the server held nothing (it sent
      * ARTS_GRANT_VERSION_NONE): a live image may never carry the version that
      * means "holds nothing", or this rank's first release would mint 1 for
      * real bytes against an invented first image at the same stamp and the
      * genuine install would retreat as stale. */
     (void)arts_db_buf_adopt_landing(
-        cache, a->version ? a->version : 1u,
-        (struct arts_db_buffer_s *)(uintptr_t)a->rdzv_cookie,
+        cache, hdr->version ? hdr->version : 1u,
+        (struct arts_db_buffer_s *)(uintptr_t)hdr->rdzv_cookie,
         atomic_load_explicit(&cache->db_size, memory_order_relaxed));
   }
-  uint8_t census = arts_db_census_serving_from(a->sender);
-  owner_response_commit(db, a->home_token);
+  uint8_t census = arts_db_census_serving_from(hdr->header.rank);
+  owner_response_commit(db, hdr->home_token);
   arts_db_census_served(census);
 }
 
@@ -291,6 +277,8 @@ void arts_handler_db_grant_confirm(
     if (arts_home_grantreq_queue_pop_linked(&db->pending_rw, &next_owner,
                                             &piggyback_rdzv, &piggyback_have,
                                             &piggyback_token)) {
+      assert(next_owner != new_owner &&
+             "the home never revokes the new owner in favour of itself");
       atomic_store_explicit(&db->pending_install_owner, next_owner,
                             memory_order_relaxed);
       piggyback = next_owner;

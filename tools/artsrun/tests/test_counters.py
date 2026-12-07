@@ -471,7 +471,7 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
         "NUM_REMOTE_SEND", "NUM_REMOTE_RECEIVE",
         "NUM_SNAPSHOT_REQUEST", "NUM_SNAPSHOT_HEADER_ONLY",
         "NUM_RO_COMBINE_WINDOW", "NUM_RO_COMBINE_JOINED",
-        "NUM_INVALIDATE_ROUND",
+        "NUM_INVALIDATE_ROUND", "NUM_GRANT_MIGRATE",
         "NUM_EXCL_RECALL_SENT",
         "NUM_PURGE_RETURN", "NUM_ROUTE_PROBE", "NUM_ROUTE_PIN"}
     assert {settings[k] for k in captured} == {"ONCE,NODE"}

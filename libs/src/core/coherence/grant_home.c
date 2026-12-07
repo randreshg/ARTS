@@ -167,39 +167,27 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
     arts_db_axis_drop(db, 1u);
     return;
   }
-  struct arts_db_grant_response_args_s a = {
-      .sender = hdr->header.rank,
-      .version = hdr->version,
-      .data_size = hdr->data_size,
-      .rdzv_txid = hdr->rdzv_txid,
-      .rdzv_cookie = hdr->rdzv_cookie,
-      .home_token = hdr->home_token,
-  };
-  arts_db_grant_response_on(db, &a);
-}
-
-void arts_db_grant_response_on(struct arts_db_s *db,
-                               const struct arts_db_grant_response_args_s *a) {
   struct arts_db_cache_s *cache = &db->cache;
 
   /* A first touch may reach its first grant with the size still unlearned,
    * having sized its landing from the name's bound; the response's data_size
    * is the sender's descriptor size, valid payload or not. */
-  arts_db_cache_learn_size(cache, a->data_size);
+  arts_db_cache_learn_size(cache, hdr->data_size);
 
-  if (a->rdzv_txid != 0) {
+  if (hdr->rdzv_txid != 0) {
     /* The payload travels one-sided: pair this packet with the write
      * completion (either may arrive first) and install+commit when both are
      * in.  The landing is our own buffer, named by the echoed cookie. */
     struct home_response_landed_ctx_s *ctx =
         (struct home_response_landed_ctx_s *)arts_malloc(sizeof(*ctx));
     ctx->db = db;
-    ctx->landing = (struct arts_db_buffer_s *)(uintptr_t)a->rdzv_cookie;
-    ctx->version = a->version;
-    ctx->data_size = a->data_size;
-    ctx->home_token = a->home_token;
-    arts_net_rdzv_expect(a->rdzv_txid, a->data_size, home_response_landed_cb,
-                         home_response_landed_discard, ctx);
+    ctx->landing = (struct arts_db_buffer_s *)(uintptr_t)hdr->rdzv_cookie;
+    ctx->version = hdr->version;
+    ctx->data_size = hdr->data_size;
+    ctx->home_token = hdr->home_token;
+    arts_net_rdzv_expect(hdr->rdzv_txid, hdr->data_size,
+                         home_response_landed_cb, home_response_landed_discard,
+                         ctx);
     return;
   }
 
@@ -211,17 +199,17 @@ void arts_db_grant_response_on(struct arts_db_s *db,
    * cookie, because it already holds the canonical buffer), so it is the
    * storage to use: adopt it when the cache has none, return it to the pool
    * when the cache already holds a buffer.  Then commit. */
-  if (a->rdzv_cookie != 0) {
+  if (hdr->rdzv_cookie != 0) {
     /* Stamped at version 1 when the server held nothing (it sent
      * ARTS_GRANT_VERSION_NONE): a live image may never carry the version that
      * means "holds nothing". */
     (void)arts_db_buf_adopt_landing(
-        cache, a->version ? a->version : 1u,
-        (struct arts_db_buffer_s *)(uintptr_t)a->rdzv_cookie,
+        cache, hdr->version ? hdr->version : 1u,
+        (struct arts_db_buffer_s *)(uintptr_t)hdr->rdzv_cookie,
         atomic_load_explicit(&cache->db_size, memory_order_relaxed));
   }
-  uint8_t census = arts_db_census_serving_from(a->sender);
-  home_response_commit(db, a->home_token); /* drops the count */
+  uint8_t census = arts_db_census_serving_from(hdr->header.rank);
+  home_response_commit(db, hdr->home_token); /* drops the count */
   arts_db_census_served(census);
 }
 
@@ -263,7 +251,7 @@ void arts_handler_db_grant_confirm(
 
 /* Pure (cache, args) body.  item_v is the holder's db_s (cache is its FIRST
  * member, offset 0), held by the wire dispatcher's resolution or, on a
- * self-send, by a copy of the home's descriptor (arts_db_on_self); the target
+ * self-send, by the count its caller runs under (arts_db_self_live); the target
  * is rw_holder, which names the creator, installed before any rank can
  * request the block, or a rank flipped in at the post-install CONFIRM
  * owner-swap, so the cache is installed when INVALIDATE arrives and no

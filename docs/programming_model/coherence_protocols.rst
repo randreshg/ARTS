@@ -322,6 +322,12 @@ stand in for each other, and each is closed only by its own answer.**
 - Write permission that reaches the node, a grant, serves the writers parked
   there and no reader: the readers parked on the node's read request stay
   parked until that request's answer.
+- A node opens a write request only on finding that it holds no write grant
+  (on EXCL, no write turn).  A writer that reaches a node holding the grant
+  takes its turn there, and so does a writer that parked as the grant arrived,
+  after the grant took the writers parked until then: the grant's own service,
+  which looks for such writers again before it ends, or the writer itself,
+  finding the grant held, serves it on the node, and no second request leaves.
 - The home answers a read request as a read request, with no step that
   depends on the requesting node's write request.
 
@@ -715,8 +721,9 @@ top of that:
 * Every grant transfer, in either direction, passes through the home — a
   holder never sends another holder a revocation, and, unlike RETAIN, never
   receives one from the home either. An idle holder hands the grant back on
-  its own; a holder that wants the grant queues at the home like any other
-  requester.
+  its own; a node that wants the grant, the one that handed it back included,
+  queues at the home like any other requester, and a node that holds it asks
+  for nothing.
 * Because the payload already reached the home on the release that made the
   holder idle, the permission's return costs no data motion — only a
   metadata handoff. This is exactly why PURGE is built with ``HOME``, where
