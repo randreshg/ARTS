@@ -9,7 +9,13 @@
  * past the acknowledgement then.
  *
  * Every round runs on rank 1 against X, homed on rank 0, whose write grant
- * rank 1 keeps from the first round on.  The block's publish-flight steps
+ * rank 1 holds for the round: kept from the first round on where the
+ * retention keeps it; where it hands the right back (PURGE), asked for again
+ * each round, the landed round's release, the rank's last hold, winning the
+ * hand-back's claim and carrying it on its own flight, whose acknowledgement
+ * is the home's reply to the accept, and the relaunched round's last edge
+ * returning it on its own, F's record ending only at that return's answer.
+ * No other push wins the claim.  The block's publish-flight steps
  * (arts_db_publish_step_hook) are watched on rank 1:
  *
  *   landed: E writes X and releases it.  Its frame registers its waiter
@@ -18,9 +24,10 @@
  *     its own unit.  The acknowledgement waits at its entry until E's frame
  *     has dropped, so only the acknowledgement's units are owed; at its
  *     LOOKED and LANDED steps E's record must still owe both.
- *   relaunched: E satisfies F, then writes and releases X as above; F, which
- *     holds X for writing too and writes nothing, releases X once E's release
- *     returned, so its waiter is at a later version and it joins E's flight.
+ *   relaunched: E satisfies F, then, once F's body began (so F holds X for
+ *     writing too, in E's turn), writes and releases X as above; F, which
+ *     writes nothing, releases X once E's release returned, so its waiter is
+ *     at a later version and it joins E's flight.
  *     E's acknowledgement waits at its entry until F's frame has dropped; it
  *     covers E's record and not F's, so it relaunches: at its LOOKED and
  *     RELAUNCHED steps E's record must still owe both units, and at the
@@ -148,8 +155,14 @@ static void step_hook(arts_guid_t db, unsigned int step, uint64_t version,
     return;
   }
   bool relaunch = atomic_load_explicit(&g_relaunch, memory_order_acquire) != 0;
-  if (last) {
-    printf("FAIL: " HNAME ": a release here won a hand-back claim\n");
+#ifdef ARTS_RETENTION_PURGE
+  bool won = step == ARTS_DB_PUBLISH_STEP_PUSHED && !relaunch;
+#else
+  bool won = false;
+#endif
+  if (last != won) {
+    printf("FAIL: " HNAME ": a release here %s a hand-back claim\n",
+           last ? "won" : "did not win");
     arts_test_fail();
   }
   switch (step) {
@@ -321,6 +334,16 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   if (relaunch) {
     arts_edt_satisfy_slot(f, 1, NULL_GUID, DB_MODE_NULL);
+    /* F's body runs once F holds X: its hold is on the rank's word before
+     * E's release. */
+    long deadline = now_ms() + g_hold_ms;
+    while (atomic_load_explicit(&g_edt_cb[1], memory_order_acquire) == NULL) {
+      if (now_ms() > deadline) {
+        (void)atomic_fetch_add_explicit(&g_missed, 1u, memory_order_acq_rel);
+        break;
+      }
+      nap();
+    }
   }
   arts_db_release(depv[0].guid);
   atomic_store_explicit(&g_e_released, 1, memory_order_release);

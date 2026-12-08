@@ -36,7 +36,8 @@
 # happens not to reach it: whether it does depends on timing.  A shape must be
 # one the cell's residue kind can reach (R1 on every kind but FLUSH, R2 and R3
 # under the HOME read source only, R4 and R5 under FLUSH only, R6 under FLUSH
-# and in VAL/RETAIN/HOME, the HOME cell whose publish does not wait).
+# and in VAL/RETAIN/HOME and VAL/PURGE/HOME, the HOME cells whose publish does
+# not wait).
 #
 # Cells: VAL/RETAIN/OWNER, INV/RETAIN/OWNER, VAL/RETAIN/HOME, VAL/PURGE/HOME,
 # INV/RETAIN/HOME, INV/PURGE/HOME, FLUSH.
@@ -104,15 +105,21 @@ endforeach()
 # are not ordered with each other and ended by each shape of its last
 # release; the forced runs hold the same turns' publish steps.
 arts_tsan_residue(db_write_turn_shapes
-    CELLS VAL/RETAIN/HOME SHAPES R2 R6)
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME SHAPES R2 R6)
 arts_tsan_residue(db_write_turn_shapes
-    CELLS VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME SHAPES R2)
+    CELLS INV/RETAIN/HOME INV/PURGE/HOME SHAPES R2)
 arts_tsan_residue(purge_handback_same_tenure
-    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
+    CELLS VAL/PURGE/HOME SHAPES R2 R6 VARIANTS 2n_9w_1p)
+arts_tsan_residue(purge_handback_same_tenure
+    CELLS INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
 arts_tsan_residue(purge_handback_next_tenure
     CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
+# Where the frames are records, the joined schedule is the chain's second
+# tenure meeting the first tenure's flight.
 arts_tsan_residue(purge_handback_joined
-    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
+    CELLS VAL/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
+arts_tsan_residue(purge_handback_joined
+    CELLS INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
 
 # The frontier's one writer per step, on its home, against the RO instances on
 # other ranks, which never read it.
@@ -166,6 +173,6 @@ arts_tsan_residue(db_downgrade_disjoint_remote
 # again at once, off the block's home; every other acquisition of the block is
 # ordered with the publisher's.
 arts_tsan_residue(db_publish_noop
-    CELLS VAL/RETAIN/HOME FLUSH SHAPES R6)
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME FLUSH SHAPES R6)
 arts_tsan_residue(db_publish_word
-    CELLS VAL/RETAIN/HOME FLUSH SHAPES R6)
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME FLUSH SHAPES R6)

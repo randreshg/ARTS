@@ -37,11 +37,11 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Whether a cell's write halves that publish to the block's home are records
- * in the releasing EDT's queue (1), whose continuation runs what follows the
- * acknowledgement, or records their frames sleep on (0). */
-#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_RETENTION_RETAIN) &&            \
-    defined(ARTS_READ_SOURCE_HOME)
+/* Whether a cell's write halves that publish to the block's home, and the
+ * hand-backs its releases send on their own, are records in the releasing
+ * EDT's queue (1), whose continuations run what follows their answers, or
+ * records their frames sleep on (0). */
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME)
 #define ARTS_PUB_CUT 1
 #else
 #define ARTS_PUB_CUT 0
@@ -51,11 +51,21 @@ extern "C" {
 enum arts_cut_site_e {
   /* A write half's publish: its waiter, its flight's gate when the frame
    * claimed the flight, and, on the CTS counter, the CTS of a flight that
-   * found no credit. */
+   * found no credit; then, on a release whose hand-back leaves on its own,
+   * that hand-back's answer. */
   ARTS_CUT_PUBLISH = 1,
   ARTS_CUT_GRANT_RETURN, /* a hand-back sent on its own */
   ARTS_CUT_WRITE_BACK,   /* a write-back: its CTS, then its ACK */
   ARTS_CUT_CREATE,       /* a create whose home is another rank */
+};
+
+/* What a queued publish record of a release owes the home of the write
+ * right: the release's hand-back claim and the flight its frame claimed or
+ * joined decide it. */
+enum arts_cut_hand_back_e {
+  ARTS_CUT_HAND_BACK_NONE = 0, /* no claim won: the release's own edge */
+  ARTS_CUT_HAND_BACK_OWED,     /* won, and the frame joined a flight */
+  ARTS_CUT_HAND_BACK_CARRIED,  /* won, and the frame's own flight carries it */
 };
 
 /* The counts a queued record's continuations act under, each taken by its
@@ -122,10 +132,16 @@ struct arts_cut_s {
    * by the close.  It names the live member of the union below. */
   uint8_t queued;
   /* On a queued publish record (ARTS_CUT_PUBLISH): true on a release's
-   * record, whose last phase's continuation runs the release's
+   * record, whose continuation at the acknowledgement runs the release's
    * count-dropping edge, false on a publish's, which has none.  Written by
    * the frame before its first push; false on every other record. */
   bool edge;
+  /* On a queued publish record of a release: enum arts_cut_hand_back_e,
+   * written by the frame, OWED or NONE before its first push and CARRIED
+   * before the drive of the flight it claimed; read by that drive, by what
+   * follows the CTS and by the continuation at the acknowledgement.  NONE on
+   * every other record. */
+  uint8_t hand_back;
   /* What the answer that takes a unit brings, written by it before that unit
    * and read after the counter's zero, by the frame or by a queued record's
    * continuation: the landing a CTS names, the line a write-back's CTS

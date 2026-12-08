@@ -481,17 +481,21 @@ bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
  * flight, drops its own unit and returns.  The EDT's later synchronizing
  * operations and its later operations on the block wait behind the record
  * until an acknowledged publish covers `version` and, for a claimer, its own
- * flight is acknowledged; the thread whose unit closes the record then runs,
- * when `edge`, the release's count-dropping edge
- * (arts_db_grant_release_commit), with whatever ship its zero edge owes, and
- * the operations parked behind the record.  A credit-less claimer's announce
- * is answered by a CTS; whichever of the CTS's unit and the frame's own drop
- * on the record's CTS counter reads the counter's zero runs
+ * flight is acknowledged; the thread whose unit closes that phase then runs,
+ * when `edge`, the release's count-dropping edge with whatever ship or
+ * hand-back it owes (arts_db_grant_release_acked), and, once the record's
+ * last phase has ended, the operations parked behind the record.
+ * `hand_back` is a release's won hand-back claim
+ * (arts_db_grant_release_claim): it rides the flight this call claims, or,
+ * when the call joined another flight, leaves on its own once that phase
+ * ended, as the record's next phase.  A credit-less claimer's announce is
+ * answered by a CTS; whichever of the CTS's unit and the frame's own drop on
+ * the record's CTS counter reads the counter's zero runs
  * arts_db_publish_cleared: the PUT and the commit leg.  The caller holds the
  * block's descriptor across the call and calls from an EDT's body or end, or
  * from its queued operation at its turn. */
 void arts_db_publish_cut(struct arts_db_cache_s *cache, uint64_t version,
-                         bool edge);
+                         bool edge, bool hand_back);
 void arts_db_publish_cleared(struct arts_cut_s *cut);
 #ifdef ARTS_DEBUG_INJECTION
 /* The steps of a block's publish flight, each reported by the thread that
@@ -990,27 +994,40 @@ void arts_pending_rw_chain_wake(arts_lf_link_t *chain,
  *         belongs to the ordinary count-dropping edge instead.  A won claim
  *         makes its caller the tenure's last writer, which must NOT run that
  *         edge and now owes the hand-back.
- * publish: the winner's arts_db_publish_sync either claims the flight, whose
- *         commit leg then carries the hand-back, or joins a flight in the air
- *         and returns once an ACK covered its version, carrying nothing.
- * settle: after the publish returns, `carried` says which.  A hand-back that
- *         did not ride leaves as its own message, with every leg of the
- *         tenure landed, and the call returns once the home has applied it.
+ * publish: the winner's publish (arts_db_publish_sync, or arts_db_publish_cut
+ *         where the cell's records are queued) either claims the flight,
+ *         whose commit leg then carries the hand-back, or joins a flight in
+ *         the air, carrying nothing; either way its waiter's phase ends once
+ *         an ACK covered its version.
+ * settle: on a frame that sleeps, after the publish returns, `carried` says
+ *         which.  A hand-back that did not ride leaves as its own message,
+ *         with every leg of the tenure landed, and the call returns once the
+ *         home has applied it.
+ * acked: on a queued record, the same choice made by the continuation of
+ *         the record's acknowledged phase, on whichever thread took its last
+ *         unit, together with the count-dropping edge of a release that did
+ *         not win the claim: nothing left when its own flight carried the
+ *         hand-back; otherwise a hand-back that leaves on its own — the won
+ *         claim's, or the one the edge owes at its idle edge — re-charges the
+ *         record for its answer, a phase of its own.  Returns true when that
+ *         answer is still owed: the record is no longer the caller's.
  * leg_landed: a payload leg's landing at the home, before its stamp.  The
  *         leg's rank holds the write right.
  * arrived: the home side of a hand-back, however it travelled.  `reply` is
- *         what the returner waits on — the standalone form's cut record, or
+ *         what the returner awaits — the standalone form's cut record, or
  *         the carried form's publish acknowledgement — and is sent by
  *         whoever APPLIES the hand-back, never on its arrival alone. */
 bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
                                  bool will_publish);
 void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried);
+bool arts_db_grant_release_acked(struct arts_db_cache_s *cache,
+                                 struct arts_cut_s *cut);
 void arts_db_grant_leg_landed(struct arts_db_s *db);
 struct arts_db_grant_return_reply_s {
   uint64_t cut;     /* echoed verbatim */
   uint64_t token;   /* a carried publish's flight token (cut 0), else 0 */
   uint64_t version; /* the covering version of a carried publish, else 0 */
-  bool ack;         /* the returner waits on a reply */
+  bool ack;         /* the returner awaits a reply */
   bool credit;      /* the reply refills the returner's in-place credit */
 };
 void arts_db_grant_return_arrived(

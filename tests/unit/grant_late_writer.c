@@ -26,7 +26,10 @@
  *                       the first writer's release hands it back), so the
  *                       re-test reads 0 and the second request leaves after
  *                       the ship or the hand-back, its grant serving the
- *                       writer
+ *                       writer; where a hand-back sent on its own is a
+ *                       record in its releasing EDT's queue, the home's
+ *                       answer comes only after that grant, and the record
+ *                       stays open until it
  *   rearm_under_revocation  (RETAIN·OWNER) a revocation naming another rank,
  *                       overtaking the CONFIRM_ACK, lands in the re-arm's
  *                       window of that CONFIRM_ACK's drain together with a
@@ -103,8 +106,14 @@
  * read at each wake (the wake stub reads it), the axis and the stack at rest,
  * the counts on the descriptor (the deleter runs exactly when the test drops
  * its reference) and the counters the plane bumps (write requests, local
- * reuses, and where the census is compiled each wake's serve).  With
- * arguments, only the scenarios they name run.
+ * reuses, and where the census is compiled each wake's serve).  Under PURGE a
+ * release off the home that takes the rank's last hold of this block, which
+ * has no bytes, hands the right back from its count-dropping edge; where that
+ * return is a record in the releasing EDT's queue, the releases run as one
+ * EDT's, and each return must name a record of its own in that EDT's queue,
+ * charged with the answer's unit before it left, which the answer's unit
+ * ends, the queue drained at the scenario's end.  With arguments, only the
+ * scenarios they name run.
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
@@ -178,6 +187,19 @@ static void self_leave(void);
 #endif
 #endif
 #include "utils/shared.c"
+#if ARTS_PUB_CUT
+/* Where the cell's write halves and its hand-backs sent on their own are
+ * records in the releasing EDT's queue, the queue is compiled in, its steps
+ * are not the scenarios' windows, and the rank's end never begins here. */
+#define ARTS_EDT_QUEUE_STEP(q, step) ((void)(q), (void)(step))
+#define ARTS_EDT_QUEUE_RANK_END() false
+#include "edt_queue.c"
+#endif
+#if ARTS_PUB_CUT && defined(ARTS_RETENTION_PURGE)
+#define RETURN_RECORDS 1
+#else
+#define RETURN_RECORDS 0
+#endif
 
 #include <signal.h>
 #include <stdio.h>
@@ -203,6 +225,9 @@ unsigned int arts_global_rank_count = 3u;
 uint64_t arts_guid_table_count;
 struct arts_runtime_shared_s arts_node_info;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
+#if ARTS_PUB_CUT
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt = NULL;
+#endif
 
 #include "arts/system/shutdown.h"
 #include "counter_stubs.h"
@@ -302,11 +327,13 @@ UNREACHED(void arts_db_name_give(arts_guid_t start))
 UNREACHED(void arts_net_rdzv_expect(uint64_t txid, uint64_t len,
                                     void (*on_data)(void *),
                                     void (*on_discard)(void *), void *arg))
+#if !ARTS_PUB_CUT
 UNREACHED(struct arts_cut_s *arts_edt_queue_open_frame_cut(
     arts_guid_t obj, enum arts_cut_site_e site))
 UNREACHED(bool arts_edt_queue_unit(struct arts_cut_s *cut))
 UNREACHED(void arts_edt_queue_continue(struct arts_cut_s *cut,
                                        arts_edt_queue_cont_t cont))
+#endif
 
 /* ---- the buffer plane: the slot is real, a landing is a heap stand-in ---- */
 
@@ -680,6 +707,57 @@ static void on_fault(int sig) {
 /* The counters at the scenario's start. */
 static uint64_t g_reuse0, g_migrate0, g_local_hits0, g_remote_hits0;
 
+#if RETURN_RECORDS
+/* The EDT whose releases the scenario's releases are: a hand-back sent on
+ * its own opens a record in its queue.  It holds its install's count and its
+ * runnable phase's, and goes with its queue at its last count. */
+static struct arts_edt_s *g_rel;
+static int g_rel_freed;
+/* The scenario hands the home's answer to a hand-back itself, after the
+ * release returned. */
+static bool g_answer_later;
+static void rel_deleter(void *p) {
+  if (p != g_rel) {
+    fail("the releasing EDT's deleter ran on another object");
+  }
+  g_rel_freed++;
+  arts_edt_queue_free(g_rel->q);
+  free(p);
+}
+static void rel_begin(void) {
+  g_rel = (struct arts_edt_s *)calloc(1, sizeof(*g_rel));
+  g_rel->guid = 0xedfu;
+  g_rel->edt_type = ARTS_EDT_CPU;
+  g_rel->self_cb = arts_shared_make(g_rel, rel_deleter);
+  (void)arts_shared_copy(g_rel->self_cb);
+  g_rel_freed = 0;
+  g_answer_later = false;
+}
+/* The releasing EDT's queue holds no live entry: every record it opened was
+ * ended by its answer. */
+static bool rel_drained(void) {
+  struct arts_edt_queue_s *q = g_rel->q;
+  return q == NULL ||
+         q->appended == atomic_load_explicit(&q->retired, memory_order_relaxed);
+}
+/* The releasing EDT ends: its END claim hands the runnable phase's count to
+ * the queue, whose put-down drops it, and its install's is the last. */
+static void rel_end(void) {
+  expect(rel_drained(), "a hand-back's record was left open");
+  arts_current_edt = g_rel;
+  if (arts_edt_queue_end(g_rel->q)) {
+    arts_shared_ptr_t r = g_rel->self_cb;
+    arts_shared_release(&r);
+  }
+  arts_current_edt = NULL;
+  expect(g_rel_freed == 0, "the releasing EDT went before its install's "
+                           "count");
+  arts_shared_ptr_t h = g_rel->self_cb;
+  arts_shared_release(&h);
+  expect(g_rel_freed == 1, "a hand-back's record kept a count on its EDT");
+}
+#endif
+
 /* REQ's first-touch cache of a block homed on HOME, or (home) the home's
  * descriptor of a block REQ created, which REQ therefore holds.  The control
  * block holds the test's reference, which stands for the install's. */
@@ -722,6 +800,9 @@ static void begin(const char *name, bool home) {
   g_migrate0 = g_migrate;
   g_local_hits0 = g_local_hits;
   g_remote_hits0 = g_remote_hits;
+#if RETURN_RECORDS
+  rel_begin();
+#endif
 }
 
 static uint64_t reuses(void) { return g_reuse - g_reuse0; }
@@ -870,6 +951,9 @@ static void end(int n) {
   expect(write_axis() == WRITE_AXIS_IDLE, "the write axis does not rest idle");
   expect(parked() == 0u, "a waiter was left on the stack");
   expect(g_landings == 0, "a landing was not ended exactly once");
+#if RETURN_RECORDS
+  rel_end();
+#endif
   expect(g_deleted == 0, "a count was dropped that was never taken");
   arts_shared_ptr_t h = g_db->self_cb;
   arts_shared_release(&h);
@@ -894,6 +978,9 @@ static void end_dropped(int n) {
     (void)wake_of(e);
   }
   expect(g_fuzz_hook == NULL, "a window was not reached");
+#if RETURN_RECORDS
+  rel_end();
+#endif
   expect(g_deleted == 1 && g_poisoned != NULL,
          "the deleter did not run once the frames let go");
   expect(g_at_delete.axis == WRITE_AXIS_IDLE && g_at_delete.parked == 0u &&
@@ -965,13 +1052,25 @@ static void grant_arrives(int nth) {
 }
 
 #ifdef ARTS_RETENTION_PURGE
-/* The home's acceptance of the hand-back that just left: its ACK wakes the
- * releaser. */
-static void ack_hand_back(void) {
+/* The home's answer to the nth hand-back, once it applied it: its unit ends
+ * the releaser's wait, handled where no EDT runs. */
+static void answer_hand_back(int nth) {
   const struct arts_msg_grant_return_packet_s *r =
-      (const struct arts_msg_grant_return_packet_s *)g_sent[g_nsent - 1].buf;
+      (const struct arts_msg_grant_return_packet_s *)sent(MSG_DB_GRANT_RETURN,
+                                                          nth);
   struct arts_db_publish_ack_args_s a = {.db_guid = r->db_guid, .cut = r->cut};
+#if RETURN_RECORDS
+  struct arts_edt_s *self = arts_current_edt;
+  arts_current_edt = NULL;
+#endif
   arts_handler_db_publish_ack(&a);
+#if RETURN_RECORDS
+  arts_current_edt = self;
+#endif
+}
+/* The answer to the hand-back that just left, from inside its send. */
+static void ack_hand_back(void) {
+  answer_hand_back(count_sent(MSG_DB_GRANT_RETURN) - 1);
 }
 #else
 /* A revocation naming OTHER as the next owner, as the home's round sends it
@@ -1000,14 +1099,74 @@ static void shipped_to_other(void) {
 }
 #endif
 
+#if RETURN_RECORDS
+/* The record the nth hand-back names: in the releasing EDT's queue, of its
+ * own (no publish preceded it, the block having no bytes). */
+static struct arts_cut_s *return_record(int nth) {
+  const struct arts_msg_grant_return_packet_s *r =
+      (const struct arts_msg_grant_return_packet_s *)sent(MSG_DB_GRANT_RETURN,
+                                                          nth);
+  struct arts_cut_s *c = (struct arts_cut_s *)(uintptr_t)r->cut;
+  expect(c != NULL && c->queued == 1u && c->site == ARTS_CUT_GRANT_RETURN &&
+             entry_of(c)->q == g_rel->q,
+         "the hand-back names no record of its releasing EDT's queue");
+  return c;
+}
+/* At the nth hand-back's send: its record charged with the answer's unit
+ * beside the frame's own, open. */
+static int g_return_due_at_send[4];
+static void return_sent(void) {
+  int n = count_sent(MSG_DB_GRANT_RETURN) - 1;
+  struct arts_cut_s *c = return_record(n);
+  if (n < 4) {
+    g_return_due_at_send[n] =
+        (int)atomic_load_explicit(&c->due, memory_order_relaxed);
+  }
+  expect(atomic_load_explicit(&c->done, memory_order_relaxed) == 0u,
+         "the hand-back's record was closed before its answer could exist");
+  if (!g_answer_later) {
+    ack_hand_back();
+  }
+}
+#endif
+
 /* A writer's release of its hold, the count-dropping edge; under PURGE the
- * last one hands the right back and the home's acceptance is answered. */
+ * last one hands the right back and the home's acceptance is answered, from
+ * inside the send unless the scenario answers later.  Where the return is a
+ * record, the release runs as the releasing EDT's, and the record must have
+ * been charged with the answer's unit before it left and, once answered,
+ * ended. */
 static void release(void) {
 #ifdef ARTS_RETENTION_PURGE
+#if RETURN_RECORDS
+  g_send_hook = return_sent;
+#else
   g_send_hook = ack_hand_back;
+#endif
   g_send_hook_type = MSG_DB_GRANT_RETURN;
 #endif
+#if RETURN_RECORDS
+  int before = leaves();
+  struct arts_edt_s *self = arts_current_edt;
+  arts_current_edt = g_rel;
+#endif
   arts_db_grant_release_commit(&g_db->cache);
+#if RETURN_RECORDS
+  arts_current_edt = self;
+  if (leaves() > before) {
+    expect(g_send_hook == NULL, "the hand-back's send was not seen");
+    struct arts_cut_s *c = return_record(before);
+    expect(g_return_due_at_send[before] == 2,
+           "the hand-back left before its record was charged for the "
+           "answer");
+    uint8_t dn = atomic_load_explicit(&c->done, memory_order_relaxed);
+    expect(g_answer_later ? dn == 0u && !rel_drained()
+                          : dn == 1u && rel_drained(),
+           g_answer_later ? "the hand-back's record ended before its answer"
+                          : "the answered hand-back's record did not end on "
+                            "the release's call");
+  }
+#endif
   g_send_hook = NULL;
 }
 
@@ -1169,6 +1328,9 @@ static void claimer_left(void) {
   first_writer_asks("claimer_left");
   grant_arrives(0);
   expect(word() == HELD(1), "the first grant did not hold its writer");
+#if RETURN_RECORDS
+  g_answer_later = true;
+#endif
   late_windows(grant_leaves, NULL);
   (void)late_writer();
   expect(g_retest_reached && g_fuzz_hook == NULL,
@@ -1191,6 +1353,17 @@ static void claimer_left(void) {
          "the late writer was served before its request's grant");
   expect(reuses() == 0u, "a writer counted a local reuse");
   expect(word() == HELD(1), "the second grant does not hold its writer");
+#if RETURN_RECORDS
+  /* The first tenure's hand-back is answered only now: its record stayed
+   * open across the second request and its grant, and its answer's unit
+   * ends it. */
+  g_answer_later = false;
+  expect(!rel_drained(), "the hand-back's record ended before its answer");
+  answer_hand_back(0);
+  expect(rel_drained() && atomic_load_explicit(&return_record(0)->done,
+                                               memory_order_relaxed) == 1u,
+         "the answer did not end the hand-back's record");
+#endif
   end(2);
 }
 

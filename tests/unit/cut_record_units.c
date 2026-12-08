@@ -14,6 +14,9 @@
  *     frame's sleep returned only after it, and every answer's writes are
  *     visible after the sleep;
  *   - the counters end at zero and the semaphore at zero.
+ * A record opened again after a use that set its header (its edge, what it
+ * owes the write right, its landing, a queued record's held counts) opens as
+ * a fresh one, in either form.
  * A unit or a drop that finds a counter already at zero is an assertion, and
  * so is a unit of the wrong form: a record takes the unit of its form, the
  * answers of a record its frame sleeps on take arts_cut_unit and
@@ -208,6 +211,58 @@ static void cts_then_answers(unsigned int *seed, int round, int n) {
   arts_cut_close(&cut);
 }
 
+/* A record opened again after a use that wrote its header, and that ran to
+ * its close: the open leaves nothing of that use, in either form, whatever
+ * the use left in `edge` and `hand_back`. */
+static void reopen_resets_header(int round) {
+  static const uint8_t left[] = {(uint8_t)ARTS_CUT_HAND_BACK_OWED,
+                                 (uint8_t)ARTS_CUT_HAND_BACK_CARRIED};
+  for (int queued = 0; queued < 2; queued++) {
+    for (unsigned int k = 0; k < sizeof(left); k++) {
+      struct arts_cut_s cut;
+      arts_cut_open(&cut, ARTS_CUT_PUBLISH, queued != 0);
+      cut.edge = true;
+      cut.hand_back = left[k];
+      cut.landing.addr = 1u;
+      cut.landing.key = 2u;
+      cut.landing.txid = 3u;
+      cut.landing.cookie = 4u;
+      if (queued) {
+        /* Values the open must forget, never released through. */
+        cut.q.held.pin = (arts_shared_ptr_t)&cut;
+        cut.q.held.source = (arts_shared_ptr_t)&cut;
+      }
+      if (!arts_cut_frame_drop(&cut)) {
+        fail("a record with no answer charged did not end at its frame's "
+             "drop",
+             round);
+      }
+      arts_cut_close(&cut);
+      arts_cut_open(&cut, ARTS_CUT_GRANT_RETURN, queued != 0);
+      if (cut.edge || cut.hand_back != (uint8_t)ARTS_CUT_HAND_BACK_NONE) {
+        fail("a record opened again kept its edge or what it owed", round);
+      }
+      if (due_of(&cut) != 1u || cts_of(&cut) != 0u ||
+          atomic_load_explicit(&cut.done, memory_order_acquire) != 0u ||
+          cut.site != (uint8_t)ARTS_CUT_GRANT_RETURN ||
+          cut.queued != (queued ? 1u : 0u) || cut.landing.addr != 0u ||
+          cut.landing.key != 0u || cut.landing.txid != 0u ||
+          cut.landing.cookie != 0u) {
+        fail("a record opened again kept its counters, site, form or landing",
+             round);
+      }
+      if (queued && (cut.q.held.pin != NULL || cut.q.held.source != NULL)) {
+        fail("a queued record opened again kept its held counts", round);
+      }
+      if (!queued && !sem_is_zero(&cut)) {
+        fail("a record opened again has a post on its semaphore", round);
+      }
+      (void)arts_cut_frame_drop(&cut);
+      arts_cut_close(&cut);
+    }
+  }
+}
+
 /* A unit or a drop on a counter that is already zero. */
 #ifdef ARTS_TEST_RUNTIME_NDEBUG_UNSET
 enum second_zero {
@@ -396,6 +451,7 @@ int main(void) {
     answers_only(&seed, round, 2);
     cts_then_answers(&seed, round, 1);
   }
+  reopen_resets_header(ROUNDS);
 #ifdef ARTS_TEST_RUNTIME_NDEBUG_UNSET
   second_zero_is_an_assertion();
   form_is_an_assertion();

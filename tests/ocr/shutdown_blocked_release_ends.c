@@ -44,8 +44,9 @@
 ///
 /// A release that publishes, or writes back, awaits the home's answer: its
 /// worker sleeps until it comes, or, where the release opens a cut in its
-/// EDT's queue instead (FLUSH's write-back, VAL·RETAIN·HOME's publish), the
-/// call returns and the EDT's later synchronizing operations and its later
+/// EDT's queue instead (FLUSH's write-back; the publish of VAL under the HOME
+/// read source, and under PURGE its hand-back of the write right), the call
+/// returns and the EDT's later synchronizing operations and its later
 /// operations on the block are held until it comes.  A publish flight's
 /// acknowledgement completes the flight and answers every waiter whose
 /// version it covers; the clear-to-send that

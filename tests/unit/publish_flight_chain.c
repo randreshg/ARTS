@@ -80,7 +80,7 @@
  */
 #if !defined(ARTS_VALIDITY_VAL) || !defined(ARTS_RETENTION_RETAIN) ||          \
     !defined(ARTS_READ_SOURCE_HOME)
-#error "the cell whose write halves publish through records in the EDT's queue"
+#error "the cell of queued publish records that hands no grant back"
 #endif
 
 #include "coherence/coherence.c"

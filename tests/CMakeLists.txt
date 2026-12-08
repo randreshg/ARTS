@@ -759,13 +759,13 @@ endfunction()
 # FLUSH fetches the home's line (R4) and writes it back in place (R5).  Where
 # a publish returns before its payload has been sent, the publishing EDT's
 # later writes can overlap that send (R6): FLUSH's write-back, and the
-# write-through publish of VAL/RETAIN/HOME, which does not wait for its
-# acknowledgement.
+# write-through publish of VAL/RETAIN/HOME and VAL/PURGE/HOME, which does not
+# wait for its acknowledgement.
 function(arts_tsan_residue_kind out_kind out_shapes cell)
     if(cell MATCHES "^(VAL|INV)/RETAIN/OWNER$")
         set(${out_kind} OWNER PARENT_SCOPE)
         set(${out_shapes} R1 PARENT_SCOPE)
-    elseif(cell STREQUAL "VAL/RETAIN/HOME")
+    elseif(cell MATCHES "^VAL/(RETAIN|PURGE)/HOME$")
         set(${out_kind} HOME PARENT_SCOPE)
         set(${out_shapes} R1 R2 R3 R6 PARENT_SCOPE)
     elseif(cell MATCHES "^(VAL|INV)/(RETAIN|PURGE)/HOME$")
@@ -1821,12 +1821,31 @@ endif()
 # cut swept; where the injection hooks are compiled, also the steps' own
 # check of the units' place, a joiner covered by the flight it joined with two
 # EDTs' records closed by one acknowledgement, a join between the handler's
-# drain and its landing, and a waiter covered before its frame looked.  Only
-# the cell whose write halves publish through queued records compiles that
-# frame.
+# drain and its landing, and a waiter covered before its frame looked.  Of the
+# cells whose write halves publish through queued records it runs on the one
+# whose releases hand no grant back; purge_handback_chain is its sibling for
+# the other.
 if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
    ARTS_READ_SOURCE STREQUAL "HOME")
     arts_grant_home_unit(publish_flight_chain 30)
+endif()
+# purge_handback_chain: the hand-back of the write right where a release's
+# record and a hand-back sent on its own lie in the releasing EDT's queue,
+# through the same sources with the PURGE retention, the wire stubbed: the
+# rider on the claimer's own commit leg against every order of the CTS and
+# the acknowledgement; a relaunch for a won claim's waiter that carries
+# nothing, and that claim's standalone return after its waiter's unit, its
+# record charged again for the answer; the count edge that finds the rank's
+# last hold and chains the return; a block with no bytes returning from a
+# record of its own; a publish and a release that owe nothing; the EDT's
+# parked operations run only after the record's last phase; records the end
+# cut in each phase swept.  Where the injection hooks are compiled, also
+# another EDT's whole release inside a frame's window, and two EDTs' records
+# closed by one acknowledgement.  Only the cell whose PURGE hand-backs are
+# queued records compiles that frame.
+if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "PURGE" AND
+   ARTS_READ_SOURCE STREQUAL "HOME")
+    arts_grant_home_unit(purge_handback_chain 30)
 endif()
 # The destroy round's last decrement under real threads, through the round's
 # own source: two answers let go together on a round's last two units, and
@@ -2702,13 +2721,22 @@ endif()
 
 # The same rounds with their publish-flight steps held on the writing rank
 # (arts_db_publish_step_hook) so that every round takes one schedule in which
-# the release that takes the rank's last hold meets another flight of its
-# rank: in its own tenure (same_tenure), from the previous tenure, whose ACK
-# is taken beside the next grant on two progress threads (next_tenure), and
-# by joining that flight (joined).  A payload leg sent after the hand-back
-# lands while the right is at the home, which a Debug home refuses.  Each
-# hold is bounded by PURGE_HANDBACK_HOLD_MS, which a ThreadSanitizer tree
-# scales with its TIMEOUT, so a round that does not form fails the run.
+# the release that takes the rank's last hold, and owes the hand-back, meets
+# another flight of its rank or claims its own: in its own tenure
+# (same_tenure), from the previous tenure, whose ACK is taken beside the next
+# grant on two progress threads (next_tenure), and by joining a flight
+# (joined).  The schedules a cell can form follow its frames: where a write
+# half's wait is a record in its EDT's queue (VAL·PURGE·HOME), the
+# acknowledgement takes the covered records' units only after its own
+# transition, so a release wins the last hold's claim only once every other
+# writer's edge ran after that flight, and only a later tenure's claim meets a
+# flight in the air: same_tenure forces the claimer's own flight to carry the
+# hand-back, and joined meets the previous tenure's flight; where the worker
+# sleeps (INV·PURGE·HOME), both meet a flight of the same tenure.  A payload
+# leg sent after the hand-back lands while the right is at the home, which a
+# Debug home refuses.  Each hold is bounded by PURGE_HANDBACK_HOLD_MS, which a
+# ThreadSanitizer tree scales with its TIMEOUT, so a round that does not form
+# fails the run.
 if(ARTS_DEBUG_INJECTION AND
    (ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
    ARTS_RETENTION STREQUAL "PURGE")
@@ -2719,8 +2747,16 @@ if(ARTS_DEBUG_INJECTION AND
         set(_hb_hold_ms 60000)
         set(_hb_timeout 600)
     endif()
-    foreach(_hb same_tenure:2n_9w_1p:pubrel,relrel3 next_tenure:2n_8w_2p:chain
-                joined:2n_9w_1p:relrel)
+    if(ARTS_VALIDITY STREQUAL "VAL")
+        set(_hb_frames queued)
+        set(_hb_list same_tenure:2n_9w_1p:pubrel,relrel3
+                     next_tenure:2n_8w_2p:chain joined:2n_8w_2p:chain)
+    else()
+        set(_hb_frames sleep)
+        set(_hb_list same_tenure:2n_9w_1p:pubrel,relrel3
+                     next_tenure:2n_8w_2p:chain joined:2n_9w_1p:relrel)
+    endif()
+    foreach(_hb IN LISTS _hb_list)
         string(REPLACE ":" ";" _hb "${_hb}")
         list(GET _hb 0 _mode)
         list(GET _hb 1 _variant)
@@ -2732,12 +2768,14 @@ if(ARTS_DEBUG_INJECTION AND
             LABELS "multinode"
             TIMEOUT ${_hb_timeout}
             RESOURCE_LOCK "arts_runtime"
-            ENVIRONMENT "ARTS_CONFIG=${_cfg};PURGE_HANDBACK_MODE=${_mode};PURGE_HANDBACK_HOLD_MS=${_hb_hold_ms}"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};PURGE_HANDBACK_MODE=${_mode};PURGE_HANDBACK_FRAMES=${_hb_frames};PURGE_HANDBACK_HOLD_MS=${_hb_hold_ms}"
             PASS_REGULAR_EXPRESSION
                 "PASS: purge_handback ${_mode}: 20 of 20 rounds formed"
             FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
     endforeach()
     unset(_hb)
+    unset(_hb_list)
+    unset(_hb_frames)
     unset(_hb_hold_ms)
     unset(_hb_timeout)
     unset(_mode)
@@ -2747,8 +2785,10 @@ if(ARTS_DEBUG_INJECTION AND
 endif()
 
 # A publish flight's acknowledgement takes the units of the records it
-# covered only after its landing or its relaunch, on the cell whose write
-# halves are records in their EDT's queue: rank 1's publish-flight steps
+# covered only after its landing or its relaunch, on the cells whose write
+# halves are records in their EDT's queue (VAL under the HOME read source,
+# either retention; under PURGE the landed round's release, the rank's last
+# hold, carries the hand-back on its own flight): rank 1's publish-flight steps
 # (arts_db_publish_step_hook) are read there, each acknowledgement held at
 # its entry until the frames it races dropped their own units, and at the
 # handler's LOOKED, LANDED and RELAUNCHED steps every record it covers must
@@ -2762,7 +2802,7 @@ endif()
 # the test, and so do a skipped walk and a count line that shows a runnable
 # EDT or a parked message left.
 if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "VAL" AND
-   ARTS_RETENTION STREQUAL "RETAIN" AND ARTS_READ_SOURCE STREQUAL "HOME")
+   ARTS_READ_SOURCE STREQUAL "HOME")
     add_arts_test(pub_ack_units_after_transition)
     set(_pa_hold_ms 10000)
     set(_pa_timeout 120)

@@ -2515,7 +2515,7 @@ static void flight_landed(void) {
 #if ARTS_PUB_CUT
   qedt_begin();
   arts_current_edt = g_qedt;
-  arts_db_publish_cut(&g_db->cache, 1u, false);
+  arts_db_publish_cut(&g_db->cache, 1u, false, false);
   arts_current_edt = NULL;
   struct arts_edt_queue_entry_s *e =
       atomic_load_explicit(&g_qedt->q->first, memory_order_relaxed);

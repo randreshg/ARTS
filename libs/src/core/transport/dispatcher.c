@@ -648,7 +648,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_publish_ack_packet_s *)(packet);
     /* No lookup either way.  A nonzero cut is a cache-independent
      * pointer-identity unit (the cut record of a grant return sent on its
-     * own), which must reach the blocked returner whatever became of the
+     * own), which must reach the returner's record whatever became of the
      * block.  cut == 0 is a flight's completion, an answer on the releaser
      * descriptor its token names. */
     struct arts_db_publish_ack_args_s args = {.db_guid = pack->db_guid,

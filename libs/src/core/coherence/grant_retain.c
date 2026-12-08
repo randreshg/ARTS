@@ -127,6 +127,18 @@ void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried) {
   (void)carried;
 }
 
+#if ARTS_PUB_CUT
+/* A queued release record's acknowledged phase: the ordinary count-dropping
+ * edge, with the ship its zero edge owes; nothing is ever handed back, so the
+ * record has no further phase. */
+bool arts_db_grant_release_acked(struct arts_db_cache_s *cache,
+                                 struct arts_cut_s *cut) {
+  (void)cut;
+  arts_db_grant_release_commit(cache);
+  return false;
+}
+#endif
+
 /* A payload leg moves no right here, so its landing has nothing of the grant
  * to check. */
 void arts_db_grant_leg_landed(struct arts_db_s *db) { (void)db; }

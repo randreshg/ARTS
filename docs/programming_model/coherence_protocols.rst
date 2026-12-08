@@ -104,14 +104,15 @@ Its skeleton:
 
 A release whose protocol awaits another node's answer (FLUSH's write-back,
 the ``HOME`` publish of VAL and INV, INV's invalidation round, a ``PURGE``
-hand-back of the grant) completes when that answer has been handled.  Under
-``FLUSH`` and under ``VAL`` with ``RETAIN`` and ``HOME`` the call sends and
-returns, so it may return before the release has completed: the releasing
-EDT's later synchronizing operations and its later operations on the block
-(those listed in :ref:`the FLUSH section <flush_protocol>`) take effect only
-after it has, and an event the EDT satisfies therefore never exposes bytes the
-home has not acknowledged (rule (3)).  In the other cells whose release awaits
-an answer the call returns only after the release has completed.  Under
+hand-back of the grant) completes when the last of its answers has been
+handled.  Under ``FLUSH`` and under ``VAL`` with ``HOME``, whichever the
+retention, the call sends and returns, so it may return before the release has
+completed: the releasing EDT's later synchronizing operations and its later
+operations on the block (those listed in :ref:`the FLUSH section
+<flush_protocol>`) take effect only after it has, and an event the EDT
+satisfies therefore never exposes bytes the home has not acknowledged
+(rule (3)).  In the other cells whose release awaits an answer, which are
+INV's, the call returns only after the release has completed.  Under
 ``EXCL`` with ``PURGE`` the call returns at once and nothing acknowledges the
 release: the home counts the releasing node's turn until the release's commit
 has arrived and its payload has landed, and admits no other access to the
@@ -472,18 +473,26 @@ release bumps the version of the buffer its node's writers wrote and, under
 ``HOME``, sends the payload to the home from any other node.
 ``arts_db_publish`` does exactly that and keeps the hold, so a reader's next
 validation finds the newer version; nothing is sent under ``OWNER``. Under
-``HOME`` the home acknowledges the payload. With ``RETAIN`` the call does not
-wait for that and returns at once. Its payload leaves in one of the node's
-publishes of the block: at once; after the home has answered an announce, when
-the node holds no credit for a landing in the home's copy; or, when the node
-already has a publish of the block under way, in that one or in the one that
-follows it. So the payload may still be on its way out of the node after the
-call. The releasing EDT's later synchronizing operations and its later
-operations on the block take effect only after the acknowledgement has been
-handled (the operations listed in :ref:`the FLUSH section
-<flush_protocol>`); the hand-on of the grant that a release owes a revocation
-follows the acknowledgement too, so the grant never moves ahead of the bytes.
-With ``PURGE`` the call returns only after the acknowledgement.
+``HOME`` the home acknowledges the payload. The call does not wait for that
+and returns at once, with ``RETAIN`` and with ``PURGE``. Its payload leaves in
+one of the node's publishes of the block: at once; after the home has answered
+an announce, when the node holds no credit for a landing in the home's copy;
+or, when the node already has a publish of the block under way, in that one or
+in the one that follows it. So the payload may still be on its way out of the
+node after the call. The releasing EDT's later synchronizing operations and
+its later operations on the block take effect only after the acknowledgement
+has been handled (the operations listed in :ref:`the FLUSH section
+<flush_protocol>`); with ``RETAIN`` the hand-on of the grant that a release
+owes a revocation follows the acknowledgement too, so the grant never moves
+ahead of the bytes. With ``PURGE`` the hand-back of the write right that the
+release taking the rank's last hold owes follows the same rule: it travels on
+the release's own publish when that release sends the publish itself, and
+otherwise leaves as a message of its own once the publish that carried the
+release's bytes, if it had any, has been acknowledged, so it never moves ahead
+of the bytes either. The call does not wait for the hand-back's answer, and
+the operations above take effect only after the release's last answer has been
+handled: the acknowledgement or, for a hand-back that left as a message of its
+own, the home's answer to it.
 
 The correspondence to canonical RCU is the read-side regime: updaters
 serialized outside the read path, readers proceeding on possibly-stale
@@ -739,13 +748,16 @@ between write turns? Live under INV/VAL (``ARTS_READ_SOURCE``):
 * **HOME** (write-through at release) — the payload returns to the DB's home
   at every RW release and every publish, and the home acknowledges it; the
   home always holds a current copy and serves reads. Under VAL·RETAIN·HOME
-  the call returns without waiting for the acknowledgement, the payload
-  possibly still on its way out of the node, and the releasing EDT's later
-  synchronizing operations and its later operations on the block take effect
-  only after the acknowledgement has been handled (the operations listed in
-  :ref:`the FLUSH section <flush_protocol>`); on the other ``HOME`` cells of
-  VAL and INV the call returns only after the acknowledgement. Trades
-  release-side flush bandwidth for one-hop reads.
+  and VAL·PURGE·HOME the call returns without waiting for the acknowledgement,
+  the payload possibly still on its way out of the node, and the releasing
+  EDT's later synchronizing operations and its later operations on the block
+  take effect only after the acknowledgement has been handled, and, under
+  ``PURGE``, when the release hands the write right back, the answer to the
+  hand-back too (the operations listed in :ref:`the FLUSH section
+  <flush_protocol>`); on INV's ``HOME`` cells the call returns only after the
+  acknowledgement, and under ``PURGE`` when the release hands the write right
+  back, after the answer to the hand-back too. Trades release-side flush
+  bandwidth for one-hop reads.
 * **OWNER** (default) — no payload moves at a release or a publish: the
   canonical payload stays with the last writer, and the home directory
   forwards requesters to the owner. Trades a forwarding hop on first access
@@ -794,7 +806,10 @@ top of that:
   return once the publish that carried its bytes, if it had any, is
   acknowledged. Either path lands the grant back at the home, which serves
   the next request from there — a new holder never talks to the one before
-  it.
+  it. Under VAL the release's call waits for neither path, and the release
+  completes when the return's answer has been handled (the acknowledgement of
+  the publish it rode, or the home's answer to the standalone return); under
+  INV the call returns only after that answer.
 * A grant request carries the requester's already-installed buffer version.
   When it already matches the DB's canonical version — the common case for
   a rank re-acquiring a DB it already holds a current copy of — the home

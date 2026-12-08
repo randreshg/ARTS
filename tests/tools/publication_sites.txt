@@ -361,7 +361,8 @@ INV.*.OWNER,VAL.*.OWNER          arts_db_grant_install                rmw   writ
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_claim          load  writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_claim          rmw   writer_count  -/1  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_release_commit         rmw   writer_count  -/1  -
-INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_settle         load  writer_count  -/1  -
+INV.PURGE.HOME                   arts_db_grant_release_settle         load  writer_count  -/1  -
+VAL.PURGE.HOME                   arts_db_grant_release_acked          load  writer_count  -/1  -
 INV.*.*,VAL.*.*                  arts_db_grant_release_skip           load  writer_count  -/1  -
 INV.*.OWNER,VAL.*.OWNER          arts_handler_db_grant_confirm_ack    rmw   writer_count  -/3  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_handler_db_grant_invalidate     rmw   writer_count  -/1  -

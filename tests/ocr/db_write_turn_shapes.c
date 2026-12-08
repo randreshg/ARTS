@@ -71,10 +71,13 @@ enum {
 /* A program that runs these rounds under a schedule of its own sets these
  * before the runtime starts; here they stay NULL.  turn_begins is called on
  * rank 1 by E0 inside its hold, before anything else of the round;
- * turn_ends by the rank's last writer once its last explicit write release
- * has returned; open_gate, when set, opens X's gate in E0's place. */
+ * before_last_release by E0 once its partners' releases have returned,
+ * before its own last write release (in an edtend round, before its EDT
+ * ends); turn_ends by the rank's last writer once its last explicit write
+ * release has returned; open_gate, when set, opens X's gate in E0's place. */
 static void (*g_turn_begins)(uint64_t round, unsigned int shape,
                              arts_guid_t db);
+static void (*g_before_last_release)(uint64_t round, unsigned int shape);
 static void (*g_turn_ends)(uint64_t round, unsigned int shape);
 static void (*g_open_gate)(arts_guid_t gate);
 
@@ -222,6 +225,9 @@ static void e0_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   if (!wait_count(&g_done, partners_of(s))) {
     fail_round(r, s, "E0 never saw its partners' releases return");
+  }
+  if (g_before_last_release != NULL) {
+    g_before_last_release(r, s);
   }
   if (s == S_EDTEND) {
     return;

@@ -138,6 +138,19 @@ void arts_transport_send_async(int r, char *m, unsigned int n) {
   (void)n;
   abort();
 }
+/* Nor does it open a record in an EDT's queue for one. */
+struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
+                                                 enum arts_cut_site_e site) {
+  (void)obj;
+  (void)site;
+  abort();
+}
+void arts_edt_queue_continue(struct arts_cut_s *cut,
+                             arts_edt_queue_cont_t cont) {
+  (void)cut;
+  (void)cont;
+  abort();
+}
 void arts_db_resolve_slot_cached(struct arts_edt_s *e, unsigned int s) {
   (void)e;
   (void)s;

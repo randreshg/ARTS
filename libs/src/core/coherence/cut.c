@@ -21,6 +21,7 @@ void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site,
   cut->site = (uint8_t)site;
   cut->queued = queued ? 1 : 0;
   cut->edge = false;
+  cut->hand_back = (uint8_t)ARTS_CUT_HAND_BACK_NONE;
   cut->landing.addr = 0;
   cut->landing.key = 0;
   cut->landing.txid = 0;

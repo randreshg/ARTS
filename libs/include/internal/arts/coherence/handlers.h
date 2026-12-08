@@ -213,8 +213,8 @@ struct arts_db_cache_destroy_args_s {
 
 /* arts_handler_db_publish_ack args.  Two wake planes coexist: cut != 0 is
  * the pointer-identity unit of a grant return sent on its own (PURGE) —
- * cache-independent, so a torn-down cache never strands the blocked
- * returner; cut == 0 is the flight-completion plane of every publish flight,
+ * cache-independent, so a torn-down cache never strands the returner's
+ * record; cut == 0 is the flight-completion plane of every publish flight,
  * control-only ones included (the body drains the version-covered waiter
  * stack of the releaser descriptor the token names).  version is the
  * published version the ACK covers; the credit triple is the home's next

@@ -242,11 +242,11 @@ struct arts_db_cache_s {
    * push onto pub_waiters, and every reset of the word by the flight owner
    * is an exchange, so a join is either read by that reset (and its node
    * re-drained) or lands after it (and fails the owner's landing CAS).
-   * pub_waiters holds a {version, cut record} node, in its releaser's frame
-   * or in a queued record itself, for every write half (a release's or a
+   * pub_waiters holds a {version, cut record} node, in the write half's
+   * record in its EDT's queue, for every write half (a release's or a
    * publish's) whose record is open until a covering publish is ACKed; a
    * drain pops a node before it takes the node's unit on the record and
-   * touches it no more, and the record's wait ends only after every unit of
+   * touches it no more, and the record's phase ends only after every unit of
    * the record. */
   _Atomic(unsigned int) pub_flight;
   arts_lf_stack_t pub_waiters;
@@ -354,8 +354,8 @@ struct arts_db_s {
    * exactly one of them accepts any given return.  Grants are serialized, so
    * at most one return can be outstanding and one slot suffices. */
   _Atomic(unsigned int) pending_return_from;
-  /* The reply the returner waits on, owned by the latched return: written
-   * before the latch CAS publishes the slot, read by the latch's one
+  /* The reply the returner's record awaits, owned by the latched return:
+   * written before the latch CAS publishes the slot, read by the latch's one
    * consumer after its consuming CAS. */
   uint64_t pending_return_cut;
   uint64_t pending_return_token;
