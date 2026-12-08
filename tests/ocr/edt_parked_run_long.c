@@ -14,16 +14,18 @@
  * nothing bounds how many: every satisfy must take effect, after both
  * releases, so each successor reads E's bytes and the value its satisfy
  * carried, once.  The even successors run on rank 0 and read X there; the
- * odd ones run on rank 1 and read Y, whose fetch their satisfy starts on the
- * thread that runs it.  The siblings' releases name other blocks, and E's
- * end follows them.  A final EDT on rank 0, ordered after the group of E and
- * every successor, finds every successor run once and E's bytes in X, Y and
- * each sibling.  X is a large block: its write-back's answer follows the
- * transfer of its whole length to the home.  Whether the satisfies wait, and
- * how many, follows when the answers come, which a program cannot observe:
- * the test soaks the queue as the runtime runs it, and a whitebox unit of the
- * queue forces the long parked run.  Every pair of write acquisitions of a
- * block is ordered, so the program is valid under CDAG as well.
+ * odd ones run on rank 1 and read Y there, from the copy their acquire takes
+ * on the thread that runs their satisfy (a fetch where the protocol asks the
+ * home for one, a hit where rank 1 keeps the write grant).  The siblings'
+ * releases name other blocks, and E's end follows them.  A final EDT on rank
+ * 0, ordered after the group of E and every successor, finds every successor
+ * run once and E's bytes in X, Y and each sibling.  X is a large block: its
+ * release's answer follows the transfer of its whole length to the home.
+ * Whether the satisfies wait, and how many, follows when the answers come,
+ * which a program cannot observe: the test soaks the queue as the runtime
+ * runs it, and a whitebox unit of the queue forces the long parked run.
+ * Every pair of write acquisitions of a block is ordered, so the program is
+ * valid under CDAG as well.
  *
  * A successor that never runs is reported by the test's timeout; a failed
  * check by the exit status.

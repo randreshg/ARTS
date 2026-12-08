@@ -102,19 +102,30 @@ Its skeleton:
 * *happens-before* is the transitive closure of the two, and defines when a
   write must be visible to a read of the same DB.
 
+A release whose protocol awaits another node's answer (FLUSH's write-back,
+the ``HOME`` publish of VAL and INV, INV's invalidation round, a ``PURGE``
+hand-back of the grant) completes when that answer has been handled.  Under
+``FLUSH`` and under ``VAL`` with ``RETAIN`` and ``HOME`` the call sends and
+returns, so it may return before the release has completed: the releasing
+EDT's later synchronizing operations and its later operations on the block
+(those listed in :ref:`the FLUSH section <flush_protocol>`) take effect only
+after it has, and an event the EDT satisfies therefore never exposes bytes the
+home has not acknowledged (rule (3)).  In the other cells whose release awaits
+an answer the call returns only after the release has completed.
+
 ``arts_db_downgrade_release`` is OCR 1.2.0's downgrade release
 (``ocrDbDowngradeRelease``, Section 2.6.4 of the specification): it turns
 an EDT's write hold on a DB into a read hold.  Its write half is a release,
 to which rules (1) and (3) apply: every store the EDT made to the DB before
-the call completes before the call does, and whatever acquires the DB
+the call completes before the release does, and whatever acquires the DB
 ordered after the call sees those stores.  The EDT keeps reading the DB
 until the read hold is released; a location no EDT concurrent with it
 writes keeps the EDT's view meanwhile.
 
 ARTS adds an entry OCR 1.2.0 does not have, ``arts_db_publish``: the write
 half of a release with the hold kept.  Rule (1) applies to it as to a
-downgrade's write half, and the write-back of rule (3) is done by the call:
-every store the EDT made to the DB before the call completes before the call
+downgrade's write half, and the write-back of rule (3) is the call's: every
+store the EDT made to the DB before the call completes before the publication
 does, and a DB so published may be exposed by a later satisfaction while the
 EDT still holds it for writing.  A read by an EDT ordered after the call
 returns, at every location that no write unordered with the read writes, the
@@ -455,7 +466,19 @@ writes are hardware-coherent and inter-node ones never overlap in time. A
 release bumps the version of the buffer its node's writers wrote and, under
 ``HOME``, sends the payload to the home from any other node.
 ``arts_db_publish`` does exactly that and keeps the hold, so a reader's next
-validation finds the newer version; nothing is sent under ``OWNER``.
+validation finds the newer version; nothing is sent under ``OWNER``. Under
+``HOME`` the home acknowledges the payload. With ``RETAIN`` the call does not
+wait for that and returns at once. Its payload leaves in one of the node's
+publishes of the block: at once; after the home has answered an announce, when
+the node holds no credit for a landing in the home's copy; or, when the node
+already has a publish of the block under way, in that one or in the one that
+follows it. So the payload may still be on its way out of the node after the
+call. The releasing EDT's later synchronizing operations and its later
+operations on the block take effect only after the acknowledgement has been
+handled (the operations listed in :ref:`the FLUSH section
+<flush_protocol>`); the hand-on of the grant that a release owes a revocation
+follows the acknowledgement too, so the grant never moves ahead of the bytes.
+With ``PURGE`` the call returns only after the acknowledgement.
 
 The correspondence to canonical RCU is the read-side regime: updaters
 serialized outside the read path, readers proceeding on possibly-stale
@@ -700,9 +723,15 @@ Where does a reader's copy come from — where does the canonical payload rest
 between write turns? Live under INV/VAL (``ARTS_READ_SOURCE``):
 
 * **HOME** (write-through at release) — the payload returns to the DB's home
-  at every RW release and every publish, synchronously acknowledged; the home
-  always holds a current copy and serves reads. Trades release-side flush
-  bandwidth for one-hop reads.
+  at every RW release and every publish, and the home acknowledges it; the
+  home always holds a current copy and serves reads. Under VAL·RETAIN·HOME
+  the call returns without waiting for the acknowledgement, the payload
+  possibly still on its way out of the node, and the releasing EDT's later
+  synchronizing operations and its later operations on the block take effect
+  only after the acknowledgement has been handled (the operations listed in
+  :ref:`the FLUSH section <flush_protocol>`); on the other ``HOME`` cells of
+  VAL and INV the call returns only after the acknowledgement. Trades
+  release-side flush bandwidth for one-hop reads.
 * **OWNER** (default) — no payload moves at a release or a publish: the
   canonical payload stays with the last writer, and the home directory
   forwards requesters to the owner. Trades a forwarding hop on first access

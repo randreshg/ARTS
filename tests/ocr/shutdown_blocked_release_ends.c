@@ -44,10 +44,11 @@
 ///
 /// A release that publishes, or writes back, awaits the home's answer: its
 /// worker sleeps until it comes, or, where the release opens a cut in its
-/// EDT's queue instead (FLUSH), the call returns and the EDT's later
-/// synchronizing operations and its later operations on the block are held
-/// until it comes.  A publish flight's acknowledgement completes the flight
-/// and wakes every waiter whose version it covers; the clear-to-send that
+/// EDT's queue instead (FLUSH's write-back, VAL·RETAIN·HOME's publish), the
+/// call returns and the EDT's later synchronizing operations and its later
+/// operations on the block are held until it comes.  A publish flight's
+/// acknowledgement completes the flight and answers every waiter whose
+/// version it covers; the clear-to-send that
 /// names a landing in the home's copy to a releasing rank that holds none,
 /// FLUSH's acknowledgement and a PURGE grant return name what awaits them by
 /// pointer.  Once a rank's shutdown begins, that answer may never arrive (the

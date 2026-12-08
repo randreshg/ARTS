@@ -451,7 +451,7 @@ void arts_send_db_grant_request(struct arts_db_cache_s *cache);
  * releaser's publish flight.  Every send is control-only: a same-rank send is
  * the ordering round of a releaser whose buffer is the canonical copy, and a
  * remote one is an announce (txid==0) or a commit (txid!=0) — the payload
- * travels one-sided between them, see arts_db_publish_sync. */
+ * travels one-sided between them, PUT by the publish flight. */
 /* return_grant rides a PAYLOAD COMMIT leg only: it tells the home that the
  * releaser has given the write right back, and the home may act on that no
  * earlier than the moment these bytes have landed. */

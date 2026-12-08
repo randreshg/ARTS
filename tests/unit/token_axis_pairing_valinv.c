@@ -82,7 +82,9 @@
  *               retired descriptor; the home's flight relaunched by its ACK
  *               and landed inside the relaunched publish (INV: by its own
  *               round's ACK, which arrives while the round is still
- *               sending);
+ *               sending); where a write half's record lies in its EDT's
+ *               queue, its pin is dropped by the continuation that the
+ *               ACK's unit runs after the landing, and the record closes;
  *   the teardown sweep: one count per open axis;
  *   a self-send on a retired home descriptor (the grant request, the
  *               publish, the snapshot or INV request, the grant invalidate,
@@ -146,6 +148,12 @@ static void self_leave(void);
 #endif
 #endif
 #include "utils/shared.c"
+#if ARTS_PUB_CUT
+/* Where the cell's write halves are records in the releasing EDT's queue,
+ * the queue is compiled in; the rank's end never begins here. */
+#define ARTS_EDT_QUEUE_RANK_END() false
+#include "edt_queue.c"
+#endif
 
 #include <fcntl.h>
 #include <signal.h>
@@ -2346,13 +2354,58 @@ static void ack_remote_invalidate(void) {
 }
 #endif
 
+#if ARTS_PUB_CUT
+/* The EDT whose queue holds a scenario's write-half records, run by this
+ * thread; freed with its queue block at its last count. */
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt = NULL;
+static struct arts_edt_s *g_qedt;
+static int g_qedt_freed;
+static void qedt_deleter(void *p) {
+  if (p != g_qedt) {
+    fail("the EDT's deleter ran on another object");
+  }
+  g_qedt_freed++;
+  arts_edt_queue_free(g_qedt->q);
+  free(p);
+}
+/* The EDT, with its install's count and its runnable phase's. */
+static void qedt_begin(void) {
+  g_qedt = (struct arts_edt_s *)calloc(1, sizeof(*g_qedt));
+  g_qedt->edt_type = ARTS_EDT_CPU;
+  g_qedt->self_cb = arts_shared_make(g_qedt, qedt_deleter);
+  (void)arts_shared_copy(g_qedt->self_cb);
+  g_qedt_freed = 0;
+}
+/* The EDT ends, every record of its queue closed: its END claim puts the
+ * runnable phase's count down, and its install's count is the last. */
+static void qedt_end(void) {
+  arts_current_edt = g_qedt;
+  if (arts_edt_queue_end(g_qedt->q)) {
+    arts_shared_ptr_t r = g_qedt->self_cb;
+    arts_shared_release(&r);
+  }
+  arts_current_edt = NULL;
+  if (g_qedt_freed != 0) {
+    fail("the EDT went before its install's count");
+  }
+  arts_shared_ptr_t h = g_qedt->self_cb;
+  arts_shared_release(&h);
+  if (g_qedt_freed != 1) {
+    fail("the EDT's queue kept a count on it");
+  }
+}
+#endif
+
 /* A release landed after the home's flight left, so the flight's ACK
  * relaunches it, under the flight's count alone.  The relaunched publish's
  * body acknowledges it inline, landing the flight and dropping that count.
  * Under INV that ACK ends the relaunched round, which retires REQ's copy and
  * whose ack arrives while the round is still sending, and the round's
  * finisher still ends its hold on the descriptor afterwards.  The deleter may
- * run only once the publish's body has returned. */
+ * run only once the publish's body has returned.  Where the release's record
+ * lies in its EDT's queue, it holds a pin on the descriptor of its own,
+ * which its continuation, run by the unit the inline ACK takes after its
+ * landing, drops inside that body. */
 static void home_flight_relaunch_lands(void) {
 #ifdef ARTS_VALIDITY_INV
   begin("home's relaunched flight landed by its own round's ACK", GUID_SIZED,
@@ -2367,6 +2420,24 @@ static void home_flight_relaunch_lands(void) {
 #endif
   atomic_store_explicit(&cache->pub_flight, 1u, memory_order_relaxed);
   arts_db_axis_take(g_db);
+#if ARTS_PUB_CUT
+  /* A joiner's record, as its frame leaves it: in its EDT's queue, its pin
+   * and its waiter at version 2 charged before the push, its frame's unit
+   * dropped. */
+  qedt_begin();
+  struct arts_cut_s *rec = arts_edt_queue_open_cut(
+      &g_qedt->q, g_qedt->self_cb, NULL, cache->db_guid, ARTS_CUT_PUBLISH);
+  rec->q.held.pin = arts_shared_copy(g_db->self_cb);
+  rec->edge = false;
+  rec->q.waiter.version = 2u;
+  rec->q.waiter.cut = rec;
+  rec->q.gate.cut = rec;
+  arts_cut_charge(rec, 1u);
+  arts_lf_stack_push(&cache->pub_waiters, &rec->q.waiter.link);
+  if (arts_cut_frame_drop(rec)) {
+    fail("the frame's drop found the waiter's unit already taken");
+  }
+#else
   struct arts_cut_s cut;
   arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
   arts_cut_charge(&cut, 1u);
@@ -2378,6 +2449,7 @@ static void home_flight_relaunch_lands(void) {
   if (arts_cut_frame_drop(&cut)) {
     fail("the frame's drop found the waiter's unit already taken");
   }
+#endif
   struct arts_db_publish_ack_args_s a = {.db_guid = cache->db_guid,
                                          .token = arts_db_token(g_db),
                                          .cut = 0u,
@@ -2396,11 +2468,20 @@ static void home_flight_relaunch_lands(void) {
     fail("the relaunched round retired no copy");
   }
 #endif
+#if ARTS_PUB_CUT
+  if (atomic_load_explicit(&rec->done, memory_order_relaxed) != 1u ||
+      atomic_load_explicit(&rec->due, memory_order_relaxed) != 0u ||
+      rec->q.held.pin != NULL) {
+    fail("the release behind the flight was not closed");
+  }
+  qedt_end();
+#else
   if (sem_trywait(&cut.sem) != 0) {
     fail("the release behind the flight was not woken");
   }
   arts_cut_close(&cut);
   free(w);
+#endif
   end_dropped(0);
 }
 #endif
@@ -2424,10 +2505,31 @@ static void write_self_front(void) {
 
 #if PUBLISHES
 /* A home releaser's flight: its publish runs on the home's descriptor and is
- * acknowledged on the same descriptor, inline. */
+ * acknowledged on the same descriptor, inline.  Where the write half's record
+ * lies in its EDT's queue, the inline ACK lands the flight and takes the
+ * waiter's and the gate's units, the frame's own drop closes the record, and
+ * the record's pin and the flight's count are both gone when the call
+ * returns. */
 static void flight_landed(void) {
   begin("publish flight closed by its ACK", GUID_SIZED, true);
+#if ARTS_PUB_CUT
+  qedt_begin();
+  arts_current_edt = g_qedt;
+  arts_db_publish_cut(&g_db->cache, 1u, false);
+  arts_current_edt = NULL;
+  struct arts_edt_queue_entry_s *e =
+      atomic_load_explicit(&g_qedt->q->first, memory_order_relaxed);
+  if (e == NULL || e->obj != g_db->cache.db_guid ||
+      atomic_load_explicit(&e->stage, memory_order_relaxed) !=
+          ARTS_EDT_QUEUE_RETIRED ||
+      atomic_load_explicit(&e->u.cut.done, memory_order_relaxed) != 1u ||
+      e->u.cut.q.held.pin != NULL) {
+    fail("the write half's record did not close on its call");
+  }
+  qedt_end();
+#else
   (void)arts_db_publish_sync(&g_db->cache, 1u, false);
+#endif
   if (atomic_load_explicit(&g_db->cache.pub_flight, memory_order_relaxed) !=
       0u) {
     fail("the flight did not land");

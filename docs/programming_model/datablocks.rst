@@ -107,21 +107,23 @@ coherence; the application orders conflicting accesses with events (full DRF
 for the non-coherent storage kinds).
 
 The runtime moves and replicates a DataBlock's payload with plain copies, and
-it may take such a copy while an EDT that is not ordered with the copy's
-reader is writing the block — a read served from a node where an unordered
-writer is still running, or a release's or a publish's payload landing in the
-copy that an unordered reader on the block's home is reading.  A plain copy is
-atomic at no granularity, so a word written while it is copied may be observed
-partly old and partly new, as a value no EDT wrote.  A read of a word is
-stable when every write to the word is ordered with the read by
+it may take such a copy while an EDT that is not ordered with the copy's reader
+is writing the block — a read served from a node where an unordered writer is
+still running, a release's or a publish's payload landing in the copy that an
+unordered reader on the block's home is reading, or a publish's payload leaving
+its node while the publishing EDT, which keeps its hold and whose later writes
+no reader of that publication is ordered with, goes on writing the block.  A
+plain copy is atomic at no granularity, so a word written while it is copied
+may be observed partly old and partly new, as a value no EDT wrote.  A read of
+a word is stable when every write to the word is ordered with the read by
 happens-before; another EDT's write is ordered with it only through
 acquisitions and publications, by happening before a publication (a release, a
 downgrade's write half or a publish) that happens before the acquisition that
 reads, or after that acquisition's release.  Any other read is a data race,
 whose value the memory model leaves unspecified.  A correct program makes only
-stable reads, or does not depend on the values its other reads return.
-Ordered accesses are unaffected: an acquisition ordered after a write never
-receives a copy that raced that write.
+stable reads, or does not depend on the values its other reads return.  Ordered
+accesses are unaffected: an acquisition ordered after a write never receives a
+copy that raced that write.
 
 Creating a DataBlock
 --------------------

@@ -2,8 +2,8 @@
  *
  * The cut record's counters and the post of its semaphore (cut.h).  A unit
  * here only posts, on a record its frame sleeps on; a queued record's answers
- * take their units with arts_edt_queue_unit, and its semaphore is never
- * initialised, posted or destroyed.
+ * take their units with arts_edt_queue_unit and arts_edt_queue_cts_unit,
+ * and its semaphore is never initialised, posted or destroyed.
  */
 
 #include <assert.h>
@@ -20,15 +20,16 @@ void arts_cut_open(struct arts_cut_s *cut, enum arts_cut_site_e site,
   atomic_init(&cut->done, (uint8_t)0);
   cut->site = (uint8_t)site;
   cut->queued = queued ? 1 : 0;
-  cut->name = 0;
+  cut->edge = false;
   cut->landing.addr = 0;
   cut->landing.key = 0;
   cut->landing.txid = 0;
   cut->landing.cookie = 0;
   if (queued) {
-    cut->held.pin = NULL;
-    cut->held.source = NULL;
+    cut->q.held.pin = NULL;
+    cut->q.held.source = NULL;
   } else {
+    cut->name = 0;
     sem_init(&cut->sem, 0, 0);
   }
 }
@@ -64,7 +65,8 @@ bool arts_cut_cts_unit(struct arts_cut_s *cut) {
   /* This unit, not yet taken, keeps the CTS counter above zero, and the
    * frame's unit on due keeps the record open; `queued` was written before
    * the record was exposed to any answer. */
-  assert(!cut->queued && "a queued record takes no CTS unit");
+  assert(!cut->queued &&
+         "a queued record's CTS unit is arts_edt_queue_cts_unit");
   uint32_t was = atomic_fetch_sub_explicit(&cut->cts, 1u, memory_order_acq_rel);
   assert(was != 0u && "a CTS's unit was charged before it could exist");
   if (was != 1u) {

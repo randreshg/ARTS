@@ -48,6 +48,7 @@
 #include "arts/counter/counter.h" /* arts_handler_time_sync_* */
 #include "arts/db.h"
 #include "arts/edt.h"
+#include "arts/edt_queue.h" /* a queued record's CTS unit */
 #include "arts/event.h"
 #include "arts/gas/route_table.h" /* the notice's lookup (CACHE_DESTROY) */
 #include "arts/memory/regpool.h" /* push-rendezvous landing alloc */
@@ -571,6 +572,25 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh PUBLISH_CTS Received");
     struct arts_msg_publish_cts_packet_s *pack =
         (struct arts_msg_publish_cts_packet_s *)(packet);
+#if ARTS_PUB_CUT
+    /* An answer by pointer identity — the unit of the claimer's queued cut
+     * record on its CTS counter.  Cache-independent: write the landing
+     * fields, THEN take the unit (its release half publishes them to the
+     * thread that takes the counter to zero).  The unit that does, this one
+     * or the frame's own drop, sends the PUT and the commit leg; the record
+     * stays open across them, its gate's unit owed to the commit's ACK.  A
+     * unit that leaves the counter above zero touches the record no more. */
+    struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)pack->cut;
+    if (cut != NULL) {
+      cut->landing.addr = pack->landing.addr;
+      cut->landing.key = pack->landing.key;
+      cut->landing.txid = pack->landing.txid;
+      cut->landing.cookie = pack->landing.cookie;
+      if (arts_edt_queue_cts_unit(cut)) {
+        arts_db_publish_cleared(cut);
+      }
+    }
+#else
     /* An answer by pointer identity — the unit of the claimer's cut record
      * on its CTS counter.  Cache-independent: write the landing fields, THEN
      * take the unit (its release half publishes them to the frame), even if
@@ -584,6 +604,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
       cut->landing.cookie = pack->landing.cookie;
       (void)arts_cut_cts_unit(cut);
     }
+#endif
     break;
   }
 #endif /* arm dispatch for MSG_DB_PUBLISH_CTS */

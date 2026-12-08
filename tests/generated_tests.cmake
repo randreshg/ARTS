@@ -524,7 +524,8 @@ endif()
 # the landing it asks the home for, never gets it when the shutdown overtakes
 # the answer: where the release puts its worker to sleep, that worker stays
 # blocked until the process ends, and where it opens a cut in its EDT's queue
-# instead (FLUSH), the operations held behind the cut never run.  Nothing on
+# instead (FLUSH's write-back, VAL·RETAIN·HOME's publish), the operations held
+# behind the cut never run.  Nothing on
 # the way out waits for either, so every rank still ends with status 0.  A
 # release under HOME, the invalidation arm's release round and FLUSH's
 # write-back await an acknowledgement; a release whose bytes travel with it,
@@ -563,20 +564,23 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
         FAIL_REGULAR_EXPRESSION "${_blocked_fail}")
 endforeach()
 endif()
-# The form without the away creators, on the cell whose releases open a cut
+# The form without the away creators, on the cells whose releases open a cut
 # in their EDT's queue instead of putting their worker to sleep for the
-# home's answer (FLUSH): its end leaves no create homed on another rank
-# pending either, so no thread of any rank is still in a runtime call when
-# the end stops it, and every rank's teardown runs its walk.  A skip of any
-# form, a thread still running included, fails it, and so does a walk's
-# violation; the walk's count line is legal, the shutdown leaving work undone
-# by design.  The form judges a release only in a run whose end overtakes a
-# write-back's answer, which the burst makes likely and nothing forces; that
-# the release returns with its answer outstanding is forced, on one thread,
-# by flush_write_back_chain.  The skip lines exist only with the teardown at
-# log level 3.
-if(ARTS_VALIDITY STREQUAL "FLUSH" AND ARTS_DEBUG_TEARDOWN AND
-   ARTS_LOG_LEVEL GREATER_EQUAL 3)
+# home's answer (FLUSH's write-back, VAL·RETAIN·HOME's publish): its end
+# leaves no create homed on another rank pending either, so no thread of any
+# rank is still in a runtime call when the end stops it, and every rank's
+# teardown runs its walk.  A skip of any form, a thread still running
+# included, fails it, and so does a walk's violation; the walk's count line is
+# legal, the shutdown leaving work undone by design.  The form judges a
+# release only in a run whose end overtakes its answer, which the burst makes
+# likely and nothing forces; that the release returns with its answer
+# outstanding is forced, on one thread, by flush_write_back_chain and
+# publish_flight_chain.  The skip lines exist only with the teardown at log
+# level 3.
+if((ARTS_VALIDITY STREQUAL "FLUSH" OR
+    (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+     ARTS_READ_SOURCE STREQUAL "HOME")) AND
+   ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
 foreach(_v 2n_9w_1p 2n_8w_2p)
     arts_test_cfg(_cfg ${_v})
     arts_add_multinode_test(shutdown_blocked_release_ends_nocreate_${_v}
@@ -611,20 +615,26 @@ endforeach()
 endif()
 
 # An EDT off two blocks' home releases a small one and then a large one, each
-# write-back opening a cut in the EDT's queue, then satisfies a slot of each
-# of 4,096 successors, half on the home and half on its own rank, and
-# releases 64 sibling blocks: a satisfy issued while a cut is open waits
-# behind it, and the thread that closes the cut runs every one waiting; a
-# successor on the home reads the large block's released bytes there and one
-# on the writer's rank fetches the small block's; the siblings' releases, of
-# other blocks, run at their call, and the EDT's end waits behind their cuts.
-# A final EDT after the group of all of them finds every successor run once
-# and the writer's bytes, and the shutdown is quiescent.  How many satisfies
-# wait follows when the answers come, which the program cannot see: a soak of
-# the queue as the runtime runs it, the long parked run being forced on one
-# thread by the queue's whitebox unit.  Registered on the cells whose releases
-# cut: FLUSH (its write acquisitions are ordered, a CDAG program).
-if(ARTS_VALIDITY STREQUAL "FLUSH")
+# release opening a cut in the EDT's queue, then satisfies a slot of each of
+# 4,096 successors, half on the home and half on its own rank, and releases
+# 64 sibling blocks: a satisfy issued while a cut is open waits behind it,
+# and the thread that closes the cut runs every one waiting; a successor on
+# the home reads the large block's released bytes there and one on the
+# writer's rank reads the small block's (FLUSH: a fetch, which the thread
+# running its satisfy starts; VAL·RETAIN·HOME: a local hit, the writer's rank
+# keeping the write grant); the siblings' releases, of other blocks, run at
+# their call, and the EDT's end waits behind their cuts.  A final EDT after
+# the group of all of them finds every successor run once and the writer's
+# bytes, and the shutdown is quiescent.  How many satisfies wait follows when
+# the answers come, which the program cannot see: a soak of the queue as the
+# runtime runs it, the long parked run being forced on one thread by the
+# queue's whitebox unit.  Registered on the cells whose releases cut: FLUSH
+# (its write acquisitions are ordered, a CDAG program; each write-back cuts)
+# and VAL·RETAIN·HOME (each release off the home publishes the bytes through
+# a cut, its first flight of each block asking the home for a landing).
+if(ARTS_VALIDITY STREQUAL "FLUSH" OR
+   (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+    ARTS_READ_SOURCE STREQUAL "HOME"))
 add_arts_test(edt_parked_run_long)
 register_multinode_test(edt_parked_run_long TIMEOUT 120
                         VARIANTS 2n_9w_1p 2n_8w_2p)

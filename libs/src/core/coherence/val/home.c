@@ -31,7 +31,7 @@
 /* ===== 8-case acquire dispatch (HOME) ================================
  * Whole arts_handler_db_acquire body for the HOME build.  Diverges from OWNER
  * only on the RO-has-local-data predicate (HOME: is_home||is_owner — home
- * always holds current data via synchronous PUBLISH).  The remote-RO,
+ * always holds current data via the acknowledged PUBLISH).  The remote-RO,
  * RW-local-fast, and remote-RW paths are the shared helpers
  * (coherence/coherence.c / coherence/grant.c). */
 void arts_handler_db_acquire(void *item, void *args) {
@@ -99,7 +99,7 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
 }
 
 /* ===== release_rw (HOME arm) ========================================
- * The HOME read source keeps home's RO copy fresh with a pure synchronous
+ * The HOME read source keeps home's RO copy fresh with an acknowledged
  * PUBLISH in every non-home write half, a release's or a publish's (home
  * owners already hold the canonical buffer).  Ownership moves on the grant
  * plane: under RETAIN a separate owner→owner ship
@@ -107,6 +107,90 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
  * is pending, as in the OWNER arm; under PURGE the right goes back to the
  * home, on the publish's commit leg when it can.  The drain-now / confirm-ack
  * divergence lives only in the GRANT_RESPONSE / CONFIRM handlers, not here. */
+#if ARTS_PUB_CUT
+/* The write half: the bump and, off the home, the publish, a record in the
+ * calling EDT's queue whose continuation, for a release (`releasing`), is the
+ * release's count-dropping edge: it runs once the home acknowledged the
+ * bytes, so the write right never moves ahead of them.  The retention here
+ * hands the right on only when revoked, so a release takes no hand-back
+ * claim.  Returns whether it published: a release's edge then belongs to the
+ * record, and otherwise to the caller. */
+static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
+                                                  void *payload,
+                                                  bool releasing) {
+#ifndef NDEBUG
+  if (payload != NULL) {
+    arts_shared_ptr_t chk = arts_db_buf_acquire(cache);
+    bool installed = arts_shared_get(chk) == arts_db_buf_from_data(payload);
+    arts_db_buf_release(&chk);
+    if (!installed) {
+      ARTS_ERROR("db: DB[Guid:%lu] write turn's buffer is not the installed "
+                 "one",
+                 (unsigned long)cache->db_guid);
+    }
+  }
+#endif
+  /* The buffer for the version bump: while this rank holds a write turn the
+   * installed buffer is the one the turn's payload names, and the EDT's ref
+   * keeps it alive across the release (release_one_dep drops it after).  Only
+   * a creator's hold (or a block with no bytes) passes no payload and loads
+   * the slot, scoped to this half. */
+  arts_shared_ptr_t buf_h = NULL;
+  struct arts_db_buffer_s *buf = arts_db_buf_from_data(payload);
+  if (buf == NULL) {
+    buf_h = arts_db_buf_acquire(cache);
+    buf = (struct arts_db_buffer_s *)arts_shared_get(buf_h);
+  }
+  uint64_t new_version = 0;
+  if (buf != NULL) {
+    new_version =
+        atomic_fetch_add_explicit(&buf->version, 1u, memory_order_acq_rel) + 1u;
+  }
+  bool is_home = (arts_guid_get_rank(cache->db_guid) == arts_global_rank_id);
+  /* A non-home owner's bytes go to the home's canonical copy; a home owner
+   * writes that copy in place. */
+  bool will_publish = (!is_home && buf != NULL);
+  if (will_publish) {
+    /* The flight pins its own source ref; this caller's ref only covers the
+     * version bump above. */
+    arts_db_publish_cut(cache, new_version, releasing);
+  }
+  arts_db_buf_release(&buf_h);
+  return will_publish;
+}
+
+/* A create's hold is this arm's ordinary write hold, taken when the block was
+ * made; the bytes under it are the cache's own, so the release needs no
+ * pointer to them. */
+void arts_db_release_created(struct arts_db_cache_s *cache) {
+  arts_db_release_rw(cache, NULL);
+}
+
+void arts_db_publish_created(struct arts_db_cache_s *cache) {
+  arts_db_publish_rw(cache, NULL);
+}
+
+void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
+  /* Defensive: no local hold to drop means our acquire never bumped ownership;
+   * decrementing would underflow. */
+  if (arts_db_grant_release_skip(cache)) {
+    return;
+  }
+  /* The count-dropping edge, and the ship a revoked grant owes at it, after
+   * the bytes reached the home: the publish's record runs it, or, with no
+   * publish, this frame. */
+  if (!release_write_half(cache, payload, true)) {
+    arts_db_grant_release_commit(cache);
+  }
+}
+
+void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
+  if (arts_db_grant_release_skip(cache)) {
+    return;
+  }
+  (void)release_write_half(cache, payload, false);
+}
+#else
 /* The write half: the bump and the publish.  Only a release (`releasing`)
  * takes the hand-back claim; it returns whether the claim was won, and
  * `*carried` whether this half's own flight carried the hand-back.  A
@@ -209,6 +293,7 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
   bool carried = false;
   (void)release_write_half(cache, payload, false, &carried);
 }
+#endif /* ARTS_PUB_CUT */
 
 /* ===== cache_s lifecycle (HOME) ======================================
  * Construct: the HOME read source's own fields (the pending_rw Treiber stack,
@@ -391,7 +476,8 @@ void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
  * stamp alone (release-store, sequenced after the {commit packet, write
  * completion} pairing — "landing valid" precedes the stamp).  The pairing
  * holds the home descriptor the publish ran on, so the ACK always fires: the
- * releaser blocks on it, which keeps the block's destroy behind it. */
+ * release awaits it, by its frame's sleep or by its record in its EDT's
+ * queue, which keeps the block's destroy behind it. */
 struct pub_landed_ctx_s {
   arts_shared_ptr_t db_h;
   uint64_t version;
@@ -482,7 +568,7 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
   }
   /* Commit: the dirty bytes were PUT in place into the stable buffer.  Pair
    * with the write completion — either arrival order — then stamp the
-   * version and ACK the blocked releaser. */
+   * version and ACK the release that awaits it. */
   struct pub_landed_ctx_s *ctx =
       (struct pub_landed_ctx_s *)arts_malloc(sizeof(*ctx));
   ctx->db_h = arts_shared_copy(arts_db_of_cache(cache)->self_cb);
@@ -507,9 +593,12 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * contract) is never woken, and the cb deleter frees the cache once every
  * count drains.  The queued ownership requesters are NOT drained for the
  * roster: the FIFO has exactly one consumer — the rank holding the transfer
- * baton — and the roster is complete without them.  No release is waited for: every release that sends
- * the home anything (a publish, a hand-back) blocks until the home ACKs it, so
- * under the destroy contract none arrives after the destroy.  Where the home
+ * baton — and the roster is complete without them.  No release is waited
+ * for: every release that sends the home anything (a publish, a hand-back)
+ * keeps its EDT's destroy of the block, and the events that order another
+ * EDT's destroy after it, behind the home's ACK — by its frame's sleep or by
+ * its record in the EDT's queue — so under the destroy contract none arrives
+ * after the destroy.  Where the home
  * revokes, a transfer's CONFIRM can: nothing gates on it, so the new owner's
  * writers may run, release, and be followed by the destroy before it lands.
  * It reaches the retired descriptor through its home token, which the baton

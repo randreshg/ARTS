@@ -89,8 +89,8 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
 #endif
   /* Remote: the packet is control-only in every phase — announce
    * (data_size>0, txid 0), commit (txid set), or a data-less ordering round
-   * (data_size 0).  The dirty payload itself travels one-sided
-   * (arts_db_publish_sync PUTs it between announce and commit). */
+   * (data_size 0).  The dirty payload itself travels one-sided (the publish
+   * flight PUTs it between announce and commit). */
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 

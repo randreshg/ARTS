@@ -747,26 +747,33 @@ endfunction()
 # tests/tsan/residue_tests.cmake, in the cells whose residue kind reaches that
 # test's residue shapes, with the suppressions of those shapes:
 # residue_send.supp when every shape is a send-side copy of the provider (R1,
-# R2, R4), and residue_send_land.supp, which adds its receive-side copies, when
-# a shape is a landing (R3, R5).  An exclusion arm has no residue.  Every other
-# test keeps the provider's frames visible.  The suppressions are appended to
-# the caller's TSAN_OPTIONS, and the launcher's ranks inherit the test's
-# environment.
+# R2, R4, R6), and residue_send_land.supp, which adds its receive-side copies,
+# when a shape is a landing (R3, R5).  An exclusion arm has no residue.  Every
+# other test keeps the provider's frames visible.  The suppressions are
+# appended to the caller's TSAN_OPTIONS, and the launcher's ranks inherit the
+# test's environment.
 #
 # The residue kind of a cell, and the shapes it can reach: the OWNER read
 # source serves a read from the owner (R1); the HOME read source also
 # publishes from a writer's rank (R2) and lands in the home's buffer (R3);
-# FLUSH fetches the home's line (R4) and writes it back in place (R5).
+# FLUSH fetches the home's line (R4) and writes it back in place (R5).  Where
+# a publish returns before its payload has been sent, the publishing EDT's
+# later writes can overlap that send (R6): FLUSH's write-back, and the
+# write-through publish of VAL/RETAIN/HOME, which does not wait for its
+# acknowledgement.
 function(arts_tsan_residue_kind out_kind out_shapes cell)
     if(cell MATCHES "^(VAL|INV)/RETAIN/OWNER$")
         set(${out_kind} OWNER PARENT_SCOPE)
         set(${out_shapes} R1 PARENT_SCOPE)
+    elseif(cell STREQUAL "VAL/RETAIN/HOME")
+        set(${out_kind} HOME PARENT_SCOPE)
+        set(${out_shapes} R1 R2 R3 R6 PARENT_SCOPE)
     elseif(cell MATCHES "^(VAL|INV)/(RETAIN|PURGE)/HOME$")
         set(${out_kind} HOME PARENT_SCOPE)
         set(${out_shapes} R1 R2 R3 PARENT_SCOPE)
     elseif(cell STREQUAL "FLUSH")
         set(${out_kind} FLUSH PARENT_SCOPE)
-        set(${out_shapes} R4 R5 PARENT_SCOPE)
+        set(${out_shapes} R4 R5 R6 PARENT_SCOPE)
     else()
         set(${out_kind} "" PARENT_SCOPE)
         set(${out_shapes} "" PARENT_SCOPE)
@@ -1802,6 +1809,25 @@ if(ARTS_VALIDITY STREQUAL "FLUSH")
     arts_grant_home_unit(flush_home_teardown 30)
     arts_grant_home_unit(flush_write_back_chain 30)
 endif()
+# publish_flight_chain: a publishing write half whose record lies in the
+# releasing EDT's queue, through the flight's, the arm's, the grant plane's,
+# the queue's and the record's sources and the transport's dispatcher, with
+# the wire stubbed: every order of the CTS and the acknowledgement against
+# the frame's drops, the CTS counter's zero-taker sending the PUT and the
+# commit once, the covered records' units taken after the handler's landing
+# or relaunch, a joiner at a later version relaunched for, the release's edge
+# once (never for a publish) with its ship at the zero count, a parked write
+# half run at its turn, each PUT's own count on its buffer, records the end
+# cut swept; where the injection hooks are compiled, also the steps' own
+# check of the units' place, a joiner covered by the flight it joined with two
+# EDTs' records closed by one acknowledgement, a join between the handler's
+# drain and its landing, and a waiter covered before its frame looked.  Only
+# the cell whose write halves publish through queued records compiles that
+# frame.
+if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+   ARTS_READ_SOURCE STREQUAL "HOME")
+    arts_grant_home_unit(publish_flight_chain 30)
+endif()
 # The destroy round's last decrement under real threads, through the round's
 # own source: two answers let go together on a round's last two units, and
 # frames racing their own answers for the last one.  A decrement that leaves
@@ -2718,6 +2744,47 @@ if(ARTS_DEBUG_INJECTION AND
     unset(_variant)
     unset(_shapes)
     unset(_cfg)
+endif()
+
+# A publish flight's acknowledgement takes the units of the records it
+# covered only after its landing or its relaunch, on the cell whose write
+# halves are records in their EDT's queue: rank 1's publish-flight steps
+# (arts_db_publish_step_hook) are read there, each acknowledgement held at
+# its entry until the frames it races dropped their own units, and at the
+# handler's LOOKED, LANDED and RELAUNCHED steps every record it covers must
+# still owe its units; each round's checker, after the records' parked
+# satisfies, finds them closed.  Alternate rounds land and relaunch.  Each
+# hold is bounded by the program's second argument, which a ThreadSanitizer
+# tree scales with its TIMEOUT, so a round that does not form fails the run.
+# The last checker ends the run once the releasers' parked satisfies ran, not
+# after those EDTs' ends, which wait behind the same records: the end can
+# overtake them, so the walk's count line is legal here.  A violation fails
+# the test, and so do a skipped walk and a count line that shows a runnable
+# EDT or a parked message left.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "VAL" AND
+   ARTS_RETENTION STREQUAL "RETAIN" AND ARTS_READ_SOURCE STREQUAL "HOME")
+    add_arts_test(pub_ack_units_after_transition)
+    set(_pa_hold_ms 10000)
+    set(_pa_timeout 120)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_pa_hold_ms 60000)
+        set(_pa_timeout 600)
+    endif()
+    register_multinode_test(pub_ack_units_after_transition
+        TIMEOUT ${_pa_timeout} ARGS 20 ${_pa_hold_ms}
+        VARIANTS 2n_9w_1p 2n_8w_2p)
+    set(_pa_fail "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+        "QUIESCENCE-DEBUG: [^\n]*(queued_edts|ooo)=[1-9]"
+        "teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_properties(pub_ack_units_after_transition_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION
+                "PASS: pub_ack_units_after_transition: 20 rounds"
+            FAIL_REGULAR_EXPRESSION "${_pa_fail}")
+    endforeach()
+    unset(_pa_fail)
+    unset(_pa_hold_ms)
+    unset(_pa_timeout)
 endif()
 
 if(ARTS_TEST_REFERENCE_TREE)

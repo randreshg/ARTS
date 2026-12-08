@@ -574,8 +574,10 @@ reference  regpool_round_open  store  done  -/1  -
 # acquire against the continuation's release store (cut.c), so a record is
 # retired only after its continuation's last step.  The record's `due` is
 # decremented by each answer's unit with acq_rel, and the unit that reads 1
-# runs the continuation.  The block's words are initialised before the block is
-# reachable by any other thread.
+# runs the continuation; a queued record's CTS counter `cts` is decremented by
+# the CTS's unit the same way, which publishes the landing the CTS wrote to
+# the thread whose unit, or the frame's own drop, reads 1.  The block's words
+# are initialised before the block is reachable by any other thread.
 reference  arts_edt_queue_append    rmw    qw              1/1  acq_rel
 reference  arts_edt_queue_continue  rmw    qw              1/1  acq_rel
 reference  arts_edt_queue_end       rmw    qw              1/1  acq_rel
@@ -599,4 +601,5 @@ reference  arts_edt_queue_sweep     load   stage           -/1  -
 reference  queue_advance            load   done            1/1  acquire
 reference  arts_edt_queue_sweep     load   done            -/1  -
 reference  arts_edt_queue_unit      rmw    due             1/1  acq_rel
+reference  arts_edt_queue_cts_unit  rmw    cts             1/1  acq_rel
 reference  arts_edt_queue_continue  call   arts_cut_close  -/1  -

@@ -267,6 +267,14 @@ struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
  * False: the record is no longer the caller's; it touches it no more. */
 bool arts_edt_queue_unit(struct arts_cut_s *cut);
 
+/* The CTS's unit on a queued record's CTS counter (cut.h), after the CTS
+ * wrote its landing into the record.  True when it took the counter to zero:
+ * the caller runs what follows the CTS.  False: the frame's own drop on that
+ * counter will; the caller touches the record no more.  Whichever runs it,
+ * the record stays open across it: an answer still owed on due waits for
+ * what follows the CTS. */
+bool arts_edt_queue_cts_unit(struct arts_cut_s *cut);
+
 /* The continuation of a record whose due a unit took to zero: runs `cont`
  * (none when NULL); unless it re-charged the record, stores done, claims, and
  * advances when the claim finds the baton free and FINAL clear; and drops the

@@ -399,8 +399,10 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
 /*--- Release path --------------------------------------------------------
  *
  * Each arm defines its own RW release.  Under VAL and INV it is two steps in
- * sequence.  The write half bumps the buffer's version, publishes where the
- * arm does and waits for that publish's ACK — VAL·HOME ships the payload to
+ * sequence.  The write half bumps the buffer's version and publishes where
+ * the arm does, and what follows awaits that publish's ACK (the frame sleeps
+ * for it, or the release's record lies in its EDT's queue and the ACK's unit
+ * runs what follows) — VAL·HOME ships the payload to
  * the home from any other rank; INV, on a run of several ranks, asks the home
  * for the release's invalidation round, carrying the payload under HOME from
  * a rank other than the home (on a run of one rank no round has a target, so
@@ -457,7 +459,8 @@ void arts_db_join_read(struct arts_db_cache_s *cache);
 
 /* Synchronous publish to the DB's home: the releases of {VAL,INV}·HOME,
  * which ship the payload, and INV·OWNER's release, whose publish is
- * control-only (the invalidation-round request).  Registers the caller as a
+ * control-only (the invalidation-round request), on a cell whose write
+ * halves' records sleep (cut.h, ARTS_PUB_CUT 0).  Registers the caller as a
  * version-covered waiter on the cache's publish flight: at most one publish is
  * in flight per (DB, rank), a payload flight ships the cache buffer's CURRENT
  * bytes under its current version, and releases that land mid-flight coalesce
@@ -471,6 +474,25 @@ void arts_db_join_read(struct arts_db_cache_s *cache);
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
                           bool hand_back);
+/* The same publish where a cell's write halves are records in the releasing
+ * EDT's queue (cut.h, ARTS_PUB_CUT 1), in place of arts_db_publish_sync: the
+ * frame opens its record in the calling EDT's queue (edt_queue.h), pins the
+ * block's descriptor for it, registers its waiter, claims or joins the
+ * flight, drops its own unit and returns.  The EDT's later synchronizing
+ * operations and its later operations on the block wait behind the record
+ * until an acknowledged publish covers `version` and, for a claimer, its own
+ * flight is acknowledged; the thread whose unit closes the record then runs,
+ * when `edge`, the release's count-dropping edge
+ * (arts_db_grant_release_commit), with whatever ship its zero edge owes, and
+ * the operations parked behind the record.  A credit-less claimer's announce
+ * is answered by a CTS; whichever of the CTS's unit and the frame's own drop
+ * on the record's CTS counter reads the counter's zero runs
+ * arts_db_publish_cleared: the PUT and the commit leg.  The caller holds the
+ * block's descriptor across the call and calls from an EDT's body or end, or
+ * from its queued operation at its turn. */
+void arts_db_publish_cut(struct arts_db_cache_s *cache, uint64_t version,
+                         bool edge);
+void arts_db_publish_cleared(struct arts_cut_s *cut);
 #ifdef ARTS_DEBUG_INJECTION
 /* The steps of a block's publish flight, each reported by the thread that
  * takes it:
@@ -478,10 +500,16 @@ bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
  *               flight word (`last`: its release won the hand-back claim)
  *   ACK         a flight's acknowledgement entered its handler, before its
  *               drain
- *   LOOKED      that handler took the unit of each waiter a drain covered,
- *               before its landing CAS or its relaunch
+ *   LOOKED      that handler sorted the waiters a drain took into covered
+ *               and parked, before its landing CAS or its relaunch, and took
+ *               each covered waiter's unit where the write halves' records
+ *               sleep (ARTS_PUB_CUT 0)
  *   LANDED      that handler landed the flight
  *   RELAUNCHED  that handler's relaunch left
+ * Where the records are queued (ARTS_PUB_CUT 1) the handler takes the covered
+ * waiters' units after LANDED or RELAUNCHED, and PUSHED is reported by
+ * whichever thread runs the write half: the EDT's worker at the call, or the
+ * thread advancing its queue, a progress thread included, at its turn.
  * `version` is the pushed waiter's (PUSHED) or the acknowledged flight's. */
 enum arts_db_publish_step_e {
   ARTS_DB_PUBLISH_STEP_PUSHED,

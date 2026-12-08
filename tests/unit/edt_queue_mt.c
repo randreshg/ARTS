@@ -86,6 +86,7 @@
 #define arts_edt_queue_open_frame_cut qt_open_frame_cut
 #define arts_edt_queue_entries_live qt_entries_live
 #define arts_edt_queue_unit qt_unit
+#define arts_edt_queue_cts_unit qt_cts_unit
 #define arts_edt_queue_continue qt_continue
 #define arts_edt_queue_end qt_end
 #define arts_edt_queue_sweep qt_sweep
@@ -375,7 +376,7 @@ static void expose(struct run *r, int j, int phase, uint32_t n, bool inl,
 
 static bool run_cont(struct arts_cut_s *cut) {
   struct run *r = g_run;
-  int j = (int)cut->name - 1;
+  int j = (int)cut->landing.cookie - 1;
   const struct op *o = &r->prog[j];
   pause_in_cont(r, j);
   if (r->ph[j] == 0 && o->n1 > 0) {
@@ -405,7 +406,7 @@ static void run_frame(struct run *r, int j,
   }
   struct arts_cut_s *cut =
       qt_open_cut(&r->q, r->cb, turn, o->obj, ARTS_CUT_PUBLISH);
-  cut->name = (arts_guid_t)(j + 1);
+  cut->landing.cookie = (uint64_t)(j + 1);
   r->ph[j] = 0;
   arts_cut_charge(cut, o->n0);
   expose(r, j, 0, o->n0, o->in0, cut);

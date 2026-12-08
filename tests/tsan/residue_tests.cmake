@@ -16,21 +16,27 @@
 #   R4  a remote acquisition fetches the home's line while a writer on the
 #       home, not ordered with it, writes it (FLUSH);
 #   R5  a remote write-back lands in the home's line in place while a reader
-#       on the home, not ordered with it, reads it (FLUSH).
+#       on the home, not ordered with it, reads it (FLUSH);
+#   R6  a publish that keeps its hold returns before its payload has been
+#       sent, and its EDT then writes the block: writes that publication does
+#       not carry, which no reader of it is ordered with (the write-through
+#       publish of a HOME cell whose publish does not wait for its
+#       acknowledgement, FLUSH's write-back).
 # An exclusion arm (EXCL, the CXL store) orders every copy by its admission
 # and has no residue; a single-rank run brings no fabric up.
 #
-# One entry per (test, cells): the cells whose residue kind reaches a shape
-# in that test's program, the shapes, and the multinode variants that reach
-# them (every multinode variant the test registers when VARIANTS is absent).
-# A ThreadSanitizer tree of one of those cells runs exactly those variants
-# with the suppressions of the entry's shapes: the provider's send-side copies
-# for R1, R2 and R4, its receive-side copies as well only for an entry that
+# One entry per (test, cells): the cells whose residue kind reaches a shape in
+# that test's program, the shapes, and the multinode variants that reach them
+# (every multinode variant the test registers when VARIANTS is absent).  A
+# ThreadSanitizer tree of one of those cells runs exactly those variants with
+# the suppressions of the entry's shapes: the provider's send-side copies for
+# R1, R2, R4 and R6, its receive-side copies as well only for an entry that
 # lists R3 or R5.  Every other test keeps the provider's frames visible, so a
 # provider-frame report there fails it.  A shape stays listed when a run
-# happens not to reach it: whether it does depends on timing.  A shape must
-# be one the cell's residue kind can reach (R1 on every kind but FLUSH, R2
-# and R3 under the HOME read source only, R4 and R5 under FLUSH only).
+# happens not to reach it: whether it does depends on timing.  A shape must be
+# one the cell's residue kind can reach (R1 on every kind but FLUSH, R2 and R3
+# under the HOME read source only, R4 and R5 under FLUSH only, R6 under FLUSH
+# and in VAL/RETAIN/HOME, the HOME cell whose publish does not wait).
 #
 # Cells: VAL/RETAIN/OWNER, INV/RETAIN/OWNER, VAL/RETAIN/HOME, VAL/PURGE/HOME,
 # INV/RETAIN/HOME, INV/PURGE/HOME, FLUSH.
@@ -98,8 +104,9 @@ endforeach()
 # are not ordered with each other and ended by each shape of its last
 # release; the forced runs hold the same turns' publish steps.
 arts_tsan_residue(db_write_turn_shapes
-    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
-    SHAPES R2)
+    CELLS VAL/RETAIN/HOME SHAPES R2 R6)
+arts_tsan_residue(db_write_turn_shapes
+    CELLS VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME SHAPES R2)
 arts_tsan_residue(purge_handback_same_tenure
     CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
 arts_tsan_residue(purge_handback_next_tenure
@@ -154,3 +161,11 @@ arts_tsan_residue(db_downgrade_disjoint_remote
     VARIANTS 2n_9w_1p 2n_8w_2p)
 arts_tsan_residue(db_downgrade_disjoint_remote
     CELLS FLUSH SHAPES R5 VARIANTS 2n_9w_1p 2n_8w_2p)
+
+# The publisher keeps its hold through a publish and stores into the block
+# again at once, off the block's home; every other acquisition of the block is
+# ordered with the publisher's.
+arts_tsan_residue(db_publish_noop
+    CELLS VAL/RETAIN/HOME FLUSH SHAPES R6)
+arts_tsan_residue(db_publish_word
+    CELLS VAL/RETAIN/HOME FLUSH SHAPES R6)

@@ -1071,12 +1071,13 @@ static void created_hold(bool publish) {
   CHECK(arts_shared_slot_empty(&g_db->cache.buffer) == !publish);
   CHECK(atomic_load_explicit(&g_db->cache.payload_pending,
                              memory_order_relaxed) == (publish ? 0u : 1u));
-  CHECK(g_cut->held.source == g_buf->cb && g_cut->held.pin == g_db->self_cb);
+  CHECK(g_cut->q.held.source == g_buf->cb &&
+        g_cut->q.held.pin == g_db->self_cb);
   CHECK(g_nput == 1 && refs(g_buf->cb) == 3);
   arts_current_edt = NULL;
   hand_ack(g_cut, T_ACK1);
   CHECK(credit() == T_ACK1 && done());
-  CHECK(g_cut->held.source == NULL && g_cut->held.pin == NULL);
+  CHECK(g_cut->q.held.source == NULL && g_cut->q.held.pin == NULL);
   CHECK(refs(g_buf->cb) == 2);
   complete_puts();
   CHECK(refs(g_buf->cb) == 1);

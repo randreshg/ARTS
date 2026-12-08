@@ -302,6 +302,11 @@ UNREACHED(void arts_db_name_give(arts_guid_t start))
 UNREACHED(void arts_net_rdzv_expect(uint64_t txid, uint64_t len,
                                     void (*on_data)(void *),
                                     void (*on_discard)(void *), void *arg))
+UNREACHED(struct arts_cut_s *arts_edt_queue_open_frame_cut(
+    arts_guid_t obj, enum arts_cut_site_e site))
+UNREACHED(bool arts_edt_queue_unit(struct arts_cut_s *cut))
+UNREACHED(void arts_edt_queue_continue(struct arts_cut_s *cut,
+                                       arts_edt_queue_cont_t cont))
 
 /* ---- the buffer plane: the slot is real, a landing is a heap stand-in ---- */
 

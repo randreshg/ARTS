@@ -409,13 +409,13 @@ static void send_flush_commit(unsigned int home, arts_guid_t db_guid,
  * is 0 (a home not live, or a line it cannot name) leaves no credit, so this
  * rank's next write-back announces, and that announce ends the run. */
 static bool write_back_acked(struct arts_cut_s *cut) {
-  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->held.pin);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->q.held.pin);
   if (cut->landing.txid != 0) {
     atomic_store_explicit(&db->cache.flush_txid, cut->landing.txid,
                           memory_order_release);
   }
-  arts_shared_release(&cut->held.source);
-  arts_shared_release(&cut->held.pin);
+  arts_shared_release(&cut->q.held.source);
+  arts_shared_release(&cut->q.held.pin);
   return false;
 }
 
@@ -427,14 +427,14 @@ static bool write_back_acked(struct arts_cut_s *cut) {
  * touches the record no more. */
 static bool write_back_commit(struct arts_cut_s *cut) {
   struct arts_db_cache_s *cache =
-      &((struct arts_db_s *)arts_shared_get(cut->held.pin))->cache;
+      &((struct arts_db_s *)arts_shared_get(cut->q.held.pin))->cache;
   const struct arts_db_buffer_s *b =
-      (const struct arts_db_buffer_s *)arts_shared_get(cut->held.source);
+      (const struct arts_db_buffer_s *)arts_shared_get(cut->q.held.source);
   unsigned int home = arts_guid_get_rank(cache->db_guid);
   arts_net_put_payload(
       (int)home, cut->landing.addr, cut->landing.key, cut->landing.txid,
       b->data, atomic_load_explicit(&cache->db_size, memory_order_relaxed),
-      arts_db_buf_ref_release_cb, (void *)arts_shared_copy(cut->held.source));
+      arts_db_buf_ref_release_cb, (void *)arts_shared_copy(cut->q.held.source));
   arts_cut_charge(cut, 1u); /* the ACK's */
   send_flush_commit(home, cache->db_guid, cut->landing.txid, cut);
   return arts_cut_frame_drop(cut);
@@ -443,7 +443,7 @@ static bool write_back_commit(struct arts_cut_s *cut) {
 /* The CTS phase's continuation: the line the CTS named is learned, and the
  * ACK phase opens on the record with this continuation's own unit. */
 static bool write_back_cleared(struct arts_cut_s *cut) {
-  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->held.pin);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->q.held.pin);
   if (cut->landing.txid == 0) {
     /* The CTS's one sender answers only with a credit. */
     ARTS_ERROR("flush: guid %lu: the home answered a write-back's announce "
@@ -471,8 +471,8 @@ static void flush_write_back(struct arts_db_cache_s *cache,
       arts_edt_queue_open_frame_cut(cache->db_guid, ARTS_CUT_WRITE_BACK);
   struct arts_db_s *db = arts_db_of_cache(cache);
   assert(db->self_cb != NULL && "a held block's descriptor has its handle");
-  cut->held.pin = arts_shared_copy(db->self_cb);
-  cut->held.source = arts_shared_copy(b->cb);
+  cut->q.held.pin = arts_shared_copy(db->self_cb);
+  cut->q.held.source = arts_shared_copy(b->cb);
   cut->landing.txid = atomic_exchange_explicit(&cache->flush_txid, (uint64_t)0,
                                                memory_order_acquire);
   if (cut->landing.txid != 0) {

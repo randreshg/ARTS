@@ -58,6 +58,7 @@
 #define arts_edt_queue_open_frame_cut qt_open_frame_cut
 #define arts_edt_queue_entries_live qt_entries_live
 #define arts_edt_queue_unit qt_unit
+#define arts_edt_queue_cts_unit qt_cts_unit
 #define arts_edt_queue_continue qt_continue
 #define arts_edt_queue_end qt_end
 #define arts_edt_queue_sweep qt_sweep

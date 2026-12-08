@@ -282,6 +282,17 @@ bool arts_edt_queue_unit(struct arts_cut_s *cut) {
   return was == 1u;
 }
 
+bool arts_edt_queue_cts_unit(struct arts_cut_s *cut) {
+  /* This unit, not yet taken, keeps the CTS counter above zero, and a unit
+   * still owed on due keeps the record open; `queued` was written before the
+   * record was exposed to any answer. */
+  assert(cut->queued && "a record its frame sleeps on takes arts_cut_cts_unit");
+  ARTS_EDT_QUEUE_STEP(entry_of(cut)->q, ARTS_EDT_QUEUE_STEP_C1_UNIT);
+  uint32_t was = atomic_fetch_sub_explicit(&cut->cts, 1u, memory_order_acq_rel);
+  assert(was != 0u && "a CTS's unit was charged before it could exist");
+  return was == 1u;
+}
+
 void arts_edt_queue_continue(struct arts_cut_s *cut,
                              arts_edt_queue_cont_t cont) {
   struct arts_edt_queue_s *q = entry_of(cut)->q;
@@ -411,8 +422,8 @@ void arts_edt_queue_sweep(struct arts_edt_queue_s *q) {
     uint8_t stage = atomic_load_explicit(&e->stage, memory_order_relaxed);
     if (stage == ARTS_EDT_QUEUE_CUT &&
         atomic_load_explicit(&e->u.cut.done, memory_order_relaxed) == 0u) {
-      arts_shared_release(&e->u.cut.held.source);
-      arts_shared_release(&e->u.cut.held.pin);
+      arts_shared_release(&e->u.cut.q.held.source);
+      arts_shared_release(&e->u.cut.q.held.pin);
       open++;
     }
   }

@@ -18,8 +18,10 @@
  * so is a unit of the wrong form: a record takes the unit of its form, the
  * answers of a record its frame sleeps on take arts_cut_unit and
  * arts_cut_cts_unit, those of a record in an EDT's queue take
- * arts_edt_queue_unit, and a unit of the other form aborts whether or not it
- * is the record's last (checked in forked children where the runtime library
+ * arts_edt_queue_unit and, on its CTS counter, arts_edt_queue_cts_unit, and a
+ * unit of the other form aborts whether or not it is the record's last, as a
+ * queued record's CTS unit does on a counter already at zero (checked in
+ * forked children where the runtime library
  * keeps its assertions: this directory compiles every test with NDEBUG unset,
  * so the program learns the library's flags from its registration).
  *
@@ -285,13 +287,17 @@ enum form_case {
   FORM_QUEUE_UNIT_ON_PLAIN,
   FORM_UNIT_ON_QUEUED_NOT_LAST,
   FORM_QUEUE_UNIT_ON_PLAIN_NOT_LAST,
+  FORM_QUEUE_CTS_UNIT_ON_PLAIN,
+  FORM_QUEUE_CTS_UNIT_AT_ZERO,
   FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST,
   FORM_UNIT_ON_PLAIN_NOT_LAST,
+  FORM_QUEUE_CTS_UNIT_ON_QUEUED,
   FORM_COUNT
 };
 
-/* The first five abort; the last two are the controls: the right unit of
- * each form, not the record's last, runs clean. */
+/* The first seven abort; the last three are the controls: the right unit of
+ * each form, not the record's last, runs clean, and a queued record's CTS
+ * counter reports its zero to its last unit alone. */
 static bool form_case_aborts(enum form_case how) {
   return how < FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST;
 }
@@ -300,7 +306,9 @@ static void form_child(enum form_case how) {
   struct arts_cut_s cut;
   bool queued = how == FORM_UNIT_ON_QUEUED || how == FORM_CTS_UNIT_ON_QUEUED ||
                 how == FORM_UNIT_ON_QUEUED_NOT_LAST ||
-                how == FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST;
+                how == FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST ||
+                how == FORM_QUEUE_CTS_UNIT_AT_ZERO ||
+                how == FORM_QUEUE_CTS_UNIT_ON_QUEUED;
   arts_cut_open(&cut, ARTS_CUT_PUBLISH, queued);
   switch (how) {
   case FORM_UNIT_ON_QUEUED:
@@ -321,9 +329,23 @@ static void form_child(enum form_case how) {
     arts_cut_charge(&cut, 2u);
     (void)arts_edt_queue_unit(&cut);
     break;
+  case FORM_QUEUE_CTS_UNIT_ON_PLAIN:
+    /* Charged, so only the form is wrong. */
+    arts_cut_cts_charge(&cut);
+    (void)arts_edt_queue_cts_unit(&cut);
+    break;
+  case FORM_QUEUE_CTS_UNIT_AT_ZERO:
+    (void)arts_edt_queue_cts_unit(&cut);
+    break;
   case FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST:
     arts_cut_charge(&cut, 2u);
     if (arts_edt_queue_unit(&cut)) {
+      _exit(3);
+    }
+    break;
+  case FORM_QUEUE_CTS_UNIT_ON_QUEUED:
+    arts_cut_cts_charge(&cut);
+    if (arts_edt_queue_cts_unit(&cut) || !arts_edt_queue_cts_unit(&cut)) {
       _exit(3);
     }
     break;
