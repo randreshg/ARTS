@@ -615,9 +615,11 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
 /* The teardown sweep's per-arm rows, run once for each coherent descriptor it
  * retires, after every other runtime thread stopped and while the install's
  * count is still held, so none of the rows' releases is the last.  An item the
- * shutdown left open (a request or round whose answer it cut) that owns a
- * count of `cb`, the descriptor's own cb, would have dropped it with that
- * answer; the rows drop it, one release per such item.  An arm whose open
+ * shutdown left open (a request or round whose answer it cut, or, on
+ * EXCL·PURGE in rank memory, a landing-less release's continuation whose CTS
+ * it cut) that owns a count of `cb`, the descriptor's own cb, would have
+ * dropped it with that answer; the rows drop it, one release per such item,
+ * and a continuation's buffer reference with it.  An arm whose open
  * items own none has no row.  A descriptor retired before the sweep is not
  * among them: its request axes keep their counts to the process exit, and a
  * home's rounds are the retired-home sweep's (below). */

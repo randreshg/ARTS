@@ -475,8 +475,8 @@ _Static_assert(sizeof(struct arts_msg_rdzv_landing_s) == 24,
                "rdzv_landing sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_publish_cts_packet_s) == 56,
                "publish_cts sizeof drifted");
-_Static_assert(offsetof(struct arts_msg_publish_cts_packet_s, cut) == 48,
-               "publish_cts cut drifted");
+_Static_assert(offsetof(struct arts_msg_publish_cts_packet_s, token) == 48,
+               "publish_cts token drifted");
 /* The answer token follows the fields every EXCL cell has. */
 _Static_assert(sizeof(struct arts_msg_excl_request_packet_s) == 64,
                "lock_request sizeof drifted");
@@ -496,8 +496,8 @@ _Static_assert(offsetof(struct arts_msg_excl_grant_packet_s, token) == 72,
                "lock_grant token drifted");
 _Static_assert(sizeof(struct arts_msg_excl_release_packet_s) == 56,
                "lock_release sizeof drifted");
-_Static_assert(offsetof(struct arts_msg_excl_release_packet_s, cut) == 32,
-               "lock_release cut drifted");
+_Static_assert(offsetof(struct arts_msg_excl_release_packet_s, token) == 32,
+               "lock_release token drifted");
 _Static_assert(offsetof(struct arts_msg_excl_release_packet_s, rdzv_txid) == 48,
                "lock_release rdzv_txid drifted");
 _Static_assert(offsetof(struct arts_msg_excl_request_packet_s, pad) == 28,

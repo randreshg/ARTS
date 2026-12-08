@@ -53,10 +53,9 @@ enum arts_cut_site_e {
    * claimed the flight, and, on the CTS counter, the CTS of a flight that
    * found no credit. */
   ARTS_CUT_PUBLISH = 1,
-  ARTS_CUT_GRANT_RETURN,  /* a hand-back sent on its own */
-  ARTS_CUT_EXCL_ANNOUNCE, /* an exclusive write release with no landing */
-  ARTS_CUT_WRITE_BACK,    /* a write-back: its CTS, then its ACK */
-  ARTS_CUT_CREATE,        /* a create whose home is another rank */
+  ARTS_CUT_GRANT_RETURN, /* a hand-back sent on its own */
+  ARTS_CUT_WRITE_BACK,   /* a write-back: its CTS, then its ACK */
+  ARTS_CUT_CREATE,       /* a create whose home is another rank */
 };
 
 /* The counts a queued record's continuations act under, each taken by its

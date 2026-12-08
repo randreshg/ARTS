@@ -384,14 +384,21 @@ struct ARTS_PACKED arts_msg_publish_packet_s {
 #define ARTS_PUBLISH_FLAG_GRANT_RETURN 0x1ULL
 
 /* PUBLISH_CTS — home → releaser: the home landing for an announced dirty
- * publish ({VAL,INV}·HOME) or a landing-less EXCL·PURGE release.
- * cut is echoed verbatim; the releaser-side handler writes the landing into
- * the releaser's cut record and takes the CTS's unit. */
+ * publish ({VAL,INV}·HOME) or a landing-less EXCL·PURGE release in rank
+ * memory, echoing what the announce carried.  {VAL,INV}·HOME: cut, the
+ * releaser's cut record, into which the releaser-side handler writes the
+ * landing before it takes the CTS's unit.  EXCL·PURGE: token, the releaser's
+ * descriptor, on which the releaser-side handler runs the continuation the
+ * release registered. */
 struct ARTS_PACKED arts_msg_publish_cts_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   struct arts_msg_rdzv_landing_s landing;
+#ifdef ARTS_VALIDITY_EXCL
+  uint64_t token;
+#else
   uint64_t cut;
+#endif
 };
 
 struct ARTS_PACKED arts_msg_publish_ack_packet_s {
@@ -683,8 +690,8 @@ struct ARTS_PACKED arts_msg_excl_release_packet_s {
   arts_guid_t db_guid;
   uint32_t mode;
   uint32_t pad; /* keeps the fields below 8-aligned; written 0 */
-  uint64_t cut; /* RW announce only: the releaser's cut record, echoed in
-                 * the PUBLISH_CTS; nothing acknowledges a release */
+  uint64_t token; /* RW announce only: the releaser's descriptor, echoed in
+                   * the PUBLISH_CTS; nothing acknowledges a release */
   /* RW dirty payload travels by PUT into the grant's `pub` landing, the
    * home's stable buffer; these echo that landing's txid and count the landed
    * bytes.  txid==0 = data-less release (RO, or a zero-size block). */

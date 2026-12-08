@@ -547,8 +547,9 @@ struct arts_lock_ro_node_s {
 /* Per-rank DB cache for the EXCL protocol.  PURGE and RETAIN share every
  * member but these: RETAIN adds ro_serve (the reader ranks the owner serves
  * during the RO phase), the migration landing and tokens and the read
- * grant's home token; PURGE adds the home's publish landing in rank memory,
- * or the block's store slot in a CXL build. */
+ * grant's home token; PURGE adds, in rank memory, the home's publish landing
+ * and the continuation of a release that found none, or, in a CXL build, the
+ * block's store slot. */
 struct arts_db_cache_s {
   /* This rank's coherence word (CACHE_* above).  After its init every write
    * is a CAS, and every RMW is acq_rel: it releases what its thread wrote
@@ -558,6 +559,18 @@ struct arts_db_cache_s {
    * sees the bytes, and the zero-edge actor that ships, purges or returns
    * them is ordered after every holder. */
   _Atomic(uint64_t) cache_state;
+#if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
+  /* The continuation of a write release on this rank that found no landing
+   * in the home's copy (its hold never received a grant: the turn a create on
+   * this rank seeded): the buffer reference its PUT is posted from, NULL while
+   * none is registered.  Stored with release by that release, after the count
+   * on this descriptor it takes for the continuation and before its announce
+   * leaves; taken by an acquire exchange by the CTS's handler, which reads the
+   * buffer after it (arts_handler_db_excl_cts).  One is registered at a time:
+   * every later turn on this rank starts with a grant, which the home sends
+   * only after the commit the handler sends after its exchange. */
+  _Atomic(arts_shared_ptr_t) announce_source;
+#endif
   /* Single stable backing store: allocated once (first grant/create), written
    * in place by arts_db_buf_write_inplace on every later grant/publish, freed
    * only at destroy.  The address never moves, so DBs holding internal

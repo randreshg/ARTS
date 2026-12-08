@@ -535,35 +535,31 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     break;
   }
 #endif /* model dispatch for MSG_DB_GRANT_RESPONSE */
-/* The CTS leg exists only when a publish carries payload — i.e. under HOME
- * (and EXCL·PURGE·HOME).  INV's OWNER publish is control-only, so it never
- * announces. */
+/* The CTS leg exists only when a publish or a release carries payload — i.e.
+ * under HOME (and EXCL·PURGE·HOME in rank memory).  INV's OWNER publish is
+ * control-only, so it never announces, and so is every release of the CXL
+ * store. */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm has none of these rounds. */
 #elif (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)) ||       \
+    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_USE_CXL)) ||                  \
     (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_OWNER))
   case MSG_DB_PUBLISH_CTS: {
     ARTS_ERROR("this build received PUBLISH_CTS from rank %u — none of its "
-               "publishes carries a payload; binary mode mismatch?",
+               "releases or publishes asks for a landing; binary mode "
+               "mismatch?",
                packet->rank);
     break;
   }
 #elif defined(ARTS_VALIDITY_EXCL)
-  /* PUBLISH_CTS: EXCL·PURGE's landing-less RW release (a creator-seeded hold
-   * that never received a grant).  A pointer-identity unit on the record's
-   * due counter (the HOME publish's case below takes the CTS counter's): the
-   * landing is written into the record before the unit and nothing after. */
+  /* PUBLISH_CTS: the answer to EXCL·PURGE's landing-less RW release (a
+   * creator-seeded hold that never received a grant), on the releaser's
+   * descriptor its token names: the continuation that release registered
+   * there runs here, the PUT and the commit, with no lookup. */
   case MSG_DB_PUBLISH_CTS: {
     ARTS_DEBUG("Coh PUBLISH_CTS Received");
-    struct arts_msg_publish_cts_packet_s *pack =
-        (struct arts_msg_publish_cts_packet_s *)(packet);
-    struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)pack->cut;
-    if (cut != NULL) {
-      cut->landing.addr = pack->landing.addr;
-      cut->landing.key = pack->landing.key;
-      cut->landing.txid = pack->landing.txid;
-      (void)arts_cut_unit(cut);
-    }
+    arts_handler_db_excl_cts(
+        (const struct arts_msg_publish_cts_packet_s *)packet);
     break;
   }
 #else
@@ -834,7 +830,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .db_guid = pack->db_guid,
         .mode = pack->mode,
         .data_size = pack->data_size,
-        .cut = pack->cut,
+        .token = pack->token,
         .rdzv_txid = pack->rdzv_txid,
     };
     /* A release's sender holds the block, whose home installed it before any

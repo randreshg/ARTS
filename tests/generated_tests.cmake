@@ -523,16 +523,19 @@ endif()
 # A release whose publish or write-back awaits the home's acknowledgement, or
 # the landing it asks the home for, never gets it when the shutdown overtakes
 # the answer: where the release puts its worker to sleep, that worker stays
-# blocked until the process ends, and where it opens a cut in its EDT's queue
+# blocked until the process ends, where it opens a cut in its EDT's queue
 # instead (FLUSH's write-back, VAL·RETAIN·HOME's publish), the operations held
-# behind the cut never run.  Nothing on
-# the way out waits for either, so every rank still ends with status 0.  A
-# release under HOME, the invalidation arm's release round and FLUSH's
-# write-back await an acknowledgement; a release whose bytes travel with it,
-# from a rank that holds no landing in the home's copy (a rank writing the
-# block for the first time, among others), asks for one first, and so does
-# EXCL·PURGE's, except in the store-backed trees, which write the store
-# instead and wait for nothing.
+# behind the cut never run, and where it leaves its PUT and commit on its
+# descriptor (EXCL·PURGE·HOME in rank memory), they are never sent and the
+# teardown releases what they hold.  Nothing on the way out waits for any of
+# them, so every rank still ends with status 0.  A release under HOME, the
+# invalidation arm's release round and FLUSH's write-back await an
+# acknowledgement; a release whose bytes travel with it, from a rank that
+# holds no landing in the home's copy (a rank writing the block for the first
+# time, among others), asks for one first, and so does EXCL·PURGE's, which
+# returns at once and leaves the PUT and the commit to the clear-to-send's
+# handler, except in the store-backed trees, which write the store instead
+# and ask for nothing.
 # One rank answers itself without waiting.  Ranks 0 and 1 carry every turn;
 # the two progress threads let the shutdown overtake an answer in flight.
 # Its writes of each block are ordered, so FLUSH runs it too.  The contended
@@ -597,6 +600,11 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
         "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
 endforeach()
 endif()
+# EXCL·PURGE·HOME registers no such form: the one release there that asks the
+# home for an answer is a creator's on another rank than the home (a create's
+# hold has no landing in the home's copy), so without the away creators the
+# form has no subject.  excl_announce_at_mark is that release's end-to-end
+# program.
 if(_blocked_publishes)
 foreach(_v 2n_9w_1p 2n_8w_2p)
     arts_test_cfg(_cfg ${_v})

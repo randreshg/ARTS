@@ -38,6 +38,10 @@
  *   8. (EXCL·RETAIN) The cache's ro_home_token, the home token a read grant
  *      keeps, lies wholly inside the cache-only stub: every rank that holds a
  *      read grant keeps one.
+ *   9. (EXCL·PURGE in rank memory) The cache's announce_source, where a
+ *      release that found no landing in the home's copy registers its
+ *      continuation, lies wholly inside the cache-only stub: that release is
+ *      a creator's on another rank than the home, whose descriptor is a stub.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -174,6 +178,10 @@ static void print_fingerprint(void) {
   TYPE(cache_t);
 #if defined(ARTS_VALIDITY_INV) || defined(ARTS_VALIDITY_EXCL)
   MEMBER(cache_t, cache_state);
+#endif
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE) &&            \
+    !defined(ARTS_USE_CXL)
+  MEMBER(cache_t, announce_source);
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   MEMBER(cache_t, writer_count);
@@ -499,6 +507,21 @@ int main(void) {
                   "FAIL db_cache_layout: ro_home_token ends at %zu, past the "
                   "cache-only stub (%llu)\n",
                   end_ro_home_token, (unsigned long long)stub);
+    rc = 1;
+  }
+#endif
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE) &&            \
+    !defined(ARTS_USE_CXL)
+  /* (9) the continuation's slot inside the cache-only stub. */
+  size_t end_announce_source =
+      offsetof(struct arts_db_s, cache) +
+      offsetof(struct arts_db_cache_s, announce_source) +
+      sizeof(((struct arts_db_cache_s *)0)->announce_source);
+  if (!(end_announce_source <= stub)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: announce_source ends at %zu, past the "
+                  "cache-only stub (%llu)\n",
+                  end_announce_source, (unsigned long long)stub);
     rc = 1;
   }
 #endif

@@ -330,9 +330,10 @@ static inline void *net_bounce(size_t size) {
 }
 
 /* ACK-class messages must never be starved by data-send backpressure: each is
- * an answer a worker sleeps for or an EDT's queue waits behind (a release's
- * acknowledgement or landing, a create's answer), so it is often exactly what
- * unblocks the peer that would otherwise keep the ring full. */
+ * an answer a worker sleeps for, an EDT's queue waits behind or a release's
+ * registered continuation runs on (a release's acknowledgement or landing, a
+ * create's answer), so it is often exactly what unblocks the peer that would
+ * otherwise keep the ring full. */
 static inline bool net_is_ack_class(unsigned int msg_type) {
   switch (msg_type) {
   case MSG_DB_PUBLISH_ACK:

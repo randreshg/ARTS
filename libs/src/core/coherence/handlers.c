@@ -41,7 +41,10 @@
  *     unit in r: the install's count until the home's retire, the teardown
  *     frame's until its torn CAS, and the count for the debts after it.  A
  *     destroy notice's answer reports the read grants the notice cancelled
- *     (EXCL·RETAIN), whose step on r it takes before the round's.
+ *     (EXCL·RETAIN), whose step on r it takes before the round's.  Under
+ *     EXCL·PURGE in rank memory the PUBLISH_CTS that answers a landing-less
+ *     release's announce takes the releaser's descriptor from its token
+ *     under the count that release's continuation holds.
  *     FLUSH's answers resolve nothing: a fetch response reaches the block
  *     through the parked EDT it names, and an ACK or a CTS takes a unit of
  *     the write-back's cut record, whose held pin keeps the descriptor.  Nor

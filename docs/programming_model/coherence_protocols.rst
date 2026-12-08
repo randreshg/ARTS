@@ -111,7 +111,12 @@ EDT's later synchronizing operations and its later operations on the block
 (those listed in :ref:`the FLUSH section <flush_protocol>`) take effect only
 after it has, and an event the EDT satisfies therefore never exposes bytes the
 home has not acknowledged (rule (3)).  In the other cells whose release awaits
-an answer the call returns only after the release has completed.
+an answer the call returns only after the release has completed.  Under
+``EXCL`` with ``PURGE`` the call returns at once and nothing acknowledges the
+release: the home counts the releasing node's turn until the release's commit
+has arrived and its payload has landed, and admits no other access to the
+block before then, so every access ordered after the release finds the bytes
+the turn wrote (see EXCL below).
 
 ``arts_db_downgrade_release`` is OCR 1.2.0's downgrade release
 (``ocrDbDowngradeRelease``, Section 2.6.4 of the specification): it turns
@@ -578,9 +583,18 @@ Because no copy outlives a write turn, permission and payload are one token
 here, and the retention decides when that token goes back — and so where a
 reader's copy comes from: the home under PURGE (EXCL·PURGE·HOME), the last
 writer under RETAIN (EXCL·RETAIN·OWNER). Under
-``PURGE`` the release that ends a node's turn carries the payload to the
-home and returns the grant in the same message, making the home canonical;
-the next turn re-requests and re-fetches. Under ``RETAIN`` a release with
+``PURGE`` the release that ends a node's turn sends the payload to the home
+and returns the grant, making the home canonical; the next turn re-requests
+and re-fetches. The call does not wait for the home. A hold whose grant named
+a landing in the home's copy PUTs the payload there and sends the commit that
+returns the grant; a hold that never received a grant (the turn a create on
+another node than the home seeds) has no landing, so the call announces the
+release, and the payload and the commit follow the home's answer, which names
+one. The home counts the releasing node's turn until the commit has arrived
+and its payload has landed, and admits no other access to the block, its own
+node's included, before then. Where the payload rests in a CXL store the
+release flushes the turn's bytes to the store before the right leaves
+(:ref:`cxl_edge_flushes`) and sends no payload. Under ``RETAIN`` a release with
 nothing pending sends nothing: the home stays a pure directory naming the
 holder (callback-locking style — it recalls the grant when another node
 asks), and a second local write turn costs no traffic.

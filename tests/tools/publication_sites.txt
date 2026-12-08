@@ -548,6 +548,22 @@ reference  arts_db_retired_home_sweep     store  due  -/1  -
 reference  regpool_round_work  rmw    done  -/1  -
 reference  regpool_round_open  store  done  -/1  -
 
+# ---- A landing-less release's continuation (EXCL·PURGE in rank memory) ----
+#
+# The release leaves its buffer reference in the cache's slot with a release
+# store, after its turn's last write, and the handler of the home's answer
+# takes it with an acquire exchange before it posts the PUT from that buffer:
+# the one edge inside the rank that carries the turn's writes to the thread
+# that sends them.  The slot is emptied before the descriptor is shared, the
+# assertions' loads carry no edge, and the sweep takes it after every other
+# thread stopped.
+EXCL.PURGE.*  lock_send_release_rw      store  announce_source  1/1  release
+EXCL.PURGE.*  arts_handler_db_excl_cts  rmw    announce_source  1/1  acquire
+EXCL.PURGE.*  arts_db_cache_init        store  announce_source  -/1  -
+EXCL.PURGE.*  arts_db_cache_destructor  load   announce_source  -/1  -
+EXCL.PURGE.*  lock_send_release_rw      load   announce_source  -/1  -
+EXCL.PURGE.*  arts_db_sweep_open_items  rmw    announce_source  -/1  -
+
 # ---- The per-EDT queue (libs/src/core/edt_queue.c) ------------------------
 #
 # The baton `qw`: a producer's append, a closer's claim after its record's

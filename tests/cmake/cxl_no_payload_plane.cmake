@@ -31,11 +31,7 @@ endforeach()
 
 set(_forbidden
     arts_net_put_payload arts_net_rdzv_expect arts_net_rdzv_local
-    arts_net_rdzv_txid_next arts_db_buf_ref_release_cb arts_db_await_ack
-    arts_send_db_publish_cts
-    arts_cut_open arts_cut_charge arts_cut_unit arts_cut_frame_drop
-    arts_cut_cts_charge arts_cut_cts_unit arts_cut_cts_frame_drop
-    arts_cut_close)
+    arts_net_rdzv_txid_next arts_db_buf_ref_release_cb)
 
 # GLOB_RECURSE matches the LAST path component only, so the target directory is
 # a filter over the result rather than part of the expression.

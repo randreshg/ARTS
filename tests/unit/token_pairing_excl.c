@@ -126,6 +126,27 @@
  *   a second destroy claims no teardown; a request on either axis that
  *   reaches the torn-down word is neither counted nor answered, a refused
  *   write request's node staying queued until the descriptor goes.
+ * PURGE in rank memory, a creator's release on another rank than the home
+ * whose hold never received a grant (the turn its create seeded, with no
+ * landing in the home's copy): before its announce leaves, naming the
+ * descriptor, the release takes one count on the descriptor and registers
+ * its buffer reference in the cache's slot, and it returns; the home answers
+ * the announce, at a marked word too, with a PUBLISH_CTS naming a landing in
+ * its copy and transitions nothing; the CTS's handler takes the slot, PUTs
+ * the bytes under that landing with the slot's reference handed to the PUT's
+ * local completion, sends the commit leg and drops the count last, once per
+ * registration.  The CTS is handed inside the announce's send and after the
+ * release returned; the turn ends by a write release, by the creator's
+ * downgraded read hold and by a local reader's read release; the PUT's local
+ * completion runs before and after the count's drop.  A destroy that reaches
+ * the home before the announce only marks the word; the commit leg, handed to
+ * the home inside its own send, lands there, the home tears down and its
+ * notice retires the creator's cache before the continuation goes on: the
+ * count keeps the descriptor, and the drop frees it.  The creator's rank's
+ * next write turn, granted and released between the commit leg and the
+ * drop, carries the grant's landing, so nothing registers again.  A
+ * registration the end overtook is released by the teardown sweep, and a CTS
+ * that finds no registration ends the run.
  *
  * The home's destroy round, at either retention's teardown: the frame that
  * retires the block owes one unit, charges each notice before it leaves (the
@@ -169,10 +190,19 @@ static void self_leave(void);
 #include "coherence/rank_bitset.c"
 #ifdef ARTS_RETENTION_RETAIN
 #include "coherence/excl/retain.c"
-/* The destroy notice's body at a caching rank. */
-#include "coherence/handlers.c"
 #else
 #include "coherence/excl/purge.c"
+#endif
+/* PURGE in rank memory: a release whose hold never received a grant leaves
+ * its continuation on its descriptor. */
+#if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
+#define CONT 1
+#else
+#define CONT 0
+#endif
+#if defined(ARTS_RETENTION_RETAIN) || CONT
+/* The destroy notice's body at a caching rank. */
+#include "coherence/handlers.c"
 #endif
 #include "utils/shared.c"
 
@@ -322,10 +352,12 @@ bool arts_net_send_held_read(int rank, const char *message,
   }
 UNREACHED(arts_guid_kind_t arts_guid_get_kind(arts_guid_t g))
 UNREACHED(void arts_db_free(void *ptr))
+#if !CONT
 UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
+#endif
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -404,14 +436,15 @@ static uint64_t g_txid;
 static void (*g_expect_cb)(void *);
 static void (*g_expect_discard)(void *);
 static void *g_expect_arg;
+static uint64_t g_expect_txid;
 
 void arts_net_rdzv_expect(uint64_t txid, uint64_t len, void (*on_data)(void *),
                           void (*on_discard)(void *), void *arg) {
-  (void)txid;
   (void)len;
   if (g_expect_arg != NULL) {
     fail("a second expectation while one is held");
   }
+  g_expect_txid = txid;
   g_expect_cb = on_data;
   g_expect_discard = on_discard;
   g_expect_arg = arg;
@@ -443,16 +476,82 @@ static struct {
 } g_sent[MAXSENT];
 static int g_nsent;
 
+/* Runs once inside the next send of a message of type g_send_hook_type,
+ * after it is recorded and before the sender goes on: what the receiving
+ * ranks do with it, and answer, while the sending frame is still in its
+ * send. */
+static void (*g_send_hook)(void);
+static unsigned int g_send_hook_type;
+
 void arts_transport_send_async(int rank, char *message, unsigned int length) {
   if (g_nsent == MAXSENT || length > sizeof(g_sent[0].buf)) {
     fail("too many messages");
   }
+  unsigned int type = ((struct arts_msg_header_s *)message)->message_type;
   g_sent[g_nsent].rank = rank;
-  g_sent[g_nsent].type = ((struct arts_msg_header_s *)message)->message_type;
+  g_sent[g_nsent].type = type;
   g_sent[g_nsent].len = length;
   memcpy(g_sent[g_nsent].buf, message, length);
   g_nsent++;
+  void (*hook)(void) = g_send_hook;
+  if (hook != NULL && type == g_send_hook_type) {
+    g_send_hook = NULL;
+    hook();
+  }
 }
+
+#if CONT
+/* A one-sided PUT, recorded among the messages in the order it was posted,
+ * its local completion held for the test to run. */
+#define MSG_PUT 0xfff0u
+#define MAXPUTS 4
+static struct put_rec {
+  int rank;
+  uint64_t addr, key, txid;
+  const char *src;
+  uint64_t len;
+  void (*cb)(void *);
+  void *arg;
+  const char *call; /* the driven call the PUT was posted on */
+  bool landed, done;
+} g_puts[MAXPUTS];
+static int g_nputs;
+static bool g_puts_on;
+static const char *g_call = "";
+
+void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
+                          const void *s, uint64_t l, void (*cb)(void *),
+                          void *arg) {
+  if (!g_puts_on) {
+    fail("arts_net_put_payload reached");
+  }
+  if (g_nputs == MAXPUTS || g_nsent == MAXSENT) {
+    fail("too many PUTs");
+  }
+  g_puts[g_nputs] = (struct put_rec){.rank = r,
+                                     .addr = a,
+                                     .key = k,
+                                     .txid = t,
+                                     .src = (const char *)s,
+                                     .len = l,
+                                     .cb = cb,
+                                     .arg = arg,
+                                     .call = g_call};
+  g_sent[g_nsent].rank = r;
+  g_sent[g_nsent].type = MSG_PUT;
+  g_sent[g_nsent].len = 0u;
+  g_nsent++;
+  g_nputs++;
+}
+
+void arts_db_buf_ref_release_cb(void *arg) {
+  if (!g_puts_on) {
+    fail("arts_db_buf_ref_release_cb reached");
+  }
+  arts_shared_ptr_t h = (arts_shared_ptr_t)arg;
+  arts_shared_release(&h);
+}
+#endif
 
 static const void *sent(unsigned int type, int nth) {
   for (int i = 0; i < g_nsent; i++) {
@@ -723,6 +822,13 @@ static bool g_rretired;
 /* The cache word of the descriptor the last retire detached, read just
  * before it. */
 static uint64_t g_word_at_retire;
+#if CONT
+/* Where set, the caching rank's deleter fills its stub and keeps it
+ * (poisoned under the address sanitizer), as g_poison does the home's. */
+static bool g_rpoison;
+static unsigned char *g_rpoisoned;
+static size_t g_rdb_bytes;
+#endif
 
 static void rdb_deleter(void *p) {
   if (p != g_rdb) {
@@ -730,6 +836,16 @@ static void rdb_deleter(void *p) {
   }
   g_rdeleted++;
   arts_db_cache_destructor(&g_rdb->cache);
+#if CONT
+  if (g_rpoison) {
+    g_rpoisoned = (unsigned char *)g_rdb;
+    memset(g_rpoisoned, 0xA5, g_rdb_bytes);
+#if defined(__SANITIZE_ADDRESS__)
+    ASAN_POISON_MEMORY_REGION(g_rpoisoned, g_rdb_bytes);
+#endif
+    return;
+  }
+#endif
   guard_stub_free(g_rdb);
 }
 
@@ -850,10 +966,10 @@ void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid,
   }
 }
 
-#ifdef ARTS_RETENTION_RETAIN
+#if defined(ARTS_RETENTION_RETAIN) || CONT
 /* A caching rank's answer to a destroy notice, recorded with the messages the
- * wire captured as its sender builds it: the round's token echoed and the
- * read grants the notice cancelled. */
+ * wire captured as its sender builds it: the round's token echoed and, under
+ * RETAIN, the read grants the notice cancelled. */
 void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
                                     uint64_t home_token, uint32_t cancelled) {
   if (home_rank == arts_global_rank_id) {
@@ -864,7 +980,13 @@ void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_CACHE_DESTROY_ACK);
   p.db_guid = db_guid;
   p.home_token = home_token;
+#ifdef ARTS_RETENTION_RETAIN
   p.cancelled = cancelled;
+#else
+  if (cancelled != 0u) {
+    fail("a notice's answer reported a cancelled read grant under PURGE");
+  }
+#endif
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 #endif
@@ -919,6 +1041,15 @@ static void begin(const char *name, arts_guid_t guid, bool home,
   g_rdeleted = 0;
   g_rretired = false;
   g_word_at_retire = 0u;
+  g_send_hook = NULL;
+  g_expect_txid = 0u;
+#if CONT
+  g_rpoison = false;
+  g_rpoisoned = NULL;
+  g_puts_on = false;
+  g_nputs = 0;
+  g_call = "";
+#endif
 #ifdef ARTS_DEBUG_INJECTION
   g_fuzz_hook = NULL;
 #endif
@@ -999,22 +1130,23 @@ static void end_destroyed(int wakes) {
   finish();
 }
 
-/* An EDT acquiring the block in `mode` through the arm's acquire body. */
-static void acquire(arts_db_access_mode_t mode) {
+/* An EDT acquiring `db`'s block in `mode` through the arm's acquire body. */
+static void acquire_on(struct arts_db_s *db, arts_db_access_mode_t mode) {
   struct fake_edt *f = (struct fake_edt *)calloc(1, sizeof(*f));
   f->edt.guid = 0xed0u + (arts_guid_t)g_nedts;
   f->edt.depc = 1u;
   f->edt.dep_acq = f->acq;
-  f->depv[0].guid = g_db->cache.db_guid;
+  f->depv[0].guid = db->cache.db_guid;
   f->depv[0].mode = mode;
   /* The slot's pin, which the firing frame stores; borrowed here, never
    * dropped. */
-  f->acq[0].pin = g_db->self_cb;
+  f->acq[0].pin = db->self_cb;
   g_edts[g_nedts++] = f;
   struct arts_db_acquire_args_s a = {
-      .edt = &f->edt, .db_guid = g_db->cache.db_guid, .slot = 0u};
-  arts_handler_db_acquire(g_db, &a);
+      .edt = &f->edt, .db_guid = db->cache.db_guid, .slot = 0u};
+  arts_handler_db_acquire(db, &a);
 }
+static void acquire(arts_db_access_mode_t mode) { acquire_on(g_db, mode); }
 
 /* ---- the requests this rank sent, and their answers ---- */
 
@@ -1253,9 +1385,10 @@ static void own_write_acquire(void) {
   acquire(DB_MODE_RW);
 }
 
-/* Runs `body` in a child and requires the home's refusal of a request that
- * advertised no landing for a block of BYTES bytes, from REQ. */
-static void expect_refused(void (*body)(void), const char *what) {
+/* Runs `body` in a child and requires the runtime's fatal exit from it with
+ * `line` among what it wrote to its standard error. */
+static void expect_fatal_line(void (*body)(void), const char *line,
+                              const char *what) {
   int fds[2];
   if (pipe(fds) != 0) {
     fail("no pipe for the child's report");
@@ -1281,16 +1414,22 @@ static void expect_refused(void (*body)(void), const char *what) {
   }
   out[n] = '\0';
   (void)close(fds[0]);
-  char line[128];
-  (void)snprintf(line, sizeof(line),
-                 "excl: guid %lu: a request from rank %u advertised no "
-                 "landing for a block of %u bytes",
-                 (unsigned long)g_db->cache.db_guid, REQ, BYTES);
   int status = 0;
   if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
       WEXITSTATUS(status) != EXPECTED_ABORT || strstr(out, line) == NULL) {
     fail(what);
   }
+}
+
+/* Runs `body` in a child and requires the home's refusal of a request that
+ * advertised no landing for a block of BYTES bytes, from REQ. */
+static void expect_refused(void (*body)(void), const char *what) {
+  char line[128];
+  (void)snprintf(line, sizeof(line),
+                 "excl: guid %lu: a request from rank %u advertised no "
+                 "landing for a block of %u bytes",
+                 (unsigned long)g_db->cache.db_guid, REQ, BYTES);
+  expect_fatal_line(body, line, what);
 }
 
 /* Runs `body` in a child and requires it to return, the run going on, and
@@ -1454,11 +1593,12 @@ static int notice_index(int nth) {
 /* Whether each notice was answered. */
 static bool g_answered[MAXSENT];
 
-#ifdef ARTS_RETENTION_RETAIN
+#if defined(ARTS_RETENTION_RETAIN) || CONT
 /* A notice reaches rank REQ, whose descriptor is g_rdb: the dispatcher's
  * lookup pins it while it is installed, and the notice's body runs on it (or
- * on a miss) and answers.  Returns the answer's cancelled count, after
- * checking that the answer went to the home with the round's token. */
+ * on a miss) and answers.  Returns the answer's cancelled count (none under
+ * PURGE), after checking that the answer went to the home with the round's
+ * token. */
 static uint32_t notice_at_reader(arts_guid_t guid, uint64_t token) {
   unsigned int rank = arts_global_rank_id;
   arts_global_rank_id = REQ;
@@ -1479,11 +1619,17 @@ static uint32_t notice_at_reader(arts_guid_t guid, uint64_t token) {
   }
   const struct arts_msg_cache_destroy_ack_packet_s *p =
       (const struct arts_msg_cache_destroy_ack_packet_s *)g_sent[before].buf;
-  if (p->header.rank != REQ || p->db_guid != guid || p->home_token != token ||
-      p->pad != 0u) {
+  if (p->header.rank != REQ || p->db_guid != guid || p->home_token != token) {
+    fail("the answer did not echo its notice");
+  }
+#ifdef ARTS_RETENTION_RETAIN
+  if (p->pad != 0u) {
     fail("the answer did not echo its notice");
   }
   return p->cancelled;
+#else
+  return 0u;
+#endif
 }
 #endif
 
@@ -1505,7 +1651,7 @@ static void answer_notice(int nth) {
       .home_token = p->home_token,
       .sender = (unsigned int)g_sent[i].rank,
   };
-#ifdef ARTS_RETENTION_RETAIN
+#if defined(ARTS_RETENTION_RETAIN) || CONT
   if (g_rdb != NULL && g_sent[i].rank == (int)REQ) {
     a.cancelled = notice_at_reader(p->db_guid, p->home_token);
   }
@@ -3694,6 +3840,897 @@ static void self_read_grant(void) {
   arts_handler_db_excl_release(g_db, &r);
   end(1);
 }
+
+#if CONT
+/* ---- a release that found no landing: its continuation on the descriptor
+ *
+ * The block, of BYTES bytes, is homed on this rank (g_db) and was made by a
+ * create on REQ, whose descriptor g_rdb is a cache-only stub, as every remote
+ * creator's: the create seeded REQ's write turn, which the home counts
+ * (w = 1), and REQ holds no landing in the home's copy.  The test's reference
+ * on g_rdb stands for REQ's install, and REQ's buffer holds the bytes its EDT
+ * wrote.  Every step runs on one thread, as the rank it names. */
+
+static struct arts_db_buffer_s *g_cbuf;
+static int g_cbuf_deleted;
+static unsigned char *g_cbuf_dead;
+/* The pin of the EDT whose release ended the turn, dropped as it ends, and
+ * whether that EDT was served a reference on the buffer by its acquire. */
+static arts_shared_ptr_t g_release_pin;
+static bool g_edt_buf;
+static bool g_hook_ran;
+
+static unsigned char pattern_at(size_t i) {
+  return (unsigned char)(0x3cu + 7u * (unsigned int)i);
+}
+
+static void check_pattern(const char *p, const char *what) {
+  for (size_t i = 0; i < BYTES; i++) {
+    if ((unsigned char)p[i] != pattern_at(i)) {
+      fail(what);
+    }
+  }
+}
+
+/* The creator's buffer is filled and kept (poisoned under the address
+ * sanitizer) when its last reference goes, so a PUT whose source went before
+ * its local completion finds the fill. */
+static void cbuf_deleter(void *p) {
+  if (p != g_cbuf) {
+    fail("the deleter ran on another object");
+  }
+  g_cbuf_deleted++;
+  g_cbuf_dead = (unsigned char *)p;
+  memset(g_cbuf_dead, 0xA5, sizeof(struct arts_db_buffer_s) + BYTES);
+#if defined(__SANITIZE_ADDRESS__)
+  ASAN_POISON_MEMORY_REGION(g_cbuf_dead, sizeof(struct arts_db_buffer_s) + BYTES);
+#endif
+}
+
+static void cbuf_free(void) {
+  if (g_cbuf_deleted != 1 || g_cbuf_dead == NULL) {
+    fail("the creator's buffer did not go once");
+  }
+#if defined(__SANITIZE_ADDRESS__)
+  ASAN_UNPOISON_MEMORY_REGION(g_cbuf_dead,
+                              sizeof(struct arts_db_buffer_s) + BYTES);
+#endif
+  for (size_t i = 0; i < sizeof(struct arts_db_buffer_s) + BYTES; i++) {
+    if (g_cbuf_dead[i] != 0xA5u) {
+      fail("the creator's buffer was written after its last reference went");
+    }
+  }
+  free(g_cbuf_dead);
+  g_cbuf_dead = NULL;
+  g_cbuf = NULL;
+}
+
+static unsigned int on_rank(unsigned int rank) {
+  unsigned int was = arts_global_rank_id;
+  arts_global_rank_id = rank;
+  return was;
+}
+
+static int sent_at(unsigned int type, int nth) {
+  for (int i = 0; i < g_nsent; i++) {
+    if (g_sent[i].type == type && nth-- == 0) {
+      return i;
+    }
+  }
+  fail("an expected message did not leave");
+  return -1;
+}
+
+/* The references beside a slot's hold, which the count leaves out: for the
+ * creator's buffer, those beside its cache's. */
+static void check_refs(arts_shared_ptr_t cb, int64_t want, const char *what) {
+#ifndef NDEBUG
+  int64_t got = arts_shared_debug_refs(cb);
+  if (got != want) {
+    char m[256];
+    snprintf(m, sizeof(m), "%s (%lld references, expected %lld)", what,
+             (long long)got, (long long)want);
+    fail(m);
+  }
+#else
+  (void)cb;
+  (void)want;
+  (void)what;
+#endif
+}
+
+static arts_shared_ptr_t slot_now(void) {
+  return atomic_load_explicit(&g_rdb->cache.announce_source,
+                              memory_order_relaxed);
+}
+
+static uint64_t lock_now(void) {
+  return atomic_load_explicit(&g_db->lock_state, memory_order_relaxed);
+}
+
+static void check_creator_word(uint64_t want, const char *what) {
+  if (atomic_load_explicit(&g_rdb->cache.cache_state, memory_order_relaxed) !=
+      want) {
+    fail(what);
+  }
+}
+
+/* The home, with a buffer of its own, and the creator's descriptor holding
+ * the turn its create seeded, with the bytes its EDT wrote. */
+static void cont_begin(const char *name, bool destroys) {
+  begin(name, GUID_BYTES, true, REQ);
+  atomic_store_explicit(&g_db->cache.db_size, BYTES, memory_order_relaxed);
+  home_buffer_counted();
+  if (destroys) {
+    g_teardown = true;
+    g_poison = true;
+    round_baseline();
+  }
+  g_puts_on = true;
+  g_cbuf_deleted = 0;
+  g_cbuf_dead = NULL;
+  g_release_pin = NULL;
+  g_edt_buf = false;
+  g_hook_ran = false;
+  unsigned int was = on_rank(REQ);
+  size_t sz = (size_t)arts_db_cache_stub_size();
+  g_rdb = (struct arts_db_s *)guard_stub_alloc(sz, _Alignof(struct arts_db_s));
+  GUARD_STUB_CHECK_LAYOUT(sz);
+  g_rdb_bytes = sz;
+  g_rdb->db_type = ARTS_DB;
+  arts_db_cache_init(&g_rdb->cache, GUID_BYTES, BYTES,
+                     ARTS_DB_INIT_CREATOR_REMOTE, REQ);
+  g_rdb->self_cb = arts_shared_make(g_rdb, rdb_deleter);
+  arts_shared_set_tag(g_rdb->self_cb, (uint64_t)GUID_BYTES);
+  g_cbuf = (struct arts_db_buffer_s *)calloc(1, sizeof(*g_cbuf) + BYTES);
+  g_cbuf->cb = arts_shared_make(g_cbuf, cbuf_deleter);
+  for (size_t i = 0; i < BYTES; i++) {
+    g_cbuf->data[i] = (char)pattern_at(i);
+  }
+  arts_shared_slot_store(&g_rdb->cache.buffer, g_cbuf->cb);
+  arts_global_rank_id = was;
+  if (lock_now() != LOCK_MAKE_STATE(0u, 1u, 0u)) {
+    fail("setup: the home does not count the creator's turn");
+  }
+  check_creator_word(CACHE_MAKE(ST_G, ST_I, 1u, 0u),
+                     "setup: the create did not seed its rank's write turn");
+  if (slot_now() != NULL) {
+    fail("setup: a descriptor starts with a registration");
+  }
+  check_refs(g_rdb->self_cb, 1, "setup: the creator's descriptor");
+  check_refs(g_cbuf->cb, 0, "setup: the creator's buffer");
+}
+
+enum turn_end { BY_WRITER, BY_DOWNGRADE, BY_READER };
+
+/* The release that ends the creator-seeded turn, on REQ, by an EDT that holds
+ * its slot's pin across its runtime calls: the creator's write release; or,
+ * its hold downgraded, its read release after its write release; or, with a
+ * reader of REQ that acquired under the turn (a local hit), that reader's
+ * read release after the creator's write release.  Only the release that
+ * takes the turn's last hold sends anything. */
+static void creator_ends_turn(enum turn_end how) {
+  unsigned int was = on_rank(REQ);
+  const char *outer = g_call;
+  struct arts_db_cache_s *c = &g_rdb->cache;
+  if (how == BY_READER) {
+    int wakes = g_wakes;
+    acquire_on(g_rdb, DB_MODE_RO);
+    if (g_wakes != wakes + 1 || g_nsent != 0) {
+      fail("a reader under the creator's turn was not served at once");
+    }
+    check_creator_word(CACHE_MAKE(ST_G, ST_I, 1u, 1u),
+                       "a reader under the creator's turn did not join it");
+    g_edt_buf = true;
+  }
+  g_release_pin = arts_shared_copy(g_rdb->self_cb);
+  int before = g_nsent;
+  g_call = "release";
+  if (how == BY_DOWNGRADE) {
+    arts_db_join_read(c);
+  }
+  arts_db_release_rw(c, NULL);
+  if (how != BY_WRITER) {
+    if (g_nsent != before || slot_now() != NULL) {
+      fail("a write release ended the turn while a reader still held it");
+    }
+    check_creator_word(CACHE_MAKE(ST_G, ST_I, 0u, 1u),
+                       "the turn did not stay with its reader");
+    arts_db_release_ro(c);
+  }
+  g_call = outer;
+  arts_global_rank_id = was;
+}
+
+/* The releasing EDT ends: its slot's pin goes, and, for an EDT its acquire
+ * served, the buffer reference that acquire took. */
+static void creator_edt_ends(void) {
+  arts_shared_release(&g_release_pin);
+  if (g_edt_buf) {
+    g_edt_buf = false;
+    arts_shared_ptr_t b = g_cbuf->cb;
+    arts_shared_release(&b);
+  }
+}
+
+/* The turn ended on a release that found no landing: its announce left
+ * alone, to the home, naming the releaser's descriptor and the bytes it
+ * holds; the slot holds the buffer; the descriptor holds the install's count,
+ * the releasing EDT's pin and the continuation's count, the buffer its cache's
+ * reference, the slot's and a served reader's; the word is idle, and nothing
+ * was PUT. */
+static void check_registered(void) {
+  if (g_nsent != 1 || g_sent[0].type != MSG_DB_EXCL_RELEASE ||
+      g_sent[0].rank != (int)HOME) {
+    fail("the release did not send its announce alone, to the home");
+  }
+  const struct arts_msg_excl_release_packet_s *p =
+      (const struct arts_msg_excl_release_packet_s *)g_sent[0].buf;
+  if (p->header.rank != REQ || p->db_guid != GUID_BYTES ||
+      p->mode != (uint32_t)DB_MODE_RW || p->pad != 0u ||
+      p->token != arts_db_token(g_rdb) || p->data_size != BYTES ||
+      p->rdzv_txid != 0u) {
+    fail("the announce did not name the releaser's descriptor and the bytes "
+         "it holds");
+  }
+  if (slot_now() != g_cbuf->cb) {
+    fail("the release did not register the buffer its bytes are in");
+  }
+  check_refs(g_rdb->self_cb, 3,
+             "the release did not take one count on its descriptor");
+  check_refs(g_cbuf->cb, g_edt_buf ? 2 : 1,
+             "the slot does not hold a reference of its own on the buffer");
+  check_creator_word(CACHE_MAKE(ST_I, ST_I, 0u, 0u),
+                     "the turn did not end at its last release");
+  if (g_nputs != 0) {
+    fail("the release PUT its bytes before the home named a landing");
+  }
+}
+
+/* The nth EXCL_RELEASE reaches the home, as the dispatcher hands it over:
+ * under the pin of the descriptor its name resolves to. */
+static void home_takes_release(int nth) {
+  int i = sent_at(MSG_DB_EXCL_RELEASE, nth);
+  if (g_sent[i].rank != (int)HOME) {
+    fail("a release left for another rank than the home");
+  }
+  const struct arts_msg_excl_release_packet_s *p =
+      (const struct arts_msg_excl_release_packet_s *)g_sent[i].buf;
+  struct arts_db_excl_release_args_s a = {
+      .releaser = p->header.rank,
+      .db_guid = p->db_guid,
+      .mode = (arts_db_access_mode_t)p->mode,
+      .data_size = p->data_size,
+      .token = p->token,
+      .rdzv_txid = p->rdzv_txid,
+  };
+  unsigned int was = on_rank(HOME);
+  arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
+  arts_handler_db_excl_release(g_db, &a);
+  arts_shared_release(&pin);
+  arts_global_rank_id = was;
+}
+
+/* The nth EXCL_REQUEST reaches the home, under the same pin. */
+static void home_takes_request(int nth) {
+  int i = sent_at(MSG_DB_EXCL_REQUEST, nth);
+  if (g_sent[i].rank != (int)HOME) {
+    fail("a request left for another rank than the home");
+  }
+  const struct arts_msg_excl_request_packet_s *r =
+      (const struct arts_msg_excl_request_packet_s *)g_sent[i].buf;
+  struct arts_db_excl_request_args_s a;
+  memset(&a, 0, sizeof(a));
+  a.requester = r->header.rank;
+  a.db_guid = r->db_guid;
+  a.mode = (arts_db_access_mode_t)r->mode;
+  a.rdzv.addr = r->rdzv.addr;
+  a.rdzv.key = r->rdzv.key;
+  a.rdzv.txid = r->rdzv.txid;
+  a.token = r->token;
+  unsigned int was = on_rank(HOME);
+  arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
+  arts_handler_db_excl_request(g_db, &a);
+  arts_shared_release(&pin);
+  arts_global_rank_id = was;
+}
+
+/* The announce at the home is answered at once, by one PUBLISH_CTS to its
+ * releaser naming a landing in the home's copy and echoing the releaser's
+ * token; the home's word does not move and the home awaits nothing. */
+static void home_answers_announce(void) {
+  uint64_t word = lock_now();
+  int before = g_nsent;
+  home_takes_release(0);
+  if (g_nsent != before + 1 || g_sent[before].type != MSG_DB_PUBLISH_CTS ||
+      g_sent[before].rank != (int)REQ) {
+    fail("the home did not answer the announce with one PUBLISH_CTS to its "
+         "releaser");
+  }
+  const struct arts_msg_publish_cts_packet_s *c =
+      (const struct arts_msg_publish_cts_packet_s *)g_sent[before].buf;
+  if (c->header.rank != HOME || c->db_guid != GUID_BYTES ||
+      c->landing.addr != 0x1000u || c->landing.key != 1u ||
+      c->landing.txid == 0u || c->token != arts_db_token(g_rdb)) {
+    fail("the PUBLISH_CTS did not name a landing in the home's copy and echo "
+         "the releaser's token");
+  }
+  if (lock_now() != word || g_expect_arg != NULL || g_retired) {
+    fail("the announce moved the home's word, or the home awaits a write");
+  }
+}
+
+/* The nth PUBLISH_CTS reaches the creator's rank: its handler runs on the
+ * descriptor the token names, with no lookup.  PUTs posted inside are
+ * recorded as posted on `call`. */
+static void creator_takes_cts(int nth, const char *call) {
+  struct arts_msg_publish_cts_packet_s p;
+  memcpy(&p, g_sent[sent_at(MSG_DB_PUBLISH_CTS, nth)].buf, sizeof(p));
+  unsigned int was = on_rank(REQ);
+  const char *outer = g_call;
+  g_call = call;
+  arts_handler_db_excl_cts(&p);
+  g_call = outer;
+  arts_global_rank_id = was;
+}
+
+/* The continuation's sends, in order: the PUT of the registered buffer's
+ * bytes under the landing the CTS named, posted on `call` and handing the
+ * slot's reference to its local completion, then the commit leg for that
+ * landing. */
+static void check_continuation(int cts_nth, int put_i, int commit_nth,
+                               const char *call) {
+  const struct arts_msg_publish_cts_packet_s *c =
+      (const struct arts_msg_publish_cts_packet_s *)g_sent[sent_at(
+                                                              MSG_DB_PUBLISH_CTS,
+                                                              cts_nth)]
+          .buf;
+  if (put_i >= g_nputs) {
+    fail("the continuation PUT nothing");
+  }
+  const struct put_rec *p = &g_puts[put_i];
+  if (p->rank != (int)HOME || p->addr != c->landing.addr ||
+      p->key != c->landing.key || p->txid != c->landing.txid ||
+      p->src != g_cbuf->data || p->len != BYTES ||
+      p->cb != arts_db_buf_ref_release_cb || p->arg != (void *)g_cbuf->cb) {
+    fail("the continuation's PUT did not carry the registered bytes under the "
+         "CTS's landing, handing the buffer to its completion");
+  }
+  if (strcmp(p->call, call) != 0) {
+    char m[160];
+    snprintf(m, sizeof(m), "the continuation ran on the %s call, expected %s",
+             p->call, call);
+    fail(m);
+  }
+  int ci = sent_at(MSG_DB_EXCL_RELEASE, commit_nth);
+  const struct arts_msg_excl_release_packet_s *r =
+      (const struct arts_msg_excl_release_packet_s *)g_sent[ci].buf;
+  if (g_sent[ci].rank != (int)HOME || r->header.rank != REQ ||
+      r->mode != (uint32_t)DB_MODE_RW || r->token != 0u ||
+      r->data_size != BYTES || r->rdzv_txid != c->landing.txid) {
+    fail("the commit leg did not name the CTS's landing and the bytes");
+  }
+  if (sent_at(MSG_PUT, put_i) > ci) {
+    fail("the commit leg left before its PUT");
+  }
+}
+
+/* The ith PUT's bytes land in the home's copy, and the home's pairing of the
+ * commit leg with the write completion runs. */
+static void land_at_home(int i) {
+  struct put_rec *p = &g_puts[i];
+  if (p->rank != (int)HOME || p->landed) {
+    fail("a PUT landed twice, or on another rank than the home");
+  }
+  if (g_expect_arg == NULL || g_expect_txid != p->txid) {
+    fail("the home awaits no write completion for the PUT's landing");
+  }
+  check_pattern(p->src, "a PUT's source did not hold the release's bytes");
+  arts_shared_ptr_t h = arts_db_buf_acquire(&g_db->cache);
+  memcpy(((struct arts_db_buffer_s *)arts_shared_get(h))->data, p->src, p->len);
+  arts_shared_release(&h);
+  p->landed = true;
+  unsigned int was = on_rank(HOME);
+  pairing_fire(true);
+  arts_global_rank_id = was;
+}
+
+/* The ith PUT, a grant's, lands in the creator's buffer in place, and that
+ * rank's pairing of the grant with the write completion runs. */
+static void land_at_creator(int i) {
+  struct put_rec *p = &g_puts[i];
+  if (p->rank != (int)REQ || p->landed) {
+    fail("a PUT landed twice, or on another rank than the creator's");
+  }
+  if (g_expect_arg == NULL || g_expect_txid != p->txid) {
+    fail("the creator's rank awaits no write completion for the grant");
+  }
+  memcpy(g_cbuf->data, p->src, p->len);
+  p->landed = true;
+  unsigned int was = on_rank(REQ);
+  pairing_fire(true);
+  arts_global_rank_id = was;
+}
+
+/* The ith PUT's local completion: its source still holds the bytes it was
+ * posted with, and the completion releases the reference the PUT holds. */
+static void complete_put(int i) {
+  struct put_rec *p = &g_puts[i];
+  if (p->done || p->cb == NULL) {
+    fail("a PUT completed twice, or holds nothing for its completion");
+  }
+  check_pattern(p->src,
+                "a PUT's source changed or went before its local completion");
+  p->done = true;
+  p->cb(p->arg);
+}
+
+/* The end of a scenario with no destroy: every PUT completed and nothing is
+ * awaited; the slot is empty and the install's count is the creator's
+ * descriptor's last, which takes its buffer with it; then the home's.
+ * Nothing the runtime allocated is left. */
+static void cont_end(int wakes) {
+  for (int i = 0; i < g_nputs; i++) {
+    if (!g_puts[i].done) {
+      fail("a PUT never completed");
+    }
+  }
+  if (g_expect_arg != NULL) {
+    fail("an expectation left unfired");
+  }
+  if (slot_now() != NULL) {
+    fail("a registration was left in the slot");
+  }
+  if (g_rdeleted != 0 || g_cbuf_deleted != 0) {
+    fail("the creator's descriptor or buffer went while installed");
+  }
+  check_refs(g_rdb->self_cb, 1,
+             "the creator's descriptor keeps a count beside its install's");
+  check_refs(g_cbuf->cb, 0,
+             "the creator's buffer keeps a reference beside its cache's");
+  arts_shared_set_tag(g_rdb->self_cb, 0u);
+  arts_shared_ptr_t h = g_rdb->self_cb;
+  arts_shared_release(&h);
+  if (g_rdeleted != 1) {
+    fail("the creator's descriptor did not go with its install");
+  }
+  g_rdb = NULL;
+  cbuf_free();
+  check_wakes(wakes);
+  if (g_deleted != 0) {
+    fail("a count was dropped on the home that was never taken");
+  }
+  h = g_db->self_cb;
+  arts_shared_release(&h);
+  if (g_deleted != 1 || g_buf_deleted != 1) {
+    fail("the home and its buffer did not go with the test's reference");
+  }
+  g_buf_counted = false;
+  if (g_live_allocs != g_allocs_at_begin) {
+    fail("the runtime left an allocation behind");
+  }
+  finish();
+}
+
+/* Inside the announce's send, before the release's frame goes on: the home
+ * answers, and the CTS's handler runs the continuation on that call. */
+static void cts_inside_announce(void) {
+  home_answers_announce();
+  creator_takes_cts(0, "release");
+  if (slot_now() != NULL) {
+    fail("the CTS's take left the registration in the slot");
+  }
+  check_refs(g_rdb->self_cb, 2,
+             "the continuation inside the announce's send did not drop the "
+             "count it took, and only it");
+  check_refs(g_cbuf->cb, 1,
+             "the continuation's PUT does not hold the slot's reference");
+  g_hook_ran = true;
+}
+
+static void cont_inside_announce(void) {
+  cont_begin("the CTS handled inside the announce's send, before the release "
+             "returns",
+             false);
+  g_send_hook_type = MSG_DB_EXCL_RELEASE;
+  g_send_hook = cts_inside_announce;
+  creator_ends_turn(BY_WRITER);
+  if (!g_hook_ran) {
+    fail("the release sent no announce");
+  }
+  if (g_nsent != 4 || g_sent[0].type != MSG_DB_EXCL_RELEASE ||
+      g_sent[1].type != MSG_DB_PUBLISH_CTS || g_sent[2].type != MSG_PUT ||
+      g_sent[3].type != MSG_DB_EXCL_RELEASE) {
+    fail("the release's call did not send the announce, then the "
+         "continuation's PUT and commit leg");
+  }
+  check_continuation(0, 0, 1, "release");
+  if (slot_now() != NULL) {
+    fail("the release's frame registered again after its continuation ran");
+  }
+  check_refs(g_rdb->self_cb, 2,
+             "after the release returned the descriptor holds more than the "
+             "install's count and the EDT's pin");
+  check_creator_word(CACHE_MAKE(ST_I, ST_I, 0u, 0u),
+                     "the turn did not end at its release");
+  creator_edt_ends();
+  home_takes_release(1);
+  land_at_home(0);
+  check_lock(0u, 0u, "the commit leg's landing did not return the turn");
+  complete_put(0);
+  cont_end(0);
+}
+
+/* Inside the commit leg's send: the slot was taken, the PUT left first, and
+ * the continuation's count is still held. */
+static void at_commit_send(void) {
+  if (slot_now() != NULL) {
+    fail("the CTS's take left the registration in the slot");
+  }
+  check_continuation(0, 0, 1, "cts");
+  check_refs(g_rdb->self_cb, 2,
+             "the continuation's count was not held across its commit leg's "
+             "send");
+  check_refs(g_cbuf->cb, 1,
+             "the continuation's PUT does not hold the slot's reference");
+  g_hook_ran = true;
+}
+
+/* What every turn's end shares once its announce left and its EDT ended: the
+ * CTS after the release returned, the count dropped after the commit leg,
+ * the commit at the home, the PUT's local completion last. */
+static void cont_tail(int wakes) {
+  check_refs(g_rdb->self_cb, 2, "the EDT's end took more than its pin");
+  home_answers_announce();
+  g_send_hook_type = MSG_DB_EXCL_RELEASE;
+  g_send_hook = at_commit_send;
+  creator_takes_cts(0, "cts");
+  if (!g_hook_ran) {
+    fail("the continuation sent no commit leg");
+  }
+  if (g_nsent != 4 || g_sent[2].type != MSG_PUT ||
+      g_sent[3].type != MSG_DB_EXCL_RELEASE) {
+    fail("the continuation did not send its PUT and commit leg alone");
+  }
+  check_refs(g_rdb->self_cb, 1,
+             "the continuation did not drop the count it took");
+  check_refs(g_cbuf->cb, 1,
+             "the PUT does not hold its reference until its completion");
+  home_takes_release(1);
+  land_at_home(0);
+  check_lock(0u, 0u, "the commit leg's landing did not return the turn");
+  complete_put(0);
+  cont_end(wakes);
+}
+
+static void cont_after_return(void) {
+  cont_begin("the CTS handled after the release returned and its EDT ended",
+             false);
+  creator_ends_turn(BY_WRITER);
+  check_registered();
+  creator_edt_ends();
+  cont_tail(0);
+}
+
+static void cont_by_downgrade(void) {
+  cont_begin("the creator's downgraded read hold ends the turn and registers",
+             false);
+  creator_ends_turn(BY_DOWNGRADE);
+  check_registered();
+  creator_edt_ends();
+  cont_tail(0);
+}
+
+static void cont_by_local_reader(void) {
+  cont_begin("a local reader under the creator's turn ends it and registers",
+             false);
+  creator_ends_turn(BY_READER);
+  check_registered();
+  creator_edt_ends();
+  cont_tail(1);
+}
+
+/* The PUT's local completion inside the commit leg's send, before the
+ * count's drop: the reference it held goes with it, the cache's stays. */
+static void complete_at_commit_send(void) {
+  at_commit_send();
+  complete_put(0);
+  check_refs(g_cbuf->cb, 0,
+             "the PUT's completion did not release the reference it held");
+}
+
+static void cont_put_completes_first(void) {
+  cont_begin("the PUT's local completion before the count's drop", false);
+  creator_ends_turn(BY_WRITER);
+  check_registered();
+  creator_edt_ends();
+  home_answers_announce();
+  g_send_hook_type = MSG_DB_EXCL_RELEASE;
+  g_send_hook = complete_at_commit_send;
+  creator_takes_cts(0, "cts");
+  if (!g_hook_ran) {
+    fail("the continuation sent no commit leg");
+  }
+  check_refs(g_rdb->self_cb, 1,
+             "the continuation did not drop the count it took");
+  check_refs(g_cbuf->cb, 0, "the buffer keeps a reference the PUT took");
+  home_takes_release(1);
+  land_at_home(0);
+  check_lock(0u, 0u, "the commit leg's landing did not return the turn");
+  cont_end(0);
+}
+
+/* Inside the commit leg's send, with the destroy's mark on the home's word:
+ * the commit leg reaches the home at once and pairs with the PUT's landing,
+ * so the home commits the creator's turn, reaches the zero edge of the marked
+ * word, tears down and sends its notice; the notice reaches the creator
+ * before the continuation goes on and retires its cache, whose descriptor
+ * the continuation's count alone keeps. */
+static bool g_complete_inside;
+static void at_mark_commit_send(void) {
+  at_commit_send();
+  home_takes_release(1);
+  if (g_retired || count_notices() != 0) {
+    fail("the home tore down before the commit leg's bytes landed");
+  }
+  land_at_home(0);
+  if (!g_retired || count_notices() != 1 ||
+      g_sent[notice_index(0)].rank != (int)REQ) {
+    fail("the commit at the marked word did not tear the home down and tell "
+         "the creator");
+  }
+  if (lock_now() != LOCK_MAKE_STATE_TD(1u, 0u, 0u, 0u)) {
+    fail("the commit did not leave the home's word torn, nothing counted");
+  }
+  if (g_complete_inside) {
+    complete_put(0);
+    check_refs(g_cbuf->cb, 0,
+               "the PUT's completion did not release the reference it held");
+  }
+  unsigned int was = on_rank(HOME);
+  answer_notice(0);
+  arts_global_rank_id = was;
+  if (!g_rretired) {
+    fail("the notice did not retire the creator's cache");
+  }
+  if (g_rdeleted != 0) {
+    fail("the notice freed the creator's descriptor while the continuation "
+         "held its count");
+  }
+  check_refs(g_rdb->self_cb, 1,
+             "after the notice the continuation's count is not the "
+             "descriptor's only one");
+}
+
+static void announce_at_mark(bool complete_inside) {
+  cont_begin(complete_inside
+                 ? "announce at the mark, the PUT completed before the drop"
+                 : "announce at the mark: the notice inside the commit leg's "
+                   "send, the drop frees the creator's descriptor",
+             true);
+  g_rpoison = true;
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  /* The destroy reaches the home before the creator's announce; the
+   * creator's turn is counted, so it only marks the word. */
+  destroy_arrives();
+  if (g_retired || g_nsent != 0 ||
+      lock_now() != LOCK_MAKE_STATE_TD(1u, 0u, 1u, 0u)) {
+    fail("a destroy tore the home down while the creator's turn was counted");
+  }
+  creator_ends_turn(BY_WRITER);
+  check_registered();
+  creator_edt_ends();
+  home_answers_announce();
+  g_complete_inside = complete_inside;
+  g_send_hook_type = MSG_DB_EXCL_RELEASE;
+  g_send_hook = at_mark_commit_send;
+  creator_takes_cts(0, "cts");
+  if (!g_hook_ran) {
+    fail("the continuation sent no commit leg");
+  }
+  if (g_rdeleted != 1) {
+    fail("the continuation's drop did not end the creator's descriptor");
+  }
+  if (!complete_inside) {
+    if (g_cbuf_deleted != 0) {
+      fail("the buffer went before its PUT's local completion");
+    }
+    complete_put(0);
+  }
+  if (g_cbuf_deleted != 1) {
+    fail("the buffer did not go with the last of its descriptor and its PUT");
+  }
+#if defined(__SANITIZE_ADDRESS__)
+  ASAN_UNPOISON_MEMORY_REGION(g_rpoisoned, g_rdb_bytes);
+#endif
+  for (size_t i = 0; i < g_rdb_bytes; i++) {
+    if (g_rpoisoned[i] != 0xA5u) {
+      fail("the creator's descriptor was written after its deleter ran");
+    }
+  }
+  guard_stub_free(g_rpoisoned);
+  g_rpoisoned = NULL;
+  g_rpoison = false;
+  g_rdb = NULL;
+  cbuf_free();
+  end_torn_down(&held);
+}
+
+/* Between the commit leg's send and the count's drop the commit lands at the
+ * home, which grants the creator's rank the next write turn, queued behind
+ * the creator's: that grant carries a landing in the home's copy, so the
+ * woken writer's release PUTs under it and sends its own release, and
+ * nothing registers again. */
+static void turn_at_commit_send(void) {
+  if (slot_now() != NULL) {
+    fail("the CTS's take left the registration in the slot");
+  }
+  check_continuation(0, 0, 1, "cts");
+  check_refs(g_rdb->self_cb, 3,
+             "inside the commit leg's send the descriptor does not hold the "
+             "install's count, the continuation's and the request's");
+  home_takes_release(1);
+  land_at_home(0);
+  check_lock(1u, 0u, "the commit did not hand the turn to the queued writer");
+  int gi = sent_at(MSG_DB_EXCL_GRANT, 0);
+  struct arts_msg_excl_grant_packet_s g;
+  memcpy(&g, g_sent[gi].buf, sizeof(g));
+  if (g_sent[gi].rank != (int)REQ || g.mode != (uint32_t)DB_MODE_RW ||
+      g.token != arts_db_token(g_rdb) || g.pub.txid == 0u ||
+      g.rdzv_txid == 0u || g_nputs != 2 || g_puts[1].rank != (int)REQ ||
+      g_puts[1].txid != g.rdzv_txid) {
+    fail("the home's grant of the next turn did not carry its bytes and a "
+         "landing in its copy");
+  }
+  unsigned int was = on_rank(REQ);
+  arts_handler_db_excl_grant(&g, sizeof(g));
+  arts_global_rank_id = was;
+  land_at_creator(1);
+  check_wakes(1);
+  g_edt_buf = true;
+  if (g_rdb->cache.home_pub_rdzv.txid != g.pub.txid) {
+    fail("the grant's landing was not kept for its turn's release");
+  }
+  check_refs(g_rdb->self_cb, 2,
+             "the grant did not drop its request's count alone");
+  creator_ends_turn(BY_WRITER);
+  if (slot_now() != NULL) {
+    fail("a release whose hold received a grant registered a continuation");
+  }
+  if (count_sent(MSG_DB_EXCL_RELEASE) != 3 || g_nputs != 3) {
+    fail("the second turn's release did not PUT and release once");
+  }
+  const struct arts_msg_excl_release_packet_s *r =
+      (const struct arts_msg_excl_release_packet_s *)g_sent[sent_at(
+                                                              MSG_DB_EXCL_RELEASE,
+                                                              2)]
+          .buf;
+  if (r->token != 0u || r->data_size != BYTES ||
+      r->rdzv_txid != g.pub.txid || g_puts[2].rank != (int)HOME ||
+      g_puts[2].txid != g.pub.txid || g_puts[2].src != g_cbuf->data ||
+      sent_at(MSG_PUT, 2) > sent_at(MSG_DB_EXCL_RELEASE, 2)) {
+    fail("the second turn's release did not PUT under its grant's landing "
+         "ahead of its release");
+  }
+  check_refs(g_rdb->self_cb, 3,
+             "the second turn's release took a count on its descriptor");
+  creator_edt_ends();
+  g_hook_ran = true;
+}
+
+static void cont_turn_in_window(void) {
+  cont_begin("the next write turn granted and released between the commit "
+             "leg and the drop registers nothing",
+             false);
+  creator_ends_turn(BY_WRITER);
+  check_registered();
+  creator_edt_ends();
+  /* A writer of the creator's rank asks for the next turn, which the home
+   * queues behind the creator's. */
+  unsigned int was = on_rank(REQ);
+  acquire_on(g_rdb, DB_MODE_RW);
+  arts_global_rank_id = was;
+  if (count_sent(MSG_DB_EXCL_REQUEST) != 1 ||
+      request(0)->token != arts_db_token(g_rdb) ||
+      request(0)->rdzv.txid == 0u) {
+    fail("the writer did not ask for the next turn with its landing");
+  }
+  check_refs(g_rdb->self_cb, 3, "the write request did not take its count");
+  home_takes_request(0);
+  check_lock(2u, 0u,
+             "the home did not count the request behind the creator's turn");
+  if (count_sent(MSG_DB_EXCL_GRANT) != 0) {
+    fail("the home granted a turn while the creator's was counted");
+  }
+  home_answers_announce();
+  g_send_hook_type = MSG_DB_EXCL_RELEASE;
+  g_send_hook = turn_at_commit_send;
+  creator_takes_cts(0, "cts");
+  if (!g_hook_ran) {
+    fail("the continuation sent no commit leg");
+  }
+  check_refs(g_rdb->self_cb, 1,
+             "the continuation did not drop the count it took");
+  home_takes_release(2);
+  land_at_home(2);
+  check_lock(0u, 0u, "the second turn's release did not return it");
+  complete_put(0);
+  complete_put(1);
+  complete_put(2);
+  cont_end(1);
+}
+
+/* The end overtakes the CTS: once every other thread stopped, the teardown
+ * sweep runs on the creator's descriptor while its install's count is held,
+ * beside an open write request of its rank. */
+static void cont_swept(void) {
+  cont_begin("a registration the end overtook is released by the teardown "
+             "sweep",
+             false);
+  creator_ends_turn(BY_WRITER);
+  check_registered();
+  creator_edt_ends();
+  unsigned int was = on_rank(REQ);
+  acquire_on(g_rdb, DB_MODE_RW);
+  check_refs(g_rdb->self_cb, 3, "the write request did not take its count");
+  arts_db_sweep_open_items(g_rdb, g_rdb->self_cb);
+  arts_global_rank_id = was;
+  if (slot_now() != NULL) {
+    fail("the sweep left the registration in the slot");
+  }
+  check_refs(g_rdb->self_cb, 1,
+             "the sweep did not drop the continuation's count and the "
+             "request's");
+  check_refs(g_cbuf->cb, 0,
+             "the sweep did not release the registered buffer reference");
+  if (g_nputs != 0 || g_nsent != 2) {
+    fail("the sweep sent or PUT something");
+  }
+  cont_end(0);
+}
+
+/* A PUBLISH_CTS naming the creator's descriptor, which registered nothing. */
+static void stray_cts(void) {
+  struct arts_msg_publish_cts_packet_s p;
+  memset(&p, 0, sizeof(p));
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_PUBLISH_CTS);
+  p.header.rank = HOME;
+  p.db_guid = GUID_BYTES;
+  p.landing.addr = 0x1000u;
+  p.landing.key = 1u;
+  p.landing.txid = 0x5au;
+  p.token = arts_db_token(g_rdb);
+  unsigned int was = on_rank(REQ);
+  arts_handler_db_excl_cts(&p);
+  arts_global_rank_id = was;
+}
+static void second_cts(void) { creator_takes_cts(0, "cts"); }
+
+static void cont_cts_unregistered(void) {
+  cont_begin("a CTS that finds no registration ends the run", false);
+  char line[160];
+  (void)snprintf(line, sizeof(line),
+                 "excl: guid %lu: a PUBLISH_CTS from rank %u answers no "
+                 "landing-less release of this rank",
+                 (unsigned long)GUID_BYTES, HOME);
+  expect_fatal_line(stray_cts, line,
+                    "a CTS before any registration did not end the run with "
+                    "its line");
+  creator_ends_turn(BY_WRITER);
+  check_registered();
+  creator_edt_ends();
+  home_answers_announce();
+  creator_takes_cts(0, "cts");
+  expect_fatal_line(second_cts, line,
+                    "a second CTS of one registration did not end the run "
+                    "with its line");
+  home_takes_release(1);
+  land_at_home(0);
+  check_lock(0u, 0u, "the commit leg's landing did not return the turn");
+  complete_put(0);
+  cont_end(0);
+}
+#endif /* CONT */
 #endif
 
 /* ---- the home's destroy round, at either retention's teardown ---- */
@@ -3925,9 +4962,36 @@ static void self_send_misses(const char *name, const char *what,
   end(0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   arts_db_retired_home_registry_init(1u);
+#endif
+#if CONT
+  /* A scenario named on the command line runs alone. */
+  const char *only = argc > 1 ? argv[1] : NULL;
+#define CONT_RUN(key, call)                                                    \
+  do {                                                                         \
+    if (only == NULL || strcmp(only, key) == 0) {                              \
+      call;                                                                    \
+    }                                                                          \
+  } while (0)
+  CONT_RUN("inside_announce", cont_inside_announce());
+  CONT_RUN("after_return", cont_after_return());
+  CONT_RUN("downgrade", cont_by_downgrade());
+  CONT_RUN("local_reader", cont_by_local_reader());
+  CONT_RUN("put_first", cont_put_completes_first());
+  CONT_RUN("announce_at_mark", announce_at_mark(false));
+  CONT_RUN("announce_at_mark", announce_at_mark(true));
+  CONT_RUN("turn_in_window", cont_turn_in_window());
+  CONT_RUN("swept", cont_swept());
+  CONT_RUN("cts_unregistered", cont_cts_unregistered());
+  if (only != NULL) {
+    printf("PASS token_pairing_excl %s\n", only);
+    return 0;
+  }
+#else
+  (void)argc;
+  (void)argv;
 #endif
   read_granted();
   write_granted();

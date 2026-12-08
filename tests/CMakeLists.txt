@@ -4776,6 +4776,48 @@ if(ARTS_VALIDITY STREQUAL "EXCL")
     endforeach()
 endif()
 
+# excl_announce_at_mark: round after round, EDTs on the other ranks create
+# blocks homed on rank 0, write them under the create's hold and release
+# them, then start a destroyer, a reader or a writer and its reader, on rank 0
+# or on their own rank.  A hold a create seeded off the home has no landing in
+# the home's copy, so its release announces and the PUT and the commit follow
+# the creator's EDT, which has gone on: a destroy can mark the home before the
+# announce arrives, and the commit then tears the home down; every reader and
+# writer requires the bytes the release before it left, which the home serves
+# only after it committed that turn; the end can overtake a commit.  A soak:
+# which of these orders a run meets is the schedule's (the forced order is
+# token_pairing_excl's announce_at_mark).  The teardown's skip lines and its
+# walk's markers fail it, the end leaving no worker in a runtime call.
+# Registered in the one cell whose create-seeded hold releases by announcing
+# itself to the home, its bytes following the home's answer: EXCL·PURGE·HOME
+# without the CXL store.  Where the injection hooks are compiled the
+# two-progress-thread variant also runs under the schedule fuzz, one of whose
+# points lies between that release's commit and the end of its continuation.
+if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE" AND
+   NOT ARTS_USE_CXL)
+    add_arts_test(excl_announce_at_mark)
+    register_multinode_test(excl_announce_at_mark TIMEOUT 60)
+    foreach(_v 2n_9w_1p 4n_4w_1p 2n_8w_2p)
+        arts_test_properties(excl_announce_at_mark_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: excl_announce_at_mark"
+            FAIL_REGULAR_EXPRESSION
+            "FAIL:;QUIESCENCE-DEBUG:;teardown skipped:")
+    endforeach()
+    if(ARTS_DEBUG_INJECTION)
+        arts_test_cfg(_cfg 2n_8w_2p)
+        arts_add_multinode_test(excl_announce_at_mark_2n_8w_2p_fuzz
+                                COMMAND excl_announce_at_mark)
+        arts_test_properties(excl_announce_at_mark_2n_8w_2p_fuzz PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 120
+            RESOURCE_LOCK "arts_runtime"
+            PASS_REGULAR_EXPRESSION "PASS: excl_announce_at_mark"
+            FAIL_REGULAR_EXPRESSION
+            "FAIL:;QUIESCENCE-DEBUG:;teardown skipped:"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_SCHED_FUZZ=25")
+    endif()
+endif()
+
 # db_two_block_readers: round after round, each of two ranks writes one of
 # two blocks while reading the other, with more writers of each block on
 # both ranks.  Its writers of a block are unordered, which CDAG does not
@@ -5037,6 +5079,16 @@ if(ARTS_CXL_TREE_RESIDENCY)
         TIMEOUT 60
         RESOURCE_LOCK "pure_unit_test"
         PASS_REGULAR_EXPRESSION "PASS cxl_no_payload_plane")
+
+    # No release of the store-backed arm carries a payload, so no rank sends
+    # PUBLISH_CTS: success is the dispatcher's refusal of one, exit status 1
+    # with its report.
+    add_arts_test(dispatcher_publish_cts_refused)
+    register_single_node_test(dispatcher_publish_cts_refused STATUS 1
+                              TIMEOUT 60)
+    set_tests_properties(dispatcher_publish_cts_refused PROPERTIES
+        PASS_REGULAR_EXPRESSION "received PUBLISH_CTS from rank [0-9]+"
+        FAIL_REGULAR_EXPRESSION "FAIL")
 endif()
 
 # ============================================================================

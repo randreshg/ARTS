@@ -51,11 +51,15 @@
 /// version it covers; the clear-to-send that
 /// names a landing in the home's copy to a releasing rank that holds none,
 /// FLUSH's acknowledgement and a PURGE grant return name what awaits them by
-/// pointer.  Once a rank's shutdown begins, that answer may never arrive (the
-/// home has ended, or its answer is dropped at the closed send gate): a
-/// sleeping releaser then stays blocked until the process ends, and the
-/// operations held behind a cut never run.  Nothing on the way out waits for
-/// either, so every rank still ends, with the status the shutdown gives it.
+/// pointer; under EXCL·PURGE·HOME in rank memory the clear-to-send names the
+/// releaser's descriptor, on which the release, which returned at once, left
+/// its PUT and its commit.  Once a rank's shutdown begins, that answer may
+/// never arrive (the home has ended, or its answer is dropped at the closed
+/// send gate): a sleeping releaser then stays blocked until the process ends,
+/// the operations held behind a cut never run, and a PUT and commit left on a
+/// descriptor are never sent, the teardown releasing what they hold.  Nothing
+/// on the way out waits for any of them, so every rank still ends, with the
+/// status the shutdown gives it.
 ///
 /// First a warmup of completed cross-rank write hand-offs of one block, every
 /// hop gated on the previous hop's completion event, in which each release off
@@ -76,7 +80,9 @@
 ///     writing it and releasing it: where the create's answer carries a credit
 ///     ({VAL,INV}·HOME, FLUSH) the release flies on it; elsewhere the create's
 ///     hold has no landing in the home's copy, so a release that carries its
-///     payload to the home asks for one and waits for it.
+///     payload to the home (EXCL·PURGE·HOME in rank memory) asks for one and
+///     returns, and its PUT and commit wait for the clear-to-send, which the
+///     shutdown may overtake.
 /// Every write is ordered before the next write of its block, so the program
 /// is valid under CDAG as well.
 ///

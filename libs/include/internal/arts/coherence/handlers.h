@@ -68,6 +68,12 @@
  *     state.  Under EXCL·RETAIN the FORWARD that serves the owner its own read
  *     request is such an answer, on the requester's token: its wire entry and
  *     the home's self-send call one answer body.
+ *     Under EXCL·PURGE in rank memory the PUBLISH_CTS that answers a
+ *     landing-less release's announce takes the releaser's descriptor from
+ *     the token it echoes the same way, under the count the release took when
+ *     it registered its continuation there, and runs that continuation: the
+ *     home tears the block down only after the commit the continuation sends,
+ *     so no notice has retired the descriptor when the CTS arrives.
  *     FLUSH's own answers resolve nothing either: a fetch
  *     response reaches the block through the parked EDT it names, and an ACK or
  *     a CTS takes a unit of the write-back's cut record, whose held pin keeps
@@ -461,10 +467,10 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
                           uint64_t data_size, uint64_t rdzv_txid,
                           uint64_t rdzv_cookie, bool return_grant);
 /* PUBLISH_CTS: home → releaser, advertising the home's stable buffer, in
- * place, as the landing for an announced dirty publish or a landing-less
- * EXCL·PURGE release (cut echoed verbatim).  Each of the two fills the packet
- * in its own landing's layout: senders.c for the HOME publish,
- * excl/purge.c for EXCL·PURGE. */
+ * place, as the landing for an announced dirty publish of the HOME read
+ * source (cut echoed verbatim).  EXCL·PURGE's home answers a landing-less
+ * release's announce from excl/purge.c, in its own landing's layout, echoing
+ * the releaser's token. */
 void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
                                 const struct arts_rdzv_landing_s *landing,
                                 uint64_t cut);
@@ -692,16 +698,16 @@ struct arts_db_excl_request_args_s {
   uint64_t token;                  /* the requester's answer token */
 };
 /* EXCL_RELEASE: data_size is an RW release's byte count (0 for RO releases).
- * cut: nonzero only on an RW release's landing-less announce — the address of
- * the releaser's cut record, forwarded verbatim in the PUBLISH_CTS so its
- * unit reaches the record by pointer identity.  No acknowledgement answers a
+ * token: nonzero only on an RW release's landing-less announce — the
+ * releaser's descriptor, forwarded verbatim in the PUBLISH_CTS, whose handler
+ * runs the continuation registered there.  No acknowledgement answers a
  * release. */
 struct arts_db_excl_release_args_s {
   unsigned int releaser; /* rank that sent MSG_DB_EXCL_RELEASE */
   arts_guid_t db_guid;
   arts_db_access_mode_t mode; /* DB_MODE_RO or DB_MODE_RW */
   uint64_t data_size;         /* 0 for RO; >0 for RW publish */
-  uint64_t cut;               /* RW announce: cut record address; else 0 */
+  uint64_t token;             /* RW announce: the releaser's token; else 0 */
   /* An RW release's payload was PUT into its landing (the grant's pub, or the
    * one a PUBLISH_CTS named), the home's stable buffer; rdzv_txid echoes it
    * and the home pairs the packet with the write completion by it. */
@@ -732,6 +738,14 @@ void arts_handler_db_excl_release(void *item_v, void *args_v);
  * last. */
 void arts_handler_db_excl_grant(void *payload, size_t size);
 
+#if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
+/* PUBLISH_CTS @releaser, the answer to a landing-less release's announce:
+ * on the descriptor the token names, under the count the release took when it
+ * registered its continuation there, the continuation's PUT into the landing
+ * the CTS names and its commit, then that count. */
+void arts_handler_db_excl_cts(const struct arts_msg_publish_cts_packet_s *p);
+#endif
+
 /* NOTE: arts_handler_db_acquire is NOT re-declared here.  It is already
  * declared protocol-agnostically in coherence.h as void
  * arts_handler_db_acquire(void *item, void *args), the coherent body the
@@ -760,15 +774,14 @@ void arts_send_db_excl_grant(struct arts_db_s *db, unsigned int requester_rank,
                              const struct arts_rdzv_landing_s *pub,
                              arts_shared_ptr_t src_h, uint64_t data_size,
                              uint64_t token);
-/* arts_send_db_excl_release: cut is nonzero only on an RW release's
- * landing-less announce — the address of the releaser's cut record,
- * which the home echoes in the PUBLISH_CTS to unblock the releaser; nothing
- * acknowledges a release.  A remote RW release PUTs the dirty bytes into its
- * landing (the grant's `pub`, or the one the PUBLISH_CTS named) first and
- * echoes the landing's txid here.  Never sent to this rank's own home, whose
- * releases commit in place. */
+/* arts_send_db_excl_release: token is nonzero only on an RW release's
+ * landing-less announce — the releaser's descriptor, which the home echoes in
+ * the PUBLISH_CTS that names the landing; nothing acknowledges a release.  A
+ * remote RW release PUTs the dirty bytes into its landing (the grant's `pub`,
+ * or the one the PUBLISH_CTS named) first and echoes the landing's txid here.
+ * Never sent to this rank's own home, whose releases commit in place. */
 void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
-                               arts_db_access_mode_t mode, uint64_t cut,
+                               arts_db_access_mode_t mode, uint64_t token,
                                uint64_t data_size, uint64_t rdzv_txid);
 
 #ifdef ARTS_RETENTION_RETAIN

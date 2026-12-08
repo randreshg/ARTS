@@ -99,9 +99,9 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
 /* PUBLISH_CTS — home → releaser: the home's stable buffer, advertised in
  * place, as the landing for an announced dirty publish (a HOME payload publish
  * under VAL or INV).  Never a self-send (a same-rank publish is an ordering
- * round alone).  EXCL·PURGE, the other arm whose dispatcher accepts the
- * message, sends it for a landing-less release from coherence/excl/purge.c,
- * in its own landing's layout. */
+ * round alone).  EXCL·PURGE in rank memory, the other build whose dispatcher
+ * accepts the message, sends it for a landing-less release from
+ * coherence/excl/purge.c, in its own landing's layout. */
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
     defined(ARTS_READ_SOURCE_HOME)
 void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,

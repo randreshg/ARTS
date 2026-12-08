@@ -1801,11 +1801,12 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 #endif
 
 /* After every other thread stopped, the words read relaxed.  Each item below
- * is an open request axis or an open round of the home (coherence.h): its
- * count is the one its cut answer would have dropped.  A queued record's
- * counts (a write-back's pin and source, a publish record's pin and flight
- * buffer) are the record's, which the queue's sweep releases (edt_queue.h),
- * so FLUSH counts no item here and a publish flight counts its own alone. */
+ * is an open request axis, an open round of the home (coherence.h) or, on
+ * EXCL·PURGE in rank memory, a landing-less release's continuation: its count
+ * is the one its cut answer would have dropped.  A queued record's counts (a
+ * write-back's pin and source, a publish record's pin and flight buffer) are
+ * the record's, which the queue's sweep releases (edt_queue.h), so FLUSH
+ * counts no item here and a publish flight counts its own alone. */
 void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
   unsigned int open = 0u;
 #if defined(ARTS_VALIDITY_VAL)
@@ -1832,6 +1833,18 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
       atomic_load_explicit(&db->cache.cache_state, memory_order_relaxed);
   open += (CACHE_RO_ST(s) == CACHE_ST_REQ) ? 1u : 0u;
   open += (CACHE_RW_ST(s) == CACHE_ST_REQ) ? 1u : 0u;
+#if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
+  /* A landing-less release's continuation whose CTS the shutdown cut: the
+   * count the release took on the descriptor, and the buffer reference its
+   * PUT would have taken. */
+  arts_shared_ptr_t announced =
+      atomic_exchange_explicit(&db->cache.announce_source,
+                               (arts_shared_ptr_t)NULL, memory_order_relaxed);
+  if (announced != NULL) {
+    arts_db_buf_release(&announced);
+    open += 1u;
+  }
+#endif
 #else
   (void)db;
 #endif
