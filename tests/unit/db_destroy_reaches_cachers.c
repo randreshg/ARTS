@@ -11,7 +11,10 @@
  * other rank at once, so the last writer keeps the write right and the others
  * keep a read copy or nothing; one block in four has size zero, a block whose
  * caches the home's version bookkeeping never records.  H destroys each block
- * once every hold is released.  After the last round every rank polls its
+ * once every hold is released.  A round's latch counts its makers'
+ * completions as well as its destroys, so the next round, and the end after
+ * the last, follow every operation a maker issued after its release.  After
+ * the last round every rank polls its
  * route table for each block it ever held until none is installed and, where
  * the build counts rendezvous landings (ARTS_DEBUG_LANDING_BALANCE), until it
  * has none outstanding; a rank still holding one after 20 s fails the run.  A
@@ -192,7 +195,8 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
 }
 
-/* runs on H. paramv: round latch, size, miss, id */
+/* runs on H, its completion counting the round latch down. paramv: round
+ * latch, size, miss, id */
 static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                   arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -434,7 +438,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   unsigned int round = (unsigned int)paramv[0];
   unsigned int n = arts_get_total_ranks();
-  arts_guid_t all = latch_on(0u, (int32_t)g_blocks);
+  arts_guid_t all = latch_on(0u, (int32_t)(2u * g_blocks));
   if (round + 1u < g_rounds) {
     uint64_t npv[1] = {round + 1u};
     arts_guid_t nx = edt_on(round_edt, 0u, 1, npv, 1, NULL_GUID);
@@ -447,7 +451,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     unsigned int h = (b + round) % n;
     uint64_t mpv[4] = {(uint64_t)all, (b % 4u == 0u) ? 0u : 64u,
                        g_miss ? 1u : 0u, (uint64_t)round * g_blocks + b};
-    (void)edt_on(maker, h, 4, mpv, 0, NULL_GUID);
+    (void)edt_on(maker, h, 4, mpv, 0, all);
   }
 }
 

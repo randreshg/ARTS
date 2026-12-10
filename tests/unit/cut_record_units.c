@@ -4,27 +4,29 @@
  *
  * A frame opens a record, charges one unit for each answer before that answer
  * can exist (an answer thread starts taking its unit only after the frame
- * published the charge), drops its own unit last, and sleeps only when its
- * drop did not take the counter to zero.  Over many rounds, each of the
- * record's two counters (the answers' and the CTS's), alone and together:
- *   - exactly one of the frame's drop and the answers' units reports zero;
- *   - the frame's drop reporting zero means every answer already wrote what it
- *     brings and took its unit, and nothing posted;
- *   - otherwise the unit that took the counter to zero posted once, the
- *     frame's sleep returned only after it, and every answer's writes are
- *     visible after the sleep;
- *   - the counters end at zero and the semaphore at zero.
+ * published the charge) and drops its own unit last.  Over many rounds:
+ *   - on a record its frame sleeps on, the answers' counter: exactly one of
+ *     the frame's drop and the answers' units reports zero; the frame's drop
+ *     reporting zero means every answer already wrote what it brings and took
+ *     its unit, and nothing posted; otherwise the unit that took the counter
+ *     to zero posted once, the frame's sleep returned only after it, and
+ *     every answer's writes are visible after the sleep; the counter ends at
+ *     zero and the semaphore at zero;
+ *   - on a queued record, whose frame never sleeps, the CTS counter: exactly
+ *     one of the frame's drop and the CTS's unit reports zero, and the one
+ *     that does sees what the other wrote before its own (the landing the CTS
+ *     brings, the gate's version the frame leaves for what follows the zero).
  * A record opened again after a use that set its header (its edge, what it
  * owes the write right, its landing, a queued record's held counts) opens as
  * a fresh one, in either form.
  * A unit or a drop that finds a counter already at zero is an assertion, and
  * so is a unit of the wrong form: a record takes the unit of its form, the
- * answers of a record its frame sleeps on take arts_cut_unit and
- * arts_cut_cts_unit, those of a record in an EDT's queue take
- * arts_edt_queue_unit and, on its CTS counter, arts_edt_queue_cts_unit, and a
- * unit of the other form aborts whether or not it is the record's last, as a
- * queued record's CTS unit does on a counter already at zero (checked in
- * forked children where the runtime library
+ * answers of a record its frame sleeps on take arts_cut_unit, those of a
+ * record in an EDT's queue take arts_edt_queue_unit, only a queued record
+ * awaits a CTS, whose unit is arts_edt_queue_cts_unit, and a unit of the
+ * other form aborts whether or not it is the record's last, as a queued
+ * record's CTS unit does on a counter already at zero (checked in forked
+ * children where the runtime library
  * keeps its assertions: this directory compiles every test with NDEBUG unset,
  * so the program learns the library's flags from its registration).
  *
@@ -63,11 +65,8 @@ static void fail(const char *what, int round) {
   _exit(1);
 }
 
-enum answer_kind { ANSWER_DUE, ANSWER_CTS };
-
 struct answer_s {
   struct arts_cut_s *cut;
-  enum answer_kind kind;
   /* Release store by the frame after the charge, acquire loads here. */
   _Atomic(bool) exposed;
   /* What the answer brings: written before its unit, read by the frame only
@@ -87,8 +86,7 @@ static void *answer_main(void *arg) {
     sched_yield();
   }
   a->brought = 1u;
-  a->zero =
-      a->kind == ANSWER_DUE ? arts_cut_unit(a->cut) : arts_cut_cts_unit(a->cut);
+  a->zero = arts_cut_unit(a->cut);
   return NULL;
 }
 
@@ -111,15 +109,13 @@ static bool sem_is_zero(struct arts_cut_s *cut) {
   return sem_trywait(&cut->sem) != 0 && errno == EAGAIN;
 }
 
-/* One counter: `n` answers of `kind`, the frame's drop, its sleep when the
- * drop did not take the counter to zero.  The other counter is held by the
- * caller. */
-static void one_counter(struct arts_cut_s *cut, enum answer_kind kind, int n,
-                        unsigned int *seed, int round) {
+/* The answers' counter of a record its frame sleeps on: `n` answers, the
+ * frame's drop, its sleep when the drop did not take the counter to zero. */
+static void one_counter(struct arts_cut_s *cut, int n, unsigned int *seed,
+                        int round) {
   struct answer_s a[MAX_ANSWERS];
   for (int i = 0; i < n; i++) {
     a[i].cut = cut;
-    a[i].kind = kind;
     atomic_init(&a[i].exposed, false);
     a[i].brought = 0u;
     a[i].zero = false;
@@ -129,18 +125,11 @@ static void one_counter(struct arts_cut_s *cut, enum answer_kind kind, int n,
     }
   }
   for (int i = 0; i < n; i++) {
-    if (kind == ANSWER_DUE) {
-      arts_cut_charge(cut, 1u);
-    } else if (i == 0) {
-      arts_cut_cts_charge(cut);
-    } else {
-      fail("the CTS counter takes one answer", round);
-    }
+    arts_cut_charge(cut, 1u);
     atomic_store_explicit(&a[i].exposed, true, memory_order_release);
     maybe_yield(seed);
   }
-  bool frame_zero = kind == ANSWER_DUE ? arts_cut_frame_drop(cut)
-                                       : arts_cut_cts_frame_drop(cut);
+  bool frame_zero = arts_cut_frame_drop(cut);
   if (frame_zero) {
     if (!all_brought(a, n)) {
       fail("the frame's drop took the counter to zero before every answer "
@@ -183,7 +172,7 @@ static void answers_only(unsigned int *seed, int round, int n) {
   if (due_of(&cut) != 1u || cts_of(&cut) != 0u) {
     fail("a record opens with due 1 and the CTS counter 0", round);
   }
-  one_counter(&cut, ANSWER_DUE, n, seed, round);
+  one_counter(&cut, n, seed, round);
   if (due_of(&cut) != 0u) {
     fail("the answers' counter did not end at zero", round);
   }
@@ -193,20 +182,75 @@ static void answers_only(unsigned int *seed, int round, int n) {
   }
 }
 
-/* The CTS counter, then the answers' counter on the same record: the frame
- * holds its unit on the answers' counter while it sleeps on the CTS, so that
- * counter cannot reach zero first. */
-static void cts_then_answers(unsigned int *seed, int round, int n) {
+/* The CTS of a queued record's claimer frame, on a thread of its own. */
+struct cts_answer_s {
+  struct arts_cut_s *cut;
+  _Atomic(bool) exposed;
+  bool zero;
+  bool saw_frame; /* the zero-taker read the frame's gate version */
+  unsigned int seed;
+  pthread_t tid;
+};
+
+#define CTS_TXID 7u
+#define GATE_VERSION 9u
+
+static void *cts_main(void *arg) {
+  struct cts_answer_s *a = (struct cts_answer_s *)arg;
+  while (!atomic_load_explicit(&a->exposed, memory_order_acquire)) {
+    sched_yield();
+  }
+  if ((rand_r(&a->seed) & 3u) == 0u) {
+    sched_yield();
+  }
+  a->cut->landing.txid = CTS_TXID;
+  a->zero = arts_edt_queue_cts_unit(a->cut);
+  if (a->zero) {
+    a->saw_frame = a->cut->q.gate.version == GATE_VERSION;
+  }
+  return NULL;
+}
+
+/* The CTS counter of a queued record: the frame charges it before the CTS
+ * can exist, writes the gate's version, which what follows the zero reads,
+ * and drops its own unit; the CTS writes the landing and takes its unit.
+ * Nothing sleeps, and the one of the two that takes the counter to zero
+ * reads what the other wrote before its own.  The frame's unit on due is
+ * dropped last: no answer is charged there. */
+static void cts_queued(unsigned int *seed, int round) {
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
-  one_counter(&cut, ANSWER_CTS, 1, seed, round);
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, true);
+  cut.q.gate.version = 0u;
+  struct cts_answer_s a;
+  a.cut = &cut;
+  atomic_init(&a.exposed, false);
+  a.zero = false;
+  a.saw_frame = false;
+  a.seed = (unsigned int)rand_r(seed);
+  if (pthread_create(&a.tid, NULL, cts_main, &a) != 0) {
+    fail("pthread_create", round);
+  }
+  arts_cut_cts_charge(&cut);
+  atomic_store_explicit(&a.exposed, true, memory_order_release);
+  maybe_yield(seed);
+  cut.q.gate.version = GATE_VERSION;
+  bool frame_zero = arts_cut_cts_frame_drop(&cut);
+  bool frame_saw = frame_zero && cut.landing.txid == CTS_TXID;
+  (void)pthread_join(a.tid, NULL);
+  if ((frame_zero ? 1 : 0) + (a.zero ? 1 : 0) != 1) {
+    fail("the CTS counter did not report zero exactly once", round);
+  }
+  if (frame_zero ? !frame_saw : !a.saw_frame) {
+    fail("the CTS counter's zero-taker did not see the other's write", round);
+  }
   if (cts_of(&cut) != 0u || due_of(&cut) != 1u) {
-    fail("the CTS counter ended at zero with the frame's unit still held",
+    fail("the CTS counter ended at zero with the frame's unit on due kept",
          round);
   }
-  one_counter(&cut, ANSWER_DUE, n, seed, round);
-  if (due_of(&cut) != 0u) {
-    fail("the answers' counter did not end at zero after the CTS", round);
+  if (!arts_cut_frame_drop(&cut)) {
+    fail("a queued record with no answer charged on due did not end at its "
+         "frame's drop",
+         round);
   }
   arts_cut_close(&cut);
 }
@@ -273,19 +317,28 @@ enum second_zero {
   SECOND_COUNT
 };
 
+/* The CTS forms on a queued record, the only form that awaits a CTS: the
+ * second zero after the CTS's unit took the counter to zero (SECOND_CTS_DROP)
+ * or after the frame's drop did (SECOND_CTS_UNIT). */
 static void second_zero_child(enum second_zero how) {
   struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
+  bool cts = how == SECOND_CTS_UNIT || how == SECOND_CTS_DROP;
+  arts_cut_open(&cut, ARTS_CUT_PUBLISH, cts);
   bool first;
   switch (how) {
   case SECOND_UNIT:
   case SECOND_DROP:
     first = arts_cut_frame_drop(&cut);
     break;
+  case SECOND_CTS_UNIT:
+    arts_cut_cts_charge(&cut);
+    (void)arts_edt_queue_cts_unit(&cut);
+    first = arts_cut_cts_frame_drop(&cut);
+    break;
   default:
     arts_cut_cts_charge(&cut);
     (void)arts_cut_cts_frame_drop(&cut);
-    first = arts_cut_cts_unit(&cut);
+    first = arts_edt_queue_cts_unit(&cut);
     break;
   }
   if (!first) {
@@ -299,7 +352,7 @@ static void second_zero_child(enum second_zero how) {
     (void)arts_cut_frame_drop(&cut);
     break;
   case SECOND_CTS_UNIT:
-    (void)arts_cut_cts_unit(&cut);
+    (void)arts_edt_queue_cts_unit(&cut);
     break;
   default:
     (void)arts_cut_cts_frame_drop(&cut);
@@ -338,7 +391,6 @@ static void second_zero_is_an_assertion(void) {
  * hand, since no queue is involved in the check. */
 enum form_case {
   FORM_UNIT_ON_QUEUED,
-  FORM_CTS_UNIT_ON_QUEUED,
   FORM_QUEUE_UNIT_ON_PLAIN,
   FORM_UNIT_ON_QUEUED_NOT_LAST,
   FORM_QUEUE_UNIT_ON_PLAIN_NOT_LAST,
@@ -350,7 +402,7 @@ enum form_case {
   FORM_COUNT
 };
 
-/* The first seven abort; the last three are the controls: the right unit of
+/* The first six abort; the last three are the controls: the right unit of
  * each form, not the record's last, runs clean, and a queued record's CTS
  * counter reports its zero to its last unit alone. */
 static bool form_case_aborts(enum form_case how) {
@@ -359,7 +411,7 @@ static bool form_case_aborts(enum form_case how) {
 
 static void form_child(enum form_case how) {
   struct arts_cut_s cut;
-  bool queued = how == FORM_UNIT_ON_QUEUED || how == FORM_CTS_UNIT_ON_QUEUED ||
+  bool queued = how == FORM_UNIT_ON_QUEUED ||
                 how == FORM_UNIT_ON_QUEUED_NOT_LAST ||
                 how == FORM_QUEUE_UNIT_ON_QUEUED_NOT_LAST ||
                 how == FORM_QUEUE_CTS_UNIT_AT_ZERO ||
@@ -368,10 +420,6 @@ static void form_child(enum form_case how) {
   switch (how) {
   case FORM_UNIT_ON_QUEUED:
     (void)arts_cut_unit(&cut);
-    break;
-  case FORM_CTS_UNIT_ON_QUEUED:
-    arts_cut_cts_charge(&cut);
-    (void)arts_cut_cts_unit(&cut);
     break;
   case FORM_QUEUE_UNIT_ON_PLAIN:
     (void)arts_edt_queue_unit(&cut);
@@ -449,7 +497,7 @@ int main(void) {
   for (int round = 0; round < ROUNDS; round++) {
     answers_only(&seed, round, 1);
     answers_only(&seed, round, 2);
-    cts_then_answers(&seed, round, 1);
+    cts_queued(&seed, round);
   }
   reopen_resets_header(ROUNDS);
 #ifdef ARTS_TEST_RUNTIME_NDEBUG_UNSET

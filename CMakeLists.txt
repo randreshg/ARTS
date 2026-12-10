@@ -316,12 +316,14 @@ cmake_dependent_option(ARTS_USE_LOCAL_CUDA_ARCHITECTURES
 # The INV and EXCL arms in more detail:
 #   INV (invalidation): readers are never blocked, tracked only as a
 #     node-granular copy roster, and every RW release retires every valid copy
-#     in an invalidation round whose acks it collects before returning.  Under
-#     HOME each release also publishes to the home (home-canonical); under
-#     OWNER the canonical copy stays at the owner and moves owner-to-owner by
-#     migration (the home is a pure directory that redirects reads), so the
-#     publish is control only: it opens the round and carries no payload, and
-#     its ack is awaited like the invalidate acks.
+#     in an invalidation round and completes only after its acks.  Under HOME
+#     each release also publishes to the home (home-canonical), and its call
+#     does not wait for the round: the releasing EDT's later operations take
+#     effect after the round's acknowledgement.  Under OWNER the canonical copy
+#     stays at the owner and moves owner-to-owner by migration (the home is a
+#     pure directory that redirects reads), so the publish is control only: it
+#     opens the round and carries no payload, its ack is awaited like the
+#     invalidate acks, and the call returns after them.
 #   EXCL (exclusion, entry-consistency style): a DB is held in one access mode
 #     at a time (RO-shared or RW-exclusive); reader and writer are
 #     time-exclusive; writers are passive (park, no invalidate push); all

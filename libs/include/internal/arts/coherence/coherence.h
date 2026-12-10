@@ -457,10 +457,9 @@ void arts_db_join_read(struct arts_db_cache_s *cache);
  * helpers.  These are the genuinely shared coherence internals the per-model
  * handler bodies reuse; they carry no model #ifdef. */
 
-/* Synchronous publish to the DB's home: the releases of {VAL,INV}·HOME,
- * which ship the payload, and INV·OWNER's release, whose publish is
- * control-only (the invalidation-round request), on a cell whose write
- * halves' records sleep (cut.h, ARTS_PUB_CUT 0).  Registers the caller as a
+/* Synchronous publish to the DB's home, on a cell whose write halves'
+ * records sleep (cut.h, ARTS_PUB_CUT 0): INV·OWNER's release, whose publish
+ * is control-only (the invalidation-round request).  Registers the caller as a
  * version-covered waiter on the cache's publish flight: at most one publish is
  * in flight per (DB, rank), a payload flight ships the cache buffer's CURRENT
  * bytes under its current version, and releases that land mid-flight coalesce
@@ -523,11 +522,22 @@ enum arts_db_publish_step_e {
   ARTS_DB_PUBLISH_STEP_RELAUNCHED,
 };
 /* Called at each step with the block's GUID.  NULL unless a test sets it,
- * before the runtime starts, to order a flight's steps against each other on
- * a rank that is not the block's home: there no lock is held, and the hook
- * may hold its thread.  On the home rank a publish and its acknowledgement
- * run inside the releaser's own call, under the block's round, so a hook
- * returns at once there.  It never calls the runtime for that block. */
+ * before the runtime starts, to order a flight's steps against each other:
+ * no lock is held, and the hook may hold its thread but where stated.  On
+ * the block's home rank under INV a flight's acknowledgement, from ACK on,
+ * runs under the block's invalidation round, on the thread that finishes the
+ * round: when the round has no copy to retire, the thread that ran it (a
+ * releasing worker's own call, which may be running another EDT's write
+ * half at its turn; another writer's call whose held round took the pushed
+ * entry; a progress thread that held the round for another rank's publish,
+ * or for an earlier round's last ack, and took it), whose finish closes
+ * other EDTs' records; else the progress thread that handles the round's
+ * last ack.  Where the records are queued a release that meets the held
+ * round pushes its entry and returns, so a hold there delays only the
+ * round's later entries and, on a progress thread, the messages behind it in
+ * that thread's batch; where they sleep (ARTS_PUB_CUT 0) the releasers whose
+ * entries it holds sleep behind it, and the hook returns at once there.  It
+ * never calls the runtime for that block. */
 extern void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
                                          uint64_t version, bool last);
 /* The steps of a block's write axis on this rank, each reported by the
@@ -994,23 +1004,20 @@ void arts_pending_rw_chain_wake(arts_lf_link_t *chain,
  *         belongs to the ordinary count-dropping edge instead.  A won claim
  *         makes its caller the tenure's last writer, which must NOT run that
  *         edge and now owes the hand-back.
- * publish: the winner's publish (arts_db_publish_sync, or arts_db_publish_cut
- *         where the cell's records are queued) either claims the flight,
- *         whose commit leg then carries the hand-back, or joins a flight in
- *         the air, carrying nothing; either way its waiter's phase ends once
- *         an ACK covered its version.
- * settle: on a frame that sleeps, after the publish returns, `carried` says
- *         which.  A hand-back that did not ride leaves as its own message,
- *         with every leg of the tenure landed, and the call returns once the
- *         home has applied it.
- * acked: on a queued record, the same choice made by the continuation of
- *         the record's acknowledged phase, on whichever thread took its last
- *         unit, together with the count-dropping edge of a release that did
- *         not win the claim: nothing left when its own flight carried the
- *         hand-back; otherwise a hand-back that leaves on its own — the won
- *         claim's, or the one the edge owes at its idle edge — re-charges the
- *         record for its answer, a phase of its own.  Returns true when that
- *         answer is still owed: the record is no longer the caller's.
+ * publish: the winner's publish (arts_db_publish_cut: every cell whose
+ *         releases hand the right back queues its records) either claims the
+ *         flight, whose commit leg then carries the hand-back, or joins a
+ *         flight in the air, carrying nothing; either way its waiter's phase
+ *         ends once an ACK covered its version.
+ * acked: the continuation of the record's acknowledged phase, on whichever
+ *         thread took its last unit, makes the choice, together with the
+ *         count-dropping edge of a release that did not win the claim:
+ *         nothing left when its own flight carried the hand-back; otherwise a
+ *         hand-back that leaves on its own as its own message, with every leg
+ *         of the tenure landed — the won claim's, or the one the edge owes at
+ *         its idle edge — re-charges the record for its answer, a phase of its
+ *         own.  Returns true when that answer is still owed: the record is no
+ *         longer the caller's.
  * leg_landed: a payload leg's landing at the home, before its stamp.  The
  *         leg's rank holds the write right.
  * arrived: the home side of a hand-back, however it travelled.  `reply` is
@@ -1019,7 +1026,6 @@ void arts_pending_rw_chain_wake(arts_lf_link_t *chain,
  *         whoever APPLIES the hand-back, never on its arrival alone. */
 bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
                                  bool will_publish);
-void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried);
 bool arts_db_grant_release_acked(struct arts_db_cache_s *cache,
                                  struct arts_cut_s *cut);
 void arts_db_grant_leg_landed(struct arts_db_s *db);

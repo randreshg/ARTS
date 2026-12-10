@@ -22,8 +22,9 @@
  *     w being another rank than h for a NO_ACQUIRE block, whose first writer
  *     it is;
  *   - readers on c and on h, which read P1;
- *   - a destroyer on c, after both readers and after every scenario's block
- *     was created (a latch each creator satisfies once its create returned).
+ *   - a destroyer on c, after both readers and after every creator's
+ *     completion (a latch the creators' completions count down), so the end,
+ *     which follows the destroys, follows every operation a creator issued.
  * Every name is a start of the class of its block's length.  All the blocks
  * are alive at once, so the names, which a destroy hands back for the next
  * create, are pairwise distinct.
@@ -279,8 +280,8 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_destroy((arts_guid_t)paramv[0]);
 }
 
-/* runs on c. depv: the start. paramv: s, the collector, the destroys' latch,
- * the creates' latch */
+/* runs on c, its completion counting the creators' latch down. depv: the
+ * start. paramv: s, the collector, the destroys' latch, the creators' latch */
 static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                     arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -337,7 +338,6 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(g);
   }
   arts_edt_satisfy_slot(collector, s, g, DB_MODE_NULL);
-  arts_event_satisfy(created, NULL_GUID);
 
   uint64_t pv[1] = {s};
   arts_guid_t home_done = latch_on(sc.c, 1);
@@ -554,7 +554,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int s = 0; s < ns; s++) {
     uint64_t pv[4] = {s, (uint64_t)col, (uint64_t)destroyed,
                       (uint64_t)created};
-    arts_guid_t c = edt_on(creator, scen_of(s, n).c, 4, pv, 1, NULL_GUID);
+    arts_guid_t c = edt_on(creator, scen_of(s, n).c, 4, pv, 1, created);
     arts_add_dependence(start, c, 0, DB_MODE_NULL);
   }
 }

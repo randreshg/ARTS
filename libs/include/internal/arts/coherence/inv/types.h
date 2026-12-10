@@ -14,8 +14,11 @@
  * one word (round_queue) that is both the hold admitting one round at a time
  * and the queue of releases awaiting the next round, the armed round's
  * outstanding acks (round_acks), and the copy roster a round snapshots.  A
- * release returns only after the round that covers it has an ack from every
- * copy it retired.
+ * release completes only once the round that covers it has an ack from every
+ * copy it retired: under HOME the call returns, and its EDT's later
+ * synchronizing operations and its later operations on the block wait behind
+ * its record in the EDT's queue until then; under OWNER the call returns
+ * only then.
  *
  * The read source decides only where the canonical bytes live.  Under HOME a
  * release's publish carries its payload into the home's stable buffer and

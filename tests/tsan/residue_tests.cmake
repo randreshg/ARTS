@@ -20,8 +20,14 @@
 #   R6  a publish that keeps its hold returns before its payload has been
 #       sent, and its EDT then writes the block: writes that publication does
 #       not carry, which no reader of it is ordered with (the write-through
-#       publish of a HOME cell whose publish does not wait for its
-#       acknowledgement, FLUSH's write-back).
+#       publish of a HOME cell, which does not wait for its acknowledgement,
+#       FLUSH's write-back).
+# Under FLUSH and the HOME read source a release-class call returns before its
+# payload has been sent: the releasing EDT's later synchronizing operations,
+# its later operations on the block and its completion take effect after the
+# home's acknowledgement, and so after the send, but an order another EDT takes
+# from process memory (a flag, a counter) or from the call's return is no
+# order with the publication.
 # An exclusion arm (EXCL, the CXL store) orders every copy by its admission
 # and has no residue; a single-rank run brings no fabric up.
 #
@@ -36,8 +42,7 @@
 # happens not to reach it: whether it does depends on timing.  A shape must be
 # one the cell's residue kind can reach (R1 on every kind but FLUSH, R2 and R3
 # under the HOME read source only, R4 and R5 under FLUSH only, R6 under FLUSH
-# and in VAL/RETAIN/HOME and VAL/PURGE/HOME, the HOME cells whose publish does
-# not wait).
+# and under the HOME read source).
 #
 # Cells: VAL/RETAIN/OWNER, INV/RETAIN/OWNER, VAL/RETAIN/HOME, VAL/PURGE/HOME,
 # INV/RETAIN/HOME, INV/PURGE/HOME, FLUSH.
@@ -105,21 +110,16 @@ endforeach()
 # are not ordered with each other and ended by each shape of its last
 # release; the forced runs hold the same turns' publish steps.
 arts_tsan_residue(db_write_turn_shapes
-    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME SHAPES R2 R6)
-arts_tsan_residue(db_write_turn_shapes
-    CELLS INV/RETAIN/HOME INV/PURGE/HOME SHAPES R2)
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
+    SHAPES R2 R6)
 arts_tsan_residue(purge_handback_same_tenure
-    CELLS VAL/PURGE/HOME SHAPES R2 R6 VARIANTS 2n_9w_1p)
-arts_tsan_residue(purge_handback_same_tenure
-    CELLS INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
+    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 R6 VARIANTS 2n_9w_1p)
 arts_tsan_residue(purge_handback_next_tenure
     CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
-# Where the frames are records, the joined schedule is the chain's second
-# tenure meeting the first tenure's flight.
+# The joined schedule is the chain's second tenure meeting the first tenure's
+# flight.
 arts_tsan_residue(purge_handback_joined
-    CELLS VAL/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
-arts_tsan_residue(purge_handback_joined
-    CELLS INV/PURGE/HOME SHAPES R2 VARIANTS 2n_9w_1p)
+    CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
 
 # The frontier's one writer per step, on its home, against the RO instances on
 # other ranks, which never read it.
@@ -169,10 +169,20 @@ arts_tsan_residue(db_downgrade_disjoint_remote
 arts_tsan_residue(db_downgrade_disjoint_remote
     CELLS FLUSH SHAPES R5 VARIANTS 2n_9w_1p 2n_8w_2p)
 
+# A downgrader off the block's home raises a flag in process memory once its
+# downgrade returned, and a co-writer of its write turn on that rank writes
+# after the flag: an order from the call's return, so the downgrade's
+# write-through payload can leave while the co-writer writes.
+arts_tsan_residue(db_downgrade_cowriter
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
+    SHAPES R2)
+
 # The publisher keeps its hold through a publish and stores into the block
 # again at once, off the block's home; every other acquisition of the block is
 # ordered with the publisher's.
 arts_tsan_residue(db_publish_noop
-    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME FLUSH SHAPES R6)
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME FLUSH
+    SHAPES R6)
 arts_tsan_residue(db_publish_word
-    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME FLUSH SHAPES R6)
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME FLUSH
+    SHAPES R6)

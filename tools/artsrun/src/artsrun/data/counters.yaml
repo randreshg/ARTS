@@ -223,7 +223,7 @@ counters:
   TIME_INVALIDATE_ROUND:
     group: 'Invalidation arm'
     unit: ns
-    help: 'Time an INV RW release or publish blocks on its round (under HOME the payload write-through included; one that joined a flight waits for that flight)'
+    help: 'Time an INV RW release or publish blocks on its round under OWNER, the one read source whose release waits for it (one that joined a flight waits for that flight); under HOME the call does not wait for its round, and the EDT''s later synchronizing operations and its later operations on the block take effect only once the home''s acknowledgement, sent when the round has retired every stale copy, has been handled, so nothing is timed'
 
   NUM_GRANT_MIGRATE:
     group: 'Write grant'

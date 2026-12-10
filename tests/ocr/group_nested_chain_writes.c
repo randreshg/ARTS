@@ -4,7 +4,11 @@
  * member's local proxy, reaches the outer group across ranks.
  *
  * Structure (needs node_count >= 2):
- *   - rank 0 main_edt opens an OUTER group G (homed on rank 0).
+ *   - rank 0 main_edt opens an OUTER group G (homed on rank 0) and starts a
+ *     set-up EDT on rank 0, which creates the counter DB, the orchestrator
+ *     and the checker; the set-up's completion is the opener's DECR of G, so
+ *     G, and the checker's shutdown after it, follow every operation the
+ *     set-up issued.
  *   - an ORCHESTRATOR EDT is placed on rank 1 and JOINED to G.  G is remote to
  *     rank 1, so the install joins the orchestrator to a local LATCH proxy of
  *     G instead; the proxy's fire carries one DECR to G (rank 1 -> 0).
@@ -108,10 +112,10 @@ void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: G, which this EDT's completion counts down. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
 
@@ -125,10 +129,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_db_release(cdb);
 
-  /* Outer group G homed on rank 0 (current rank). */
-  arts_event_hint_t og = ARTS_EVENT_HINT_LATCH(1);
-  og.auto_destroy = true;
-  arts_guid_t G = arts_event_create(&og);
+  arts_guid_t G = (arts_guid_t)paramv[0];
 
   /* Orchestrator on rank 1, joined to remote G. */
   arts_edt_hint_t oh = ARTS_EDT_HINT_DEFAULTS;
@@ -143,7 +144,23 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t chk = arts_edt_create(checker, 0, NULL, 2, &ch);
   arts_add_dependence(G, chk, 0, DB_MODE_NULL);
   arts_add_dependence(cdb, chk, 1, DB_MODE_RO);
-  arts_event_satisfy_slot(G, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+
+  /* Outer group G homed on rank 0 (current rank). */
+  arts_event_hint_t og = ARTS_EVENT_HINT_LATCH(1);
+  og.auto_destroy = true;
+  arts_guid_t G = arts_event_create(&og);
+  uint64_t sp = (uint64_t)G;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0, .completion_event = G});
 }
 
 int main(int argc, char **argv) {

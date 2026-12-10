@@ -524,9 +524,9 @@ endif()
 # the landing it asks the home for, never gets it when the shutdown overtakes
 # the answer: where the release puts its worker to sleep, that worker stays
 # blocked until the process ends, where it opens a cut in its EDT's queue
-# instead (FLUSH's write-back; the publish of VAL under the HOME read source,
-# and under PURGE its hand-back of the write right), the operations held
-# behind the cut never run, and where it leaves its PUT and commit on its
+# instead (FLUSH's write-back; the publish of VAL and INV under the HOME read
+# source, and under PURGE its hand-back of the write right), the operations
+# held behind the cut never run, and where it leaves its PUT and commit on its
 # descriptor (EXCL·PURGE·HOME in rank memory), they are never sent and the
 # teardown releases what they hold.  Nothing on the way out waits for any of
 # them, so every rank still ends with status 0.  A release under HOME, the
@@ -568,22 +568,23 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
         FAIL_REGULAR_EXPRESSION "${_blocked_fail}")
 endforeach()
 endif()
-# The form without the away creators, on the cells whose releases open a cut
-# in their EDT's queue instead of putting their worker to sleep for the
-# home's answer (FLUSH's write-back; the publish of VAL under the HOME read
-# source, and under PURGE its hand-back of the write right, sent on its own
-# or on the publish's commit leg): its end leaves no create homed on another
-# rank pending either, so no thread of any rank is still in a runtime call
-# when the end stops it, and every rank's teardown runs its walk.  A skip of
-# any form, a thread still running included, fails it, and so does a walk's
-# violation; the walk's count line is legal, the shutdown leaving work undone
-# by design.  The form judges a release only in a run whose end overtakes its
-# answer, which the burst makes likely and nothing forces; that the release
-# returns with its answer outstanding is forced, on one thread, by
-# flush_write_back_chain, publish_flight_chain and purge_handback_chain.  The
-# skip lines exist only with the teardown at log level 3.
+# The form without the away creators, on the cells whose releases open a cut in
+# their EDT's queue instead of putting their worker to sleep for the home's
+# answer (FLUSH's write-back; the publish of VAL and INV under the HOME read
+# source, and under PURGE its hand-back of the write right, sent on its own or
+# on the publish's commit leg): its end leaves no create homed on another rank
+# pending either, so no thread of any rank is still in a runtime call when the
+# end stops it, and every rank's teardown runs its walk.  A skip of any form, a
+# thread still running included, fails it, and so does a walk's violation; the
+# walk's count line is legal, the shutdown leaving work undone by design.  The
+# form judges a release only in a run whose end overtakes its answer, which the
+# burst makes likely and nothing forces; that the release returns with its
+# answer outstanding is forced, on one thread, by flush_write_back_chain,
+# publish_flight_chain, purge_handback_chain and inv_home_round_chain.  The skip
+# lines exist only with the teardown at log level 3.
 if((ARTS_VALIDITY STREQUAL "FLUSH" OR
-    (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_READ_SOURCE STREQUAL "HOME")) AND
+    (ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
+     ARTS_READ_SOURCE STREQUAL "HOME")) AND
    ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
 foreach(_v 2n_9w_1p 2n_8w_2p)
     arts_test_cfg(_cfg ${_v})
@@ -630,9 +631,10 @@ endif()
 # and the thread that closes the cut runs every one waiting; a successor on
 # the home reads the large block's released bytes there and one on the
 # writer's rank reads the small block's (FLUSH: a fetch, which the thread
-# running its satisfy starts; VAL·RETAIN·HOME: a local hit, the writer's rank
-# keeping the write grant; VAL·PURGE·HOME: a fetch, the writer's release, its
-# rank's last hold, having handed the grant back on its own flight); the
+# running its satisfy starts; VAL·RETAIN·HOME and INV·RETAIN·HOME: a local
+# hit, the writer's rank keeping the write grant; VAL·PURGE·HOME: a fetch,
+# and INV·PURGE·HOME, a read on the rank whose writer's release, its rank's
+# last hold, handed the grant back on its own flight); the
 # siblings' releases, of other blocks, run at their call, and the EDT's end
 # waits behind their cuts.  A final EDT after
 # the group of all of them finds every successor run once and the writer's
@@ -641,12 +643,13 @@ endif()
 # runtime runs it, the long parked run being forced on one thread by the
 # queue's whitebox unit.  Registered on the cells whose releases cut: FLUSH
 # (its write acquisitions are ordered, a CDAG program; each write-back cuts)
-# and VAL under the HOME read source, either retention (each release off the
-# home publishes the bytes through a cut, its first flight of each block
-# asking the home for a landing; under PURGE the same flight carries the
+# and VAL and INV under the HOME read source, either retention (each release
+# off the home publishes the bytes through a cut, its first flight of each
+# block asking the home for a landing, under INV acknowledged once the home's
+# round retired every other copy; under PURGE the same flight carries the
 # hand-back).
 if(ARTS_VALIDITY STREQUAL "FLUSH" OR
-   (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_READ_SOURCE STREQUAL "HOME"))
+   (ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND ARTS_READ_SOURCE STREQUAL "HOME"))
 add_arts_test(edt_parked_run_long)
 register_multinode_test(edt_parked_run_long TIMEOUT 120
                         VARIANTS 2n_9w_1p 2n_8w_2p)
@@ -658,20 +661,19 @@ endforeach()
 endif()
 
 # A block with no bytes, homed on rank 0, written on another rank and then on
-# its home, round after round on fresh blocks: the far writer gives it up by
-# its EDT's end, an explicit release or a downgrade's write release, and the
-# home writer ordered after it must be admitted; with three ranks or more the
-# far writer alternates between two ranks.  A release of a block with no bytes
-# publishes nothing, so where a release off the home that takes its rank's
-# last hold hands the write right back on its own (VAL and INV under PURGE),
-# the return leaves with no flight in front of it: on VAL·PURGE·HOME from a
-# record of its own in the releasing EDT's queue, on INV·PURGE·HOME from a
-# frame that sleeps for the home's answer.  Registered on those two cells
-# alone: the RETAIN cells move the right by the home's revocation, FLUSH has
-# no write right to return and EXCL·PURGE's release is its lock's.  A right
+# its home, round after round on fresh blocks: the far writer gives it up by its
+# EDT's end, an explicit release or a downgrade's write release, and the home
+# writer ordered after it must be admitted; with three ranks or more the far
+# writer alternates between two ranks.  A release of a block with no bytes
+# publishes nothing, so where a release off the home that takes its rank's last
+# hold hands the write right back on its own (VAL and INV under PURGE), the
+# return leaves with no flight in front of it, from a record of its own in the
+# releasing EDT's queue, which the home's answer ends.  Registered on those two
+# cells alone: the RETAIN cells move the right by the home's revocation, FLUSH
+# has no write right to return and EXCL·PURGE's release is its lock's.  A right
 # that never comes back leaves the run to its TIMEOUT.  Each EDT's completion
-# event ends its operations and the run ends after all of them, so the
-# shutdown is quiescent.
+# event ends its operations and the run ends after all of them, so the shutdown
+# is quiescent.
 if(ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND ARTS_RETENTION STREQUAL "PURGE")
 add_arts_test(db_zero_size_remote_write)
 register_multinode_test(db_zero_size_remote_write TIMEOUT 120)

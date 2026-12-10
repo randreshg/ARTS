@@ -14,8 +14,10 @@
  * the CONFIRM_ACK that wakes the writer too -- and a home the right is
  * handed back to serves its own request from its queue.  The writer checks
  * rank 1's stamp, writes its own and destroys g, which is legal once its hold
- * is released and nothing else holds or awaits g.  A round's blocks are
- * destroyed before the next round starts.  The two write acquisitions of g
+ * is released and nothing else holds or awaits g.  Each writer on rank 0
+ * counts the round down at its completion, after its destroy and every other
+ * operation of its end, so the next round, and the run's end after the last
+ * one, follow every EDT of the round.  The two write acquisitions of g
  * are ordered by the first one's completion, so every write is ordered by
  * happens-before (the program is valid under CDAG too).
  *
@@ -68,8 +70,8 @@ static void remote_writer(uint32_t paramc, const uint64_t *paramv,
   *v = STAMP(paramv[0]);
 }
 
-/* rank 0.  paramv: g, block index, round latch.  depv[0]: rank 1's
- * completion; depv[1]: g, RW. */
+/* rank 0.  paramv: g, block index.  depv[0]: rank 1's completion; depv[1]:
+ * g, RW. */
 static void home_writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -86,7 +88,6 @@ static void home_writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     *v = STAMP(paramv[1]) + 1u;
   }
   arts_db_destroy(g);
-  arts_event_satisfy((arts_guid_t)paramv[2], NULL_GUID);
 }
 
 static void terminal(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -127,8 +128,8 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t g =
         arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NO_ACQUIRE, &dh);
     arts_guid_t written = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
-    uint64_t hpv[3] = {(uint64_t)g, b, (uint64_t)all};
-    arts_guid_t hw = edt_on(home_writer, 0u, 3, hpv, 2, NULL_GUID);
+    uint64_t hpv[2] = {(uint64_t)g, b};
+    arts_guid_t hw = edt_on(home_writer, 0u, 2, hpv, 2, all);
     arts_add_dependence(written, hw, 0, DB_MODE_NULL);
     arts_add_dependence(g, hw, 1, DB_MODE_RW);
     uint64_t rpv[1] = {b};

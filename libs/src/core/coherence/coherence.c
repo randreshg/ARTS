@@ -608,16 +608,15 @@ static void pub_flight_drive(struct arts_db_cache_s *cache,
   const bool returns_grant =
       gate != NULL && gate->cut->hand_back == ARTS_CUT_HAND_BACK_CARRIED;
 #else
-/* Drive ONE publish flight from the cache's current buffer state.  The caller
- * holds the FLYING claim.  may_block separates the two calling contexts: a
- * claiming releaser (worker thread — may run the credit-less announce/CTS
- * leg, which blocks) vs a completing ACK (progress thread — the ACK that
- * launched it just refilled the credit, so needing to block there means the
- * refill chain is broken, which is fatal).  `gate` is the claiming releaser's
- * storage for this flight's gate node (below), naming the releaser's record,
- * in a frame that outlives the gate's unit; NULL exactly when may_block is
- * false.  `returns_grant`: the commit leg carries the hand-back, which only
- * the claimer that owes it passes. */
+/* Drive ONE publish flight from the cache's current buffer state, on a cell
+ * whose flight carries control only (its write halves' records sleep).  The
+ * caller holds the FLYING claim.  may_block separates the two calling
+ * contexts: a claiming releaser (its worker sleeps on its record) vs a
+ * completing ACK's relaunch.  `gate` is the claiming releaser's storage for
+ * this flight's gate node (below), naming the releaser's record, in a frame
+ * that outlives the gate's unit; NULL exactly when may_block is false.
+ * `returns_grant`: the commit leg carries the hand-back, which only the
+ * claimer that owes it passes, and only a payload leg carries. */
 static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                              uint64_t fallback_version,
                              struct arts_db_pub_waiter_s *gate,
@@ -700,7 +699,8 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                          txid, /*rdzv_cookie=*/0, returns_grant);
     return;
   }
-#if ARTS_PUB_CUT
+  /* A flight that carries payload is a cell whose write halves are queued
+   * records (cut.h), so a claimer's gate names a queued record. */
   if (gate == NULL) {
     /* The ACK this relaunch runs in refilled the credit, and only the
      * flight's owner takes one. */
@@ -722,37 +722,6 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
   if (arts_cut_cts_frame_drop(cut)) {
     arts_db_publish_cleared(cut);
   }
-#else
-  if (!may_block) {
-    /* The ACK this relaunch runs in refilled the credit, and only the
-     * flight's owner takes one. */
-    ARTS_ERROR("coherence: guid %lu: a publish relaunch found no credit",
-               (unsigned long)cache->db_guid);
-  }
-  INCREMENT_NUM_PUB_CTS_FALLBACK_BY(1);
-  /* Credit-less first flight: announce -> blocked CTS wait -> PUT -> commit.
-   * The CTS reply writes the landing into the claimer's record and then takes
-   * the unit of its CTS counter; the frame reads the landing only after that
-   * counter's zero.  The frame's unit on due keeps the record's other units
-   * from posting meanwhile. */
-  struct arts_cut_s *cut = gate->cut;
-  arts_cut_cts_charge(cut);
-  arts_send_db_publish(arts_db_of_cache(cache), version,
-                       (uint64_t)(uintptr_t)cut, db_size, /*rdzv_txid=*/0,
-                       /*rdzv_cookie=*/0, /*return_grant=*/false);
-  if (!arts_cut_cts_frame_drop(cut)) {
-    arts_db_await_ack(cut);
-  }
-  /* A CTS reply always carries a landing. */
-  assert(cut->landing.txid != 0);
-  arts_net_put_payload((int)home_rank, cut->landing.addr, cut->landing.key,
-                       cut->landing.txid, buf->data, db_size,
-                       arts_db_buf_ref_release_cb, (void *)buf_h);
-  /* The commit carries cut 0 — the final ACK completes the FLIGHT, through
-   * its waiter nodes, not through the wire. */
-  arts_send_db_publish(arts_db_of_cache(cache), version, /*cut=*/0, db_size,
-                       cut->landing.txid, cut->landing.cookie, returns_grant);
-#endif /* ARTS_PUB_CUT */
 #endif /* !ARTS_PUB_CONTROL_ONLY */
 }
 

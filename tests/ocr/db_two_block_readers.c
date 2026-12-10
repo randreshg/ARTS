@@ -13,7 +13,9 @@
  * a reader reads a range of its read-only block that no EDT writes, so the
  * program has no data race.  Every EDT's completion decrements one latch,
  * after its blocks are released, and the latch's firing runs the end, which
- * checks the blocks and shuts the run down.  Under VAL and INV a read
+ * checks the blocks and shuts the run down.  A set-up EDT creates the blocks,
+ * and the first round starts at its completion, so the end follows every
+ * operation the set-up issued.  Under VAL and INV a read
  * acquisition waits for no release, so an X0 holding B's write turn and an
  * X1 holding C's both get their reads whatever writers wait behind those
  * turns; under EXCL a read waits behind another node's write turn, and the
@@ -182,6 +184,43 @@ static void end_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
+/* Rank 0.  paramv: rounds, k, the first round's start, satisfied by this
+ * EDT's completion. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  uint64_t p[P_COUNT] = {0};
+  p[P_ROUNDS] = paramv[0];
+  p[P_K] = paramv[1];
+  uint64_t *b, *c;
+  arts_guid_t bg = arts_db_create((void **)&b, WORDS * sizeof(uint64_t),
+                                  ARTS_DB, ARTS_DB_PROP_NONE, NULL);
+  arts_guid_t cg = arts_db_create((void **)&c, WORDS * sizeof(uint64_t),
+                                  ARTS_DB, ARTS_DB_PROP_NONE, NULL);
+  for (uint32_t i = 0; i < WORDS; ++i)
+    b[i] = c[i] = i >= READ_BASE ? READ_FILL : 0u;
+  arts_db_release(bg);
+  arts_db_release(cg);
+  arts_event_hint_t lh =
+      ARTS_EVENT_HINT_LATCH((int32_t)(KINDS * p[P_K] * p[P_ROUNDS]));
+  arts_guid_t latch = arts_event_create(&lh);
+  p[P_LATCH] = latch;
+  p[P_B] = bg;
+  p[P_C] = cg;
+  arts_printf("db_two_block_readers: rounds %" PRIu64 " k %" PRIu64
+              " B %" PRIu64 " C %" PRIu64 "\n",
+              p[P_ROUNDS], p[P_K], (uint64_t)bg, (uint64_t)cg);
+  arts_edt_hint_t h = on_rank(0u);
+  arts_guid_t end = arts_edt_create(end_edt, P_COUNT, p, 3, &h);
+  arts_add_dependence(latch, end, 0, DB_MODE_NULL);
+  arts_add_dependence(bg, end, 1, DB_MODE_RO);
+  arts_add_dependence(cg, end, 2, DB_MODE_RO);
+  arts_guid_t first = arts_edt_create(round_edt, P_COUNT, p, 1, &h);
+  arts_add_dependence((arts_guid_t)paramv[2], first, 0, DB_MODE_NULL);
+}
+
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -211,30 +250,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
-  uint64_t *b, *c;
-  arts_guid_t bg = arts_db_create((void **)&b, WORDS * sizeof(uint64_t),
-                                  ARTS_DB, ARTS_DB_PROP_NONE, NULL);
-  arts_guid_t cg = arts_db_create((void **)&c, WORDS * sizeof(uint64_t),
-                                  ARTS_DB, ARTS_DB_PROP_NONE, NULL);
-  for (uint32_t i = 0; i < WORDS; ++i)
-    b[i] = c[i] = i >= READ_BASE ? READ_FILL : 0u;
-  arts_db_release(bg);
-  arts_db_release(cg);
-  arts_event_hint_t lh =
-      ARTS_EVENT_HINT_LATCH((int32_t)(KINDS * p[P_K] * p[P_ROUNDS]));
-  arts_guid_t latch = arts_event_create(&lh);
-  p[P_LATCH] = latch;
-  p[P_B] = bg;
-  p[P_C] = cg;
-  arts_printf("db_two_block_readers: rounds %" PRIu64 " k %" PRIu64
-              " B %" PRIu64 " C %" PRIu64 "\n",
-              p[P_ROUNDS], p[P_K], (uint64_t)bg, (uint64_t)cg);
-  arts_edt_hint_t h = on_rank(0u);
-  arts_guid_t end = arts_edt_create(end_edt, P_COUNT, p, 3, &h);
-  arts_add_dependence(latch, end, 0, DB_MODE_NULL);
-  arts_add_dependence(bg, end, 1, DB_MODE_RO);
-  arts_add_dependence(cg, end, 2, DB_MODE_RO);
-  arts_edt_create(round_edt, P_COUNT, p, 0, &h);
+  arts_event_hint_t sh = ARTS_EVENT_HINT_LATCH(1);
+  sh.auto_destroy = true;
+  arts_guid_t started = arts_event_create(&sh);
+  uint64_t sp[3] = {p[P_ROUNDS], p[P_K], (uint64_t)started};
+  (void)arts_edt_create(setup_edt, 3, sp, 0,
+                        &(arts_edt_hint_t){.rank = 0u,
+                                           .completion_event = started});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

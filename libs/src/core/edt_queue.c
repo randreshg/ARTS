@@ -286,7 +286,7 @@ bool arts_edt_queue_cts_unit(struct arts_cut_s *cut) {
   /* This unit, not yet taken, keeps the CTS counter above zero, and a unit
    * still owed on due keeps the record open; `queued` was written before the
    * record was exposed to any answer. */
-  assert(cut->queued && "a record its frame sleeps on takes arts_cut_cts_unit");
+  assert(cut->queued && "only a queued record awaits a CTS");
   ARTS_EDT_QUEUE_STEP(entry_of(cut)->q, ARTS_EDT_QUEUE_STEP_C1_UNIT);
   uint32_t was = atomic_fetch_sub_explicit(&cut->cts, 1u, memory_order_acq_rel);
   assert(was != 0u && "a CTS's unit was charged before it could exist");

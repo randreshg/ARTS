@@ -18,10 +18,12 @@
  * which makes that the common case: whatever the late drop touches must
  * still be the buffer's own.
  *
- * The writes to each block are ordered, so every arm that moves payloads
- * through the fabric runs it.  The run ends with every block destroyed and
- * nothing pending, so its shutdown is quiescent.  Needs two ranks; fails on
- * one.
+ * A set-up EDT on rank 0 creates the blocks and wires their EDTs; its
+ * completion, not a DECR in its body, counts the destroyers' group down, so
+ * the end follows every operation the set-up issued.  The writes to each block
+ * are ordered, so every arm that moves payloads through the fabric runs it.
+ * The run ends with every block destroyed and nothing pending, so its shutdown
+ * is quiescent.  Needs two ranks; fails on one.
  */
 
 #include <stdint.h>
@@ -101,26 +103,16 @@ static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: the destroyers' group, which this EDT's completion counts down. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int n = arts_get_total_ranks();
-  if (n < 2) {
-    arts_printf("FAIL: coherence_late_write_completion needs 2+ ranks\n");
-    arts_test_fail();
-    arts_shutdown();
-    return;
-  }
-
+  arts_guid_t all = (arts_guid_t)paramv[0];
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
-  arts_guid_t all = arts_event_create(&gh);
-  arts_guid_t done =
-      arts_edt_create(finish, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(all, done, 0, DB_MODE_NULL);
 
   for (uint64_t id = 0; id < BLOCKS; id++) {
     unsigned int home = (unsigned int)(id % n);
@@ -158,7 +150,31 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(read, ds, 0, DB_MODE_NULL);
     arts_event_satisfy_slot(read, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }
-  arts_event_satisfy_slot(all, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  if (arts_get_total_ranks() < 2u) {
+    arts_printf("FAIL: coherence_late_write_completion needs 2+ ranks\n");
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+
+  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+  gh.auto_destroy = true;
+  arts_guid_t all = arts_event_create(&gh);
+  arts_guid_t done =
+      arts_edt_create(finish, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_add_dependence(all, done, 0, DB_MODE_NULL);
+  uint64_t sp = (uint64_t)all;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0, .completion_event = all});
 }
 
 int main(int argc, char **argv) {

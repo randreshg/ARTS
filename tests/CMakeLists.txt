@@ -759,18 +759,15 @@ endfunction()
 # FLUSH fetches the home's line (R4) and writes it back in place (R5).  Where
 # a publish returns before its payload has been sent, the publishing EDT's
 # later writes can overlap that send (R6): FLUSH's write-back, and the
-# write-through publish of VAL/RETAIN/HOME and VAL/PURGE/HOME, which does not
+# write-through publish of every cell of the HOME read source, which does not
 # wait for its acknowledgement.
 function(arts_tsan_residue_kind out_kind out_shapes cell)
     if(cell MATCHES "^(VAL|INV)/RETAIN/OWNER$")
         set(${out_kind} OWNER PARENT_SCOPE)
         set(${out_shapes} R1 PARENT_SCOPE)
-    elseif(cell MATCHES "^VAL/(RETAIN|PURGE)/HOME$")
-        set(${out_kind} HOME PARENT_SCOPE)
-        set(${out_shapes} R1 R2 R3 R6 PARENT_SCOPE)
     elseif(cell MATCHES "^(VAL|INV)/(RETAIN|PURGE)/HOME$")
         set(${out_kind} HOME PARENT_SCOPE)
-        set(${out_shapes} R1 R2 R3 PARENT_SCOPE)
+        set(${out_shapes} R1 R2 R3 R6 PARENT_SCOPE)
     elseif(cell STREQUAL "FLUSH")
         set(${out_kind} FLUSH PARENT_SCOPE)
         set(${out_shapes} R4 R5 R6 PARENT_SCOPE)
@@ -1847,6 +1844,25 @@ if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "PURGE" AND
    ARTS_READ_SOURCE STREQUAL "HOME")
     arts_grant_home_unit(purge_handback_chain 30)
 endif()
+# inv_home_round_chain: a write half on its block's home rank under INV with
+# the HOME read source, its record in the releasing EDT's queue and its
+# invalidation round run inside the releasing call, through the flight's, the
+# arm's, the round's, the grant plane's (with the cell's retention), the
+# queue's and the record's sources, with the wire stubbed: the release that
+# takes the last write hold while another rank's write request waits at the
+# home serves it at its count-dropping edge, exactly once, after the round's
+# stamp and after the record's last unit, on the thread that takes that unit
+# (the releasing call when the round finds no copy to retire, its hold
+# already ended, that call possibly inside another block's held round; the
+# round's last INVALIDATE_ACK's call when it is armed, inside its hold); a
+# release that a closed record's continuation runs for its EDT while the
+# round is held pushes its entry and is taken by the round's loop; the
+# round's hold is released.  The flight's step hook names the
+# records it watches, so it registers where the injection hooks are compiled.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
+   ARTS_READ_SOURCE STREQUAL "HOME")
+    arts_grant_home_unit(inv_home_round_chain 30)
+endif()
 # The destroy round's last decrement under real threads, through the round's
 # own source: two answers let go together on a round's last two units, and
 # frames racing their own answers for the last one.  A decrement that leaves
@@ -1911,11 +1927,13 @@ set_tests_properties(config_flux_setup PROPERTIES
 register_pure_unit_test(await_ack_never_escapes TIMEOUT 30)
 set_tests_properties(await_ack_never_escapes PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS await_ack_never_escapes")
-# A cut record's two counters under two and three threads: one zero per
-# counter, the frame's drop at zero meaning every answer came, a second zero an
-# assertion (forked children, where the library is compiled without NDEBUG:
-# this directory unsets it for every test, so the program learns the runtime's
-# flags from here).  It links the runtime library and starts no runtime.
+# A cut record's counters under two and three threads (the answers' counter of
+# a record its frame sleeps on, the CTS counter of a queued record): one zero
+# per counter, the frame's drop at zero meaning every answer came, a second
+# zero an assertion (forked children, where the library is compiled without
+# NDEBUG: this directory unsets it for every test, so the program learns the
+# runtime's flags from here).  It links the runtime library and starts no
+# runtime.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _cut_units_bt)
 if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_cut_units_bt}}" MATCHES "-DNDEBUG")
     target_compile_definitions(cut_record_units PRIVATE
@@ -2725,18 +2743,16 @@ endif()
 # another flight of its rank or claims its own: in its own tenure
 # (same_tenure), from the previous tenure, whose ACK is taken beside the next
 # grant on two progress threads (next_tenure), and by joining a flight
-# (joined).  The schedules a cell can form follow its frames: where a write
-# half's wait is a record in its EDT's queue (VAL·PURGE·HOME), the
-# acknowledgement takes the covered records' units only after its own
-# transition, so a release wins the last hold's claim only once every other
-# writer's edge ran after that flight, and only a later tenure's claim meets a
-# flight in the air: same_tenure forces the claimer's own flight to carry the
-# hand-back, and joined meets the previous tenure's flight; where the worker
-# sleeps (INV·PURGE·HOME), both meet a flight of the same tenure.  A payload
-# leg sent after the hand-back lands while the right is at the home, which a
-# Debug home refuses.  Each hold is bounded by PURGE_HANDBACK_HOLD_MS, which a
-# ThreadSanitizer tree scales with its TIMEOUT, so a round that does not form
-# fails the run.
+# (joined).  A write half's wait is a record in its EDT's queue on both PURGE
+# cells, and the acknowledgement takes the covered records' units only after
+# its own transition, so a release wins the last hold's claim only once every
+# other writer's edge ran after that flight, and only a later tenure's claim
+# meets a flight in the air: same_tenure forces the claimer's own flight to
+# carry the hand-back, and joined meets the previous tenure's flight.  A
+# payload leg sent after the hand-back lands while the right is at the home,
+# which a Debug home refuses.  Each hold is bounded by PURGE_HANDBACK_HOLD_MS,
+# which a ThreadSanitizer tree scales with its TIMEOUT, so a round that does
+# not form fails the run.
 if(ARTS_DEBUG_INJECTION AND
    (ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
    ARTS_RETENTION STREQUAL "PURGE")
@@ -2747,15 +2763,8 @@ if(ARTS_DEBUG_INJECTION AND
         set(_hb_hold_ms 60000)
         set(_hb_timeout 600)
     endif()
-    if(ARTS_VALIDITY STREQUAL "VAL")
-        set(_hb_frames queued)
-        set(_hb_list same_tenure:2n_9w_1p:pubrel,relrel3
-                     next_tenure:2n_8w_2p:chain joined:2n_8w_2p:chain)
-    else()
-        set(_hb_frames sleep)
-        set(_hb_list same_tenure:2n_9w_1p:pubrel,relrel3
-                     next_tenure:2n_8w_2p:chain joined:2n_9w_1p:relrel)
-    endif()
+    set(_hb_list same_tenure:2n_9w_1p:pubrel,relrel3
+                 next_tenure:2n_8w_2p:chain joined:2n_8w_2p:chain)
     foreach(_hb IN LISTS _hb_list)
         string(REPLACE ":" ";" _hb "${_hb}")
         list(GET _hb 0 _mode)
@@ -2768,14 +2777,13 @@ if(ARTS_DEBUG_INJECTION AND
             LABELS "multinode"
             TIMEOUT ${_hb_timeout}
             RESOURCE_LOCK "arts_runtime"
-            ENVIRONMENT "ARTS_CONFIG=${_cfg};PURGE_HANDBACK_MODE=${_mode};PURGE_HANDBACK_FRAMES=${_hb_frames};PURGE_HANDBACK_HOLD_MS=${_hb_hold_ms}"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};PURGE_HANDBACK_MODE=${_mode};PURGE_HANDBACK_HOLD_MS=${_hb_hold_ms}"
             PASS_REGULAR_EXPRESSION
                 "PASS: purge_handback ${_mode}: 20 of 20 rounds formed"
             FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
     endforeach()
     unset(_hb)
     unset(_hb_list)
-    unset(_hb_frames)
     unset(_hb_hold_ms)
     unset(_hb_timeout)
     unset(_mode)
@@ -2786,9 +2794,11 @@ endif()
 
 # A publish flight's acknowledgement takes the units of the records it
 # covered only after its landing or its relaunch, on the cells whose write
-# halves are records in their EDT's queue (VAL under the HOME read source,
-# either retention; under PURGE the landed round's release, the rank's last
-# hold, carries the hand-back on its own flight): rank 1's publish-flight steps
+# halves are records in their EDT's queue (VAL and INV under the HOME read
+# source, either retention; under INV the home's round finds no copy to
+# retire and finishes on the thread that ran it, and under PURGE the landed
+# round's release, the rank's last hold, carries the hand-back on its own
+# flight): rank 1's publish-flight steps
 # (arts_db_publish_step_hook) are read there, each acknowledgement held at
 # its entry until the frames it races dropped their own units, and at the
 # handler's LOOKED, LANDED and RELAUNCHED steps every record it covers must
@@ -2801,7 +2811,7 @@ endif()
 # overtake them, so the walk's count line is legal here.  A violation fails
 # the test, and so do a skipped walk and a count line that shows a runnable
 # EDT or a parked message left.
-if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "VAL" AND
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
    ARTS_READ_SOURCE STREQUAL "HOME")
     add_arts_test(pub_ack_units_after_transition)
     set(_pa_hold_ms 10000)
@@ -2825,6 +2835,78 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "VAL" AND
     unset(_pa_fail)
     unset(_pa_hold_ms)
     unset(_pa_timeout)
+endif()
+
+# Two writers of one block on its home rank under INV with the HOME read
+# source, where the invalidation round runs inside the releasing call: no
+# other rank holds a copy, so every round finishes on the worker that ran it,
+# and its acknowledgement there closes the other writer's record and runs
+# that writer's parked satisfy and parked publish, whose entry the held round
+# takes from its loop.  The block's publish-flight steps
+# (arts_db_publish_step_hook) are held on the home so that the rounds take, in
+# turn, the three legal schedules in which the other writer joins the
+# claimer's flight and is covered, joins after its stamp and is covered by the
+# relaunch, or claims a later flight whose entry the held round takes.  Each
+# hold is bounded by the program's second argument, which a ThreadSanitizer
+# tree scales with its TIMEOUT; a round that does not form fails the run, and
+# a record that no thread closes leaves it to its TIMEOUT.  A one-rank run
+# publishes nothing, so only the two-rank variants run it.  Each round's
+# checker follows every EDT's completion, so the end is quiescent.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
+   ARTS_READ_SOURCE STREQUAL "HOME")
+    add_arts_test(inv_round_meets_on_home)
+    set(_rm_hold_ms 10000)
+    set(_rm_timeout 120)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_rm_hold_ms 60000)
+        set(_rm_timeout 600)
+    endif()
+    register_multinode_test(inv_round_meets_on_home
+        TIMEOUT ${_rm_timeout} ARGS 21 ${_rm_hold_ms}
+        VARIANTS 2n_9w_1p 2n_8w_2p)
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_properties(inv_round_meets_on_home_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION
+                "PASS: inv_round_meets_on_home: 21 rounds"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    unset(_rm_hold_ms)
+    unset(_rm_timeout)
+endif()
+
+# A release on the block's home rank under INV with the HOME read source that
+# takes the block's last write hold while another rank's write request waits
+# at the home: its count-dropping edge serves the request (where the home
+# revokes the right, the ship to the requester; where the right comes back to
+# the home, the idle edge's serve) on the thread that takes the release's
+# record's last unit.  Rounds alternate the two such threads: the releasing
+# worker inside its own release call, the round having no copy to retire, and
+# a progress thread of the home inside the round's hold, the round armed by a
+# reader's copy on the requester's rank and its last acknowledgement handled
+# after the release returned (arts_db_publish_step_hook holds that thread at
+# the flight's landing until then).  The requester must read the releaser's
+# bytes; a request never served leaves the run to its TIMEOUT.  Each round's
+# checker follows every EDT's completion, so the end is quiescent.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
+   ARTS_READ_SOURCE STREQUAL "HOME")
+    add_arts_test(inv_home_edge_on_closer)
+    set(_ec_hold_ms 10000)
+    set(_ec_timeout 120)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_ec_hold_ms 60000)
+        set(_ec_timeout 600)
+    endif()
+    register_multinode_test(inv_home_edge_on_closer
+        TIMEOUT ${_ec_timeout} ARGS 12 ${_ec_hold_ms}
+        VARIANTS 2n_9w_1p 2n_8w_2p)
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_properties(inv_home_edge_on_closer_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION
+                "PASS: inv_home_edge_on_closer: 12 rounds"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    unset(_ec_hold_ms)
+    unset(_ec_timeout)
 endif()
 
 if(ARTS_TEST_REFERENCE_TREE)
@@ -4474,15 +4556,16 @@ if(ARTS_TEST_REFERENCE_TREE)
 endif()
 
 # quiescent_shutdown_no_residue: a shutdown that leaves no work undone -- every
-# EDT touching a block inside a group the shutting-down EDT is gated on,
-# and that EDT holding nothing -- must leave the teardown walk silent, so any
-# QUIESCENCE-DEBUG marker fails it.  The shapes are the ones whose interrupted
-# forms leave residue: on one rank, home-local write turns and write holders
-# sharing a turn; with peers, every rank writes both counters, so each is
-# written off its home (a release off the home waits for it where the arm
-# publishes, requesters park, the home runs hand-overs), plus a remote write
-# first touch.  Its writers are unordered, which CDAG does not admit, so
-# every other arm runs it, wherever the walk can print.
+# EDT touching a block inside a group the shutting-down EDT is gated on or
+# completed before the first round starts, and that EDT holding nothing --
+# must leave the teardown walk silent, so any QUIESCENCE-DEBUG marker fails
+# it.  The shapes are the ones whose interrupted forms leave residue: on one
+# rank, home-local write turns and write holders sharing a turn; with peers,
+# every rank writes both counters, so each is written off its home (a release
+# off the home waits for it where the arm publishes, requesters park, the home
+# runs hand-overs), plus a remote write first touch.  Its writers are
+# unordered, which CDAG does not admit, so every other arm runs it, wherever
+# the walk can print.
 if(NOT ARTS_VALIDITY STREQUAL "FLUSH" AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
 register_single_node_test(quiescent_shutdown_no_residue TIMEOUT 60)
 register_multinode_test(quiescent_shutdown_no_residue TIMEOUT 120)
@@ -4626,7 +4709,8 @@ endif()
 # reaches no drain); where the teardown walk prints, its markers fail the run
 # too.  Each hold and wait is bounded by GRANT_LATE_WRITER_HOLD_MS, which a
 # ThreadSanitizer tree scales with its TIMEOUT.  Its writers take turns on the
-# block through flags of their rank, so no residue entry is needed.
+# block through flags of their rank, both writes before either writer ends,
+# so no write follows a release and no residue entry is needed.
 #
 # grant_home_accept_forced: the PURGE home's writer, refused while rank 1
 # holds the right, is held after its re-test refused (UNSERVED) until rank 1's

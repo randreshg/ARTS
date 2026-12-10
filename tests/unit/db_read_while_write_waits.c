@@ -21,9 +21,10 @@
  * waits for B, and rank 0 keeps B until X0 has run: a runtime that leaves
  * X0's read behind rank 0's write request parks every EDT and never ends the
  * run.  X0 checks a range of S0's fill of C; Y writes a range of each block;
- * Z0 writes a range of C.  A latch counts X0, Y and Z0; it readies the final
- * EDT {B: RO, C: RO} on rank 0, which checks every word of both blocks,
- * destroys them and ends the run.
+ * Z0 writes a range of C.  A latch counts the completions of S0, L1, X0, Y
+ * and Z0, so the end follows every operation S0 and L1 issue after their
+ * releases; it readies the final EDT {B: RO, C: RO} on rank 0, which checks
+ * every word of both blocks, destroys them and ends the run.
  *
  * S0 on rank H, not main_edt on rank 0, creates the blocks, so rank 0 has
  * never held C's bytes when X0 reads it: a valid copy there would serve the
@@ -229,7 +230,7 @@ static void g0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int here = arts_get_current_rank();
   (void)storage(&depv[0], "G0");
   uint64_t lpv[3] = {(uint64_t)b, (uint64_t)c, (uint64_t)latch};
-  arts_guid_t l = edt_on(l1, holder, 3, lpv, 1, NULL_GUID);
+  arts_guid_t l = edt_on(l1, holder, 3, lpv, 1, latch);
   arts_add_dependence(c, l, 0, DB_MODE_RW);
   const struct timespec nap = {.tv_sec = 0, .tv_nsec = 1000000L};
   long start = now_ms();
@@ -333,9 +334,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   unsigned int holder = n > 2u ? 2u : 1u;
-  arts_guid_t latch = latch_on(0u, 3);
+  arts_guid_t latch = latch_on(0u, 5);
   uint64_t spv[2] = {(uint64_t)latch, (uint64_t)holder};
-  (void)edt_on(s0, holder, 2, spv, 0, NULL_GUID);
+  (void)edt_on(s0, holder, 2, spv, 0, latch);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

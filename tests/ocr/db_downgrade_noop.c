@@ -12,7 +12,9 @@
  * The oracle for the holds is the later writer: an RW acquisition on another
  * rank, ordered after D, of each block D held.  A write release run twice
  * leaves a read count behind under exclusion (the writer is never admitted),
- * and a missing one keeps the turn; it also checks D's bytes.
+ * and a missing one keeps the turn; it also checks D's bytes.  The writers
+ * start once both D and the set-up EDT that created the blocks and D have
+ * completed, so the end follows every operation either issued.
  */
 #include "arts.h"
 
@@ -191,8 +193,8 @@ static void finale_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 /* Ordered after D's completion: one RW writer of each block D held, on rank
  * 0 (another rank than D's when there is one).  paramv: the three dependence
- * blocks, the never-held block.  depv[0]: D's completion; depv[1]: the
- * created block; depv[2]: the no-acquire block. */
+ * blocks, the never-held block.  depv[0]: D's and the set-up's completions;
+ * depv[1]: the created block; depv[2]: the no-acquire block. */
 static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -233,10 +235,10 @@ static arts_guid_t released_block(unsigned int home, uint64_t base) {
   return g;
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: the completion latch of D and of this EDT. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int n = arts_get_total_ranks();
@@ -248,8 +250,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t event = arts_event_create(&eh);
 
-  arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(1);
-  arts_guid_t d_done = arts_event_create(&ch);
+  arts_guid_t d_done = (arts_guid_t)paramv[0];
   uint64_t sparam[4] = {(uint64_t)ro, (uint64_t)rw, (uint64_t)cmp,
                         (uint64_t)never};
   arts_guid_t stage2 =
@@ -264,6 +265,20 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(ro, d, B_RO, DB_MODE_RO);
   arts_add_dependence(rw, d, B_RW, DB_MODE_RW);
   arts_add_dependence(cmp, d, B_CMP, DB_MODE_RW);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(2);
+  arts_guid_t d_done = arts_event_create(&ch);
+  uint64_t sp = (uint64_t)d_done;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = d_done});
 }
 
 int main(int argc, char **argv) {

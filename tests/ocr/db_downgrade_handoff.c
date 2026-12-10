@@ -14,8 +14,11 @@
  *
  * Homes, by rank count: everything on rank 0 with one rank; with two, one
  * block of each kind on D's rank and one on rank 0, read on rank 0; with four,
- * also one of each on rank 1, read on rank 2 (a third rank's home).  A finale
- * ordered after every EDT destroys the blocks.
+ * also one of each on rank 1, read on rank 2 (a third rank's home).  A set-up
+ * EDT on rank 0 creates the dependence blocks and the EDTs; its completion,
+ * not a DECR in its body, counts down the group that orders the finale, so the
+ * finale, which destroys the blocks, follows every EDT and every operation the
+ * set-up issued.
  */
 #include "arts.h"
 
@@ -156,10 +159,10 @@ static void finale_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: the group, which this EDT's completion counts down. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int n = arts_get_total_ranks();
@@ -176,9 +179,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     reader_rank[nh++] = 2u;
   }
 
-  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
-  gh.auto_destroy = true;
-  arts_guid_t group = arts_event_create(&gh);
+  arts_guid_t group = (arts_guid_t)paramv[0];
 
   uint64_t fparam[1 + MAXH];
   fparam[0] = nh;
@@ -220,7 +221,21 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int i = 0; i < nh; i++) {
     arts_add_dependence(dep[i], d, i, DB_MODE_RW);
   }
-  arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+  gh.auto_destroy = true;
+  arts_guid_t group = arts_event_create(&gh);
+  uint64_t sp = (uint64_t)group;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = group});
 }
 
 int main(int argc, char **argv) {

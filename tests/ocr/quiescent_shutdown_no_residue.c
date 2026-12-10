@@ -1,9 +1,11 @@
 /* A shutdown that leaves no work undone must leave no coherence residue.
  *
  * Every EDT that touches a data block belongs to a group the shutting
- * down EDT is gated on, and that EDT holds no block, so when the runtime tears
- * down nothing is owed to anyone: every release has completed, every parked
- * acquirer has been granted, every hold has been released.  The runtime's
+ * down EDT is gated on, or, as the set-up EDT that creates the counters does,
+ * completes before the first round starts, and the shutting down EDT holds no
+ * block, so when the runtime tears down nothing is owed to anyone: every
+ * release has completed, every parked acquirer has been granted, every hold
+ * has been released.  The runtime's
  * teardown walk (a debug build's QUIESCENCE-DEBUG markers) must then find
  * nothing, and the registration fails the test on any marker.
  *
@@ -147,10 +149,10 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   round_step(paramv);
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: the first round's start, satisfied by this EDT's completion. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int last = arts_get_total_ranks() - 1u;
@@ -167,7 +169,24 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(ctr);
     pv[P_CTR0 + k] = (uint64_t)ctr;
   }
-  round_step(pv);
+  arts_guid_t first = arts_edt_create(round_edt, P_COUNT, pv, 1,
+                                      &(arts_edt_hint_t){.rank = 0u});
+  arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_NULL);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_event_hint_t sh = ARTS_EVENT_HINT_LATCH(1);
+  sh.auto_destroy = true;
+  arts_guid_t started = arts_event_create(&sh);
+  uint64_t sp = (uint64_t)started;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = started});
 }
 
 int main(int argc, char **argv) {

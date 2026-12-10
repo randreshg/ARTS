@@ -112,19 +112,14 @@ void arts_db_grant_end_tenure(struct arts_db_s *db) {
   arts_db_axis_drop(db, 1u);
 }
 
-/* A grant is never handed back unasked here, so there is nothing to claim,
- * to carry, or to settle: every release takes the ordinary count-dropping
- * edge, and a home-bound publish carries payload alone. */
+/* A grant is never handed back unasked here, so there is nothing to claim or
+ * to carry: every release takes the ordinary count-dropping edge, and a
+ * home-bound publish carries payload alone. */
 bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
                                  bool will_publish) {
   (void)cache;
   (void)will_publish;
   return false;
-}
-
-void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried) {
-  (void)cache;
-  (void)carried;
 }
 
 #if ARTS_PUB_CUT

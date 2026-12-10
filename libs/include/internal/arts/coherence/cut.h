@@ -40,8 +40,10 @@ extern "C" {
 /* Whether a cell's write halves that publish to the block's home, and the
  * hand-backs its releases send on their own, are records in the releasing
  * EDT's queue (1), whose continuations run what follows their answers, or
- * records their frames sleep on (0). */
-#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME)
+ * records their frames sleep on (0).  Every cell whose flight carries
+ * payload is a queued one. */
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
+    defined(ARTS_READ_SOURCE_HOME)
 #define ARTS_PUB_CUT 1
 #else
 #define ARTS_PUB_CUT 0
@@ -116,10 +118,9 @@ struct arts_cut_s {
   /* The CTS counter of a publish flight that found no credit: the claimer
    * frame's unit and the CTS's, both charged before the announce leaves; the
    * same orders as due's.  Its zero is followed by the flight's PUT and
-   * commit leg, which the gate's unit on due waits for: on a record its frame
-   * sleeps on, the frame's own unit on due also keeps due above zero while
-   * the frame waits on this counter; on a queued record, the thread whose
-   * unit took this counter to zero sends them. */
+   * commit leg, which the gate's unit on due waits for: the thread whose unit
+   * took this counter to zero sends them.  Only a queued record is charged
+   * on it. */
   _Atomic(uint32_t) cts;
   /* 1 once the record's last phase has ended and what follows it has run:
    * the frame's own code after its wait, or a queued record's continuation;
@@ -192,14 +193,12 @@ bool arts_cut_unit(struct arts_cut_s *cut);
  * touches the record no more. */
 bool arts_cut_frame_drop(struct arts_cut_s *cut);
 
-/* The CTS counter: charged with the claimer frame's unit and the CTS's before
- * the announce leaves; the CTS's unit, after it wrote the landing; and the
- * frame's drop.  Each returns, posts and touches the record as its twin on
- * due does.  arts_cut_cts_unit is the unit of a record its frame sleeps on
- * and refuses a queued record, whose CTS's unit is arts_edt_queue_cts_unit
- * (edt_queue.h); the frame's drop serves both. */
+/* The CTS counter of a queued record: charged with the claimer frame's unit
+ * and the CTS's before the announce leaves, then dropped by the frame.  The
+ * CTS's own unit, taken after it wrote the landing, is
+ * arts_edt_queue_cts_unit (edt_queue.h).  No record its frame sleeps on
+ * awaits a CTS. */
 void arts_cut_cts_charge(struct arts_cut_s *cut);
-bool arts_cut_cts_unit(struct arts_cut_s *cut);
 bool arts_cut_cts_frame_drop(struct arts_cut_s *cut);
 
 /* Ends a record after its last phase, every counter at zero: done is stored,

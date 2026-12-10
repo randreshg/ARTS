@@ -17,12 +17,14 @@
  * overlaps the copy that serves a reader.  After the last round P stores
  * LATE into every word of B and ends.  An end EDT, ordered after every EDT of
  * the run (P's release among them), reads D: A is val(2), what P published
- * last, and B is LATE, which only P's release published.
+ * last, and B is LATE, which only P's release published.  A set-up EDT on rank
+ * 0 creates the EDTs; its completion, not a DECR in its body, counts down the
+ * group the end EDT waits for, so the end follows every operation it issued.
  *
  * Arguments: dep or created; the block's home (self: P's rank; peer: rank 1
  * when there is one; third: rank 2, refused on fewer than three ranks); where
  * the readers run (far: rank 1 when there is one; near: P's rank).  Under dep,
- * rank 0's main EDT creates D, fills it with OLD and releases it, and M, on
+ * the set-up creates D, fills it with OLD and releases it, and M, on
  * the readers' rank, reads OLD before P acquires D; under validation and
  * invalidation, where a rank keeps the copy it read, the readers' rank then
  * holds one older than every publication.  Under created, P creates D with
@@ -286,37 +288,21 @@ static int pick(const char *arg, const char *const *names, unsigned int n,
   return 0;
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* Rank 0.  paramv: the three arguments' indices, then the group, which this
+ * EDT's completion counts down. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
+  (void)paramc;
   (void)depc;
   (void)depv;
-  int argc = paramc > 0u ? (int)paramv[0] : 0;
-  char **argv = paramc > 1u ? (char **)paramv[1] : NULL;
-  unsigned int kind = 0, hsel = 0, rsel = 0;
-  if (argc != 4 || !pick(argv[1], kind_name, 2, &kind) ||
-      !pick(argv[2], home_name, 3, &hsel) ||
-      !pick(argv[3], reader_name, 2, &rsel)) {
-    printf("FAIL: " NAME " give dep|created self|peer|third far|near\n");
-    arts_test_fail();
-    arts_shutdown();
-    return;
-  }
+  unsigned int kind = (unsigned int)paramv[0];
+  unsigned int hsel = (unsigned int)paramv[1];
+  unsigned int rsel = (unsigned int)paramv[2];
+  arts_guid_t group = (arts_guid_t)paramv[3];
   unsigned int n = arts_get_total_ranks();
-  if (hsel == 2u && n < 3u) {
-    printf("FAIL: " NAME " a home on a third rank needs three ranks, ran on "
-           "%u\n",
-           n);
-    arts_test_fail();
-    arts_shutdown();
-    return;
-  }
   unsigned int one = n > 1u ? 1u : 0u;
   unsigned int home = hsel == 0u ? 0u : hsel == 1u ? one : 2u;
   unsigned int readers = rsel == 0u ? one : 0u;
-
-  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
-  gh.auto_destroy = true;
-  arts_guid_t group = arts_event_create(&gh);
 
   uint64_t eparam[3] = {kind, hsel, rsel};
   arts_guid_t end =
@@ -348,7 +334,40 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(d, pe, 0, DB_MODE_RW);
     arts_add_dependence(m_done, pe, 1, DB_MODE_NULL);
   }
-  arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)depc;
+  (void)depv;
+  int argc = paramc > 0u ? (int)paramv[0] : 0;
+  char **argv = paramc > 1u ? (char **)paramv[1] : NULL;
+  unsigned int kind = 0, hsel = 0, rsel = 0;
+  if (argc != 4 || !pick(argv[1], kind_name, 2, &kind) ||
+      !pick(argv[2], home_name, 3, &hsel) ||
+      !pick(argv[3], reader_name, 2, &rsel)) {
+    printf("FAIL: " NAME " give dep|created self|peer|third far|near\n");
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+  unsigned int n = arts_get_total_ranks();
+  if (hsel == 2u && n < 3u) {
+    printf("FAIL: " NAME " a home on a third rank needs three ranks, ran on "
+           "%u\n",
+           n);
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+
+  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+  gh.auto_destroy = true;
+  arts_guid_t group = arts_event_create(&gh);
+  uint64_t sparam[4] = {kind, hsel, rsel, (uint64_t)group};
+  (void)arts_edt_create(
+      setup_edt, 4, sparam, 0,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = group});
 }
 
 int main(int argc, char **argv) {

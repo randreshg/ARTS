@@ -235,7 +235,8 @@ races, and its value is unspecified.  The read hold ends as any hold does,
 by :c:func:`arts_db_release`, by the EDT's own :c:func:`arts_db_destroy`, or
 at the EDT's end.  The call acts on the holds of the EDT running on the
 calling thread (from functions its body calls on that thread too), and,
-being a release, may block the worker as a release may:
+being a release, may block the worker as a release may (on which protocols:
+:ref:`the OCR contract <ocr_contract>`):
 
 .. code-block:: c
 

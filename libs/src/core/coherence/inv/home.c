@@ -29,7 +29,6 @@
 #include "arts/runtime_state.h"
 #include "arts/system/identity.h"
 #include "arts/system/print.h"
-#include "arts/counter/Preamble.h"
 
 /* ===== pure arbiters (private copy — see arbiters.c) ==================== */
 #include "arbiters.c"
@@ -155,29 +154,38 @@ void arts_handler_db_acquire(void *item, void *args) {
 
 /* ===== release_rw (HOME read source) ======================================
  * Identical in shape to every other grant-bearing arm: bump the version,
- * publish, drop the count, and on the 0-edge ship the grant onward.  Two
- * things distinguish this arm, and only these two:
+ * publish, then the count-dropping edge, which on the 0-edge ships the grant
+ * onward.  Two things distinguish this arm, and only these two:
  *
  *   - HOME read source means the publish carries the payload, so the home holds
  *     current bytes and can serve readers from them;
  *   - INV means the home does not acknowledge that publish until it has run an
- *     invalidation round over the sharer roster and collected every ack.  The
- *     release therefore returns only when no stale copy of this data block
- *     exists anywhere.
+ *     invalidation round over the sharer roster and collected every ack.
  *
- * Both live behind the ONE blocking call below, which a run of several ranks
- * makes (one rank has no stale copy to retire and no transfer to order).
- * Everything after it is the shared grant discipline: the count is dropped
- * AFTER the round acks, so the 0-edge — and therefore any ownership
- * transfer — is structurally ordered behind this release's round.  An
- * INVALIDATE arriving mid-round is harmless: it withdraws the sentinel and
- * names the next owner, but this releaser still holds its own count, so the
- * ship happens here, at its decrement.  A publish is everything before that
- * decrement with no hand-back claim: the bump and the blocking call.
+ * On a run of several ranks the publish is a record in the calling EDT's
+ * queue (one rank has no stale copy to retire and no transfer to order), and
+ * the call returns: the EDT's later synchronizing operations and its later
+ * operations on the block take effect only once the acknowledgement came, so
+ * only once no stale copy of this data block exists anywhere.  A release's
+ * record runs the shared grant discipline as its continuation: the count is
+ * dropped AFTER the round acks, so the 0-edge — and therefore any ownership
+ * transfer — is ordered behind this release's round.  An INVALIDATE
+ * arriving mid-round is harmless: it withdraws the sentinel and names the
+ * next owner, but this releaser still holds its own count, so the ship
+ * happens at its edge.  On the block's home rank a write half that claims
+ * the flight and finds the round idle runs the round inside the call (one
+ * that meets a held round pushes its entry and returns, one that joins a
+ * flight leaves its waiter to that flight's acknowledgement), and a round
+ * with no copy to retire finishes on the thread that ran it: that thread
+ * closes the records its acknowledgements cover, other EDTs' included, and
+ * runs what each closed record's EDT has parked behind it, with the round
+ * still held.  A publish is everything before the edge with no hand-back
+ * claim: the bump and its record.  The write half returns whether it
+ * published: a release's edge then belongs to the record, and otherwise to
+ * the caller.
  */
 static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
-                                                  bool releasing,
-                                                  bool *carried) {
+                                                  bool releasing) {
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
@@ -197,17 +205,17 @@ static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
    * instead of behind it — and the round is also what orders it, since the
    * home may not hand the block on until every stale copy is retired.  A won
    * claim replaces the count-dropping edge, and implies will_publish. */
-  bool claimed = releasing && arts_db_grant_release_claim(cache, will_publish);
-  *carried = false;
+  bool hand_back =
+      releasing && arts_db_grant_release_claim(cache, will_publish);
   if (will_publish) {
-    TIME_INVALIDATE_ROUND_START();
-    *carried = arts_db_publish_sync(cache, new_version, claimed);
-    TIME_INVALIDATE_ROUND_STOP();
+    /* The flight pins its own source ref; this caller's ref only covers the
+     * version bump above. */
+    arts_db_publish_cut(cache, new_version, releasing, hand_back);
   }
   if (buf != NULL) {
     arts_db_buf_release(&buf_h);
   }
-  return claimed;
+  return will_publish;
 }
 
 void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
@@ -219,18 +227,13 @@ void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  bool carried = false;
-  bool claimed = release_write_half(cache, true, &carried);
-
   /* The count-dropping edge, and what this rank owes at it, belong to the
    * retention — a revoked grant ships onward to the target the round
-   * named, a voluntarily returned one goes back to the home.  Sequenced after
-   * the round above, where one runs, so no stale copy outlives the
-   * hand-over.  A claim taken above already dropped the count, and owes the
-   * hand-back unless its own flight carried it. */
-  if (claimed) {
-    arts_db_grant_release_settle(cache, carried);
-  } else {
+   * named, a voluntarily returned one goes back to the home — and follow the
+   * round: the publish's record runs them, so no stale copy outlives the
+   * hand-over, or, with no publish, this frame, where a hand-back sent on its
+   * own opens a record of its own. */
+  if (!release_write_half(cache, true)) {
     arts_db_grant_release_commit(cache);
   }
 }
@@ -240,8 +243,7 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  bool carried = false;
-  (void)release_write_half(cache, false, &carried);
+  (void)release_write_half(cache, false);
 }
 
 /* The home's publication axis, advanced by each round's run before any of its

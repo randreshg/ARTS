@@ -568,14 +568,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh PUBLISH_CTS Received");
     struct arts_msg_publish_cts_packet_s *pack =
         (struct arts_msg_publish_cts_packet_s *)(packet);
-#if ARTS_PUB_CUT
     /* An answer by pointer identity — the unit of the claimer's queued cut
-     * record on its CTS counter.  Cache-independent: write the landing
-     * fields, THEN take the unit (its release half publishes them to the
-     * thread that takes the counter to zero).  The unit that does, this one
-     * or the frame's own drop, sends the PUT and the commit leg; the record
-     * stays open across them, its gate's unit owed to the commit's ACK.  A
-     * unit that leaves the counter above zero touches the record no more. */
+     * record on its CTS counter (every cell whose publish carries payload
+     * queues its records).  Cache-independent: write the landing fields,
+     * THEN take the unit (its release half publishes them to the thread that
+     * takes the counter to zero).  The unit that does, this one or the
+     * frame's own drop, sends the PUT and the commit leg; the record stays
+     * open across them, its gate's unit owed to the commit's ACK.  A unit
+     * that leaves the counter above zero touches the record no more. */
     struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)pack->cut;
     if (cut != NULL) {
       cut->landing.addr = pack->landing.addr;
@@ -586,21 +586,6 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         arts_db_publish_cleared(cut);
       }
     }
-#else
-    /* An answer by pointer identity — the unit of the claimer's cut record
-     * on its CTS counter.  Cache-independent: write the landing fields, THEN
-     * take the unit (its release half publishes them to the frame), even if
-     * the DB is being torn down, and touch the record no more: the releaser
-     * goes on as soon as that counter reaches zero. */
-    struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)pack->cut;
-    if (cut != NULL) {
-      cut->landing.addr = pack->landing.addr;
-      cut->landing.key = pack->landing.key;
-      cut->landing.txid = pack->landing.txid;
-      cut->landing.cookie = pack->landing.cookie;
-      (void)arts_cut_cts_unit(cut);
-    }
-#endif
     break;
   }
 #endif /* arm dispatch for MSG_DB_PUBLISH_CTS */
@@ -932,10 +917,12 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh INV_INVALIDATE Received");
     struct arts_msg_inv_invalidate_packet_s *pack =
         (struct arts_msg_inv_invalidate_packet_s *)(packet);
-    /* The round runs inside a release that blocks for its acknowledgement,
-     * and every roster rank installed its descriptor before the request that
-     * put it on the roster, so inside the destroy contract the sharer's cache
-     * is installed; a miss ends the run. */
+    /* The round runs for a release whose EDT's later operations wait for its
+     * acknowledgement (in a record of the EDT's queue under HOME; under
+     * OWNER the releasing worker sleeps for it), and every roster rank
+     * installed its descriptor before the request that put it on the roster,
+     * so inside the destroy contract the sharer's cache is installed; a miss
+     * ends the run. */
     arts_shared_ptr_t h =
         arts_db_resolve(pack->db_guid, "MSG_DB_INV_INVALIDATE");
     arts_handler_db_inv_invalidate((struct arts_db_s *)arts_shared_get(h),

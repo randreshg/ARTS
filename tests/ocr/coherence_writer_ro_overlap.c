@@ -68,11 +68,13 @@
 ///
 /// ORACLE.  The payload is a fixed header plus a "churn" region.
 ///   * Header — MAGIC, DB index, churn length, and a mixed check word — is
-///     written exactly once, by main_edt, and released before round 1.  It has
-///     a single writer that happens-before every later EDT, so EVERY acquire in
-///     EVERY round must observe it verbatim.  Both readers and writers assert
-///     it, which catches a serve of the wrong buffer, of uninitialised memory,
-///     or at the wrong offset, on any of the paths above.
+///     written exactly once, by the set-up EDT, and released before round 1,
+///     which starts at the set-up's completion, so the run's end follows every
+///     operation the set-up issued.  It has a single writer that
+///     happens-before every later EDT, so EVERY acquire in EVERY round must
+///     observe it verbatim.  Both readers and writers assert it, which catches
+///     a serve of the wrong buffer, of uninitialised memory, or at the wrong
+///     offset, on any of the paths above.
 ///   * Churn — every round-r writer fills the WHOLE churn region with the
 ///     single byte STAMP(r).  All writers of a round therefore write identical
 ///     bytes, so their mutual races are value-idempotent and the round's
@@ -325,19 +327,15 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   run_round(paramv);
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: round 1's start, satisfied by this EDT's completion. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
 
   unsigned int nranks = arts_get_total_ranks();
-  arts_printf("=== coherence_writer_ro_overlap (%d rounds, %d DBs, %d W + %d R "
-              "per DB per round, %u ranks) ===\n",
-              N_ROUNDS, N_DBS, WRITERS_PER_DB, READERS_PER_DB, nranks);
-
-  /* Round 0: main_edt is the DBs' single header writer and stamps the churn
+  /* Round 0: the set-up is the DBs' single header writer and stamps the churn
    * region with STAMP(0).  Releasing before any round-1 EDT is created makes
    * that write happen-before every acquire below. */
   uint64_t pv[1 + N_DBS];
@@ -355,7 +353,30 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(db);
     pv[1 + d] = (uint64_t)db;
   }
-  run_round(pv);
+  arts_guid_t first = arts_edt_create(round_edt, 1 + N_DBS, pv, 1,
+                                      &(arts_edt_hint_t){.rank = 0});
+  arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_NULL);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+
+  unsigned int nranks = arts_get_total_ranks();
+  arts_printf("=== coherence_writer_ro_overlap (%d rounds, %d DBs, %d W + %d R "
+              "per DB per round, %u ranks) ===\n",
+              N_ROUNDS, N_DBS, WRITERS_PER_DB, READERS_PER_DB, nranks);
+
+  arts_event_hint_t sh = ARTS_EVENT_HINT_LATCH(1);
+  sh.auto_destroy = true;
+  arts_guid_t started = arts_event_create(&sh);
+  uint64_t sp = (uint64_t)started;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0, .completion_event = started});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

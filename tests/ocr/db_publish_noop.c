@@ -41,9 +41,11 @@
  * retained ownership, a dependence under CDAG, whose release is the
  * write-back) it goes unnoticed here; db_publish_word reads the state a
  * publish leaves.  A failure that leaves D unable to hand its blocks on ends
- * the run at once with a non-zero status.  Every write acquisition
- * of a block is ordered after the previous one's release, so the program is
- * valid under CDAG.
+ * the run at once with a non-zero status.  The later writers start once both
+ * D and the set-up EDT that created the blocks and D have completed, so the
+ * end follows every operation either issued.  Every write acquisition of a
+ * block is ordered after the previous one's release, so the program is valid
+ * under CDAG.
  */
 #include "arts.h"
 
@@ -326,8 +328,8 @@ static void finale_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /* Ordered after D's completion: one RW writer of each block D held and did
  * not destroy, on rank 0 (another rank than D's when there is one).  paramv:
  * the dependence blocks in B_ order up to B_TWICE_OFF (NULL_GUID on one
- * rank), the never-held block.  depv[0]: D's completion; depv[1]: the
- * created block; depv[2]: the no-acquire block. */
+ * rank), the never-held block.  depv[0]: D's and the set-up's completions;
+ * depv[1]: the created block; depv[2]: the no-acquire block. */
 static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -374,10 +376,10 @@ static arts_guid_t released_block(unsigned int home, uint64_t base) {
   return g;
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: the completion latch of D and of this EDT. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int n = arts_get_total_ranks();
@@ -397,8 +399,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t event = arts_event_create(&eh);
 
-  arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(1);
-  arts_guid_t d_done = arts_event_create(&ch);
+  arts_guid_t d_done = (arts_guid_t)paramv[0];
   uint64_t sparam[B_CRE + 1];
   for (unsigned int b = 0; b < B_CRE; b++) {
     sparam[b] = (uint64_t)dep[b];
@@ -424,6 +425,20 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (n > 1u) {
     arts_add_dependence(dep[B_TWICE_OFF], d, S_TWICE_OFF, DB_MODE_RW);
   }
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(2);
+  arts_guid_t d_done = arts_event_create(&ch);
+  uint64_t sp = (uint64_t)d_done;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = d_done});
 }
 
 int main(int argc, char **argv) {

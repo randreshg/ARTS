@@ -10,8 +10,11 @@
  * Iteration i makes a 64-byte block homed on rank 0, created by rank i % 2
  * (rank 0 issues the name on a worker, rank 1 asks rank 0's progress thread
  * to), and fills it with a pattern of i.  Every rank then reads it, a rank
- * (i + 1) % n rewrites it, every rank reads it again and its creator destroys
- * it.  Each reader checks every word against its iteration's pattern, so a
+ * (i + 1) % n rewrites it, every rank reads it again and a destroyer on its
+ * creator's rank, ordered after those reads and after the creator's
+ * completion, destroys it, so the iterations it starts and the run's end
+ * follow every operation the creator issued.  Each reader checks every word
+ * against its iteration's pattern, so a
  * block that meets a name's earlier life, or an answer for one, reads wrong
  * bytes or ends the run.  The iterations run in lanes of LANES: the
  * iteration i + LANES starts when i's destroy was called, so at most LANES
@@ -150,8 +153,8 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   fill((uint64_t *)depv[0].ptr, iter, 1u);
 }
 
-/* runs on the creator's rank.  depv: the second reads.  paramv: i, B, the
- * lanes' latch, the iteration count */
+/* runs on the creator's rank.  depv: the second reads, the creator's
+ * completion.  paramv: i, B, the lanes' latch, the iteration count */
 static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -168,7 +171,7 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 /* runs on the creator's rank.  paramv: i, the lanes' latch, the iteration
- * count */
+ * count, this EDT's completion event */
 static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                     arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -218,15 +221,18 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(write_done, rd, 1, DB_MODE_NULL);
   }
   uint64_t dpv[4] = {iter, (uint64_t)g, (uint64_t)lanes_done, total};
-  arts_guid_t d = edt_on(destroyer, arts_get_current_rank(), 4, dpv, 1,
+  arts_guid_t d = edt_on(destroyer, arts_get_current_rank(), 4, dpv, 2,
                          NULL_GUID);
   arts_add_dependence(second_done, d, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)paramv[3], d, 1, DB_MODE_NULL);
 }
 
 static void start_iteration(unsigned int iter, unsigned int total,
                             arts_guid_t lanes_done) {
-  uint64_t pv[3] = {iter, (uint64_t)lanes_done, total};
-  (void)edt_on(creator, creator_rank(iter), 3, pv, 0, NULL_GUID);
+  unsigned int rank = creator_rank(iter);
+  arts_guid_t made = latch_on(rank, 1);
+  uint64_t pv[4] = {iter, (uint64_t)lanes_done, total, (uint64_t)made};
+  (void)edt_on(creator, rank, 4, pv, 0, made);
 }
 
 static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

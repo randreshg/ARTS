@@ -447,8 +447,8 @@ Invalidation Arm (INV)
 ~~~~~~~~~~~~~~~~~~~~~~
 
 A round batches every release and publish queued at the home when it starts,
-and retires them with one multicast; each blocks until its round's acks are
-in.
+and retires them with one multicast; each completes once its round's acks are
+in, and under ``OWNER`` its call blocks until then.
 
 .. list-table::
    :header-rows: 1
@@ -463,9 +463,13 @@ in.
      - Sharer copies the rounds targeted, one ack each (a target that held
        no valid copy and, under ``OWNER``, the home's own copy included).
    * - ``TIME_INVALIDATE_ROUND``
-     - Time an RW release or a publish blocks on its round; under ``HOME`` it
-       includes the payload's write-through, and one that joined another's
-       flight waits for that flight.
+     - Time an RW release or a publish blocks on its round under ``OWNER``,
+       the one read source whose release waits for it; one that joined
+       another's flight waits for that flight.  Under ``HOME`` the call does
+       not wait for its round, and the EDT's later synchronizing operations
+       and its later operations on the block take effect only once the home's
+       acknowledgement, sent when the round has retired every stale copy, has
+       been handled, so nothing is timed.
 
 Migrating Write Permission
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

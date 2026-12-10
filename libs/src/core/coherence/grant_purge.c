@@ -53,9 +53,7 @@
 #include "arts/transport/net.h"
 #include "arts/transport/protocol.h"
 #include "arts/counter/Preamble.h"
-#if ARTS_PUB_CUT
 #include "arts/edt_queue.h" /* a hand-back's record in its EDT's queue */
-#endif
 
 #ifdef ARTS_DEBUG_INJECTION
 /* Defined once per cell by its retention's half, which every unit that runs
@@ -66,7 +64,6 @@ void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
 
 /* ===== The return wire =================================================== */
 
-#if ARTS_PUB_CUT
 /* Holder → home: "I am done; the right is yours again."  Data-less by
  * construction — the write-through publish that preceded this release already
  * put the bytes at the home, and a release with no buffer wrote none.  The
@@ -110,35 +107,6 @@ static bool send_grant_return(struct arts_db_cache_s *cache,
   }
   return false;
 }
-#else
-/* Holder → home: "I am done; the right is yours again."  Data-less by
- * construction — the write-through publish that preceded this release already
- * put the bytes at the home, and a release with no buffer wrote none.  The
- * sender blocks until the home has applied it (see the tail's `accept`).  Only
- * a rank other than the home hands the right back, so this always crosses the
- * wire. */
-static void send_grant_return(struct arts_db_cache_s *cache) {
-  arts_guid_t db_guid = cache->db_guid;
-  unsigned int home_rank = arts_guid_get_rank(db_guid);
-  INCREMENT_NUM_GRANT_PURGE_RETURN_BY(1);
-  INCREMENT_NUM_PURGE_RETURN_BY(1);
-  struct arts_msg_grant_return_packet_s p;
-  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_GRANT_RETURN);
-  p.header.rank = arts_global_rank_id;
-  p.db_guid = db_guid;
-  /* In this frame: the acknowledgement takes its one unit, and the wait
-   * returns only after that unit. */
-  struct arts_cut_s cut;
-  arts_cut_open(&cut, ARTS_CUT_GRANT_RETURN, false);
-  arts_cut_charge(&cut, 1u);
-  p.cut = (uint64_t)(uintptr_t)&cut;
-  arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
-  if (!arts_cut_frame_drop(&cut)) {
-    arts_db_await_ack(&cut);
-  }
-  arts_cut_close(&cut);
-}
-#endif /* ARTS_PUB_CUT */
 
 /* ===== THE TAIL ========================================================== */
 
@@ -358,9 +326,9 @@ accept: {
    * claims. */
   atomic_thread_fence(memory_order_seq_cst);
   ARTS_DB_GRANT_STEP(cache->db_guid, ACCEPTED, 0u);
-  /* A release that hands the right back ends (its frame wakes, or its record
-   * in the releasing EDT's queue, which the task's completion waits behind,
-   * closes) only once the home has APPLIED it — possession is back — so every
+  /* A release that hands the right back ends (its record in the releasing
+   * EDT's queue, which the task's completion waits behind, closes) only once
+   * the home has APPLIED it — possession is back — so every
    * message of that grant is retired before the releasing task can complete,
    * and nothing the program orders after the task (the block's destroy) can
    * meet one of them.  Sent here, by the latch's single consumer, so exactly
@@ -492,13 +460,16 @@ bool arts_db_grant_release_skip(struct arts_db_cache_s *cache) {
                                                   memory_order_acquire)) == 0u;
 }
 
-#if ARTS_PUB_CUT
 /* The two count-dropping edges share one committer: one CAS carries the
  * decrement and whatever possession change it implies, so no window exists in
  * which the count has fallen but the right has not yet moved.  `cut` is the
  * record of the release whose edge this is when the record's acknowledged
  * phase runs it, NULL when the release's frame does: the hand-back the edge
  * owes chains onto that record, or opens one of its own (send_grant_return).
+ * On the home the edge is the idle edge, run by whichever thread took the
+ * record's last unit, under INV possibly inside an invalidation round that
+ * thread still holds, the block's own or another block's: the tail touches
+ * no word of a round and neither waits for one nor enters one.
  * Returns true when that hand-back's answer is still owed on `cut`. */
 static bool grant_commit_count_edge(struct arts_db_cache_s *cache,
                                     struct arts_cut_s *cut) {
@@ -548,58 +519,6 @@ static bool grant_commit_count_edge(struct arts_db_cache_s *cache,
 void arts_db_grant_release_commit(struct arts_db_cache_s *cache) {
   (void)grant_commit_count_edge(cache, NULL);
 }
-#else
-/* The two count-dropping edges share one committer: one CAS carries the
- * decrement and whatever possession change it implies, so no window exists in
- * which the count has fallen but the right has not yet moved. */
-static void grant_commit_count_edge(struct arts_db_cache_s *cache) {
-  bool is_home = (arts_guid_get_rank(cache->db_guid) == arts_global_rank_id);
-  bool purgeable = !is_home && arts_global_rank_count > 1;
-  unsigned int act = ARTS_GRANT_ACT_NONE;
-  for (;;) {
-    unsigned int cur =
-        atomic_load_explicit(&cache->writer_count, memory_order_acquire);
-    unsigned int next = arts_grant_purge_release_next(cur, purgeable, &act);
-    if (act == ARTS_GRANT_ACT_ILLEGAL) {
-      assert(false && "a count-dropping edge found possession with no hold");
-      return;
-    }
-    if (next == cur) {
-      return; /* nothing to commit */
-    }
-    if (atomic_compare_exchange_strong_explicit(&cache->writer_count, &cur,
-                                                next, memory_order_acq_rel,
-                                                memory_order_relaxed)) {
-      break;
-    }
-  }
-  if (act == ARTS_GRANT_ACT_RETURN) {
-    send_grant_return(cache);
-    return;
-  }
-  if (act == ARTS_GRANT_ACT_TAIL) {
-    struct arts_db_s *db = arts_db_of_cache(cache);
-    /* seq_cst fence: store->load pair with grant_tail's give-up exit (baton
-     * put down, fence, possession load): either the probe below finds the
-     * request that exit left queued, or that load reads this idle edge and
-     * re-claims.  The claim below follows this idle edge (same-word pairing
-     * with every put-down).  An empty FIFO leaves the baton untouched: no
-     * hand-back can be outstanding while the home's own writers hold the
-     * right. */
-    atomic_thread_fence(memory_order_seq_cst);
-    arts_sched_fuzz_point(); /* widen the fence<->probe window */
-    if (arts_home_grantreq_queue_pending(&db->pending_rw) &&
-        atomic_fetch_add_explicit(&db->grant_baton, 1u, memory_order_acq_rel) ==
-            0u) {
-      grant_tail(db, GRANT_TAIL_SERVE, ARTS_GRANT_NO_RETURNER);
-    }
-  }
-}
-
-void arts_db_grant_release_commit(struct arts_db_cache_s *cache) {
-  grant_commit_count_edge(cache);
-}
-#endif /* ARTS_PUB_CUT */
 
 /* ===== The hand-back as a rider on this release's own publish =========== */
 
@@ -635,7 +554,6 @@ bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
   return true;
 }
 
-#if ARTS_PUB_CUT
 /* The continuation of a release record's acknowledged phase: an ACK at or
  * above its version has been handled and, for a claimer, its own flight's,
  * which the home sends once it applied what that flight carried. */
@@ -658,21 +576,6 @@ bool arts_db_grant_release_acked(struct arts_db_cache_s *cache,
     return grant_commit_count_edge(cache, cut);
   }
 }
-#else
-void arts_db_grant_release_settle(struct arts_db_cache_s *cache, bool carried) {
-  if (carried) {
-    /* The release's own flight took the hand-back with it, and the home has
-     * answered. */
-    return;
-  }
-  /* The release joined a flight: an ACK at or above its version has come
-   * back, so every leg of the tenure has landed and none is to come. */
-  assert(ARTS_GRANT_COUNT_OF(atomic_load_explicit(
-             &cache->writer_count, memory_order_acquire)) == 0u &&
-         "a hand-back is discharged from a word with no holds");
-  send_grant_return(cache);
-}
-#endif /* ARTS_PUB_CUT */
 
 /* A payload leg lands only while its rank holds the write right: the serve
  * clears the home's possession before its grant leaves, and a rank sends no

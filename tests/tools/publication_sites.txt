@@ -361,8 +361,7 @@ INV.*.OWNER,VAL.*.OWNER          arts_db_grant_install                rmw   writ
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_claim          load  writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_claim          rmw   writer_count  -/1  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_release_commit         rmw   writer_count  -/1  -
-INV.PURGE.HOME                   arts_db_grant_release_settle         load  writer_count  -/1  -
-VAL.PURGE.HOME                   arts_db_grant_release_acked          load  writer_count  -/1  -
+INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_acked          load  writer_count  -/1  -
 INV.*.*,VAL.*.*                  arts_db_grant_release_skip           load  writer_count  -/1  -
 INV.*.OWNER,VAL.*.OWNER          arts_handler_db_grant_confirm_ack    rmw   writer_count  -/3  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_handler_db_grant_invalidate     rmw   writer_count  -/1  -
@@ -514,12 +513,13 @@ reference  arts_db_names_teardown store names_issued_count  -/1  -
 # An answer's unit publishes the name and landing it wrote to the frame that
 # does not sleep: the frame's own drop reads the last unit with the acquire
 # half of the same word, and a frame that sleeps is woken by the post of the
-# unit that read it.  The close publishes the record's end.  A charge carries
-# nothing: it precedes the push or send that exposes its answer.  The record's
-# words are initialised before the record is shared.
+# unit that read it.  Only a queued record awaits a CTS, whose unit is the
+# queue's (below); the frame's drop on that counter pairs with it the same
+# way.  The close publishes the record's end.  A charge carries nothing: it
+# precedes the push or send that exposes its answer.  The record's words are
+# initialised before the record is shared.
 reference  arts_cut_unit            rmw    due   1/1  acq_rel
 reference  arts_cut_frame_drop      rmw    due   1/1  acq_rel
-reference  arts_cut_cts_unit        rmw    cts   1/1  acq_rel
 reference  arts_cut_cts_frame_drop  rmw    cts   1/1  acq_rel
 reference  arts_cut_close           store  done  1/1  release
 reference  arts_cut_charge          rmw    due   -/1  -

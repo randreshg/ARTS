@@ -10,7 +10,10 @@
  * holds are released), so the program is a CDAG program and runs on every arm.
  * The cases run one after another from rank 0, once for each home in
  * {rank 0, rank 1} and each pair (r, q) of an executing and a verifying rank,
- * rank 0 alone on one rank.
+ * rank 0 alone on one rank.  A case whose stages do not create its block
+ * starts with a stage on rank 0 that makes it and hands it on as its result:
+ * no continuation writes a block, so every operation of the run follows the
+ * completion of each EDT that wrote one, and the end leaves nothing undone.
  *
  * argv[1] picks the shapes:
  *   words    interior words in dependence slots:
@@ -259,6 +262,19 @@ static arts_guid_t make_block(unsigned home) {
 }
 
 /* ---- stages ------------------------------------------------------------ */
+
+/* pv[5]: the home.  No slot: the block is this EDT's own create, its hold
+ * released at the EDT's end, before the completion hands the block on. */
+static void maker_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_guid_t g = make_block((unsigned)pv[5]);
+  if (g != NULL_GUID) {
+    arts_edt_set_result(g);
+  }
+}
 
 static const uint64_t ro_off[5] = {64u, 1u, LEN - 1u, 0u, 63u};
 
@@ -704,13 +720,8 @@ static void begin_case(uint64_t idx) {
     launch(idx, 0, NULL_GUID);
     return;
   }
-  arts_guid_t g = make_block(c->home);
-  if (g == NULL_GUID) {
-    arts_shutdown();
-    return;
-  }
-  arts_db_release(g);
-  launch(idx, 0, g);
+  uint64_t pv[NPV] = {c->kind, 0, c->r, c->q, c->var, c->home, 0, 0};
+  (void)stage(maker_edt, 0u, pv, 0, idx, 0u, NULL_GUID);
 }
 
 static void next_case(uint64_t idx) {
@@ -729,8 +740,12 @@ static void k_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   uint64_t idx = paramv[0], step = paramv[1];
   arts_guid_t g = (arts_guid_t)paramv[2];
-  if (is_created(g_cs[idx].kind) && step == 1u) {
+  if (is_created(g_cs[idx].kind) ? step == 1u : step == 0u) {
     g = depv[0].guid;
+  }
+  if (!is_created(g_cs[idx].kind) && g == NULL_GUID) {
+    arts_shutdown();
+    return;
   }
   launch(idx, step, g);
 }

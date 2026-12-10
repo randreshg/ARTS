@@ -140,7 +140,8 @@ extern "C" {
   X(NUM_RO_COMBINE_JOINED)                                                     \
   /* Num/Time: invalidation arm — rounds that retired at least one release     \
    * (a round batches every release queued when it starts), the copies they    \
-   * targeted, and the time a release blocks on its round. */                  \
+   * targeted, and the time a release blocks on its round under the OWNER      \
+   * read source (under HOME no call waits for its round). */                  \
   X(NUM_INVALIDATE_ROUND)                                                      \
   X(NUM_INVALIDATE_ACK)                                                        \
   X(TIME_INVALIDATE_ROUND)                                                     \

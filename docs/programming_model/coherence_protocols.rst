@@ -105,19 +105,20 @@ Its skeleton:
 A release whose protocol awaits another node's answer (FLUSH's write-back,
 the ``HOME`` publish of VAL and INV, INV's invalidation round, a ``PURGE``
 hand-back of the grant) completes when the last of its answers has been
-handled.  Under ``FLUSH`` and under ``VAL`` with ``HOME``, whichever the
-retention, the call sends and returns, so it may return before the release has
-completed: the releasing EDT's later synchronizing operations and its later
-operations on the block (those listed in :ref:`the FLUSH section
+handled.  Under ``FLUSH`` and under ``VAL`` or ``INV`` with ``HOME``, whichever
+the retention, the call does not wait for them, so it may return before the
+release has completed: the releasing EDT's later synchronizing operations and
+its later operations on the block (those listed in :ref:`the FLUSH section
 <flush_protocol>`) take effect only after it has, and an event the EDT
 satisfies therefore never exposes bytes the home has not acknowledged
-(rule (3)).  In the other cells whose release awaits an answer, which are
-INV's, the call returns only after the release has completed.  Under
-``EXCL`` with ``PURGE`` the call returns at once and nothing acknowledges the
-release: the home counts the releasing node's turn until the release's commit
-has arrived and its payload has landed, and admits no other access to the
-block before then, so every access ordered after the release finds the bytes
-the turn wrote (see EXCL below).
+(rule (3)); under ``INV`` the home acknowledges only once the round has retired
+every copy the release made stale.  The one cell whose release awaits an answer
+and returns only after the release has completed is INV·RETAIN·OWNER.
+Under ``EXCL`` with ``PURGE`` the call returns at once and nothing acknowledges
+the release: the home counts the releasing node's turn until the release's
+commit has arrived and its payload has landed, and admits no other access to
+the block before then, so every access ordered after the release finds the
+bytes the turn wrote (see EXCL below).
 
 ``arts_db_downgrade_release`` is OCR 1.2.0's downgrade release
 (``ocrDbDowngradeRelease``, Section 2.6.4 of the specification): it turns
@@ -541,7 +542,7 @@ The mirror of VAL: there a reader checks its copy's validity, here the
 copy is the permission to read it, so a repeated read on that node is a pure
 local load with no message, no atomic update, and no version comparison; a
 copy dies exactly one way, when an invalidation arrives. In exchange, every RW
-release, and every ``arts_db_publish``, returns only after an *invalidation
+release, and every ``arts_db_publish``, completes only after an *invalidation
 round* covering it has closed: the home snapshots its sharer roster (one bit
 per node, set before a copy is served, so it safely over-approximates who
 might hold one), multicasts an invalidation, and collects an acknowledgment
@@ -550,9 +551,30 @@ of one rank no other node can hold a copy, so neither runs a round. Write
 ownership is the same migrating grant VAL uses, and the sharer plane is
 deliberately **version-free** — a versioned sharer plane would already be
 halfway to VAL. Under ``HOME`` each of them additionally sends the payload to
-the home from any other node, which then serves reads; under ``OWNER`` the
-round request is control-only and the home is a pure directory that registers
-readers and redirects them to the owner.
+the home from any other node, which then serves reads, and the call does not
+wait for the round: the home acknowledges the release once the round has
+retired every copy the release made stale, and the releasing EDT's later
+synchronizing operations and its later operations on the block take effect
+only after that acknowledgement has been handled and, under ``PURGE``, when
+the release hands the write right back, the answer to the hand-back too (the
+operations listed in :ref:`the FLUSH section <flush_protocol>`).  A release or
+publish issued on the block's home rank runs the round inside its call when it
+starts a publish of its own (the rank has none of the block under way) and no
+thread is running a round of the block, and when that round finds no copy to
+retire it has completed when its call returns; any other, one covered by a
+publish of the rank already under way or by the one that follows it, or one
+that meets a round in progress, is completed by the thread that finishes the
+round covering it.  The thread that finishes a round on that rank, a
+releasing call or a progress thread, handles the acknowledgements of the
+releases and publishes of that rank the round covers, and so runs the
+operations held behind each of them, those of other EDTs on the rank
+included.  A release or publish of a block with no bytes sends nothing under
+``HOME`` and no round covers it: it has completed when its call returns or,
+under ``PURGE`` when the release hands the write right back, when the answer
+to the hand-back has been handled.  Under ``OWNER`` the round request is
+control-only and the home is a pure directory that registers readers and
+redirects them to the owner; the call returns only after the round has
+retired every copy the release made stale.
 
 EXCL — queue-fair distributed reader–writer lock
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -747,17 +769,16 @@ between write turns? Live under INV/VAL (``ARTS_READ_SOURCE``):
 
 * **HOME** (write-through at release) — the payload returns to the DB's home
   at every RW release and every publish, and the home acknowledges it; the
-  home always holds a current copy and serves reads. Under VAL·RETAIN·HOME
-  and VAL·PURGE·HOME the call returns without waiting for the acknowledgement,
-  the payload possibly still on its way out of the node, and the releasing
-  EDT's later synchronizing operations and its later operations on the block
-  take effect only after the acknowledgement has been handled, and, under
-  ``PURGE``, when the release hands the write right back, the answer to the
-  hand-back too (the operations listed in :ref:`the FLUSH section
-  <flush_protocol>`); on INV's ``HOME`` cells the call returns only after the
-  acknowledgement, and under ``PURGE`` when the release hands the write right
-  back, after the answer to the hand-back too. Trades release-side flush
-  bandwidth for one-hop reads.
+  home always holds a current copy and serves reads. Under VAL and under INV
+  the call returns without waiting for the acknowledgement, the payload
+  possibly still on its way out of the node, and the releasing EDT's later
+  synchronizing operations and its later operations on the block take effect
+  only after the acknowledgement has been handled, and, under ``PURGE``, when
+  the release hands the write right back, the answer to the hand-back too (the
+  operations listed in :ref:`the FLUSH section <flush_protocol>`); under INV
+  the home sends the acknowledgement once the invalidation round covering the
+  release has retired every copy the release made stale. Trades release-side
+  flush bandwidth for one-hop reads.
 * **OWNER** (default) — no payload moves at a release or a publish: the
   canonical payload stays with the last writer, and the home directory
   forwards requesters to the owner. Trades a forwarding hop on first access
@@ -806,10 +827,9 @@ top of that:
   return once the publish that carried its bytes, if it had any, is
   acknowledged. Either path lands the grant back at the home, which serves
   the next request from there — a new holder never talks to the one before
-  it. Under VAL the release's call waits for neither path, and the release
-  completes when the return's answer has been handled (the acknowledgement of
-  the publish it rode, or the home's answer to the standalone return); under
-  INV the call returns only after that answer.
+  it. The release's call waits for neither path, and the release completes
+  when the return's answer has been handled (the acknowledgement of the
+  publish it rode, or the home's answer to the standalone return).
 * A grant request carries the requester's already-installed buffer version.
   When it already matches the DB's canonical version — the common case for
   a rank re-acquiring a DB it already holds a current copy of — the home

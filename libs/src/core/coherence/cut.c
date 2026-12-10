@@ -62,21 +62,6 @@ void arts_cut_cts_charge(struct arts_cut_s *cut) {
   (void)atomic_fetch_add_explicit(&cut->cts, 2u, memory_order_relaxed);
 }
 
-bool arts_cut_cts_unit(struct arts_cut_s *cut) {
-  /* This unit, not yet taken, keeps the CTS counter above zero, and the
-   * frame's unit on due keeps the record open; `queued` was written before
-   * the record was exposed to any answer. */
-  assert(!cut->queued &&
-         "a queued record's CTS unit is arts_edt_queue_cts_unit");
-  uint32_t was = atomic_fetch_sub_explicit(&cut->cts, 1u, memory_order_acq_rel);
-  assert(was != 0u && "a CTS's unit was charged before it could exist");
-  if (was != 1u) {
-    return false;
-  }
-  sem_post(&cut->sem);
-  return true;
-}
-
 bool arts_cut_cts_frame_drop(struct arts_cut_s *cut) {
   uint32_t was = atomic_fetch_sub_explicit(&cut->cts, 1u, memory_order_acq_rel);
   assert(was != 0u && "the frame drops its own CTS unit once");

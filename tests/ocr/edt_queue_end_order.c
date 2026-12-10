@@ -12,7 +12,9 @@
  * Z0 and Z1, creates Y, writes it, registers it as its result and returns, so
  * the end releases Z0, Z1 and Y and then satisfies ce and DECRs g.  F and the
  * consumer C of ce, which also reads Z0, Z1 and A, run on rank 0 and are
- * members of g; G is g's successor.
+ * members of g; G is g's successor.  A set-up EDT on rank 0 creates the blocks
+ * and the EDTs; its completion, not a DECR in its body, counts g down, so G
+ * follows every operation it issued.
  *
  *   - F reads every word of A as E wrote it: the release precedes the satisfy.
  *   - C reads every word of Y, Z0, Z1 and A as E wrote it: ce is satisfied only
@@ -172,10 +174,10 @@ static arts_guid_t make_block(unsigned int tag, unsigned int rank) {
   return b;
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv[0]: g, which this EDT's completion counts down. */
+static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int last = arts_get_total_ranks() - 1u;
@@ -184,8 +186,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t z0 = make_block(TAG_Z0, 0u);
   arts_guid_t z1 = make_block(TAG_Z1, last);
 
-  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
-  arts_guid_t g = arts_event_create(&gh);
+  arts_guid_t g = (arts_guid_t)paramv[0];
   arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t ce = arts_event_create(&ch);
 
@@ -211,8 +212,20 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(a, e, 0, DB_MODE_RW);
   arts_add_dependence(z0, e, 1, DB_MODE_RW);
   arts_add_dependence(z1, e, 2, DB_MODE_RW);
+}
 
-  arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+  arts_guid_t g = arts_event_create(&gh);
+  uint64_t sp = (uint64_t)g;
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = g});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

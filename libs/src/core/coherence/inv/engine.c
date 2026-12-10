@@ -221,11 +221,13 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * pending_rw drain: the grant request queue is single-consumer (the transfer
  * baton's holder), and a legitimately destroyed DB has no outstanding
  * acquires.  No release is waited for: every release
- * that sends the home anything (a round, a hand-back) blocks until the home
- * ACKs it, so under the destroy contract none arrives after the destroy; a
- * transfer's CONFIRM that does (where the home revokes and nothing gates on
- * it) reaches the retired descriptor through its home token, which the baton
- * tenure's count keeps, and only ends the tenure. */
+ * that sends the home anything (a round, a hand-back) keeps its EDT's destroy
+ * of the block, and the events that order another EDT's destroy after it,
+ * behind the home's ACK — under HOME by its record in the EDT's queue, under
+ * OWNER by its worker's sleep — so under the destroy contract none arrives
+ * after the destroy; a transfer's CONFIRM that does (where the home revokes
+ * and nothing gates on it) reaches the retired descriptor through its home
+ * token, which the baton tenure's count keeps, and only ends the tenure. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
   if (!arts_db_destroy_begin(db)) {
     return;
@@ -246,22 +248,32 @@ void arts_db_home_destroy_now(struct arts_db_s *db) {
 /* ===== the invalidation round ===========================================
  * INV's whole identity, and the only thing this arm adds to the shared grant.
  *
- * A release does not return until every copy of the data block it just wrote
- * is dead.  The home runs one round at a time, held through round_queue (its
+ * A release completes only once every copy of the data block it just wrote
+ * is dead: under HOME the call returns, and its EDT's later synchronizing
+ * operations and its later operations on the block wait behind its record in
+ * the EDT's queue until then; under OWNER the release does not return until
+ * then.  The home runs one round at a time, held through round_queue (its
  * declaration states the protocol): a release that finds the word idle claims
  * it and runs its own entry, one that finds it held pushes its entry and
- * leaves it to the holder.  A round stamps the version of the payload that
- * landed in place (HOME), snapshots the roster and, only when the snapshot
- * names a copy to retire, arms the ack count and multicasts INVALIDATE.  It is
- * finished by the thread that ran it when it retired nothing (the release
- * that claimed the round, or a finisher that took the batch), or by the ack
- * whose decrement reaches zero.  The finisher wakes the batch's releasers,
- * then ends the hold or takes what arrived meanwhile and runs it, in a loop.
+ * leaves it to the holder.  A round stamps the
+ * version of the payload that landed in place (HOME), snapshots the roster
+ * and, only when the snapshot names a copy to retire, arms the ack count and
+ * multicasts INVALIDATE.  It is finished by the thread that ran it when it
+ * retired nothing (the release that claimed the round, or a finisher that
+ * took the batch), or by the ack whose decrement reaches zero.  The finisher
+ * acknowledges the batch's releasers, then ends the hold or takes what
+ * arrived meanwhile and runs it, in a loop.  An acknowledgement to a
+ * releaser on the home rank runs inline, on the finisher: under HOME its
+ * handler closes the records it covers there and runs what their EDTs parked
+ * behind them, other EDTs' included, before the finisher goes on, so a
+ * parked publish of this block pushes its entry on the round the finisher
+ * still holds; under OWNER it wakes the releasers, which go on on their own
+ * workers.
  *
  * A batch is order-insensitive: at most one version stamp (the entry that
- * carries data) and a set of commuting wakes.  The roster snapshot is a
- * per-word exchange, so a rank registered during the round lands in the NEXT
- * one — which is correct, because it will be served the bytes this round
+ * carries data) and a set of commuting acknowledgements.  The roster snapshot
+ * is a per-word exchange, so a rank registered during the round lands in the
+ * NEXT one — which is correct, because it will be served the bytes this round
  * published — and the exchange writes the batch's releasers back in, because
  * a releaser's copy is a sharer's copy from then on and only a later round
  * may retire it.
@@ -278,8 +290,9 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
    * the stable buffer (the commit-leg pairing gates the queue), so publishing
    * is the version stamp alone.  At most one entry of a batch carries data —
    * payload publishes are globally serialized (one flight per rank, the
-   * releaser blocks on this round's ACK, and the write right migrates only
-   * after) — which the stamp's monotonicity check enforces loudly. */
+   * releaser's count-dropping edge waits in its record for this round's ACK,
+   * and the write right migrates only after) — which the stamp's
+   * monotonicity check enforces loudly. */
   uint64_t maxv = 0;
   for (struct arts_db_inv_pub_s *e = batch; e != NULL; e = e->next) {
     if (e->vnew > maxv) {
@@ -382,8 +395,8 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
   return NULL;
 }
 
-/* The batch's round is over.  Wake its releasers, accept a hand-back, then
- * end the hold — or keep it for what arrived meanwhile and run that. */
+/* The batch's round is over.  Acknowledge its releasers, accept a hand-back,
+ * then end the hold — or keep it for what arrived meanwhile and run that. */
 static void inv_round_finish(struct arts_db_s *db,
                              struct arts_db_inv_pub_s *batch) {
   for (;;) {
@@ -498,8 +511,8 @@ static void inv_round_submit(struct arts_db_s *db,
 #ifdef ARTS_READ_SOURCE_HOME
 /* Commit-leg pairing continuation: the dirty bytes are in the home landing;
  * submit the entry to the round.  The pairing holds the home descriptor the
- * publish ran on; the releaser blocks on the round's ACK, which keeps the
- * block's destroy behind it. */
+ * publish ran on; the releaser's record holds its EDT's later operations
+ * until the round's ACK, which keeps the block's destroy behind it. */
 struct inv_pub_landed_ctx_s {
   arts_shared_ptr_t db_h;
   struct arts_db_inv_pub_s *entry;
