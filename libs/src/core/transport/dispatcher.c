@@ -61,6 +61,22 @@
 #include "arts/utils/malloc.h"
 #include "arts/utils/shared.h" /* arts_shared_get / arts_shared_release */
 
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+/* The resolution of a read request or a hop of one: a block found gone is
+ * answered GONE to the requester, echoing its token and the cookie of the
+ * landing it advertised, and the requester judges it; NULL then, and the
+ * caller runs no body. */
+static arts_shared_ptr_t resolve_read(arts_guid_t db_guid,
+                                      unsigned int requester, uint64_t token,
+                                      uint64_t cookie) {
+  arts_shared_ptr_t h = arts_route_table_lookup_db(db_guid);
+  if (h == NULL) {
+    arts_send_db_gone(requester, db_guid, token, cookie);
+  }
+  return h;
+}
+#endif
+
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   switch (packet->message_type) {
   case MSG_SHUTDOWN:
@@ -167,8 +183,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * such entry resolves the block once (arts_db_resolve) and runs the body on
    * the descriptor, held across the call; a block found gone is a message
    * the program sent for a block it had destroyed, and arts_db_miss ends the
-   * run naming the block and the message.  CACHE_DESTROY answers a miss and
-   * EXCL·RETAIN's RECALL drops one; the answers resolve nothing.
+   * run naming the block and the message.  Three keep a miss of their own:
+   * CACHE_DESTROY answers it, EXCL·RETAIN's RECALL drops it, and on VAL and
+   * INV a read request or a hop of one answers it GONE (resolve_read), which
+   * the requester judges.  The answers resolve nothing.
    *
    * GRANT_REQUEST: shared by the arms with a migrating grant (VAL, INV)
    * under both read sources, but EXCL has no such concept.  Fatal in
@@ -324,9 +342,12 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .token = pack->token,
     };
     arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_SNAPSHOT_REQUEST");
-    arts_handler_db_snapshot_request(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+        resolve_read(pack->db_guid, args.requester, args.token,
+                     args.rdzv.cookie);
+    if (h != NULL) {
+      arts_handler_db_snapshot_request(arts_shared_get(h), &args);
+      arts_shared_release(&h);
+    }
     break;
   }
   case MSG_DB_SNAPSHOT_RESPONSE: {
@@ -335,7 +356,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_snapshot_response_packet_s *)(packet);
     /* An answer: the snapshot payload travels one-sided and pairs by
      * rdzv_txid inside the handler, which acts on the descriptor the token
-     * names (a retired one only ends the landing). */
+     * names; the window's closing CAS decides whether it was retired. */
     struct arts_db_snapshot_response_args_s args = {
         .db_guid = pack->db_guid,
         .token = pack->token,
@@ -389,10 +410,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_msg_cache_destroy_packet_s *pack =
         (struct arts_msg_cache_destroy_packet_s *)(packet);
     /* One pinned lookup: a hit retires this rank's cache (parked acquirers
-     * are freed with it, never resumed) and answers; a miss answers all the
-     * same, since the home's round owes a unit for every notice.  With
-     * EXCL·RETAIN's RECALL, the one message that names a block whose miss
-     * does not end the run. */
+     * are freed with it, never resumed) and answers, on VAL and INV once
+     * this rank's read request for the block closes when one is out; a miss
+     * answers all the same, since the home's round owes a unit for every
+     * notice. */
     struct arts_db_cache_destroy_args_s args = {
         .db_guid = pack->db_guid,
         .home_token = pack->home_token,
@@ -422,6 +443,26 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     arts_handler_db_cache_destroy_ack(&args);
     break;
   }
+  /* GONE: the answer to a VAL or INV read request, or a hop of one, that
+   * found no block.  EXCL sends none and refuses it; FLUSH refuses it with
+   * its other rounds, below. */
+#if defined(ARTS_VALIDITY_FLUSH)
+/* Refused in one place below: this arm has none of these rounds. */
+#elif defined(ARTS_VALIDITY_EXCL)
+  case MSG_DB_GONE: {
+    ARTS_ERROR("EXCL build received GONE from rank %u — this protocol "
+               "answers no read request GONE; binary mode mismatch?",
+               packet->rank);
+    break;
+  }
+#else /* VAL, INV */
+  case MSG_DB_GONE: {
+    ARTS_DEBUG("Coh GONE Received");
+    /* An answer, on the requester's descriptor the token names. */
+    arts_handler_db_gone((const struct arts_msg_gone_packet_s *)packet);
+    break;
+  }
+#endif /* model dispatch for MSG_DB_GONE */
   /* The FLUSH arm's own rounds: the fetch that serves an acquire, and the
    * write-back round that serves an RW release. */
 #if defined(ARTS_VALIDITY_FLUSH)
@@ -686,8 +727,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_snapshot_redirect_packet_s *)(packet);
     /* Serves SNAPSHOT_RESPONSE from the resolved owner-side db_s.  The home
      * names only an installed owner, so a miss is a block torn down after the
-     * home took the read in, which only a destroy issued with the reader's
-     * acquire in progress leaves, and it ends the run. */
+     * home took the read in, answered GONE to the reader. */
     struct arts_db_snapshot_redirect_args_s args = {
         .db_guid = pack->db_guid,
         .requester_rank = pack->requester_rank,
@@ -698,9 +738,12 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         .token = pack->token,
     };
     arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_SNAPSHOT_REDIRECT");
-    arts_handler_db_snapshot_redirect(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+        resolve_read(pack->db_guid, args.requester_rank, args.token,
+                     args.rdzv.cookie);
+    if (h != NULL) {
+      arts_handler_db_snapshot_redirect(arts_shared_get(h), &args);
+      arts_shared_release(&h);
+    }
     break;
   }
 #else
@@ -896,20 +939,22 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .cookie = pack->rdzv.cookie},
         .token = pack->token,
     };
-    /* A holder's bounce re-sends a read its home had already taken in: a
-     * block torn down since was destroyed with the reader's acquire in
-     * progress, and the miss ends the run as any request's does. */
-    arts_shared_ptr_t h = arts_db_resolve(
-        pack->db_guid,
-        args.bounce ? "MSG_DB_INV_REQUEST (bounce)" : "MSG_DB_INV_REQUEST");
-    arts_handler_db_inv_request(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    /* A read request, or a holder's bounce of one, that finds the block
+     * torn down is answered GONE to its subject, like any read request. */
+    arts_shared_ptr_t h =
+        resolve_read(pack->db_guid, args.requester, args.token,
+                     args.rdzv.cookie);
+    if (h != NULL) {
+      arts_handler_db_inv_request(arts_shared_get(h), &args);
+      arts_shared_release(&h);
+    }
     break;
   }
   case MSG_DB_INV_DELIVER: {
     ARTS_DEBUG("Coh INV_DELIVER Received");
     /* An answer to the receiver's own request: the handler acts on the
-     * descriptor the token names, and a retired one discards the landing. */
+     * descriptor the token names; the commit's CAS decides whether it was
+     * retired. */
     arts_handler_db_inv_deliver((void *)packet, (size_t)packet->size);
     break;
   }
@@ -959,13 +1004,15 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     /* The home names a holder after that holder's install (its CONFIRM), or
      * names the creator before it installs, and a redirect follows a request
      * that names the block, which reaches no reader before the creator
-     * installed its descriptor, so a miss is a cache destroyed since, which
-     * only a destroy issued with the reader's acquire in progress leaves, and
-     * it ends the run. */
+     * installed its descriptor, so a miss is a cache destroyed since,
+     * answered GONE to the reader. */
     arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_INV_REDIRECT");
-    arts_handler_db_inv_redirect(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+        resolve_read(pack->db_guid, args.requester, args.token,
+                     args.rdzv.cookie);
+    if (h != NULL) {
+      arts_handler_db_inv_redirect(arts_shared_get(h), &args);
+      arts_shared_release(&h);
+    }
     break;
   }
 #else
@@ -981,8 +1028,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   /* Every coherence round this arm does not run.  The FLUSH arm fetches a
    * private copy at each remote acquire and writes it back at each remote RW
    * release: it has no grant to migrate, no snapshot to validate, no
-   * invalidation round and no exclusion queue, so any of those messages on
-   * the wire means the ranks were not built alike. */
+   * invalidation round, no exclusion queue and no read request a miss
+   * answers GONE, so any of those messages on the wire means the ranks were
+   * not built alike. */
 #ifdef ARTS_VALIDITY_FLUSH
   case MSG_DB_GRANT_REQUEST:
   case MSG_DB_GRANT_RESPONSE:
@@ -1008,7 +1056,8 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   case MSG_DB_EXCL_DELIVER:
   case MSG_DB_EXCL_CONFIRM:
   case MSG_DB_EXCL_RORET:
-  case MSG_DB_EXCL_RECALL: {
+  case MSG_DB_EXCL_RECALL:
+  case MSG_DB_GONE: {
     ARTS_ERROR("FLUSH build received an OCR-model coherence message (type %d) "
                "from rank %u — binary mode mismatch?",
                packet->message_type, packet->rank);

@@ -168,6 +168,11 @@ enum arts_msg_type {
   /* A try of a channel for an EDT's slot, routed to the channel's home. */
   MSG_EVENT_TRY_DEPENDENCE,
 
+  /* VAL and INV: the answer to a read request, or to a hop of one, that found
+   * no block where it was sent, echoing the request's token; judged at the
+   * requester.  Every other build refuses it. */
+  MSG_DB_GONE,
+
   MSG_COUNT, /* sentinel — keep last: the number of message types */
 };
 
@@ -573,6 +578,21 @@ struct ARTS_PACKED arts_msg_cache_destroy_ack_packet_s {
 /* ===== Wire packets some arms only send ======================================
  * Each one's comment names the arms that send it; a rank whose arm neither
  * sends nor handles one fatals on receipt (see dispatcher.c). */
+
+/* GONE — VAL, INV: control-only, built from the read request or hop that
+ * found no block: the block's name, the request's token, on whose descriptor
+ * the requester acts, and, as every answer of a request that advertised a
+ * fresh landing, that landing's cookie, which the requester ends.  The one
+ * conditional member makes the layout follow the cell: every rank in a run
+ * must be built alike. */
+struct ARTS_PACKED arts_msg_gone_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint64_t token; /* the request's, echoed */
+#ifndef ARTS_VALIDITY_EXCL
+  uint64_t cookie; /* the request's landing, echoed (0: none) */
+#endif
+};
 
 /* SNAPSHOT_REDIRECT — VAL·OWNER: home forwards a SNAPSHOT_REQUEST to the
  * current owner.  The owner will send data directly to requester_rank using

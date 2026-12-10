@@ -21,8 +21,9 @@
  * The golden values below are frozen per config.  The ordinals and the
  * header are identical across every config, and so is a packet's size, with
  * five exceptions.  Four are frozen per cell: the packets that carry an
- * answer token (VAL and INV), the packets that embed a landing, whose cookie
- * no EXCL build carries, the destroy notice's answer, which carries the read
+ * answer token (VAL and INV), the packets that embed a landing and GONE,
+ * which echoes one, whose cookie no EXCL build carries, the destroy notice's
+ * answer, which carries the read
  * grants the notice cancelled under EXCL·RETAIN alone, and the create's
  * answer, which carries the creator's credit on the cells whose home mints
  * one.  One is frozen per build: the create's request, which carries the
@@ -140,8 +141,9 @@ _Static_assert(MSG_DB_CACHE_DESTROY_ACK == 45,
                "ordinal MSG_DB_CACHE_DESTROY_ACK drifted");
 _Static_assert(MSG_EVENT_TRY_DEPENDENCE == 46,
                "ordinal MSG_EVENT_TRY_DEPENDENCE drifted");
-_Static_assert(MSG_COUNT == 47,
-               "MSG_COUNT drifted (wire-compat: must be 47 in all configs)");
+_Static_assert(MSG_DB_GONE == 47, "ordinal MSG_DB_GONE drifted");
+_Static_assert(MSG_COUNT == 48,
+               "MSG_COUNT drifted (wire-compat: must be 48 in all configs)");
 
 /* ===== (1b) the bootstrap address frame is wire too, and its header
  * transfer's size is computed from offsetof(addr) on BOTH sides of the
@@ -454,6 +456,21 @@ _Static_assert(sizeof(struct arts_msg_cache_destroy_ack_packet_s) == 40,
 #else
 _Static_assert(sizeof(struct arts_msg_cache_destroy_ack_packet_s) == 32,
                "cache_destroy_ack sizeof drifted");
+#endif
+/* GONE: the block, the request's token and, where a landing has one, its
+ * cookie. */
+_Static_assert(offsetof(struct arts_msg_gone_packet_s, db_guid) == 16,
+               "gone db_guid drifted");
+_Static_assert(offsetof(struct arts_msg_gone_packet_s, token) == 24,
+               "gone token drifted");
+#ifndef ARTS_VALIDITY_EXCL
+_Static_assert(offsetof(struct arts_msg_gone_packet_s, cookie) == 32,
+               "gone cookie drifted");
+_Static_assert(sizeof(struct arts_msg_gone_packet_s) == 40,
+               "gone sizeof drifted");
+#else
+_Static_assert(sizeof(struct arts_msg_gone_packet_s) == 32,
+               "gone sizeof drifted");
 #endif
 _Static_assert(sizeof(struct arts_msg_rank_version_pair_s) == 16,
                "rank_version_pair sizeof drifted");

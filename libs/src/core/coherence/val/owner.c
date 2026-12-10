@@ -19,6 +19,7 @@
 #include "arts/counter/Preamble.h"
 #include "arts/db.h"
 #include "arts/edt.h"             /* arts_edt_dep_t (acquire body) */
+#include "arts/gas/route_table.h" /* arts_route_table_live (self redirect) */
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -279,10 +280,17 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * Nothing else is waited for: no release on this arm sends the home anything,
  * and a transfer's CONFIRM is answered before the new owner's writers run, so
  * under the destroy contract nothing owed to the home arrives after the
- * destroy. */
+ * destroy.  The home rank's own read window can be out, and the home sends
+ * its own rank no notice: before the first notice leaves, the frame charges
+ * one more unit and defers it to that window's closer, or gives it back at
+ * once when no window is out. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
   if (!arts_db_destroy_begin(db)) {
     return;
+  }
+  uint64_t own_token = arts_db_destroy_charge(db);
+  if (!arts_db_notice_defer(db, own_token)) {
+    arts_db_destroy_finish(db);
   }
   arts_guid_t guid = db->cache.db_guid;
   struct arts_rank_bitset_cursor_s c =
@@ -396,15 +404,18 @@ void arts_send_db_snapshot_redirect(struct arts_db_s *db,
   if (owner_rank == arts_global_rank_id) {
     /* Self-send: the owner's cache is the home's descriptor, which the caller
      * holds, and the body serves SNAPSHOT_RESPONSE from it; one no longer
-     * live ends the run, as a redirect that finds no block on the wire does.
-     * No count of its own: the body drops no count its caller runs under. */
+     * live is a hop that finds no block, answered GONE as on the wire.  No
+     * count of its own: the body drops no count its caller runs under. */
+    if (!arts_route_table_live(db->self_cb, db_guid)) {
+      arts_send_db_gone(requester_rank, db_guid, token, fwd.cookie);
+      return;
+    }
     struct arts_db_snapshot_redirect_args_s args = {
         .db_guid = db_guid,
         .requester_rank = requester_rank,
         .rdzv = fwd,
         .token = token,
     };
-    arts_db_self_live(db, "MSG_DB_SNAPSHOT_REDIRECT");
     arts_handler_db_snapshot_redirect(db, &args);
     return;
   }

@@ -411,12 +411,17 @@ this rule means for each retention:
 No request can trail a legal destroy: a read request's readers and a write
 request's writers are still parked until its answer, and a destroy issued
 while an acquire is pending is a program error.
-A hop of a request the home took in — under ``OWNER`` a redirect or a
-holder's bounce, under EXCL·RETAIN a forward to the owner — that finds the
-DB torn down, which only such a program produces, ends the run with an error
-naming the block.  Under EXCL·PURGE a request that reaches the home's marked
-lock word before the retire is refused and answered nothing, and one that
-arrives after the retire finds no block and ends the run.
+On VAL and INV a read request that reaches the home after the retire, or a
+hop of one the home took in (under ``OWNER`` a redirect or, on INV, a
+holder's bounce) that finds the DB torn down, which only such a program
+produces, is answered with a message that names the block, and the requester
+judges it: a request that readers are parked on ends the run there, with an
+error naming the block.  Every other request or hop of the three arms that
+finds no block ends the run at the rank that meets it, with an error naming
+the block, as a write request does and, under EXCL·RETAIN, a forward to the
+owner.  Under EXCL·PURGE a request that reaches the home's marked lock word
+before the retire is refused and answered nothing, and one that arrives after
+the retire finds no block and ends the run.
 
 Every arm answers a destroy the same way.  The home that wins the retire
 owes one answer round: it takes one count of its descriptor for the round,

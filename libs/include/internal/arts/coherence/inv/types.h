@@ -60,8 +60,8 @@ extern "C" {
  * Identical under both read sources — what differs between HOME and OWNER is
  * where a fetch is SERVED FROM, never what the requester's word does.
  *
- *   [ ro:2 (63..62) | inflight:1 (61) | rw:2 (60..59) | spare:30 (58..29) |
- *     head_ro:29 (28..0) ]
+ *   [ ro:2 (63..62) | inflight:1 (61) | rw:2 (60..59) | owed:1 (58) |
+ *     spare:29 (57..29) | head_ro:29 (28..0) ]
  *
  *   ro       ∈ {IDLE, REQ, REQ_KILL, VALID}.  VALID survives reader release:
  *              a reader holding it is a pure load — no message, no CAS, no
@@ -78,6 +78,11 @@ extern "C" {
  *              SENT.  The two axes are independent: a reader opens or joins a
  *              fetch whatever rw holds, and a grant serves the parked writers
  *              alone.
+ *   owed     = the answer to the block's destroy notice waits for the open
+ *              fetch: set only while inflight is set, by the CAS that defers
+ *              the answer (the notice's, or the home rank's own destroy
+ *              frame), after the descriptor's retire; the closing CAS that
+ *              finds it clears it with the fetch and sends the answer.
  *   head_ro  = head of the parked-reader chain, an index into the cache's
  *              reader pool (0 = empty), as wide as the pool's index space.
  *              The head lives IN the word so parking IS the acquire's own
@@ -137,6 +142,9 @@ extern "C" {
 #define INV_RW_IDLE 0u
 #define INV_RW_OPEN 1u
 #define INV_RW_SENT 2u
+#define INV_CACHE_OWED_SHIFT 58
+#define INV_CACHE_OWED_BIT ((uint64_t)1ULL << INV_CACHE_OWED_SHIFT)
+#define INV_CACHE_OWED(s) ((uint32_t)(((s) >> INV_CACHE_OWED_SHIFT) & 0x1ULL))
 #define INV_CACHE_MAKE(ro, inflight, hro)                                      \
   ((((uint64_t)(ro) & INV_CACHE_ST_MASK) << INV_CACHE_RO_SHIFT) |              \
    (((uint64_t)(inflight) & INV_CACHE_FLAG_MASK) << INV_CACHE_INFLIGHT_SHIFT) |\
@@ -174,9 +182,13 @@ static_assert(INV_CACHE_RW_SHIFT + INV_CACHE_ST_BITS ==
 static_assert(INV_CACHE_HEAD_RO_SHIFT + INV_CACHE_HEAD_BITS <=
                   INV_CACHE_RW_SHIFT,
               "the chain head stays below the write axis");
-/* The spare bits between the chain head and the write axis. */
+static_assert(INV_CACHE_OWED_SHIFT + 1 == INV_CACHE_RW_SHIFT &&
+                  INV_CACHE_HEAD_RO_SHIFT + INV_CACHE_HEAD_BITS <=
+                      INV_CACHE_OWED_SHIFT,
+              "owed is the highest spare bit, right below the write axis");
+/* The spare bits between the chain head and owed. */
 #define INV_CACHE_SPARE_                                                       \
-  (((1ULL << INV_CACHE_RW_SHIFT) - 1ULL) &                                     \
+  (((1ULL << INV_CACHE_OWED_SHIFT) - 1ULL) &                                   \
    ~((1ULL << (INV_CACHE_HEAD_RO_SHIFT + INV_CACHE_HEAD_BITS)) - 1ULL))
 #define INV_CACHE_PIN_                                                         \
   INV_CACHE_WITH_REQ(INV_CACHE_MAKE(INV_RO_REQ_KILL, 1u, 0x15A5A5A5u),         \
@@ -185,6 +197,7 @@ static_assert(INV_CACHE_RO(INV_CACHE_PIN_) == INV_RO_REQ_KILL &&
                   INV_CACHE_INFLIGHT(INV_CACHE_PIN_) == 1u &&
                   INV_CACHE_RW(INV_CACHE_PIN_) == INV_RW_SENT &&
                   INV_CACHE_HEAD_RO(INV_CACHE_PIN_) == 0x15A5A5A5u &&
+                  INV_CACHE_OWED(INV_CACHE_PIN_) == 0u &&
                   (INV_CACHE_PIN_ & INV_CACHE_SPARE_) == 0u,
               "cache word field round-trip");
 #undef INV_CACHE_PIN_
@@ -245,7 +258,8 @@ struct arts_db_cache_s {
    * arts_db_grant_rearm), and its clear carries the grant's install on
    * writer_count (under OWNER, the unconfirmed marker's clear too) to every
    * later winner of the axis, whose claim acquires it before its re-test
-   * reads writer_count (arts_db_acquire_remote_rw). */
+   * reads writer_count (arts_db_acquire_remote_rw).  The CAS that sets owed
+   * carries notice_home_token to the closing CAS that clears it. */
   _Atomic(uint64_t) cache_state;
   /* Local writers + the ownership sentinel.  A CAS-loop "increment if > 0"
    * is the whole RW fast path: > 0 means this rank holds the grant.  Every
@@ -331,8 +345,8 @@ struct arts_db_cache_s {
  *  The per-rank coherence cache is embedded by value as the FIRST member.
  *  Non-home ranks allocate a cache-only footprint
  *  (arts_db_cache_stub_size() = offsetof(round_queue)) that includes
- *  home_initialized and the grant plane's home fields but omits the
- *  invalidation round's.
+ *  home_initialized, notice_home_token and the grant plane's home fields but
+ *  omits the invalidation round's.
  *
  *  The home directory is two independent planes that share no word:
  *    - the migrating write grant (pending_rw / grant_baton, plus
@@ -346,6 +360,7 @@ struct arts_db_cache_s {
 struct arts_db_s {
   struct arts_db_cache_s cache; /**< FIRST — coherence state. */
   arts_db_types_t db_type;
+  bool home_initialized;
   /* Non-owning alias to the control block this descriptor is installed
    * with, armed right after the cb is made and before the install publishes
    * the descriptor; cleared on a lost install that abandons that cb.  Inside
@@ -356,7 +371,15 @@ struct arts_db_s {
    * arts_shared_copy or, once the descriptor is installed, retires the block
    * through it (arts_ooo_retire). */
   arts_shared_ptr_t self_cb;
-  bool home_initialized;
+#ifdef ARTS_RETENTION_PURGE
+  /* The home token of the destroy round whose answer owed defers (under
+   * RETAIN it follows grant_baton): written by the frame that may defer it
+   * (the notice, or the home rank's own destroy frame) before its step on
+   * cache_state, read by the closer whose CAS finds owed.  Plain, ordered by
+   * cache_state: a descriptor is told of its destroy once.  Inside the
+   * cache-only stub, which is all a notified rank may hold. */
+  uint64_t notice_home_token;
+#endif
 
   /* ---- migrating write grant (home side; see coherence/grant.c) ---- */
 #ifndef ARTS_RETENTION_PURGE
@@ -365,14 +388,15 @@ struct arts_db_s {
    * release and loaded acquire under the baton; under OWNER the read
    * serve's load is outside it (directory.h). */
   _Atomic(unsigned int) rw_holder;
+  /* The requester the round in flight transfers the grant to: relaxed,
+   * ordered by the baton (directory.h). */
+  _Atomic(unsigned int) pending_install_owner;
 #endif
   struct arts_home_grantreq_queue_s pending_rw; /* Vyukov MPSC, pop-one */
   /* The serving baton, a claim counter (directory.h). */
   _Atomic(uint64_t) grant_baton;
 #ifndef ARTS_RETENTION_PURGE
-  /* The requester the round in flight transfers the grant to: relaxed,
-   * ordered by the baton (directory.h). */
-  _Atomic(unsigned int) pending_install_owner;
+  uint64_t notice_home_token; /* as under PURGE, above */
 #endif
 #ifdef ARTS_RETENTION_PURGE
   /* Single-slot return latch.  A voluntary return is never rejected: it is
@@ -478,6 +502,9 @@ struct arts_db_s {
 #define INV_CACHE_OP_RW_COMMIT 7
 #define INV_CACHE_OP_RW_GIVE 8
 #define INV_CACHE_OP_RW_CLEAR 9   /* the grant lands: SENT -> IDLE */
+/* the destroy's answer defers while the fetch is out */
+#define INV_CACHE_OP_NOTICE 10
+#define INV_CACHE_OP_GONE 11      /* the fetch's request found no block */
 
 #define INV_CACHE_ACT_NONE 0
 #define INV_CACHE_ACT_SELF_SERVE 1   /* covering VALID copy: pure load, run */
@@ -488,6 +515,11 @@ struct arts_db_s {
 #define INV_CACHE_ACT_PURGE_ACK 7    /* INVALIDATE on VALID: purged, ack */
 #define INV_CACHE_ACT_KILL_MARKED 8  /* INVALIDATE on REQ: ack owed */
 #define INV_CACHE_ACT_NOOP_ACK 9     /* INVALIDATE idempotent: ack */
+/* owed recorded: the fetch's closer answers */
+#define INV_CACHE_ACT_DEFER 10
+/* closed on owed: nothing served; the closer sends the destroy's answer */
+#define INV_CACHE_ACT_RETIRED 11
+#define INV_CACHE_ACT_GONE 12        /* closed by GONE with no answer owed */
 #define INV_CACHE_ACT_WON 13
 /* A reply for no request, a commit or give-back of an axis that is not OPEN,
  * or a state no transition reaches: the caller raises. */

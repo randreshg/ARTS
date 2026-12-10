@@ -22,10 +22,12 @@
  *     descriptor, held across the call.  A block found gone is a message the
  *     program sent for a block it had destroyed, outside the destroy
  *     contract: arts_db_miss ends the run with an error naming the block and
- *     the message, in every build.  Two messages keep a miss of their own:
+ *     the message, in every build.  Three keep a miss of their own:
  *     CACHE_DESTROY answers it (the home's round owes a unit for every
- *     notice), and EXCL·RETAIN's RECALL, which a stale retainer bit may send
- *     after the notice, drops it.
+ *     notice), EXCL·RETAIN's RECALL, which a stale retainer bit may send
+ *     after the notice, drops it, and a VAL or INV read request or a hop of
+ *     one (SNAPSHOT_REQUEST, SNAPSHOT_REDIRECT, INV_REQUEST and its bounce,
+ *     INV_REDIRECT) answers it GONE, which the requester judges.
  *   An (item, args) body is handed its block already resolved and held and
  *   does not look it up to operate on it.  A message handed over as the
  *   whole packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry that
@@ -35,15 +37,26 @@
  *   the name (coherence.h, "Self-sends"): arts_db_on_self runs the body under
  *   a count of its own, and a body that drops no count its caller runs under
  *   borrows the caller's once arts_db_self_live found it live; a descriptor
- *   no longer live ends the run as a wire miss does.
+ *   no longer live ends the run as a wire miss does, but for a read request
+ *   this rank sends itself (arts_db_read_on_self) and VAL·OWNER's redirect of
+ *   one to the home's own rank, a hop, which are answered GONE as on the
+ *   wire.
  *   Answers (VAL, INV: SNAPSHOT_RESPONSE, GRANT_RESPONSE,
- *     GRANT_CONFIRM_ACK, PUBLISH_ACK, INV_DELIVER; EXCL: EXCL_GRANT,
+ *     GRANT_CONFIRM_ACK, PUBLISH_ACK, INV_DELIVER, GONE; EXCL: EXCL_GRANT,
  *     EXCL_DELIVER): no lookup.  The entry takes the requester's
  *     descriptor from the token the answer echoes, under the count its open
- *     request holds, and runs the body on it unless its tag shows it
- *     retired, when it commits nothing, ends the landing and drops that count
- *     (coherence.h; on EXCL, whose landing is the descriptor's own stable
- *     buffer, once any bytes in flight have landed).  The answers to a round
+ *     request holds.  An answer to a VAL or INV read request
+ *     (SNAPSHOT_RESPONSE, INV_DELIVER, GONE) reads no tag: it decides whether
+ *     the descriptor was retired from the destroy's owed answer in the
+ *     pre-image of its own closing CAS, after it installed or ended the
+ *     request's landing (GONE, which moved no bytes, ends it through the
+ *     cookie it echoes); on owed it closes the request, serves nothing, sends
+ *     the destroy's answer and drops that count.  Any other answer runs the
+ *     body on the descriptor
+ *     unless its tag shows it retired, when it commits nothing, ends the
+ *     landing and drops that count (coherence.h; on EXCL, whose landing is
+ *     the descriptor's own stable buffer, once any bytes in flight have
+ *     landed).  The answers to a round
  *     the home started (INV_INVALIDATE_ACK, GRANT_CONFIRM, and EXCL_CONFIRM,
  *     which ends a migration) take the home's descriptor from the home token
  *     the same way, under the round's count (on EXCL the home's count, held
@@ -59,9 +72,13 @@
  *     detached the block: it takes the home's descriptor from the home token
  *     under the unit it consumes and takes that counting step; under
  *     EXCL·RETAIN an answer that reports a read grant its notice cancelled
- *     first takes that grant's step on r.  The wire and a self-send call the
- *     same entry, except that an INV self-serve checks the token's descriptor
- *     for a retire itself and runs the INV_DELIVER body (inv_deliver_on); an
+ *     first takes that grant's step on r.  On VAL and INV the answer a
+ *     notice deferred is sent by the closer of the read request it waited
+ *     for, and under the OWNER read source the home rank's own read
+ *     request's closer takes that step itself, on the home's descriptor, for
+ *     the unit the destroy frame charged for it.  The wire and a self-send
+ *     call the same entry, except that an INV self-serve, its landing
+ *     already settled, runs the INV_DELIVER body (inv_deliver_on); an
  *     EXCL_CONFIRM self-send calls excl_confirm_answer, the body its wire entry
  *     unpacks the packet into, and a RORET to its own home runs the return's
  *     body on the descriptor its caller holds, the home's, whatever its
@@ -316,8 +333,8 @@ struct arts_db_snapshot_redirect_args_s {
 
 /* The home's bodies of the requests and release legs: item_v is the home
  * db_s (cache is its first member), held across the call by the dispatcher's
- * resolution or by a self-send's count (arts_db_on_self); args_v is the
- * body's arts_db_<name>_args_s.
+ * resolution or by a self-send's count (arts_db_on_self, and for a read
+ * request arts_db_read_on_self); args_v is the body's arts_db_<name>_args_s.
  *
  * GRANT_REQUEST, defined for the arms that link coherence/grant.c (VAL,
  * INV), where GRANT_REQUEST exists. */
@@ -360,9 +377,10 @@ void arts_db_destroy_arrived(struct arts_db_s *db);
  * ends the landing and drops the write request's count. */
 void arts_handler_db_grant_response(void *payload, size_t size);
 /* SNAPSHOT_RESPONSE (an answer; the wire and a self-serve): the read window's
- * answer on the descriptor a->token names.  A retired descriptor only ends
- * the landing and drops the read request's count (this 1:1 response resumes
- * readers a teardown already freed). */
+ * answer on the descriptor a->token names.  Whether that descriptor was
+ * retired is decided by the window's closing CAS after the install
+ * (arts_db_ro_combine_on_terminal): with the destroy's answer owed it serves
+ * nothing and sends that answer. */
 void arts_handler_db_snapshot_response(
     struct arts_db_snapshot_response_args_s *a);
 #ifndef ARTS_VALIDITY_EXCL
@@ -397,8 +415,10 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a);
  * answers rather than ending the run; args_v is an
  * arts_db_cache_destroy_args_s.  On a hit it takes the arm's step
  * (EXCL·RETAIN cancels a read grant this rank holds) and retires the cache,
- * and on a hit or a miss it answers the home once (CACHE_DESTROY_ACK), with
- * the count of grants it cancelled. */
+ * then, on VAL and INV, defers the answer to the closer of this rank's read
+ * request when one is out (arts_db_notice_defer); otherwise, on a hit or a
+ * miss, it answers the home once (CACHE_DESTROY_ACK), with the count of
+ * grants it cancelled. */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v);
 /* CACHE_DESTROY_ACK (an answer to the home's destroy round): no lookup; the
  * home's descriptor is the token's, under the unit the answer consumes.  The
@@ -413,11 +433,11 @@ void arts_handler_db_cache_destroy_ack(
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
 /* SNAPSHOT_REDIRECT at the owner: item_v is the owner's db_s (cache is its
  * first member), resolved by the dispatcher or, on the home rank, the home's
- * own descriptor once arts_db_self_live found it live; args_v is an
+ * own descriptor once it was found live; args_v is an
  * arts_db_snapshot_redirect_args_s.  A redirect continues a request the home
- * already took in, whose readers are still parked, so a block torn down
- * since is a destroy the program issued with an acquire in progress, and the
- * redirect ends the run (arts_db_miss). */
+ * already took in; one that finds the block torn down since is answered GONE
+ * to the reader, by the dispatcher or the home's own send, and runs no
+ * body. */
 void arts_handler_db_snapshot_redirect(void *item_v, void *args_v);
 #endif /* VAL·OWNER */
 
@@ -523,6 +543,30 @@ void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid,
  * on every other cell. */
 void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
                                     uint64_t home_token, uint32_t cancelled);
+
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+/* The destroy's answer a read request's closer owes: called by the closer
+ * whose CAS took owed off the word, under that request's count, on the
+ * descriptor the destroy retired, with the home token the deferring frame
+ * stored, which the closer read after that CAS.  It sends the answer with that
+ * token, or, on the home rank (OWNER read source only), consumes the unit the
+ * home's destroy frame charged for its own request. */
+void arts_send_db_notice_owed(struct arts_db_s *db, uint64_t home_token);
+/* GONE to requester_rank, echoing token and cookie, the request's landing (0
+ * where it advertised none): the answer to a read request or a hop of one
+ * that found no block on this rank.  To this rank itself it runs the answer
+ * inline. */
+void arts_send_db_gone(unsigned int requester_rank, arts_guid_t db_guid,
+                       uint64_t token, uint64_t cookie);
+/* GONE at the requester (an answer: no lookup), on the descriptor the token
+ * names, under the read request's count, which it drops at its end.  It ends
+ * the request's landing first, on every path: no answer of the request moved
+ * bytes into it.  Then one CAS on the word that holds the read axis closes
+ * the request and decides from its own pre-image: readers parked on it end
+ * the run naming the block (arts_db_gone_parked), and an answer the destroy
+ * owes is sent. */
+void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p);
+#endif
 
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
 /* Send SNAPSHOT_REDIRECT from home to the current owner, asking the owner to
@@ -648,10 +692,9 @@ void arts_handler_db_inv_invalidate_ack(
 #ifdef ARTS_READ_SOURCE_OWNER
 /* The home holds no bytes, so a read request is forwarded to the holder; a
  * holder that no longer has the bytes bounces it back rather than queueing.
- * A redirect or a bounce continues a request the home already took in, whose
- * readers are still parked, so a block torn down since is a destroy the
- * program issued with an acquire in progress, and the message ends the run
- * (arts_db_miss). */
+ * A redirect or a bounce continues a request the home already took in; one
+ * that finds the block torn down since is answered GONE to the reader by the
+ * dispatcher and runs no body. */
 void arts_handler_db_inv_redirect(void *item_v, void *args_v);
 /* Never a self-send: the home serves a reader itself when it holds the grant,
  * and a holder that bounces is never the home. */

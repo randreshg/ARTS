@@ -1739,9 +1739,23 @@ endif()
 # teardown, which tells the roster only once its retire detached the block,
 # and the destroy round it starts, which ends with the last of its frame's
 # finish and the roster's answers, run here too, with the per-home step of the
-# retired-home sweep beside a RETAIN·HOME tenure.
+# retired-home sweep beside a RETAIN·HOME tenure.  So does the destroy's answer
+# at a rank whose read request is out, which the request's closer sends
+# (deferred, the arms' closers differing, and under OWNER the home rank's own
+# request's unit), with GONE and the two counters they bump, and under OWNER a
+# read request the home rank sends itself on a retired home, answered GONE
+# inline as on the wire.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
+endif()
+# A read request, or a hop of one, that the dispatcher finds no block for is
+# answered GONE to its requester, echoing the request's token and the cookie
+# of the landing it advertised, and runs no body; one that finds its block runs
+# its body on the request as it came; GONE reaches its handler as it came.
+# The read requests and hops the dispatcher resolves differ per cell (the
+# redirects and the holder's bounce under OWNER), so every VAL and INV tree.
+if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
+    arts_grant_home_unit(dispatcher_read_gone 30)
 endif()
 # A rank that holds the write grant sends no write request: the write axis's
 # winner re-tests the word and serves the stack under its own hold, and a
@@ -4322,14 +4336,24 @@ endif()
 # db_message_after_destroy: a message for a block already destroyed, which a
 # program outside the destroy contract makes, ends the run on the rank that
 # finds no block, with status 1 and an error naming the message, in every
-# build.  The miss is one shared entry per message, so a shape registers once
-# per message, in a tree whose first touch sends it: the reference tree and
-# its twins (the home's destroy and acquire, the destroys of rank 1, an INV
-# request), and one tree per other request.  The end is the miss's, not a
-# shutdown that left work undone, so the fail list holds no teardown skip.
+# build.  A read request is the exception on VAL and INV: the home answers one
+# that finds no block GONE, and the run ends at the requester, rank 1, whose
+# reader is parked on the request, with the error naming the block; the
+# home's miss of the request fails it.  The miss is one shared entry per
+# message, so a shape registers once per message, in a tree whose first touch
+# sends it: the reference tree and its twins (the home's destroy and acquire,
+# the destroys of rank 1, an INV request), and one tree per other request.
+# The end is the miss's or the requester's, not a shutdown that left work
+# undone, so the fail list holds no teardown skip.
 function(register_db_message_after_destroy shape message)
     set(_name db_message_after_destroy_${shape})
-    set(_pass "data block [0-9]+: ${message} found no block on rank 0")
+    set(_fail "FAIL:")
+    if(shape STREQUAL "request_ro")
+        set(_pass "data block [0-9]+: a read request found no block, with readers parked on it on rank 1")
+        list(APPEND _fail "data block [0-9]+: ${message} found no block on rank 0")
+    else()
+        set(_pass "data block [0-9]+: ${message} found no block on rank 0")
+    endif()
     if(shape MATCHES "^home_")
         arts_test_cfg(_cfg 1n_20w)
         arts_add_test(${_name} STATUS 1
@@ -4340,7 +4364,7 @@ function(register_db_message_after_destroy shape message)
             RESOURCE_LOCK "arts_runtime"
             ENVIRONMENT "ARTS_CONFIG=${_cfg}"
             PASS_REGULAR_EXPRESSION "${_pass}"
-            FAIL_REGULAR_EXPRESSION "FAIL:")
+            FAIL_REGULAR_EXPRESSION "${_fail}")
     else()
         arts_test_cfg(_cfg 2n_9w_1p)
         arts_add_multinode_test(${_name}_2n_9w_1p STATUS 1
@@ -4351,7 +4375,7 @@ function(register_db_message_after_destroy shape message)
             RESOURCE_LOCK "arts_runtime"
             ENVIRONMENT "ARTS_CONFIG=${_cfg}"
             PASS_REGULAR_EXPRESSION "${_pass}"
-            FAIL_REGULAR_EXPRESSION "FAIL:")
+            FAIL_REGULAR_EXPRESSION "${_fail}")
     endif()
 endfunction()
 

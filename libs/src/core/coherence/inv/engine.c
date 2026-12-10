@@ -114,6 +114,30 @@ void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
   }
 }
 
+bool arts_db_notice_defer(struct arts_db_s *db, uint64_t home_token) {
+  struct arts_db_cache_s *cache = &db->cache;
+  db->notice_home_token = home_token;
+  arts_sched_fuzz_point(); /* widen the retire<->decision window */
+  /* With no fetch out the step decides on its acquire load and writes
+   * nothing.  That load cannot read the word as idle while a fetch is out:
+   * the only step from idle to a fetch out is a reader's opening CAS
+   * (arts_handler_db_acquire), which a notice inside the destroy contract is
+   * ordered after, directly or through the CAS of a grant's cover that read
+   * it, and no closer opens a next fetch. */
+  uint64_t post;
+  uint32_t act;
+  uint64_t pre = inv_req_step(cache, INV_CACHE_OP_NOTICE, &post, &act);
+  if (act == INV_CACHE_ACT_LATE) {
+    ARTS_ERROR("inv: guid %lu was told of its destroy twice (word=%llx)",
+               (unsigned long)cache->db_guid, (unsigned long long)pre);
+  }
+  if (act != INV_CACHE_ACT_DEFER) {
+    return false;
+  }
+  INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(1);
+  return true;
+}
+
 /* ===== cache lifecycle ================================================== */
 
 void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
@@ -227,11 +251,22 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * OWNER by its worker's sleep — so under the destroy contract none arrives
  * after the destroy; a transfer's CONFIRM that does (where the home revokes
  * and nothing gates on it) reaches the retired descriptor through its home
- * token, which the baton tenure's count keeps, and only ends the tenure. */
+ * token, which the baton tenure's count keeps, and only ends the tenure.
+ * Under OWNER the home rank's own fetch can be out, and the home sends its
+ * own rank no notice: before the first notice leaves, the frame charges one
+ * more unit and defers it to that fetch's closer, or gives it back at once
+ * when no fetch is out.  Under HOME the home rank serves its own reads and
+ * opens no fetch. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
   if (!arts_db_destroy_begin(db)) {
     return;
   }
+#ifdef ARTS_READ_SOURCE_OWNER
+  uint64_t own_token = arts_db_destroy_charge(db);
+  if (!arts_db_notice_defer(db, own_token)) {
+    arts_db_destroy_finish(db);
+  }
+#endif
   arts_guid_t guid = db->cache.db_guid;
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);
@@ -621,9 +656,13 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
  * writers use, so that buffer stays and the chain reads it.  The kill-marked
  * variant serves its cohort once, then executes the reserved purge and the
  * owed ack — the ack LAST, so the round that killed this fetch cannot finish
- * (and nothing newer can complete) until the doomed serve is done.  Runs
- * under the fetch's count, which the CAS closes and the commit drops at its
- * end. */
+ * (and nothing newer can complete) until the doomed serve is done.  A CAS
+ * whose pre-image carries owed found the descriptor retired: the fetch
+ * closes and the destroy's answer goes, nothing is served, and a landing
+ * installed before it is one nothing reads.  The install comes before the
+ * CAS because the CAS publishes VALID, which a covering reader then reads
+ * with no message.  Runs under the fetch's count, which the CAS closes and
+ * the commit drops at its end. */
 static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
                                struct arts_db_buffer_s *landing,
                                uint64_t data_size) {
@@ -644,6 +683,11 @@ static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
+  if (act == INV_CACHE_ACT_RETIRED) {
+    arts_send_db_notice_owed(db, db->notice_home_token);
+    arts_db_axis_drop(db, 1u);
+    return;
+  }
   if (act == INV_CACHE_ACT_PUBLISH || act == INV_CACHE_ACT_PUBLISH_KILL) {
     arts_db_reader_serve_chain(&cache->reader_pool, INV_CACHE_HEAD_RO(cur));
   }
@@ -682,14 +726,6 @@ static void inv_deliver_on(struct arts_db_s *db,
 static void inv_landed_cb(void *arg) {
   struct inv_landed_ctx_s *ctx = (struct inv_landed_ctx_s *)arg;
   struct arts_db_s *db = ctx->db;
-  if (arts_db_token_retired(db, db->cache.db_guid)) {
-    /* Retired while the pairing was outstanding: end the landing, commit
-     * nothing, drop the fetch's count. */
-    arts_db_buf_landing_return(ctx->landing);
-    arts_free(ctx);
-    arts_db_axis_drop(db, 1u);
-    return;
-  }
   uint64_t version = ctx->version;
   struct arts_db_buffer_s *landing = ctx->landing;
   uint64_t data_size = ctx->data_size;
@@ -709,19 +745,12 @@ static void inv_landed_discard(void *arg) {
 }
 
 /* INV_DELIVER, an answer: the body runs on the requester's descriptor the
- * token names; a retired one only ends the landing and drops the fetch's
- * count. */
+ * token names, whose retire, if any, the commit's CAS decides. */
 void arts_handler_db_inv_deliver(void *payload, size_t size) {
   (void)size;
   struct arts_msg_inv_deliver_packet_s *p =
       (struct arts_msg_inv_deliver_packet_s *)payload;
-  struct arts_db_s *db = arts_db_from_token(p->token, p->db_guid);
-  if (arts_db_token_retired(db, p->db_guid)) {
-    arts_db_rdzv_discard_landing(p->rdzv_txid, p->data_size, p->rdzv_cookie);
-    arts_db_axis_drop(db, 1u);
-    return;
-  }
-  inv_deliver_on(db, p);
+  inv_deliver_on(arts_db_from_token(p->token, p->db_guid), p);
 }
 
 /* The DELIVER's body on the requester's descriptor, under the fetch's count,
@@ -771,6 +800,33 @@ static void inv_deliver_on(struct arts_db_s *db,
   uint8_t census = arts_db_census_serving_from(p->header.rank);
   inv_deliver_commit(db, p->version, NULL, 0u);
   arts_db_census_served(census);
+}
+
+/* GONE, an answer: the fetch's request or a hop of it found no block.  The
+ * landing the request advertised is ended first, on every path: no answer of
+ * the request moved bytes into it.  Then one CAS closes the fetch and
+ * decides; readers parked on it end the run naming the block, and an answer
+ * the destroy owes goes.  A kill-marked fetch never meets GONE inside the
+ * destroy contract: the round that marked it waits for the ack its DELIVER
+ * owes, and a legal destroy follows that round.  Runs under the fetch's
+ * count, which it drops at its end. */
+void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
+  struct arts_db_s *db = arts_db_from_token(p->token, p->db_guid);
+  arts_db_rdzv_discard_landing(0u, 0u, p->cookie);
+  uint64_t post;
+  uint32_t act;
+  uint64_t pre = inv_req_step(&db->cache, INV_CACHE_OP_GONE, &post, &act);
+  if (act == INV_CACHE_ACT_LATE) {
+    ARTS_ERROR("inv: guid %lu got GONE with no fetch out (word=%llx)",
+               (unsigned long)p->db_guid, (unsigned long long)pre);
+  }
+  if (INV_CACHE_HEAD_RO(pre) != 0u) {
+    arts_db_gone_parked(p->db_guid);
+  }
+  if (act == INV_CACHE_ACT_RETIRED) {
+    arts_send_db_notice_owed(db, db->notice_home_token);
+  }
+  arts_db_axis_drop(db, 1u);
 }
 
 void arts_handler_db_inv_invalidate(struct arts_db_s *db, uint64_t home_token) {
@@ -906,8 +962,9 @@ void arts_send_db_inv_request(struct arts_db_cache_s *cache,
   uint64_t token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
     /* Self-send: the requester's cache is the home's descriptor, on which the
-     * request body runs.  The body can answer the fetch inline, dropping its
-     * count, and still run on: it runs under a count of its own. */
+     * request body runs, or which GONE answers once it is no longer live.
+     * Either can answer the fetch inline, dropping its count; the body runs
+     * on under a count of its own. */
     struct arts_db_inv_request_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
@@ -915,8 +972,9 @@ void arts_send_db_inv_request(struct arts_db_cache_s *cache,
         .rdzv = rdzv,
         .token = token,
     };
-    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_INV_REQUEST",
-                    arts_handler_db_inv_request, &args);
+    arts_db_read_on_self(arts_db_of_cache(cache), "MSG_DB_INV_REQUEST",
+                         arts_handler_db_inv_request, &args, token,
+                         rdzv.cookie);
     return;
   }
   struct arts_msg_inv_request_packet_s p;
@@ -1000,15 +1058,10 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
       }
       p.rdzv_cookie = 0;
     }
-    /* The answer, as on the wire, on the descriptor the token names; the
-     * landing is already settled, so a retired one only drops the fetch's
-     * count. */
-    struct arts_db_s *req = arts_db_from_token(token, p.db_guid);
-    if (arts_db_token_retired(req, p.db_guid)) {
-      arts_db_axis_drop(req, 1u);
-      return;
-    }
-    inv_deliver_on(req, &p);
+    /* The answer, as on the wire, on the descriptor the token names, whose
+     * retire, if any, the commit's CAS decides; the landing is already
+     * settled. */
+    inv_deliver_on(arts_db_from_token(token, p.db_guid), &p);
     return;
   }
   if (src == NULL || rdzv == NULL || rdzv->txid == 0) {

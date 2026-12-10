@@ -16,10 +16,11 @@
  * the call, and hands a pure (item, args) body the cache; a block found gone
  * is a message sent for a block already destroyed, outside the destroy
  * contract, and ends the run naming the block and the message
- * (arts_db_miss).  Two messages keep a miss action of their own: a
- * CACHE_DESTROY that finds no cache is still answered, since the home's round
- * owes a unit for every notice, and EXCL·RETAIN's RECALL, which a stale
- * retainer bit may send after the notice, is dropped.  An (item, args) body
+ * (arts_db_miss).  Three keep a miss action of their own: a CACHE_DESTROY
+ * that finds no cache is still answered, since the home's round owes a unit
+ * for every notice; EXCL·RETAIN's RECALL, which a stale retainer bit may send
+ * after the notice, is dropped; and a VAL or INV read request or a hop of one
+ * is answered GONE, which its requester judges.  An (item, args) body
  * operates on the already-resolved, ref-pinned cache (the FIRST member of the
  * db_s the caller hands it) and does not look it up to operate on it.  A
  * message handed over as the whole packet (the EXCL·RETAIN FORWARD and
@@ -30,10 +31,17 @@
  *     EXCL_DELIVER, and under RETAIN the EXCL_FORWARD that
  *     serves the owner its own read request): the entry takes the
  *     requester's descriptor from the token the answer echoes, under the
- *     count the open request holds, and either runs the body on it or, when
- *     its tag shows it retired, commits nothing, ends the landing and drops
- *     that count (coherence.h; on EXCL, whose landing is the descriptor's
- *     own stable buffer, once any bytes in flight have landed).  The answers
+ *     count the open request holds.  A VAL or INV read request's answer
+ *     (SNAPSHOT_RESPONSE, INV_DELIVER, GONE) decides "retired" from the
+ *     destroy's owed answer in the pre-image of its own closing CAS, after
+ *     it installed or ended the request's landing (GONE, which moved no
+ *     bytes, only ends it), and reads no tag; on owed it closes the request,
+ *     serves nothing, sends the destroy's answer and drops that count, and
+ *     what it installed is nothing anyone reads.  Any other answer either
+ *     runs the body on it or, when its tag shows it retired, commits
+ *     nothing, ends the landing and drops that count (coherence.h; on EXCL,
+ *     whose landing is the descriptor's own stable buffer, once any bytes in
+ *     flight have landed).  The answers
  *     to a round the home started (an INV round's acks, a transfer's
  *     CONFIRM, the EXCL_CONFIRM that ends a migration) take the home's
  *     descriptor from the home token the same way, under the round's count.
@@ -54,10 +62,13 @@
  * Self-sends.  On this rank a block has one descriptor, which the sending
  * caller holds, so a sender whose target is this rank acts on it and never
  * resolves the GUID again (coherence.h, "Self-sends"): under a count of its
- * own (arts_db_on_self) where the body can drop the count its caller runs
- * under, or on the caller's count once arts_db_self_live found it live; a
- * descriptor no longer live ends the run.  EXCL·RETAIN's RECALL alone runs on
- * what a lookup finds when its descriptor is not live, and drops a miss.
+ * own (arts_db_on_self, arts_db_read_on_self) where the body can drop the
+ * count its caller runs under, or on the caller's count once
+ * arts_db_self_live found it live; a descriptor no longer live ends the run,
+ * but for a read request this rank sends itself and VAL·OWNER's redirect of
+ * one to the home's own rank, a hop, which are answered GONE as on the wire.
+ * EXCL·RETAIN's RECALL alone runs on what a lookup finds when its descriptor
+ * is not live, and drops a miss.
  *
  * Memory ordering: handlers run concurrently on every progress thread, and a
  * self-send's handler runs inline on the sending thread, a worker included,
@@ -182,13 +193,13 @@ void arts_db_rdzv_discard_landing(uint64_t txid, uint64_t len,
 /* Rendezvous continuation for a data-bearing SNAPSHOT_RESPONSE: the snapshot
  * payload has fully landed in our advertised landing ("imm seen => landing
  * valid").  Install it without a copy (version-conditional; a stale landing
- * ends), then resume the parked EDT and its window's batch.  Fires on
+ * ends), then close the window by its CAS, which resumes the window's batch
+ * or, with the destroy's answer owed, sends that answer instead.  Fires on
  * {packet, write-completion} pairing, either arrival order, on a
  * dispatch-path progress thread.  The context borrows the read request's
  * count: the window stays open until the answer this callback commits. */
 struct snapshot_landed_ctx_s {
   struct arts_db_s *db; /* the token's descriptor */
-  arts_guid_t db_guid;
   struct arts_db_buffer_s *landing;
   uint64_t version;
   uint64_t data_size;
@@ -197,22 +208,14 @@ struct snapshot_landed_ctx_s {
 static void snapshot_landed_cb(void *arg) {
   struct snapshot_landed_ctx_s *ctx = (struct snapshot_landed_ctx_s *)arg;
   struct arts_db_s *db = ctx->db;
-  if (arts_db_token_retired(db, ctx->db_guid)) {
-    /* Retired while the pairing was outstanding: end the landing, resume
-     * nothing (a teardown frees the parked readers), drop the count. */
-    arts_db_buf_landing_return(ctx->landing);
-    arts_free(ctx);
-    arts_db_axis_drop(db, 1u);
-    return;
-  }
   struct arts_db_cache_s *cache = &db->cache;
   arts_db_buf_install_landed(cache, ctx->version, ctx->landing,
                              ctx->data_size);
+  arts_free(ctx);
   /* A one-sided payload comes from another rank. */
   uint8_t census = arts_db_census_serving(true);
   bool closed = arts_db_ro_combine_on_terminal(cache);
   arts_db_census_served(census);
-  arts_free(ctx);
   arts_db_axis_drop(db, closed ? 1u : 0u);
 }
 
@@ -226,8 +229,10 @@ static void snapshot_landed_discard(void *arg) {
 
 /* SNAPSHOT_RESPONSE, an answer: the wire (from another rank) and a
  * self-serve call it alike.  The token names the requester's descriptor,
- * which the read request's count keeps; a retired one only ends the landing
- * and drops that count.
+ * which the read request's count keeps.  Whether that descriptor was retired
+ * is decided by the window's closing CAS alone, after the install: with the
+ * destroy's answer owed it closes the window and sends that answer, and a
+ * landing it installed is one nothing reads.
  *
  * The response answers the requester's one open window, whose cohort is the
  * cache's own chain; with no window open it is fatal (checked in the CAS that
@@ -244,11 +249,6 @@ void arts_handler_db_snapshot_response(
                (unsigned long)a->db_guid, a->data_present);
   }
   struct arts_db_s *db = arts_db_from_token(a->token, a->db_guid);
-  if (arts_db_token_retired(db, a->db_guid)) {
-    arts_db_rdzv_discard_landing(a->rdzv_txid, a->db_size, a->rdzv_cookie);
-    arts_db_axis_drop(db, 1u);
-    return;
-  }
   struct arts_db_cache_s *cache = &db->cache;
 
   /* Every response kind carries the server's descriptor size; a first
@@ -263,7 +263,6 @@ void arts_handler_db_snapshot_response(
     struct snapshot_landed_ctx_s *ctx =
         (struct snapshot_landed_ctx_s *)arts_malloc(sizeof(*ctx));
     ctx->db = db;
-    ctx->db_guid = a->db_guid;
     ctx->landing = (struct arts_db_buffer_s *)(uintptr_t)a->rdzv_cookie;
     ctx->version = a->version;
     ctx->data_size = a->db_size;
@@ -315,6 +314,18 @@ void arts_handler_db_snapshot_response(
   bool closed = arts_db_ro_combine_on_terminal(cache);
   arts_db_axis_drop(db, closed ? 1u : 0u);
 }
+
+/* GONE, an answer: the window's request or its redirect found no block.  The
+ * landing the request advertised is ended first, on every path: no answer of
+ * the request moved bytes into it.  The window's CAS then closes it and
+ * decides (arts_db_ro_gone); the frame drops the read request's count
+ * last. */
+void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
+  struct arts_db_s *db = arts_db_from_token(p->token, p->db_guid);
+  arts_db_rdzv_discard_landing(0u, 0u, p->cookie);
+  arts_db_ro_gone(&db->cache);
+  arts_db_axis_drop(db, 1u);
+}
 #endif /* the versioned-snapshot read path */
 
 /* arts_handler_db_grant_invalidate (GRANT_INVALIDATE) lives per read source:
@@ -340,6 +351,21 @@ static inline uint32_t cache_destroy_arm_step(struct arts_db_s *db) {
 #endif
 }
 
+/* The arm's step at a caching rank after the cache's retire, on the same
+ * descriptor: VAL and INV defer the answer, in one CAS on the word that holds
+ * the read axis, to the closer of this rank's read request when it is out
+ * (arts_db_notice_defer), and the step returns true; no other arm has one. */
+static inline bool cache_destroy_owed_step(struct arts_db_s *db,
+                                           uint64_t home_token) {
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  return arts_db_notice_defer(db, home_token);
+#else
+  (void)db;
+  (void)home_token;
+  return false;
+#endif
+}
+
 /* CACHE_DESTROY's pure body.  The wire dispatcher has already looked the
  * cache up once, with a held ref, and passes the db_s as item_v (cache is its
  * FIRST member, offset 0), or NULL on a miss, which this notice alone answers
@@ -356,11 +382,17 @@ static inline uint32_t cache_destroy_arm_step(struct arts_db_s *db) {
  * does the cleanup (free the parked-waiter nodes).  A parked EDT is an acquire
  * the destroy contract excludes, and so is a release still waiting for its
  * publish (a destroy follows the release of every hold), so no wake is
- * attempted.  Hit or miss, and whether or not the retire found the cache
- * still installed, the notice is answered once, after the retire, to the
- * home the header names, echoing its token unchanged, with the read grants
- * the arm's step cancelled (0 on a miss): the home's round owes one unit for
- * it.  Nothing here parks or looks the block up again. */
+ * attempted.  Then, on VAL and INV, the step after the retire: with this
+ * rank's read request out the answer is deferred to that request's closer,
+ * which sends it, and this frame touches the descriptor no more.  The retire
+ * comes first, so the answer, whoever sends it, follows this rank's retire;
+ * a closer that runs between the two finds no answer owed, commits on the
+ * retired cache, and the CAS then finds the request closed.  Otherwise, hit
+ * or miss, and whether or not the retire found the cache still installed, the
+ * notice is answered once, after the retire, to the home the header names,
+ * echoing its token unchanged, with the read grants the arm's step cancelled
+ * (0 on a miss): the home's round owes one unit for it.  Nothing here parks or
+ * looks the block up again. */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v) {
   const struct arts_db_cache_destroy_args_s *a =
       (const struct arts_db_cache_destroy_args_s *)args_v;
@@ -369,6 +401,9 @@ void arts_handler_db_cache_destroy(void *item_v, void *args_v) {
   if (db != NULL) {
     cancelled = cache_destroy_arm_step(db);
     (void)arts_ooo_retire(a->db_guid, db->self_cb);
+    if (cache_destroy_owed_step(db, a->home_token)) {
+      return;
+    }
   }
   arts_send_db_cache_destroy_ack(a->sender, a->db_guid, a->home_token,
                                  cancelled);

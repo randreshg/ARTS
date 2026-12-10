@@ -414,12 +414,58 @@ bool arts_db_ro_combine_on_terminal(struct arts_db_cache_s *cache) {
                "(word=%llx)",
                (unsigned long)cache->db_guid, (unsigned long long)pre);
   }
+  if (act == VREQ_ACT_RETIRED) {
+    arts_send_db_notice_owed(arts_db_of_cache(cache), cache->notice_home_token);
+    return true;
+  }
   arts_db_reader_serve_chain(&cache->reader_pool, VREQ_GROUP(pre));
   if (act == VREQ_ACT_SERVE_SEND) {
     INCREMENT_NUM_RO_COMBINE_WINDOW_BY(1);
     arts_send_db_snapshot_request(cache);
     return false;
   }
+  return true;
+}
+
+void arts_db_ro_gone(struct arts_db_cache_s *cache) {
+  uint64_t post;
+  uint32_t act;
+  uint64_t pre = val_req_step(cache, VREQ_OP_GONE, 0u, &post, &act);
+  if (act == VREQ_ACT_LATE) {
+    ARTS_ERROR("val: guid %lu got GONE for a read request it has no request "
+               "out for (word=%llx)",
+               (unsigned long)cache->db_guid, (unsigned long long)pre);
+  }
+  if (VREQ_GROUP(pre) != 0u || VREQ_NEXT(pre) != 0u) {
+    arts_db_gone_parked(cache->db_guid);
+  }
+  if (act == VREQ_ACT_RETIRED) {
+    arts_send_db_notice_owed(arts_db_of_cache(cache), cache->notice_home_token);
+  }
+}
+
+bool arts_db_notice_defer(struct arts_db_s *db, uint64_t home_token) {
+  struct arts_db_cache_s *cache = &db->cache;
+  cache->notice_home_token = home_token;
+  arts_sched_fuzz_point(); /* widen the retire<->decision window */
+  /* With no request out the step decides on its acquire load and writes
+   * nothing.  That load cannot read the word as idle while a request is out:
+   * the only step from idle to out is a reader's opening CAS
+   * (arts_db_acquire_remote_ro), which a notice inside the destroy contract
+   * is ordered after, directly or through the CAS of a grant's cover that
+   * read it, and a next window that a closer opens inside this notice's
+   * window goes from out to out. */
+  uint64_t post;
+  uint32_t act;
+  uint64_t pre = val_req_step(cache, VREQ_OP_NOTICE, 0u, &post, &act);
+  if (act == VREQ_ACT_LATE) {
+    ARTS_ERROR("val: guid %lu was told of its destroy twice (word=%llx)",
+               (unsigned long)cache->db_guid, (unsigned long long)pre);
+  }
+  if (act != VREQ_ACT_DEFER) {
+    return false;
+  }
+  INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(1);
   return true;
 }
 
@@ -494,9 +540,10 @@ void arts_db_await_ack(struct arts_cut_s *cut) {
 
 /* ===== self-sends (shared coherence service) ========================
  *
- * The two ways a message this rank sends itself reaches its body
- * (coherence.h, "Self-sends").  Neither resolves the block's name: a
- * descriptor the caller holds that is no longer live ends the run. */
+ * The ways a message this rank sends itself reaches its body (coherence.h,
+ * "Self-sends").  None resolves the block's name: a descriptor the caller
+ * holds that is no longer live ends the run, but for a read request, which
+ * is answered GONE as on the wire. */
 
 /* Brackets the call of a self-sent body: the call itself in the runtime; a
  * whitebox test that compiles this file defines it first to observe each
@@ -521,6 +568,27 @@ void arts_db_self_live(struct arts_db_s *db, const char *what) {
     arts_db_miss(db->cache.db_guid, what);
   }
 }
+
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+void arts_db_read_on_self(struct arts_db_s *db, const char *what,
+                          void (*body)(void *db, void *args), void *args,
+                          uint64_t token, uint64_t cookie) {
+  arts_guid_t db_guid = db->cache.db_guid;
+  arts_shared_ptr_t own = arts_route_table_copy_live(db->self_cb, db_guid);
+  if (own == NULL) {
+    arts_send_db_gone(arts_global_rank_id, db_guid, token, cookie);
+    return;
+  }
+  ARTS_DB_ON_SELF_BODY(what, body(db, args));
+  arts_shared_release(&own);
+}
+
+void arts_db_gone_parked(arts_guid_t db_guid) {
+  ARTS_ERROR("data block %lu: a read request found no block, with readers "
+             "parked on it on rank %u",
+             (unsigned long)db_guid, arts_global_rank_id);
+}
+#endif
 
 /* arts_db_release_rw and arts_db_publish_rw are protocol-specific (the
  * version bump is shared, but a release's buffer-ref drop before its

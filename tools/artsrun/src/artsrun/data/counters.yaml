@@ -309,3 +309,13 @@ counters:
     group: 'Voluntary return'
     unit: count
     help: 'Hand-backs of a permission (with its bytes, if any) a rank sent the block''s home under the PURGE retention, counted on the returning rank; the home''s own idle edge sends nothing. Grant plane: NUM_GRANT_PURGE_RETURN + NUM_GRANT_PURGE_FLAG; exclusion: every read and write turn a rank other than the home gave back'
+
+  NUM_DB_GONE:
+    group: 'Destroy meeting a read request'
+    unit: count
+    help: 'VAL and INV GONE answers this rank sent, one per read request or hop of one that found no block here (one to this rank''s own request included)'
+
+  NUM_DB_NOTICE_DEFERRED:
+    group: 'Destroy meeting a read request'
+    unit: count
+    help: 'VAL and INV destroy answers this rank deferred to the close of its read request out at the time, the home rank''s own request included (no notice reaches the home rank: its destroy frame defers the unit it charged for that request)'

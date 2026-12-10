@@ -56,13 +56,18 @@ extern "C" {
  * readers parked on the read axis.  The axes are independent: no transition
  * of one reads the other.
  *
- *   [ rw:2 (63..62) | ro:1 (61) | spare:3 (60..58) |
+ *   [ rw:2 (63..62) | ro:1 (61) | owed:1 (60) | spare:2 (59..58) |
  *     group:29 (57..29) | next:29 (28..0) ]
  *
  *   rw    the write request: IDLE, OPEN (claimed, not yet committed) or SENT.
  *         Only the thread whose claim moved it to OPEN commits or gives back
  *         that OPEN; only the grant closes a SENT.
  *   ro    a read request (the window) is out; then group is non-empty.
+ *   owed  the answer to the block's destroy notice waits for the window: set
+ *         only while ro is set, by the CAS that defers the answer (the
+ *         notice's, or the home rank's own destroy frame), after the
+ *         descriptor's retire; the closing CAS that finds it clears it with
+ *         the window and sends the answer.
  *   group the window's cohort, fixed when its request left (reader pool
  *         indices); only the window's answer serves it.
  *   next  readers waiting for the next window, which the window's answer
@@ -79,7 +84,7 @@ extern "C" {
    (((uint64_t)(group) & VREQ_HEAD_MASK) << VREQ_HEAD_BITS) |                 \
    ((uint64_t)(next) & VREQ_HEAD_MASK))
 static_assert(2 * VREQ_HEAD_BITS == 58,
-              "the two chain heads fill the bits below the spares (60..58)");
+              "the two chain heads fill the bits below the spares (59..58)");
 #define VREQ_RW_IDLE 0u
 #define VREQ_RW_OPEN 1u
 #define VREQ_RW_SENT 2u
@@ -94,8 +99,14 @@ static_assert(VREQ_RW(VREQ_PIN_) == VREQ_RW_SENT && VREQ_RO(VREQ_PIN_) == 1u &&
 #define VREQ_RW_AT(rw) ((uint64_t)(rw) << 62)
 #define VREQ_RW_FIELD VREQ_RW_AT(3u)
 #define VREQ_RO_BIT ((uint64_t)1ULL << 61)
+#define VREQ_OWED_BIT ((uint64_t)1ULL << 60)
+#define VREQ_OWED(s) ((uint32_t)(((s) >> 60) & 1ULL))
 #define VREQ_GROUP_FIELD (VREQ_HEAD_MASK << VREQ_HEAD_BITS)
 #define VREQ_NEXT_FIELD VREQ_HEAD_MASK
+static_assert((VREQ_OWED_BIT & (VREQ_RW_FIELD | VREQ_RO_BIT | VREQ_GROUP_FIELD |
+                                VREQ_NEXT_FIELD)) == 0u &&
+                  VREQ_OWED(VREQ_OWED_BIT) == 1u,
+              "owed is a spare bit of its own");
 
 /* The request word's operations and the actions its arbiter returns. */
 enum {
@@ -105,6 +116,8 @@ enum {
   VREQ_OP_RW_COMMIT, /* OPEN -> SENT */
   VREQ_OP_RW_GIVE,   /* OPEN -> IDLE */
   VREQ_OP_RW_CLEAR,  /* SENT -> IDLE where the grant lands */
+  VREQ_OP_NOTICE,    /* the destroy's answer defers while the window is out */
+  VREQ_OP_GONE,      /* the window's request found no block */
 };
 enum {
   VREQ_ACT_NONE,
@@ -113,6 +126,11 @@ enum {
   VREQ_ACT_SERVE,      /* serve the window's cohort the answer took */
   VREQ_ACT_SERVE_SEND, /* + the next window opened: send its request */
   VREQ_ACT_WON,
+  VREQ_ACT_DEFER,      /* owed recorded: the window's closer answers */
+  /* closed on owed: nothing served, nothing opened; the closer sends the
+   * destroy's answer */
+  VREQ_ACT_RETIRED,
+  VREQ_ACT_GONE, /* closed by GONE with no answer owed */
   /* a transition from a state that does not allow it (an answer for no
    * request out, a commit or give-back of an axis that is not OPEN): the
    * caller raises it */
@@ -148,6 +166,13 @@ struct arts_db_cache_s {
    * Every load outside the post-stop quiescence walk is acquire, a load
    * whose value a following CAS re-validates included. */
   _Atomic(unsigned int) writer_count;
+  /* The home token of the destroy round whose answer owed defers: written by
+   * the frame that may defer it (the notice, or the home rank's own destroy
+   * frame) before its step on req_state, read by the closer whose CAS finds
+   * owed.  Plain, ordered by req_state: a descriptor is told of its destroy
+   * once.  It lies in the padding before the 16-aligned buffer slot, so it
+   * costs the cache no byte. */
+  uint64_t notice_home_token;
   /* The installed buffer.  Orders: a slot's (arts_shared_slot_t, shared.h).
    * An install's release carries the buffer and its bytes to every thread
    * that loads the slot, the one way a reader reaches them: no state of this
@@ -211,7 +236,8 @@ struct arts_db_cache_s {
    * re-test reads writer_count (arts_db_acquire_remote_rw).  An answer's CAS
    * carries no fact about the bytes it answers with: its committer installed
    * them and serves the chain it took itself, and every other reader reaches
-   * them through the slot. */
+   * them through the slot.  The CAS that sets owed carries notice_home_token
+   * to the closing CAS that clears it. */
   _Atomic(uint64_t) req_state;
   struct arts_db_reader_pool_s reader_pool; /* nodes of the word's chains */
 #ifdef ARTS_READ_SOURCE_OWNER

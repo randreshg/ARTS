@@ -21,7 +21,7 @@
  *   4. home_initialized is laid out AFTER db_type which is AFTER the cache —
  *      i.e. offsetof(cache)==0 < offsetof(db_type) <
  * offsetof(home_initialized).
- *   4a. self_cb lies between db_type and home_initialized, so a cache-only
+ *   4a. self_cb lies after db_type, wholly inside the stub, so a cache-only
  *      stub carries the alias to its control block (every descriptor is
  *      installed with one and retired through it).
  *   5. The buffer's payload member lands at offset 64 (cache-line
@@ -42,6 +42,13 @@
  *      release that found no landing in the home's copy registers its
  *      continuation, lies wholly inside the cache-only stub: that release is
  *      a creator's on another rank than the home, whose descriptor is a stub.
+ *  10. (VAL, INV) notice_home_token, the home token of the destroy's answer
+ *      a rank defers to its read request's closer (VAL's in the cache, INV's
+ *      in the descriptor's head), lies wholly inside the cache-only stub: a
+ *      notice reaches ranks whose descriptor is a stub.  The word that holds
+ *      the read axis carries owed in its highest spare bit: bit 60 of VAL's
+ *      req_state, bit 58 of INV's cache_state, the word's other fields where
+ *      they were.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -100,9 +107,9 @@ static_assert(offsetof(struct arts_db_s, home_initialized) >
 static_assert(offsetof(struct arts_db_s, self_cb) >
                   offsetof(struct arts_db_s, db_type),
               "self_cb must follow db_type");
-static_assert(offsetof(struct arts_db_s, home_initialized) >
-                  offsetof(struct arts_db_s, self_cb),
-              "self_cb must precede home_initialized");
+static_assert(offsetof(struct arts_db_s, self_cb) + sizeof(arts_shared_ptr_t) <=
+                  FIRST_HOME_ARM_OFF,
+              "self_cb must lie inside the cache-only stub");
 /* (7) the destroy round past the stub, inside the full descriptor. */
 static_assert(offsetof(struct arts_db_s, destroy_round) >= FIRST_HOME_ARM_OFF,
               "the destroy round must lie past the cache-only stub");
@@ -218,6 +225,9 @@ static void print_fingerprint(void) {
 #endif
 #ifdef ARTS_VALIDITY_INV
   MEMBER(cache_t, owed_ack_token);
+  MEMBER(db_t, notice_home_token);
+#else
+  MEMBER(cache_t, notice_home_token);
 #endif
   TYPE(reader_pool_t);
   MEMBER(reader_pool_t, chunks);
@@ -522,6 +532,79 @@ int main(void) {
                   "FAIL db_cache_layout: announce_source ends at %zu, past the "
                   "cache-only stub (%llu)\n",
                   end_announce_source, (unsigned long long)stub);
+    rc = 1;
+  }
+#endif
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  /* (10) the deferred answer's home token inside the cache-only stub, and
+   * owed's bit in the word that holds the read axis. */
+#ifdef ARTS_VALIDITY_INV
+  size_t end_notice_home_token =
+      offsetof(struct arts_db_s, notice_home_token) +
+      sizeof(db.notice_home_token);
+  size_t size_notice_home_token = sizeof(db.notice_home_token);
+#else
+  size_t end_notice_home_token =
+      offsetof(struct arts_db_s, cache) +
+      offsetof(struct arts_db_cache_s, notice_home_token) +
+      sizeof(((struct arts_db_cache_s *)0)->notice_home_token);
+  size_t size_notice_home_token = sizeof(db.cache.notice_home_token);
+#endif
+  if (!(end_notice_home_token <= stub) ||
+      size_notice_home_token != sizeof(uint64_t)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: notice_home_token ends at %zu, past "
+                  "the cache-only stub (%llu), or is not 64 bits\n",
+                  end_notice_home_token, (unsigned long long)stub);
+    rc = 1;
+  }
+  /* Its place costs no byte: INV's in the descriptor's head, past the cache
+   * and self_cb; VAL's in the cache, in the hole between writer_count and the
+   * buffer's 16-aligned slot. */
+#ifdef ARTS_VALIDITY_INV
+  if (!(offsetof(struct arts_db_s, notice_home_token) >=
+            sizeof(struct arts_db_cache_s) &&
+        offsetof(struct arts_db_s, notice_home_token) >=
+            off_self_cb + sizeof(((struct arts_db_s *)0)->self_cb))) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: INV's notice_home_token is "
+                          "not in the descriptor's head past the cache and "
+                          "self_cb\n");
+    rc = 1;
+  }
+#else
+  if (!(offsetof(struct arts_db_cache_s, notice_home_token) >=
+            offsetof(struct arts_db_cache_s, writer_count) +
+                sizeof(((struct arts_db_cache_s *)0)->writer_count) &&
+        end_notice_home_token <= offsetof(struct arts_db_cache_s, buffer))) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: VAL's notice_home_token is "
+                          "not in the cache's hole between writer_count and "
+                          "buffer\n");
+    rc = 1;
+  }
+#endif
+#endif
+#ifdef ARTS_VALIDITY_VAL
+  /* [rw:2 (63..62) | ro:1 (61) | owed:1 (60) | spare:2 (59..58) |
+   *  group:29 (57..29) | next:29 (28..0)] */
+  if (VREQ_OWED_BIT != (uint64_t)1 << 60 ||
+      (VREQ_MAKE(3u, 1u, VREQ_HEAD_MASK, VREQ_HEAD_MASK) | VREQ_OWED_BIT) !=
+          ~((uint64_t)3 << 58)) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: owed is not bit 60 of the "
+                          "request word, or its fields do not fill bits "
+                          "63..60 and 57..0\n");
+    rc = 1;
+  }
+#endif
+#ifdef ARTS_VALIDITY_INV
+  /* [ro:2 (63..62) | inflight:1 (61) | rw:2 (60..59) | owed:1 (58) |
+   *  spare:29 (57..29) | head_ro:29 (28..0)] */
+  if (INV_CACHE_OWED_BIT != (uint64_t)1 << 58 ||
+      (INV_CACHE_WITH_REQ(INV_CACHE_MAKE(3u, 1u, INV_CACHE_HEAD_MASK), 3u) |
+       INV_CACHE_OWED_BIT) !=
+          (((uint64_t)0x3f << 58) | (uint64_t)0x1fffffffULL)) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: owed is not bit 58 of the "
+                          "cache word, or its fields do not fill bits 63..58 "
+                          "and 28..0\n");
     rc = 1;
   }
 #endif

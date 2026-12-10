@@ -30,6 +30,14 @@ static ARTS_ALWAYS_INLINE uint64_t val_req_compute_next(uint64_t cur, int op,
       act = VREQ_ACT_LATE;
       break;
     }
+    if (VREQ_OWED(cur) != 0u) {
+      /* The descriptor was retired: the window closes with its chains,
+       * none of them served, and no next window opens. */
+      next &= ~(VREQ_RO_BIT | VREQ_OWED_BIT | VREQ_GROUP_FIELD |
+                VREQ_NEXT_FIELD);
+      act = VREQ_ACT_RETIRED;
+      break;
+    }
     /* The caller serves the pre-image's group.  The readers parked since
      * its request left go out on a request sent now. */
     if (waiting != 0u) {
@@ -65,6 +73,26 @@ static ARTS_ALWAYS_INLINE uint64_t val_req_compute_next(uint64_t cur, int op,
     }
     next = (cur & ~VREQ_RW_FIELD) |
            (op == VREQ_OP_RW_COMMIT ? VREQ_RW_AT(VREQ_RW_SENT) : 0u);
+    break;
+  case VREQ_OP_NOTICE:
+    /* A descriptor is told of its destroy once. */
+    if (VREQ_OWED(cur) != 0u) {
+      act = VREQ_ACT_LATE;
+      break;
+    }
+    if (ro) {
+      next |= VREQ_OWED_BIT;
+      act = VREQ_ACT_DEFER;
+    }
+    break;
+  case VREQ_OP_GONE:
+    if (!ro) {
+      act = VREQ_ACT_LATE;
+      break;
+    }
+    /* The caller judges the pre-image's chains. */
+    next &= ~(VREQ_RO_BIT | VREQ_OWED_BIT | VREQ_GROUP_FIELD | VREQ_NEXT_FIELD);
+    act = VREQ_OWED(cur) != 0u ? VREQ_ACT_RETIRED : VREQ_ACT_GONE;
     break;
   default:
     break;

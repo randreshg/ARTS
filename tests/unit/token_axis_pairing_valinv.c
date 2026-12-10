@@ -5,7 +5,11 @@
  * descriptor: the CAS that opens the axis takes it before the request leaves,
  * and whichever frame commits the transition that closes the axis drops it
  * once, at its end (coherence.h).  An answer acts on the descriptor its token
- * names, and on a retired one drops that count and does nothing else.
+ * names.  A write answer on a retired one drops that count and does nothing
+ * else; a read request's closer (its answer, the answer's pairing callback,
+ * GONE) reads no tag: it installs, then decides from the destroy's owed
+ * answer in the pre-image of its own closing CAS on the word that holds the
+ * read axis.
  *
  * Pairing oracle.  Each scenario builds a descriptor whose control block
  * carries the test's one reference and a counting deleter, drives the
@@ -20,9 +24,11 @@
  * stands in for.
  *
  * Scenarios, in every VAL and INV cell:
- *   read axis   closed by its answer; an answer on a retired descriptor; a
- *               one-sided answer's pairing callback, on a live and on a
- *               retired descriptor, and a pairing the teardown discards (the
+ *   read axis   closed by its answer; an answer on a descriptor retired with
+ *               no answer owed, which commits as on a live one; a one-sided
+ *               answer's pairing callback, on a live descriptor and on one
+ *               retired with no answer owed, and a pairing the teardown
+ *               discards (the
  *               count is then the sweep's); opened while the rank's write
  *               request is out, the grant serving the writer alone and an
  *               answer that moves no bytes at the write holder serving the
@@ -73,6 +79,47 @@
  *               cache the lookup pinned, and only then does the answer leave
  *               for the home, echoing its token; a lookup that misses is
  *               answered all the same;
+ *   the notice at a rank whose read request is out: the retire, then owed
+ *               recorded and nothing answered; each closer of the request
+ *               (the answer that moves no bytes, the one-sided answer's
+ *               pairing callback, under INV·OWNER the holder's self-serve,
+ *               and GONE on a request out with nobody parked on it, which
+ *               one CAS of the test's makes) installs or (GONE) ends the
+ *               landing the request advertised, closes the request, wakes
+ *               nobody, sends the deferred answer once, to the home with the
+ *               notice's token and only after the retire, and drops the
+ *               request's count once, the notice run before the closer or
+ *               inside its install; a closer run at the retire's entry or
+ *               inside the notice's window (the fuzz point between the retire
+ *               and the decision) commits as on a live descriptor and the
+ *               notice then answers at once, once: a kill-marked fetch
+ *               committing so sends its round the INVALIDATE ack it owes
+ *               (INV), and a window committing so opens the next window for
+ *               the reader parked since, on which the notice then defers
+ *               (VAL); GONE with no answer owed closes the request and sends
+ *               nothing, and GONE with cookie 0, a request that advertised no
+ *               landing, ends none; a kill-marked fetch closing on owed or
+ *               meeting GONE sends no INVALIDATE ack (INV); a second notice
+ *               while the answer is owed, GONE with no request out and GONE
+ *               with readers parked (owed or not, naming the block) end the
+ *               run, each GONE having ended the landing it names first;
+ *   (OWNER) the home rank's own read request at its block's destroy: the
+ *               frame charges one more unit before its decision, which defers
+ *               that unit to the request's closer (the answer, or GONE, from
+ *               the holder or sent by this rank to itself) or gives it back
+ *               when no request is out or a closer ran inside the window;
+ *               the round ends once, and never before the home rank's
+ *               closer; (VAL·OWNER) the next window a window's answer opens
+ *               for a reader parked meanwhile, its reader served by the
+ *               cover and its block destroyed before the window's request is
+ *               sent, the home rank's unit deferred to it: the send finds
+ *               the home retired and is answered GONE inline, ending the
+ *               landing it drew, closing quietly and consuming the deferred
+ *               unit, the round ending there, once, and the descriptor's
+ *               last count dropped inside the send;
+ *   the counters: one GONE per GONE this rank sends, its own included, and
+ *               one deferral per answer deferred, the home rank's included;
+ *               none on a notice with no request out;
  *   the home's refusal of a request from another rank that advertises no
  *               landing for a block with bytes, on either axis, ending the
  *               run with the plane's line; a zero-size block's request from
@@ -87,19 +134,43 @@
  *               ACK's unit runs after the landing, and the record closes;
  *   the teardown sweep: one count per open axis;
  *   a self-send on a retired home descriptor (the grant request, the
- *               publish, the snapshot or INV request, the grant invalidate,
- *               the INV invalidate and VAL·OWNER's snapshot redirect, as the
+ *               publish, the grant invalidate and the INV invalidate, as the
  *               cell compiles them): the run ends at arts_db_miss naming the
  *               block and the message, after the one copy its own count takes
- *               (the requests and the publish) or none for a liveness check
- *               (the bodies that borrow their caller's count), with no lookup
- *               of the name and no body run.
+ *               (the grant request and the publish) or none for a liveness
+ *               check (the bodies that borrow their caller's count), with no
+ *               lookup of the name and no body run; a read request takes the
+ *               wire's rule instead: VAL·OWNER's redirect of another rank's
+ *               read request to the home's own rank, a hop, is answered GONE
+ *               to that rank, echoing the request's token and landing, and
+ *               (OWNER) a read request the home rank sends itself, opened by
+ *               its reader and finding the home retired before its send
+ *               looks, is answered GONE inline, which ends the landing the
+ *               send drew and, the reader parked on it, ends the run naming
+ *               the block.
  * Wherever the last reference goes inside a frame, nothing may touch the
  * descriptor once its deleter ran, and a deleter may run only once every
  * self-sent body around it returned.
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
+/* The fuzz points of the compiled sources are the scenarios' windows in every
+ * tree; a tree without the injection hooks compiles them to nothing, so the
+ * header's spelling is replaced before any source names it. */
+#include "arts/system/schedfuzz.h"
+#undef arts_sched_fuzz_point
+static void tap_fuzz_point(void);
+#define arts_sched_fuzz_point() tap_fuzz_point()
+
+/* The destroy's counters, counted whatever the tree's counter set. */
+#include "arts/counter/Preamble.h"
+#include <stdint.h>
+static uint64_t g_n_gone, g_n_deferred;
+#undef INCREMENT_NUM_DB_GONE_BY
+#define INCREMENT_NUM_DB_GONE_BY(v) ((void)(g_n_gone += (v)))
+#undef INCREMENT_NUM_DB_NOTICE_DEFERRED_BY
+#define INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(v) ((void)(g_n_deferred += (v)))
+
 /* The self-sends the scenarios drive run their bodies inside this bracket,
  * which counts the depth and refuses every self-send the unit does not list. */
 static void self_enter(const char *what);
@@ -203,10 +274,18 @@ static void fail(const char *what) {
 /* Set in a scenario's child whose step must end the run. */
 static bool g_expect_abort;
 #define EXPECTED_ABORT 42
+/* Set where the step is a GONE that ends the run: the landing it names must
+ * be ended by then (the child's exit status says it is not). */
+static bool g_gone_ends_landing;
+static int64_t g_landings;
+#define LANDING_LEFT 43
 
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   (void)origin;
   if (g_expect_abort) {
+    if (g_gone_ends_landing && g_landings != 0) {
+      _exit(LANDING_LEFT);
+    }
     _exit(rc == 1 ? EXPECTED_ABORT : 1);
   }
   printf("FAIL token_axis_pairing_valinv: %s: the runtime aborted\n",
@@ -268,11 +347,10 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
   (void)g;
   return HOME;
 }
-#ifdef ARTS_DEBUG_INJECTION
 /* A scenario acts inside a window through a hook, which stays armed until it
  * reports that it acted. */
 static bool (*g_fuzz_hook)(void);
-void arts_sched_fuzz_point(void) {
+static void tap_fuzz_point(void) {
   bool (*h)(void) = g_fuzz_hook;
   if (h != NULL) {
     g_fuzz_hook = NULL;
@@ -281,6 +359,7 @@ void arts_sched_fuzz_point(void) {
     }
   }
 }
+#ifdef ARTS_DEBUG_INJECTION
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;
@@ -330,6 +409,9 @@ UNREACHED(void arts_db_buf_bump_inplace(struct arts_db_cache_s *c, uint64_t v))
 /* ---- the buffer plane: the slot is real, a landing is a heap stand-in ---- */
 
 static int64_t g_landings; /* drawn and not yet ended */
+/* What a scenario names a landing left drawn at its end, if not the plain
+ * miscount. */
+static const char *g_landing_why;
 static uint64_t g_txid;
 
 arts_shared_ptr_t arts_db_buf_acquire(struct arts_db_cache_s *cache) {
@@ -345,30 +427,76 @@ uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *cache) {
   uint64_t s = atomic_load_explicit(&cache->db_size, memory_order_relaxed);
   return s != 0u ? s : arts_db_size_bound(cache->db_guid);
 }
+/* A scenario's step armed to run once a request has drawn its landing, before
+ * the request leaves: the send of a read request this rank sends itself draws
+ * it before it looks at its home's liveness. */
+static void (*g_at_draw)(void);
+static void in_draw(void) {
+  void (*step)(void) = g_at_draw;
+  if (step != NULL) {
+    g_at_draw = NULL;
+    step();
+  }
+}
+/* The landings drawn and not yet ended, so an end names one of them. */
+#define MAXLANDINGS 8
+static struct arts_db_buffer_s *g_drawn[MAXLANDINGS];
 struct arts_db_buffer_s *
 arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out) {
   struct arts_db_buffer_s *b =
       (struct arts_db_buffer_s *)calloc(1, sizeof(*b) + db_size);
+  int i = 0;
+  while (i < MAXLANDINGS && g_drawn[i] != NULL) {
+    i++;
+  }
+  if (i == MAXLANDINGS) {
+    fail("too many landings drawn");
+  }
+  g_drawn[i] = b;
   g_landings++;
   out->addr = 0x1000u;
   out->key = 1u;
   out->txid = ++g_txid;
   out->cookie = (uint64_t)(uintptr_t)b;
+  in_draw();
   return b;
 }
 static void landing_end(struct arts_db_buffer_s *b) {
-  if (b == NULL) {
-    fail("a landing ended that was never drawn");
+  int i = 0;
+  while (i < MAXLANDINGS && (b == NULL || g_drawn[i] != b)) {
+    i++;
   }
+  if (i == MAXLANDINGS) {
+    fail("a landing ended that was not drawn, or not any more");
+  }
+  g_drawn[i] = NULL;
   free(b);
   g_landings--;
 }
-void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { landing_end(b); }
+/* A scenario's step armed to run inside an answer's install, or inside the
+ * end of the landing an answer brought nothing into, once. */
+static void (*g_in_install)(void);
+static void in_install(void) {
+  void (*step)(void) = g_in_install;
+  if (step != NULL) {
+    g_in_install = NULL;
+    step();
+  }
+}
+void arts_db_buf_landing_return(struct arts_db_buffer_s *b) {
+  in_install();
+  landing_end(b);
+}
+/* The landings an answer that moved no bytes adopted as the cache's
+ * storage. */
+static int g_adopts;
 bool arts_db_buf_adopt_landing(struct arts_db_cache_s *c, uint64_t v,
                                struct arts_db_buffer_s *l, uint64_t s) {
   (void)c;
   (void)v;
   (void)s;
+  in_install();
+  g_adopts++;
   landing_end(l);
   return true;
 }
@@ -380,6 +508,7 @@ struct arts_db_buffer_s *arts_db_buf_install_landed(struct arts_db_cache_s *c,
                                                     uint64_t s) {
   (void)c;
   (void)s;
+  in_install();
   g_installed_v = v;
   landing_end(l);
   return NULL;
@@ -510,13 +639,16 @@ bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t g) {
  * table's. */
 static size_t g_db_bytes;
 static int g_copy_live_calls;
+/* Set where the caller whose copy is refused reads nothing of the descriptor
+ * (a self-send that ends the run at its miss); a read request's refused copy
+ * is answered GONE, which reads it through the request's token. */
+static bool g_refused_unread;
 arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
                                              arts_guid_t g) {
   g_copy_live_calls++;
   if (!arts_route_table_live(h, g)) {
-    /* The caller reads nothing of the descriptor once the copy is refused:
-     * the fill stands for its release. */
-    if (g_expect_abort) {
+    /* The fill stands for the descriptor's release. */
+    if (g_refused_unread) {
       memset(arts_shared_get(h), 0xA5, g_db_bytes);
     }
     return NULL;
@@ -734,6 +866,17 @@ static void begin_as(const char *name, arts_guid_t guid, bool home,
   g_db2 = NULL;
   g_deleted2 = 0;
   g_retired2 = false;
+  g_send_hook = NULL;
+  g_n_gone = 0u;
+  g_n_deferred = 0u;
+  g_adopts = 0;
+  g_installed_v = 0u;
+  g_landing_why = NULL;
+  g_gone_ends_landing = false;
+  g_in_install = NULL;
+  g_at_draw = NULL;
+  g_refused_unread = false;
+  g_copy_live_seen = g_copy_live_calls;
 }
 
 static void begin(const char *name, arts_guid_t guid, bool home) {
@@ -773,8 +916,15 @@ static bool home_retired(arts_guid_t guid) {
  * flight does: the first retire clears the tag and drops the install's
  * reference, which the test's stands for; a retire that finds the object's
  * tag cleared detaches nothing, releases nothing and answers false.  Those
- * answers are counted (g_retire_misses). */
+ * answers are counted (g_retire_misses).  A scenario's step armed for the
+ * retire's entry runs before the tag goes, once. */
+static void (*g_at_retire)(void);
 bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
+  void (*step)(void) = g_at_retire;
+  if (step != NULL && cb == g_db->self_cb) {
+    g_at_retire = NULL;
+    step();
+  }
   if (g_db2 != NULL && g_deleted2 == 0 && cb == g_db2->self_cb) {
     if (arts_shared_tag(cb) != (uint64_t)key) {
       g_retire_misses++;
@@ -832,7 +982,8 @@ static void end(int wakes) {
     fail("a count was left behind");
   }
   if (g_landings != 0) {
-    fail("a landing was not ended exactly once");
+    fail(g_landing_why != NULL ? g_landing_why
+                               : "a landing was not ended exactly once");
   }
   free_edts();
   printf("ok   %s\n", g_scenario);
@@ -857,7 +1008,8 @@ static void end_dropped(int wakes) {
     fail("the deleter did not run once the frames let go");
   }
   if (g_landings != 0) {
-    fail("a landing was not ended exactly once");
+    fail(g_landing_why != NULL ? g_landing_why
+                               : "a landing was not ended exactly once");
   }
 #if defined(__SANITIZE_ADDRESS__)
   ASAN_UNPOISON_MEMORY_REGION(g_poisoned, g_db_bytes);
@@ -1035,26 +1187,61 @@ static int read_requests(void) {
   return count_sent(MSG_DB_SNAPSHOT_REQUEST) + count_sent(MSG_DB_INV_REQUEST);
 }
 
-/* In a child: `step` must end the run; nothing it does reaches this
- * process. */
-static void expect_fatal(void (*step)(void), const char *what) {
+/* In a child: `step` must end the run, printing `line` when one is given;
+ * nothing it does reaches this process.  The child's output is read here: its
+ * fatal line is the expected outcome, not a verdict of this test's run, and a
+ * check of this test that the child failed is reported with its own line. */
+static void child_ends_run(void (*step)(void), const char *line,
+                           const char *what) {
+  int fds[2];
+  if (pipe(fds) != 0) {
+    fail("no pipe for the child's report");
+  }
   fflush(stdout);
   pid_t pid = fork();
   if (pid == 0) {
-    /* The fatal line the check prints is the expected outcome, not a verdict
-     * of this test's run. */
-    int devnull = open("/dev/null", O_WRONLY);
-    (void)dup2(devnull, STDOUT_FILENO);
-    (void)dup2(devnull, STDERR_FILENO);
+    (void)dup2(fds[1], STDOUT_FILENO);
+    (void)dup2(fds[1], STDERR_FILENO);
+    (void)close(fds[0]);
     g_expect_abort = true;
     step();
     _exit(0);
   }
+  (void)close(fds[1]);
+  static char out[16384];
+  const size_t half = sizeof(out) / 2u;
+  size_t n = 0;
+  ssize_t r;
+  while ((r = read(fds[0], out + n, sizeof(out) - 1u - n)) > 0) {
+    n += (size_t)r;
+    if (n == sizeof(out) - 1u) {
+      /* Keep the output's end, where the run's last lines are. */
+      memmove(out, out + half, n - half);
+      n -= half;
+    }
+  }
+  out[n] = '\0';
+  (void)close(fds[0]);
   int status = 0;
-  if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
-      WEXITSTATUS(status) != EXPECTED_ABORT) {
+  if (pid < 0 || waitpid(pid, &status, 0) != pid) {
     fail(what);
   }
+  const char *mine = strstr(out, "FAIL token_axis_pairing_valinv: ");
+  if (mine != NULL) {
+    printf("     the child: %.*s\n", (int)strcspn(mine, "\n"), mine);
+    fail(what);
+  }
+  if (WIFEXITED(status) && WEXITSTATUS(status) == LANDING_LEFT) {
+    fail("GONE ended the run before it ended the landing it names");
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != EXPECTED_ABORT ||
+      (line != NULL && strstr(out, line) == NULL)) {
+    fail(what);
+  }
+}
+
+static void expect_fatal(void (*step)(void), const char *what) {
+  child_ends_run(step, NULL, what);
 }
 
 /* In a child: `step` must end the run with the home's refusal of a request
@@ -1128,16 +1315,22 @@ static void read_answered(void) {
   end(1);
 }
 
+/* A read request's closer reads no tag: on a descriptor retired with no
+ * answer owed, as between a notice's retire and its decision, it commits as
+ * on a live one, serving its cohort, and the notice's decision then finds the
+ * request closed. */
 static void read_retired(void) {
-  begin("read answer on a retired descriptor", GUID_SIZED, false);
+  begin("read answer on a descriptor retired with no answer owed commits",
+        GUID_SIZED, false);
   acquire(DB_MODE_RO);
   retire();
   read_answer(0, 0u);
-  end(0);
+  end(1);
 }
 
 static void read_paired(bool retired_first) {
-  begin(retired_first ? "read pairing callback on a retired descriptor"
+  begin(retired_first ? "read pairing callback on a descriptor retired with no "
+                        "answer owed commits"
                       : "read pairing callback closes the read axis",
         GUID_SIZED, false);
   acquire(DB_MODE_RO);
@@ -1146,7 +1339,7 @@ static void read_paired(bool retired_first) {
     retire();
   }
   pairing_fire(true);
-  end(retired_first ? 0 : 1);
+  end(1);
 }
 
 static void read_discarded(void) {
@@ -1969,6 +2162,9 @@ static void notice_at_cache(void) {
     fail("a notice whose lookup missed was not answered once");
   }
   check_ack(1, GUID_SIZED, FOREIGN_HOME_TOKEN + 64u);
+  if (g_n_deferred != 0u || g_n_gone != 0u) {
+    fail("a notice with no request out counted a deferral or a GONE");
+  }
   free_edts();
   printf("ok   %s\n", g_scenario);
 }
@@ -2337,6 +2533,794 @@ static void read_reply_without_request(int kind) {
   end(1);
 }
 
+/* ---- the destroy's answer at a rank whose read request is out ---- */
+
+/* The word that holds the read axis, and what it says of the request. */
+static uint64_t read_word(void) {
+#ifdef ARTS_VALIDITY_VAL
+  return atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+#else
+  return atomic_load_explicit(&g_db->cache.cache_state, memory_order_acquire);
+#endif
+}
+static bool read_out(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_RO(w) != 0u;
+#else
+  return INV_CACHE_INFLIGHT(w) != 0u;
+#endif
+}
+static bool owed_in(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_OWED(w) != 0u;
+#else
+  return INV_CACHE_OWED(w) != 0u;
+#endif
+}
+static bool readers_in(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_GROUP(w) != 0u || VREQ_NEXT(w) != 0u;
+#else
+  return INV_CACHE_HEAD_RO(w) != 0u;
+#endif
+}
+/* The word once the request's closer committed as on a live descriptor: the
+ * window closed with no next one (VAL), the copy valid (INV). */
+static uint64_t word_committed(void) {
+#ifdef ARTS_VALIDITY_VAL
+  return 0u;
+#else
+  return INV_CACHE_RO_AT(INV_RO_VALID);
+#endif
+}
+
+/* The token this rank's read request carries: a caching rank's request to
+ * the home, or under OWNER the home's own, which the home sent on to the
+ * holder. */
+#ifdef ARTS_READ_SOURCE_OWNER
+#ifdef ARTS_VALIDITY_VAL
+#define HOP_TYPE MSG_DB_SNAPSHOT_REDIRECT
+#define HOP_PACKET arts_msg_snapshot_redirect_packet_s
+#else
+#define HOP_TYPE MSG_DB_INV_REDIRECT
+#define HOP_PACKET arts_msg_inv_redirect_packet_s
+#endif
+#endif
+static uint64_t read_token(void) {
+#ifdef ARTS_READ_SOURCE_OWNER
+  if (arts_global_rank_id == HOME) {
+    return ((const struct HOP_PACKET *)sent(HOP_TYPE, 0))->token;
+  }
+#endif
+  return read_request(0)->token;
+}
+/* The cookie of the landing that request advertised, which its answers echo. */
+static uint64_t read_cookie(void) {
+#ifdef ARTS_READ_SOURCE_OWNER
+  if (arts_global_rank_id == HOME) {
+    return ((const struct HOP_PACKET *)sent(HOP_TYPE, 0))->rdzv.cookie;
+  }
+#endif
+  return read_request(0)->rdzv.cookie;
+}
+
+/* A request out with nobody parked on it, as a write permission that reaches
+ * the rank leaves one when it serves the request's readers: one CAS of the
+ * test's takes the readers off the request, which stays out, and serves
+ * them. */
+static void cover(void) {
+#ifdef ARTS_VALIDITY_VAL
+  _Atomic(uint64_t) *word = &g_db->cache.req_state;
+  const uint64_t chains = VREQ_GROUP_FIELD | VREQ_NEXT_FIELD;
+#else
+  _Atomic(uint64_t) *word = &g_db->cache.cache_state;
+  const uint64_t chains = INV_CACHE_HEAD_FIELD;
+#endif
+  uint64_t w = atomic_load_explicit(word, memory_order_acquire);
+  while (!atomic_compare_exchange_weak_explicit(word, &w, w & ~chains,
+                                                memory_order_acq_rel,
+                                                memory_order_acquire)) {
+  }
+  /* The permission is this rank's: the readers it serves are local hits. */
+  uint8_t census = arts_db_census_serving(false);
+#ifdef ARTS_VALIDITY_VAL
+  arts_db_reader_serve_chain(&g_db->cache.reader_pool, VREQ_GROUP(w));
+  arts_db_reader_serve_chain(&g_db->cache.reader_pool, VREQ_NEXT(w));
+#else
+  arts_db_reader_serve_chain(&g_db->cache.reader_pool, INV_CACHE_HEAD_RO(w));
+#endif
+  arts_db_census_served(census);
+  w = read_word();
+  if (!read_out(w) || readers_in(w)) {
+    fail("the cover did not leave the request out with nobody on it");
+  }
+}
+
+/* GONE for this rank's read request, as it arrives from the rank whose
+ * lookup found no block, echoing the request's token and landing. */
+static void gone_arrives(void) {
+  struct arts_msg_gone_packet_s p;
+  memset(&p, 0, sizeof(p));
+  p.header.message_type = MSG_DB_GONE;
+  p.header.size = sizeof(p);
+  p.header.rank = HOME;
+  p.db_guid = g_db->cache.db_guid;
+  p.token = read_token();
+  p.cookie = read_cookie();
+  arts_handler_db_gone(&p);
+}
+
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* The holder's self-serve: the home sent this rank's fetch on to this rank,
+ * the holder, which answers it inline on its own cache. */
+static void self_serve(void) {
+  const struct arts_msg_inv_request_packet_s *r = read_request(0);
+  const struct arts_rdzv_landing_s l = {.addr = r->rdzv.addr,
+                                        .key = r->rdzv.key,
+                                        .txid = r->rdzv.txid,
+                                        .cookie = r->rdzv.cookie};
+  arts_send_db_inv_deliver(REQ, g_db, &l, r->token);
+}
+#endif
+
+/* The home's destroy notice for the block, as the dispatcher hands it to this
+ * rank, under its lookup pin; every answer this rank sends the home is
+ * checked to leave after the cache's retire. */
+static void notice_arrives(void) {
+  struct arts_db_cache_destroy_args_s a = {
+      .db_guid = g_db->cache.db_guid,
+      .home_token = FOREIGN_HOME_TOKEN,
+      .sender = HOME,
+  };
+  g_send_hook = ack_after_retire;
+  g_send_hook_type = MSG_DB_CACHE_DESTROY_ACK;
+  arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
+  arts_handler_db_cache_destroy(g_db, &a);
+  arts_shared_release(&pin);
+}
+/* The install's reference, which the notice's retire takes: a copy of the
+ * test's, so that end() still finds the test's own. */
+static void install_ref(void) { (void)arts_shared_copy(g_db->self_cb); }
+
+/* A step run inside the window of the frame that decides the destroy's
+ * answer, between its retire (and, on the home rank, its charge) and its
+ * decision on the read word: the fuzz point there, which the frame reaches
+ * once it stored the home token the answer would carry. */
+static void (*g_in_window)(void);
+static uint64_t g_window_token;
+static bool decision_window(void) {
+#ifdef ARTS_VALIDITY_INV
+  uint64_t stored = g_db->notice_home_token;
+#else
+  uint64_t stored = g_db->cache.notice_home_token;
+#endif
+  if (stored != g_window_token) {
+    return false;
+  }
+  void (*step)(void) = g_in_window;
+  g_in_window = NULL;
+  step();
+  return true;
+}
+static void arm_window(uint64_t token, void (*step)(void)) {
+  g_window_token = token;
+  g_in_window = step;
+  g_fuzz_hook = decision_window;
+}
+static void window_reached(void) {
+  if (g_fuzz_hook != NULL) {
+    g_fuzz_hook = NULL;
+    fail("the window between the retire and the decision was not reached");
+  }
+}
+
+enum { CLOSE_PACKET, CLOSE_LANDED, CLOSE_SELF, CLOSE_GONE, CLOSE_KINDS };
+enum {
+  ORDER_OWED,
+  ORDER_AT_RETIRE,
+  ORDER_IN_WINDOW,
+  ORDER_IN_INSTALL,
+  ORDER_KINDS
+};
+static int g_closer;
+/* The closer of this rank's one read request. */
+static void run_closer(void) {
+  switch (g_closer) {
+  case CLOSE_PACKET:
+    read_answer(0, 0u);
+    break;
+  case CLOSE_LANDED:
+    pairing_fire(true);
+    break;
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  case CLOSE_SELF:
+    self_serve();
+    break;
+#endif
+  case CLOSE_GONE:
+    gone_arrives();
+    break;
+  default:
+    fail("a closer no cell has");
+  }
+}
+
+/* The notice reaches a rank whose read request is out.  Its retire comes
+ * first; then, with the request still out, its CAS records owed and nothing
+ * is answered, and the request's closer installs, closes the request, wakes
+ * nobody, sends the deferred answer once, to the home with the notice's
+ * token, and drops the request's count once; so too when the whole notice
+ * runs inside the closer's install, between it and the closer's CAS, the
+ * token then stored after the closer began.  A closer that runs at the
+ * retire's entry, or inside the window between the retire and the decision,
+ * finds no answer owed and commits as on a live descriptor, and the notice
+ * then answers at once.  Either way exactly one answer leaves, after the
+ * retire.  GONE's request had its readers served by the cover; the
+ * one-sided answer's packet arrives before the notice and its pairing
+ * callback is the closer. */
+static void deferred_answer(int closer, int order) {
+  static const char *const closers[CLOSE_KINDS] = {
+      "the answer that moves no bytes", "the one-sided answer's pairing",
+      "the holder's self-serve", "GONE on a covered request"};
+  static const char *const orders[ORDER_KINDS] = {
+      "closes on the deferred answer", "at the notice's retire commits",
+      "inside the notice's window commits",
+      "with the notice inside its install closes on the deferred answer"};
+  static char name[160];
+  snprintf(name, sizeof(name), "%s %s", closers[closer], orders[order]);
+  begin(name, GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  if (closer == CLOSE_LANDED) {
+    read_answer(0, 1u);
+  } else if (closer == CLOSE_GONE) {
+    cover();
+  }
+  int served = g_wakes;
+  g_closer = closer;
+  install_ref();
+  if (order == ORDER_AT_RETIRE) {
+    g_at_retire = run_closer;
+  } else if (order == ORDER_IN_WINDOW) {
+    arm_window(FOREIGN_HOME_TOKEN, run_closer);
+  }
+  bool live = order == ORDER_AT_RETIRE || order == ORDER_IN_WINDOW;
+  if (order == ORDER_IN_INSTALL) {
+    g_in_install = notice_arrives;
+    run_closer();
+    if (g_in_install != NULL) {
+      g_in_install = NULL;
+      fail("the closer installed nothing and ended no landing");
+    }
+  } else {
+    notice_arrives();
+  }
+  if (order == ORDER_OWED) {
+    uint64_t w = read_word();
+    if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 0) {
+      fail("the notice answered with its rank's read request out");
+    }
+    if (!read_out(w) || !owed_in(w) || g_n_deferred != 1u) {
+      fail("the notice did not record its answer owed on the request out");
+    }
+    run_closer();
+  } else if (order == ORDER_IN_WINDOW) {
+    window_reached();
+  } else if (g_at_retire != NULL) {
+    g_at_retire = NULL;
+    fail("the notice did not retire the cache");
+  }
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (g_send_hook != NULL || count_sent(MSG_DB_CACHE_DESTROY_ACK) != 1) {
+    fail("the notice was not answered exactly once");
+  }
+  check_ack(0, GUID_SIZED, FOREIGN_HOME_TOKEN);
+  int wakes = served + (live && closer != CLOSE_GONE ? 1 : 0);
+  if (g_wakes != wakes) {
+    fail(live ? "a closer with no answer owed did not commit"
+              : "a closer on the deferred answer woke a reader");
+  }
+  if (read_word() !=
+      (live && closer != CLOSE_GONE ? word_committed() : (uint64_t)0u)) {
+    fail("the closer left its request out or the answer owed");
+  }
+  if (closer == CLOSE_LANDED ? g_installed_v != 3u
+      : closer == CLOSE_GONE ? (g_adopts != 0 || g_installed_v != 0u)
+                             : g_adopts != 1) {
+    fail("the closer did not install what its answer brought");
+  }
+  if (g_n_deferred != (live ? 0u : 1u) || g_n_gone != 0u) {
+    fail("the deferral or a GONE was miscounted");
+  }
+  if (closer == CLOSE_GONE) {
+    g_landing_why = "GONE left the landing its request drew";
+  }
+  end(wakes);
+}
+
+/* GONE with no answer owed on a request whose readers were served: it closes
+ * the request and sends nothing. */
+static void gone_quiet(void) {
+  begin("GONE on a covered request with no answer owed closes it quietly",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  cover();
+  int n = g_nsent;
+  gone_arrives();
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (g_nsent != n || read_word() != 0u || g_n_gone != 0u ||
+      g_n_deferred != 0u) {
+    fail("GONE with no answer owed sent something or left the request out");
+  }
+  g_landing_why = "GONE left the landing its request drew";
+  end(1);
+}
+
+#ifdef ARTS_VALIDITY_INV
+/* A fetch a round kill-marked, whose answer finds the destroy's answer owed:
+ * it closes, serves nobody and sends that answer alone, not the INVALIDATE
+ * ack the mark owed (outside the destroy contract: the marking round waits
+ * for that ack, and a legal destroy follows the round). */
+static void killed_fetch_owed(void) {
+  begin("a kill-marked fetch closing on owed sends the deferred answer alone",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  round_kill_marks();
+  install_ref();
+  notice_arrives();
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 0 || g_n_deferred != 1u) {
+    fail("the notice did not defer its answer to the kill-marked fetch");
+  }
+  read_answer(0, 0u);
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 1 ||
+      count_sent(MSG_DB_INV_INVALIDATE_ACK) != 0) {
+    fail("the fetch did not send the deferred answer alone");
+  }
+  check_ack(0, GUID_SIZED, FOREIGN_HOME_TOKEN);
+  if (read_word() != 0u) {
+    fail("the fetch was left out or its copy valid");
+  }
+  end(0);
+}
+
+/* The same kill-marked fetch answered inside the notice's window, before the
+ * decision, finds no answer owed: it commits as on a live descriptor, serving
+ * its cohort once, purging the copy and sending the INVALIDATE ack it owes,
+ * once, with the round's token; the notice then answers at once. */
+static void deliver_killed_fetch(void) { read_answer(0, 0u); }
+static void killed_fetch_in_window(void) {
+  begin("a kill-marked fetch answered inside the notice's window acks its "
+        "round",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  round_kill_marks();
+  install_ref();
+  arm_window(FOREIGN_HOME_TOKEN, deliver_killed_fetch);
+  notice_arrives();
+  window_reached();
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 1 || g_n_deferred != 0u) {
+    fail("the notice did not answer once, at once");
+  }
+  check_ack(0, GUID_SIZED, FOREIGN_HOME_TOKEN);
+  const struct arts_msg_inv_invalidate_ack_packet_s *a =
+      (const struct arts_msg_inv_invalidate_ack_packet_s *)sent(
+          MSG_DB_INV_INVALIDATE_ACK, 0);
+  if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 1 ||
+      a->home_token != ROUND_TOKEN || a->db_guid != GUID_SIZED) {
+    fail("the live commit did not send its round's ack once");
+  }
+  if (read_word() != 0u) {
+    fail("the fetch was left out or its copy valid");
+  }
+  end(1);
+}
+
+/* GONE on a kill-marked fetch whose readers were served closes it and sends
+ * nothing: the ack the mark owed goes with the fetch (outside the destroy
+ * contract: the marking round waits for that ack, and a legal destroy follows
+ * the round). */
+static void gone_on_killed_fetch(void) {
+  begin("GONE on a kill-marked covered fetch closes it, sending no ack",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  round_kill_marks();
+  cover();
+  int n = g_nsent;
+  gone_arrives();
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (g_nsent != n || read_word() != 0u) {
+    fail("GONE on a kill-marked fetch sent something or left it out");
+  }
+  end(1);
+}
+#endif
+
+#ifdef ARTS_VALIDITY_VAL
+/* A window answered inside the notice's window commits as on a live
+ * descriptor, serving its cohort and opening the next window for the reader
+ * parked since: the request is out again when the notice decides, which
+ * then records owed on the new window, whose answer closes on it and sends
+ * the deferred answer, the reader parked on it served by nothing. */
+static void answer_first_window(void) { read_answer(0, 0u); }
+static void next_window_in_window(void) {
+  begin("a window answered inside the notice's window opens the next, which "
+        "closes on the deferred answer",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  acquire(DB_MODE_RO);
+  install_ref();
+  arm_window(FOREIGN_HOME_TOKEN, answer_first_window);
+  notice_arrives();
+  window_reached();
+  uint64_t w = read_word();
+  if (g_wakes != 1 || read_requests() != 2) {
+    fail("the first window's answer did not serve it and open the next");
+  }
+  if (!read_out(w) || !owed_in(w) || g_n_deferred != 1u ||
+      count_sent(MSG_DB_CACHE_DESTROY_ACK) != 0) {
+    fail("the notice did not defer its answer to the next window");
+  }
+  read_answer(1, 0u);
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 1) {
+    fail("the next window did not send the deferred answer once");
+  }
+  check_ack(0, GUID_SIZED, FOREIGN_HOME_TOKEN);
+  if (read_word() != 0u) {
+    fail("the next window was left out or the answer owed");
+  }
+  end(1);
+}
+#endif
+
+/* In a child: `step` must end the run, printing `line`. */
+static void expect_fatal_line(void (*step)(void), const char *line,
+                              const char *what) {
+  child_ends_run(step, line, what);
+}
+
+/* A descriptor is told of its destroy once: a second notice while the first's
+ * answer is owed ends the run.  The request's answer then closes on the
+ * deferred answer. */
+static void notice_twice(void) {
+  begin("a second notice while the answer is owed ends the run", GUID_SIZED,
+        false);
+  acquire(DB_MODE_RO);
+  install_ref();
+  notice_arrives();
+  expect_fatal(notice_arrives, "a second notice did not end the run");
+  read_answer(0, 0u);
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 1) {
+    fail("the deferred answer did not leave once");
+  }
+  end(0);
+}
+
+/* GONE answers a request: with none out it ends the run, the landing it
+ * names ended first. */
+static uint64_t g_stray_cookie;
+static void gone_stray(void) {
+  struct arts_msg_gone_packet_s p;
+  memset(&p, 0, sizeof(p));
+  p.header.message_type = MSG_DB_GONE;
+  p.header.size = sizeof(p);
+  p.header.rank = HOME;
+  p.db_guid = g_db->cache.db_guid;
+  p.token = arts_db_token(g_db);
+  p.cookie = g_stray_cookie;
+  arts_handler_db_gone(&p);
+}
+static void gone_without_request(void) {
+  begin("GONE with no read request out ends the run, its landing ended",
+        GUID_SIZED, false);
+  struct arts_rdzv_landing_s l;
+  (void)arts_db_buf_landing_alloc(SIZE, &l);
+  g_stray_cookie = l.cookie;
+  g_gone_ends_landing = true;
+  expect_fatal(gone_stray, "GONE with no request out did not end the run");
+  g_gone_ends_landing = false;
+  landing_end((struct arts_db_buffer_s *)(uintptr_t)l.cookie);
+  end(0);
+}
+
+/* GONE on a request with readers parked on it: they wait for a block that no
+ * longer exists, so the run ends at the requester naming the block, whether
+ * or not the destroy's answer is owed.  The request's answer then closes it
+ * as the word says. */
+static void gone_with_readers(bool owed) {
+  begin(owed ? "GONE with readers parked and the answer owed ends the run"
+             : "GONE with readers parked ends the run naming the block",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  if (owed) {
+    install_ref();
+    notice_arrives();
+  }
+  char line[160];
+  (void)snprintf(line, sizeof(line),
+                 "data block %lu: a read request found no block, with "
+                 "readers parked on it on rank %u",
+                 (unsigned long)GUID_SIZED, REQ);
+  g_gone_ends_landing = true;
+  expect_fatal_line(gone_arrives, line,
+                    "GONE with readers parked did not end the run naming "
+                    "the block");
+  g_gone_ends_landing = false;
+  read_answer(0, 0u);
+  end(owed ? 0 : 1);
+}
+
+/* A request for a block with no bytes advertises no landing, and its GONE
+ * echoes cookie 0, which names none: GONE closes the request and ends
+ * nothing. */
+static void gone_no_landing(void) {
+  begin("GONE with cookie 0 closes a request that advertised no landing",
+        GUID_EMPTY, false);
+  acquire(DB_MODE_RO);
+  if (read_cookie() != 0u || g_landings != 0) {
+    fail("a request for a block with no bytes advertised a landing");
+  }
+  cover();
+  int n = g_nsent;
+  gone_arrives();
+  if (g_deleted != 0) {
+    fail("a count was dropped that was never taken");
+  }
+  if (g_nsent != n || read_word() != 0u) {
+    fail("GONE with no answer owed sent something or left the request out");
+  }
+  end(1);
+}
+
+#ifdef ARTS_READ_SOURCE_OWNER
+/* ---- the home rank's own read request at its block's destroy ---- */
+
+/* The home rank's reader: the home holds no bytes, so its request, a
+ * self-send, is sent on to the holder, REQ. */
+static void home_read_out(void) {
+  acquire(DB_MODE_RO);
+  if (!read_out(read_word()) || count_sent(HOP_TYPE) != 1) {
+    fail("the home's reader did not send its request on to the holder");
+  }
+}
+
+/* The holder's answer to the home's own request, moving no bytes. */
+static void home_answered(void) {
+#ifdef ARTS_VALIDITY_VAL
+  const struct arts_msg_snapshot_redirect_packet_s *r =
+      (const struct arts_msg_snapshot_redirect_packet_s *)sent(HOP_TYPE, 0);
+  struct arts_db_snapshot_response_args_s a = {
+      .db_guid = r->db_guid,
+      .token = r->token,
+      .data_present = 0u,
+      .version = 0u,
+      .db_size = SIZE,
+      .rdzv_txid = 0u,
+      .rdzv_cookie = r->rdzv.cookie,
+  };
+  uint8_t census = arts_db_census_serving(true);
+  arts_handler_db_snapshot_response(&a);
+  arts_db_census_served(census);
+#else
+  const struct arts_msg_inv_redirect_packet_s *r =
+      (const struct arts_msg_inv_redirect_packet_s *)sent(HOP_TYPE, 0);
+  struct arts_msg_inv_deliver_packet_s p;
+  memset(&p, 0, sizeof(p));
+  p.header.rank = REQ;
+  p.db_guid = r->db_guid;
+  p.data_size = SIZE;
+  p.rdzv_cookie = r->rdzv.cookie;
+  p.token = r->token;
+  arts_handler_db_inv_deliver(&p, sizeof(p));
+#endif
+}
+
+/* At the frame's decision the home rank's unit is charged, beside the
+ * frame's own. */
+static void unit_charged(void) {
+  if (due_now(g_db) != 2u) {
+    fail("the home rank's unit was not charged before the decision");
+  }
+}
+static void unit_charged_closer_runs(void) {
+  unit_charged();
+  home_answered();
+}
+
+enum { HOME_CLOSER_LAST, HOME_CLOSER_FIRST, HOME_CLOSER_IN_WINDOW,
+       HOME_IDLE, HOME_KINDS };
+/* The home's destroy round with the home rank's own read request out, the
+ * roster's one notice to REQ.  The frame charges one more unit before its
+ * decision; with the request still out the decision records owed, defers
+ * that unit to the request's closer, which consumes it, and the round ends
+ * with the last of that closer and REQ's answer, never before the closer;
+ * the home rank answers itself by no message.  A closer inside the window
+ * commits as on a live descriptor, and the decision then gives the unit
+ * back, as it does with no request out. */
+static void home_unit(int how) {
+  static const char *const names[HOME_KINDS] = {
+      "the home rank's own request closes last on the unit its round deferred",
+      "the home rank's own request closes first on the unit its round "
+      "deferred",
+      "the home rank's own request closed inside the window: the unit given "
+      "back",
+      "no request out on the home rank: the unit given back"};
+  begin(names[how], GUID_SIZED, true);
+  round_baseline();
+  g_poison = true;
+  if (how != HOME_IDLE) {
+    home_read_out();
+  }
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  if (how == HOME_CLOSER_IN_WINDOW) {
+    arm_window(arts_db_token(g_db), unit_charged_closer_runs);
+  } else if (how != HOME_CLOSER_LAST) {
+    arm_window(arts_db_token(g_db), unit_charged);
+  }
+  destroy_arrives();
+  if (how != HOME_CLOSER_LAST) {
+    window_reached();
+  }
+  bool deferred = how == HOME_CLOSER_LAST || how == HOME_CLOSER_FIRST;
+  if (g_n_deferred != (deferred ? 1u : 0u) ||
+      owed_in(read_word()) != deferred) {
+    fail("the home rank's decision did not defer exactly a request out");
+  }
+  check_notices(g_db, 0, 1, (const unsigned int[]){REQ},
+                (const uint32_t[]){deferred ? 3u : 2u});
+  arts_shared_release(&held);
+  if (how == HOME_CLOSER_FIRST) {
+    home_answered();
+    if (g_gives != g_gives0 || due_now(g_db) != 1u || g_deleted != 0) {
+      fail("the round ended at the home rank's closer with REQ's answer "
+           "owed");
+    }
+    answer_notice(0);
+  } else if (how == HOME_CLOSER_LAST) {
+    answer_notice(0);
+    if (g_gives != g_gives0 || due_now(g_db) != 1u || g_deleted != 0) {
+      fail("the round ended with the home rank's own request out");
+    }
+    home_answered();
+  } else {
+    answer_notice(0);
+  }
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 0 || g_n_gone != 0u) {
+    fail("the home rank answered itself by a message");
+  }
+  rounds_over(1u);
+  end_dropped(how == HOME_CLOSER_IN_WINDOW ? 1 : 0);
+}
+
+/* The home rank's own request, its readers served by the cover, closed by
+ * GONE on the unit its round deferred: from the holder, whose lookup found
+ * its copy retired by the notice, or (VAL·OWNER) the GONE the home rank sends
+ * itself when it redirects that request to its own rank on the retired home,
+ * echoing the landing the request advertised. */
+static void home_unit_gone(bool self) {
+  begin(self ? "the home rank's own request closed by the GONE it sends "
+               "itself, on the deferred unit"
+             : "the home rank's own request closed by GONE from the holder, "
+               "on the deferred unit",
+        GUID_SIZED, true);
+  round_baseline();
+  g_poison = true;
+  home_read_out();
+  cover();
+  arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  destroy_arrives();
+  arts_shared_release(&held);
+  if (g_n_deferred != 1u) {
+    fail("the home rank's decision did not defer its unit");
+  }
+  answer_notice(0);
+  if (g_gives != g_gives0 || due_now(g_db) != 1u || g_deleted != 0) {
+    fail("the round ended with the home rank's own request out");
+  }
+  if (self) {
+#if defined(ARTS_VALIDITY_VAL)
+    const struct arts_msg_snapshot_redirect_packet_s *r =
+        (const struct arts_msg_snapshot_redirect_packet_s *)sent(HOP_TYPE, 0);
+    const struct arts_rdzv_landing_s fwd = {.addr = r->rdzv.addr,
+                                            .key = r->rdzv.key,
+                                            .txid = r->rdzv.txid,
+                                            .cookie = r->rdzv.cookie};
+    arts_send_db_snapshot_redirect(g_db, HOME, HOME, &fwd, r->token);
+#endif
+  } else {
+    gone_arrives();
+  }
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 0 ||
+      g_n_gone != (self ? 1u : 0u)) {
+    fail("the GONE or the home rank's answer was miscounted");
+  }
+  g_landing_why = "GONE left the landing its request drew";
+  rounds_over(1u);
+  end_dropped(1);
+}
+
+#ifdef ARTS_VALIDITY_VAL
+/* At the send of the home rank's next window, after its closer opened it and
+ * served the previous cohort and the send drew its landing, before it looks
+ * at the home: the cover serves the window's reader, its block is destroyed
+ * (the readers' releases precede it), the destroy frame defers the home
+ * rank's unit to that window, and the roster's answer leaves that unit the
+ * round's last. */
+static void destroy_before_next_send(void) {
+  uint64_t w = read_word();
+  if (!read_out(w) || VREQ_GROUP(w) == 0u || VREQ_NEXT(w) != 0u) {
+    fail("the next window was not open with its reader on it at its send");
+  }
+  cover();
+  destroy_arrives();
+  w = read_word();
+  if (g_n_deferred != 1u || !read_out(w) || !owed_in(w)) {
+    fail("the destroy frame did not defer the home rank's unit to the next "
+         "window");
+  }
+  answer_notice(0);
+  if (due_now(g_db) != 1u || g_gives != g_gives0 || g_deleted != 0) {
+    fail("the round ended before the next window's closer");
+  }
+}
+
+/* The home rank's next window, which a window's answer opens for a reader
+ * parked meanwhile and sends after serving the previous cohort, finds its
+ * home retired by a destroy that the unit's cover made legal: the send is
+ * answered GONE inline, which ends the landing the send drew, closes the
+ * request quietly and consumes the home rank's deferred unit, so that the
+ * round ends there, once; the request's count is the descriptor's last,
+ * dropped once inside the send, and nothing touches the descriptor after
+ * it. */
+static void next_window_sent_on_retired_home(void) {
+  begin("the home rank's next window sent on its home retired by a destroy "
+        "is answered GONE on the deferred unit",
+        GUID_SIZED, true);
+  round_baseline();
+  g_poison = true;
+  home_read_out();
+  acquire(DB_MODE_RO);
+  if (g_n_gone != 0u || g_wakes != 0) {
+    fail("the home's readers were served or answered before the answer");
+  }
+  g_at_draw = destroy_before_next_send;
+  home_answered();
+  if (g_at_draw != NULL) {
+    g_at_draw = NULL;
+    fail("the next window's request drew no landing");
+  }
+  if (g_deleted != 1) {
+    fail("the request's count was not the descriptor's last, dropped once "
+         "inside its send");
+  }
+  if (g_n_gone != 1u || g_n_deferred != 1u) {
+    fail("the GONE or the deferral was miscounted");
+  }
+  if (count_sent(MSG_DB_CACHE_DESTROY_ACK) != 0 ||
+      count_sent(HOP_TYPE) != 1) {
+    fail("the home rank answered itself by a message, or its next window "
+         "left the rank");
+  }
+  g_landing_why = "the GONE left the landing its send drew";
+  rounds_over(1u);
+  end_dropped(2);
+}
+#endif
+#endif
+
 #if PUBLISHES
 #ifdef ARTS_VALIDITY_INV
 /* REQ's ack to the INVALIDATE that just left, echoing the round's home
@@ -2570,28 +3554,51 @@ static void sweep_rows(void) {
   end(0);
 }
 
-/* ---- a self-send on a retired home descriptor ends the run ----
+/* ---- a self-send on a retired home descriptor ----
  *
- * The caller holds the home's descriptor, which a destroy retired: the
- * self-send reaches arts_db_miss naming the block and its message, after the
- * copy its own count takes (arts_db_on_self) or with none (arts_db_self_live),
- * and neither looks the name up nor runs the body.  The miss cannot return, so
- * each runs in a child. */
+ * The caller holds the home's descriptor, which a destroy retired: a
+ * self-send other than a read request reaches arts_db_miss naming the block
+ * and its message, after the copy its own count takes (arts_db_on_self) or
+ * with none (arts_db_self_live), and neither looks the name up nor runs the
+ * body.  The miss cannot return, so each runs in a child.  A read request
+ * takes the wire's rule instead: it is answered GONE to this rank's own
+ * request, inline. */
+
+#ifdef ARTS_READ_SOURCE_OWNER
+/* The home rank's reader opens its request, takes its count and sends it to
+ * itself; the home is retired after the send drew its landing and before it
+ * looks at the home: GONE answers the request inline, ends that landing, and
+ * with the reader parked on it ends the run naming the block.  (The first
+ * request a reader opens is sent inside its acquire, which its EDT cannot
+ * leave before the send, so no legal destroy precedes it: INV's every
+ * self-sent fetch is such a first request.) */
+static void reader_opens_on_retired_home(void) {
+  g_at_draw = retire;
+  acquire(DB_MODE_RO);
+}
+static void self_read_on_retired_home(void) {
+  begin("a read request the home rank sends itself on a retired home, its "
+        "reader parked, ends the run naming the block",
+        GUID_SIZED, true);
+  char line[160];
+  (void)snprintf(line, sizeof(line),
+                 "data block %lu: a read request found no block, with "
+                 "readers parked on it on rank %u",
+                 (unsigned long)GUID_SIZED, HOME);
+  g_gone_ends_landing = true;
+  expect_fatal_line(reader_opens_on_retired_home, line,
+                    "a self-sent read request on a retired home did not end "
+                    "the run naming the block");
+  g_gone_ends_landing = false;
+  end(0);
+}
+#endif
 
 static void miss_grant_request(void) {
   retire();
   arts_send_db_grant_request(&g_db->cache);
 }
-#ifdef ARTS_VALIDITY_VAL
-static void miss_snapshot_request(void) {
-  retire();
-  arts_send_db_snapshot_request(&g_db->cache);
-}
-#else
-static void miss_inv_request(void) {
-  retire();
-  arts_send_db_inv_request(&g_db->cache, DB_MODE_RO);
-}
+#ifdef ARTS_VALIDITY_INV
 static void miss_inv_invalidate(void) {
   retire();
   arts_send_db_inv_invalidate(g_db, HOME);
@@ -2611,9 +3618,43 @@ static void miss_grant_invalidate(void) {
 }
 #endif
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
-static void miss_snapshot_redirect(void) {
+/* VAL·OWNER: the home sends another rank's read request on to the owner, the
+ * home's own rank, and finds the home retired since.  That is a hop that
+ * finds no block: it is answered GONE to the requester, naming the block and
+ * echoing the request's token and the cookie of the landing it advertised
+ * (REQ's, which the home forwards), with no body run, no miss and no copy of
+ * the home taken (the redirect borrows its caller's count), and the GONE sent
+ * is counted once. */
+#define REDIRECT_TOKEN ((uint64_t)0x5e5e00u)
+static void redirect_to_retired_home(void) {
+  begin("a redirect to the home's own rank on a retired home is answered GONE",
+        GUID_SIZED, true);
+  int copies = g_copy_live_calls;
   retire();
-  arts_send_db_snapshot_redirect(g_db, HOME, REQ, NULL, 0u);
+  /* REQ's read request as the home took it in: its landing and token. */
+  const struct arts_db_snapshot_request_args_s req = {
+      .requester = REQ,
+      .db_guid = GUID_SIZED,
+      .rdzv = {.addr = 0x2000u, .key = 2u, .txid = 77u, .cookie = 0x3000u},
+      .token = REDIRECT_TOKEN,
+  };
+  arts_send_db_snapshot_redirect(g_db, HOME, req.requester, &req.rdzv,
+                                 req.token);
+  const struct arts_msg_gone_packet_s *p =
+      (const struct arts_msg_gone_packet_s *)sent_alone(MSG_DB_GONE, REQ);
+  if (p == NULL || g_sent[0].len != sizeof(*p) || p->header.rank != HOME ||
+      p->db_guid != GUID_SIZED || p->token != req.token ||
+      p->cookie != req.rdzv.cookie) {
+    fail("the redirect was not answered GONE alone, to the requester, naming "
+         "the block and echoing its token and landing");
+  }
+  if (g_copy_live_calls != copies) {
+    fail("the redirect took a copy of the home");
+  }
+  if (g_n_gone != 1u || g_n_deferred != 0u) {
+    fail("the GONE sent was not counted once");
+  }
+  end(0);
 }
 #endif
 
@@ -2623,8 +3664,10 @@ static void self_send_misses(const char *name, const char *what, int copies,
   g_miss_guid = GUID_SIZED;
   g_miss_what = what;
   g_miss_copies = copies;
+  g_refused_unread = true;
   expect_fatal(step, "a self-send on a retired descriptor did not end the run "
                      "at its miss");
+  g_refused_unread = false;
   end(0);
 }
 
@@ -2651,6 +3694,23 @@ int main(void) {
 #endif
   read_reply_without_request(0);
   read_reply_without_request(1);
+  for (int order = 0; order < ORDER_KINDS; order++) {
+    deferred_answer(CLOSE_PACKET, order);
+    deferred_answer(CLOSE_LANDED, order);
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+    deferred_answer(CLOSE_SELF, order);
+#endif
+  }
+#ifdef ARTS_VALIDITY_INV
+  killed_fetch_owed();
+  killed_fetch_in_window();
+#else
+  next_window_in_window();
+#endif
+  notice_twice();
+  gone_without_request();
+  gone_with_readers(false);
+  gone_with_readers(true);
   read_retired();
   read_paired(false);
   read_paired(true);
@@ -2683,6 +3743,14 @@ int main(void) {
   tenure_beside_round(false);
 #endif
   notice_at_cache();
+#ifdef ARTS_READ_SOURCE_OWNER
+  for (int how = 0; how < HOME_KINDS; how++) {
+    home_unit(how);
+  }
+#endif
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
+  next_window_sent_on_retired_home();
+#endif
   refused_far(0);
   refused_far(1);
   taken_in_bare(0);
@@ -2696,12 +3764,10 @@ int main(void) {
   sweep_rows();
   self_send_misses("a grant request on a retired descriptor",
                    "MSG_DB_GRANT_REQUEST", 1, miss_grant_request);
-#ifdef ARTS_VALIDITY_VAL
-  self_send_misses("a snapshot request on a retired descriptor",
-                   "MSG_DB_SNAPSHOT_REQUEST", 1, miss_snapshot_request);
-#else
-  self_send_misses("an INV request on a retired descriptor",
-                   "MSG_DB_INV_REQUEST", 1, miss_inv_request);
+#ifdef ARTS_READ_SOURCE_OWNER
+  self_read_on_retired_home();
+#endif
+#ifdef ARTS_VALIDITY_INV
   self_send_misses("an INV invalidate on a retired descriptor",
                    "MSG_DB_INV_INVALIDATE", 0, miss_inv_invalidate);
 #endif
@@ -2714,8 +3780,21 @@ int main(void) {
                    "MSG_DB_GRANT_INVALIDATE", 0, miss_grant_invalidate);
 #endif
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
-  self_send_misses("a snapshot redirect on a retired descriptor",
-                   "MSG_DB_SNAPSHOT_REDIRECT", 0, miss_snapshot_redirect);
+  redirect_to_retired_home();
+#endif
+  gone_quiet();
+  gone_no_landing();
+#ifdef ARTS_VALIDITY_INV
+  gone_on_killed_fetch();
+#endif
+  for (int order = 0; order < ORDER_KINDS; order++) {
+    deferred_answer(CLOSE_GONE, order);
+  }
+#ifdef ARTS_READ_SOURCE_OWNER
+  home_unit_gone(false);
+#endif
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
+  home_unit_gone(true);
 #endif
   printf("PASS token_axis_pairing_valinv\n");
   return 0;

@@ -95,6 +95,14 @@ static ARTS_ALWAYS_INLINE uint64_t inv_cache_compute_next(
       act = INV_CACHE_ACT_LATE;
       break;
     }
+    if (INV_CACHE_OWED(cur) != 0u) {
+      /* The descriptor was retired: the fetch closes with its chain, none of
+       * it served, and no copy turns VALID. */
+      next &= ~(INV_CACHE_RO_FIELD | INV_CACHE_INFLIGHT_BIT |
+                INV_CACHE_HEAD_FIELD | INV_CACHE_OWED_BIT);
+      act = INV_CACHE_ACT_RETIRED;
+      break;
+    }
     /* The committer takes the whole chain, and the copy turns VALID. */
     next = (cur & ~(INV_CACHE_INFLIGHT_BIT | INV_CACHE_HEAD_FIELD)) |
            INV_CACHE_RO_AT(INV_RO_VALID);
@@ -163,6 +171,30 @@ static ARTS_ALWAYS_INLINE uint64_t inv_cache_compute_next(
     }
     next = (cur & ~INV_CACHE_RW_FIELD) |
            (op == INV_CACHE_OP_RW_COMMIT ? INV_CACHE_RW_AT(INV_RW_SENT) : 0u);
+    break;
+
+  case INV_CACHE_OP_NOTICE:
+    /* A descriptor is told of its destroy once. */
+    if (INV_CACHE_OWED(cur) != 0u) {
+      act = INV_CACHE_ACT_LATE;
+      break;
+    }
+    if (inflight != 0u) {
+      next |= INV_CACHE_OWED_BIT;
+      act = INV_CACHE_ACT_DEFER;
+    }
+    break;
+
+  case INV_CACHE_OP_GONE:
+    if (inflight == 0u) {
+      act = INV_CACHE_ACT_LATE;
+      break;
+    }
+    /* The caller judges the pre-image's chain. */
+    next &= ~(INV_CACHE_RO_FIELD | INV_CACHE_INFLIGHT_BIT |
+              INV_CACHE_HEAD_FIELD | INV_CACHE_OWED_BIT);
+    act = INV_CACHE_OWED(cur) != 0u ? INV_CACHE_ACT_RETIRED
+                                    : INV_CACHE_ACT_GONE;
     break;
 
   default:

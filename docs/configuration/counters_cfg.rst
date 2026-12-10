@@ -593,6 +593,29 @@ hand-back and do not overlap: their sum is every hand-back, and
      - Grants served with the permission alone because the requester's own
        copy was already the current one.
 
+Destroy Meeting a Read Request
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the validation and invalidation arms a read request, or a hop of one, that
+finds no block is answered ``GONE`` and judged at the requester, and a rank
+told of a block's destroy while its read request for that block is out
+answers only once that request has closed.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Counter
+     - Description
+   * - ``NUM_DB_GONE``
+     - ``GONE`` answers this rank sent, one per read request or hop of one
+       that found no block here (one to this rank's own request included).
+   * - ``NUM_DB_NOTICE_DEFERRED``
+     - Destroy answers this rank deferred to the close of its read request
+       out at the time, the home rank's own request included (no notice
+       reaches the home rank: its destroy frame defers the unit it charged
+       for that request).
+
 .. note::
 
    End-to-end wall time is not a counter but the env-gated ``[E2E] <ns>``

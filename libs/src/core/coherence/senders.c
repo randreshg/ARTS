@@ -209,18 +209,20 @@ void arts_send_db_snapshot_request(struct arts_db_cache_s *cache) {
   p.token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
     /* Self-send: the requester's cache is the home's descriptor, on which the
-     * request body runs.  The body can answer the request inline, dropping
-     * the read request's count, which the answer that opened this request for
-     * the next cohort runs under, and still run on: it runs under a count of
-     * its own. */
+     * request body runs, or which GONE answers once it is no longer live.
+     * Either can answer the request inline, dropping the read request's
+     * count, which the answer that opened this request for the next cohort
+     * runs under, so this send is its caller's last access; the body runs on
+     * under a count of its own. */
     struct arts_db_snapshot_request_args_s args = {
         .requester = p.header.rank,
         .db_guid = db_guid,
         .rdzv = rdzv,
         .token = p.token,
     };
-    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_SNAPSHOT_REQUEST",
-                    arts_handler_db_snapshot_request, &args);
+    arts_db_read_on_self(arts_db_of_cache(cache), "MSG_DB_SNAPSHOT_REQUEST",
+                         arts_handler_db_snapshot_request, &args, p.token,
+                         rdzv.cookie);
     return;
   }
   if (!arts_net_send_held_read((int)home_rank, (char *)&p, sizeof(p))) {
@@ -251,8 +253,8 @@ void arts_send_db_snapshot_response(unsigned int requester_rank, uint64_t token,
      * requester rank): the version served is this rank's own copy's, so no
      * bytes move; the answer returns our own unused landing (cookie), or
      * adopts it as storage when the reply says nothing is held, on the
-     * descriptor the token names (a retired one only gets its landing
-     * back). */
+     * descriptor the token names, whose retire, if any, the window's CAS
+     * decides. */
     struct arts_db_snapshot_response_args_s args = {
         .db_guid = db_guid,
         .token = token,
@@ -353,6 +355,45 @@ void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
 #endif
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
+
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+void arts_send_db_notice_owed(struct arts_db_s *db, uint64_t home_token) {
+  arts_guid_t db_guid = db->cache.db_guid;
+  unsigned int home_rank = arts_guid_get_rank(db_guid);
+#ifdef ARTS_READ_SOURCE_OWNER
+  if (home_rank == arts_global_rank_id) {
+    /* The home rank's own request: its cache is the home's descriptor, whose
+     * destroy frame charged the unit this answer consumes. */
+    assert(home_token == arts_db_token(db) &&
+           "the home rank's owed unit is its own round's");
+    arts_db_destroy_finish(db);
+    return;
+  }
+#endif
+  arts_send_db_cache_destroy_ack(home_rank, db_guid, home_token, 0u);
+}
+
+void arts_send_db_gone(unsigned int requester_rank, arts_guid_t db_guid,
+                       uint64_t token, uint64_t cookie) {
+  INCREMENT_NUM_DB_GONE_BY(1);
+  struct arts_msg_gone_packet_s p;
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_GONE);
+  p.db_guid = db_guid;
+  p.token = token;
+  p.cookie = cookie;
+  if (requester_rank == arts_global_rank_id) {
+    /* Self-send of an answer: it acts on the descriptor its token names
+     * under the read request's count, which it drops as its last access.  Its
+     * caller holds no such count (the dispatcher's miss, or VAL·OWNER's
+     * redirect body under a count of its own), or is a self-sent read
+     * request's sender, whose caller may run under the very count this drops
+     * and makes the send its last access (arts_db_read_on_self). */
+    arts_handler_db_gone(&p);
+    return;
+  }
+  arts_transport_send_async((int)requester_rank, (char *)&p, sizeof(p));
+}
+#endif /* the read axis's answers on VAL and INV */
 
 /* The OWNER-only senders (CONFIRM_ACK, SNAPSHOT_REDIRECT) live in
  * coherence/grant_owner.c and coherence/val/owner.c alongside their handlers;

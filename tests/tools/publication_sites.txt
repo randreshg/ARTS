@@ -120,6 +120,15 @@ reference  arts_db_buf_bump_inplace  store  version  1/1  release
 INV.*.*  inv_landed_cb            call  inv_deliver_commit          -/1  -
 INV.*.*  inv_deliver_commit       call  arts_db_buf_install_landed  -/1  -
 INV.*.*  inv_deliver_commit       rmw   cache_state                 1/2  acq_rel  "INV_CACHE_OP_DELIVER"
+# The destroy's answer a rank defers while its fetch is out: the frame that
+# may defer it stores the home token in the head of its descriptor, then its
+# step's exchange that records owed releases the token; the closer whose
+# exchange finds owed acquires it before reading it (the answer's by the
+# DELIVER exchange above, GONE's by the step's).  The step's exchange is also
+# the write axis's claim, commit, give-back and clear.
+INV.*.*  arts_db_notice_defer     call  inv_req_step                -/1  -
+INV.*.*  arts_handler_db_gone     call  inv_req_step                -/1  -
+INV.*.*  inv_req_step             rmw   cache_state                 1/1  acq_rel
 # A covering reader resolves the slot on VALID or on a held grant.  In the
 # park loop a copy that turned valid self-serves on the load alone, with no
 # exchange; a parking exchange releases the reader's node to the committer.
@@ -157,6 +166,13 @@ VAL.*.*  snapshot_landed_cb              call  arts_db_buf_install_landed      -
 VAL.*.*  snapshot_landed_cb              call  arts_db_ro_combine_on_terminal  -/1  -
 VAL.*.*  arts_db_ro_combine_on_terminal  call  val_req_step                    -/1  -
 VAL.*.*  val_req_step                    rmw   req_state                       1/1  acq_rel
+# The same exchange carries the destroy's answer a rank defers while its
+# window is out: the frame that may defer it stores the home token in the
+# cache, then the exchange that records owed releases the token, and the
+# closer whose exchange finds owed (the answer's or GONE's) acquires it
+# before reading it.
+VAL.*.*  arts_db_notice_defer            call  val_req_step                    -/1  -
+VAL.*.*  arts_db_ro_gone                 call  val_req_step                    -/1  -
 # HOME: a release's bytes land in place in the home's buffer and
 # the stamp publishes them; the home and an owner serve reads from it.
 VAL.*.HOME  pub_landed_cb            call  arts_db_buf_bump_inplace  -/1  -
@@ -335,7 +351,6 @@ EXCL.*.*                       arts_db_release_rw                   rmw   cache_
 INV.*.*                        arts_handler_db_inv_invalidate       load  cache_state   -/1  -
 INV.*.*                        arts_handler_db_inv_invalidate       rmw   cache_state   -/1  -
 INV.*.*                        arts_handler_db_inv_invalidate       load  writer_count  -/1  -
-INV.*.*                        inv_req_step                         rmw   cache_state   -/1  -
 EXCL.PURGE.*                   arts_db_destroy_arrived              load  lock_state    -/1  -
 EXCL.PURGE.*                   arts_db_destroy_arrived              rmw   lock_state    -/1  -
 INV.*.*,VAL.*.*                release_write_half                   rmw   version       -/1  -
@@ -531,8 +546,10 @@ reference  arts_cut_open            init   done  -/1  -
 # The destroy round's count shares the name `due`.  The finish's acq_rel
 # read-modify-write is the round's end.  The others carry nothing: the init and
 # the begin's store run before the count is shared, each charge precedes the
-# notice that exposes the answer it counts while the frame's own unit keeps the
-# count above zero, and the sweep runs after every other thread has stopped.
+# notice that exposes the answer it counts, or (the home rank's own unit) the
+# release exchange on the read word that defers it to the closer whose
+# acquire exchange finds it, while the frame's own unit keeps the count above
+# zero, and the sweep runs after every other thread has stopped.
 reference  arts_db_destroy_finish         rmw    due  1/1  acq_rel
 reference  arts_db_destroy_charge         rmw    due  -/1  -
 reference  arts_db_destroy_round_init     init   due  -/1  -

@@ -23,11 +23,18 @@
  *     axis only; the commit and the give-back act only from OPEN;
  *   - a reply or a grant for no request out, and a commit or give-back from
  *     a state other than OPEN, is LATE, leaving the word;
+ *   - the destroy's notice records owed while a fetch is out, kill-marked or
+ *     not, and changes nothing otherwise; a second one is LATE;
+ *   - a reply on owed closes the fetch and its chain, serving nothing and
+ *     leaving no copy valid, kill-marked or not; GONE closes them likewise,
+ *     its act saying whether an answer is owed, and with no fetch out is
+ *     LATE; owed survives a kill mark and the write axis's transitions;
  *   - the chain head carries the reader pool's full index width beside set
  *     request bits;
  *   - an exhaustive walk from the seed words over every operation: no
  *     reachable word has readers parked with no fetch out and no valid copy,
- *     or a fetch out with nobody parked on it, and the spare bits stay clear;
+ *     a fetch out with nobody parked on it, or an answer owed with no fetch
+ *     out to close it, and the spare bits stay clear;
  *
  *   round word (invalidation round):
  *   - a release that reads an idle word claims it (OPEN, and it runs its own
@@ -72,11 +79,12 @@ _Static_assert(INV_CACHE_HEAD_BITS == 29 &&
 static int g_fail;
 
 /* The layout: [ro:2 (63..62) | inflight:1 (61) | rw:2 (60..59) |
- * spare:30 (58..29) | head_ro:29 (28..0)]. */
+ * owed:1 (58) | spare:29 (57..29) | head_ro:29 (28..0)]. */
 #define W(ro, inf, hro, rw)                                                    \
   ((((uint64_t)(ro)) << 62) | (((uint64_t)(inf)) << 61) |                      \
    (((uint64_t)(rw)) << 59) | ((uint64_t)(hro)))
-#define SPARE_BITS ((((uint64_t)1u << 30) - 1u) << 29)
+#define OWED ((uint64_t)1u << 58)
+#define SPARE_BITS ((((uint64_t)1u << 29) - 1u) << 29)
 #define I INV_RW_IDLE
 #define O INV_RW_OPEN
 #define S INV_RW_SENT
@@ -118,7 +126,10 @@ static void check_layout(void) {
   const uint64_t w = W(R_KILL, 1u, 300000000u, S);
   if (INV_CACHE_RO(w) != R_KILL || INV_CACHE_INFLIGHT(w) != 1u ||
       INV_CACHE_RW(w) != S || INV_CACHE_HEAD_RO(w) != 300000000u ||
-      INV_CACHE_HEAD_RO(W(R_VALID, 0u, 0u, O)) != 0u) {
+      INV_CACHE_HEAD_RO(W(R_VALID, 0u, 0u, O)) != 0u ||
+      INV_CACHE_OWED(w) != 0u || INV_CACHE_OWED(w | OWED) != 1u ||
+      INV_CACHE_OWED_BIT != OWED || INV_CACHE_RW(w | OWED) != S ||
+      INV_CACHE_HEAD_RO(w | OWED) != 300000000u) {
     (void)fprintf(stderr, "FAIL inv_compute_next: the header's layout is not "
                           "the word's\n");
     g_fail = 1;
@@ -152,6 +163,7 @@ static void judge(uint64_t pre, int op, uint32_t idx, uint64_t post,
       "the write axis left its three states",
       "a fetch is open while ro is neither REQ nor REQ_KILL",
       "a valid copy has readers parked on it",
+      "an answer is owed with no fetch out to close it",
   };
   static unsigned int reported;
   uint32_t ro = INV_CACHE_RO(post);
@@ -172,6 +184,8 @@ static void judge(uint64_t pre, int op, uint32_t idx, uint64_t post,
     kind = 5;
   } else if (ro == R_VALID && hro != 0u) {
     kind = 6;
+  } else if ((post & OWED) != 0u && inflight == 0u) {
+    kind = 7;
   }
   if (kind < 0) {
     return;
@@ -200,7 +214,8 @@ static void walk(void) {
       {INV_CACHE_OP_DELIVER, 0u},    {INV_CACHE_OP_INVALIDATE, 0u},
       {INV_CACHE_OP_KILL_PURGE, 0u}, {INV_CACHE_OP_RW_CLEAR, 0u},
       {INV_CACHE_OP_RW_CLAIM, 0u},   {INV_CACHE_OP_RW_COMMIT, 0u},
-      {INV_CACHE_OP_RW_GIVE, 0u},
+      {INV_CACHE_OP_RW_GIVE, 0u},    {INV_CACHE_OP_NOTICE, 0u},
+      {INV_CACHE_OP_GONE, 0u},
   };
   g_nseen = 0;
   g_seen[g_nseen++] = W(R_IDLE, 0u, 0u, I);
@@ -352,6 +367,71 @@ int main(void) {
          INV_CACHE_OP_RW_GIVE, 0u, W(R_REQ, 1u, ME, I), INV_CACHE_ACT_LATE);
   expect("a give-back of a sent request is late", W(R_REQ, 1u, ME, S),
          INV_CACHE_OP_RW_GIVE, 0u, W(R_REQ, 1u, ME, S), INV_CACHE_ACT_LATE);
+
+  /* ---- the destroy's notice: owed while a fetch is out ------------------ */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("a notice with a fetch out records owed", W(R_REQ, 1u, ME, rw),
+           INV_CACHE_OP_NOTICE, 0u, W(R_REQ, 1u, ME, rw) | OWED,
+           INV_CACHE_ACT_DEFER);
+    expect("a notice with a kill-marked fetch out records owed",
+           W(R_KILL, 1u, ME, rw), INV_CACHE_OP_NOTICE, 0u,
+           W(R_KILL, 1u, ME, rw) | OWED, INV_CACHE_ACT_DEFER);
+    expect("a notice with no fetch out changes nothing",
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_OP_NOTICE, 0u,
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_NONE);
+    expect("a notice on a valid copy changes nothing", W(R_VALID, 0u, 0u, rw),
+           INV_CACHE_OP_NOTICE, 0u, W(R_VALID, 0u, 0u, rw),
+           INV_CACHE_ACT_NONE);
+    expect("a second notice is late", W(R_REQ, 1u, ME, rw) | OWED,
+           INV_CACHE_OP_NOTICE, 0u, W(R_REQ, 1u, ME, rw) | OWED,
+           INV_CACHE_ACT_LATE);
+  }
+
+  /* ---- the closers with the answer owed, and GONE ---------------------- */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("a reply on owed closes the fetch, no copy valid",
+           W(R_REQ, 1u, ME, rw) | OWED, INV_CACHE_OP_DELIVER, 0u,
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_RETIRED);
+    expect("a kill-marked reply on owed closes the fetch, no copy valid",
+           W(R_KILL, 1u, ME, rw) | OWED, INV_CACHE_OP_DELIVER, 0u,
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_RETIRED);
+    expect("GONE on owed closes the fetch", W(R_REQ, 1u, ME, rw) | OWED,
+           INV_CACHE_OP_GONE, 0u, W(R_IDLE, 0u, 0u, rw),
+           INV_CACHE_ACT_RETIRED);
+    expect("GONE closes the fetch with no answer owed", W(R_REQ, 1u, ME, rw),
+           INV_CACHE_OP_GONE, 0u, W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_GONE);
+    expect("GONE closes a kill-marked fetch", W(R_KILL, 1u, ME, rw),
+           INV_CACHE_OP_GONE, 0u, W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_GONE);
+    expect("GONE closes a fetch whose readers were served",
+           W(R_REQ, 1u, 0u, rw), INV_CACHE_OP_GONE, 0u,
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_GONE);
+    expect("GONE with no fetch out is late", W(R_IDLE, 0u, 0u, rw),
+           INV_CACHE_OP_GONE, 0u, W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_LATE);
+    expect("GONE on a valid copy is late", W(R_VALID, 0u, 0u, rw),
+           INV_CACHE_OP_GONE, 0u, W(R_VALID, 0u, 0u, rw), INV_CACHE_ACT_LATE);
+  }
+  /* owed is the read axis's: a joiner, a kill mark and the write axis keep
+   * it */
+  expect("a reader joins the fetch beside owed", W(R_REQ, 1u, OTH, I) | OWED,
+         INV_CACHE_OP_ACQ_RO, ME, W(R_REQ, 1u, ME, I) | OWED,
+         INV_CACHE_ACT_PARK);
+  expect("an invalidate marks a fetch and keeps owed",
+         W(R_REQ, 1u, ME, I) | OWED, INV_CACHE_OP_INVALIDATE, 0u,
+         W(R_KILL, 1u, ME, I) | OWED, INV_CACHE_ACT_KILL_MARKED);
+  expect("a grant's take keeps owed", W(R_REQ, 1u, ME, S) | OWED,
+         INV_CACHE_OP_RW_CLEAR, 0u, W(R_REQ, 1u, ME, I) | OWED,
+         INV_CACHE_ACT_NONE);
+  expect("axis claim keeps owed", W(R_REQ, 1u, ME, I) | OWED,
+         INV_CACHE_OP_RW_CLAIM, 0u, W(R_REQ, 1u, ME, O) | OWED,
+         INV_CACHE_ACT_WON);
+  expect("commit keeps owed", W(R_REQ, 1u, ME, O) | OWED,
+         INV_CACHE_OP_RW_COMMIT, 0u, W(R_REQ, 1u, ME, S) | OWED,
+         INV_CACHE_ACT_NONE);
+  expect("give-back keeps owed", W(R_REQ, 1u, ME, O) | OWED,
+         INV_CACHE_OP_RW_GIVE, 0u, W(R_REQ, 1u, ME, I) | OWED,
+         INV_CACHE_ACT_NONE);
 
   /* ---- invalidation round ---------------------------------------------- */
   {

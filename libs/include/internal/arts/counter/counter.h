@@ -207,7 +207,16 @@ extern "C" {
    * the returning rank (the home's own idle edge sends nothing).  On the      \
    * grant plane it is RETURN plus FLAG above; under exclusion it is every     \
    * read and write turn a rank other than the home gives back. */             \
-  X(NUM_PURGE_RETURN)
+  X(NUM_PURGE_RETURN)                                                          \
+  /* Num: a block's destroy that meets a read request, on the validation and   \
+   * invalidation arms.  GONE = GONE answers this rank sent, one per read      \
+   * request or hop of one that found no block here (one to this rank's own    \
+   * request included); NOTICE_DEFERRED = destroy answers this rank deferred   \
+   * to the close of its read request out at the time, the home rank's own     \
+   * request included (no notice reaches the home rank: its destroy frame      \
+   * defers the unit it charged for that request). */                          \
+  X(NUM_DB_GONE)                                                               \
+  X(NUM_DB_NOTICE_DEFERRED)
 /* End-to-end wall time is not a counter: it is the env-gated "[E2E] <ns>"
  * stderr marker (rank 0; see runtime.c / shutdown.c), identical
  * across arts/xsocr/ocr-vx. */

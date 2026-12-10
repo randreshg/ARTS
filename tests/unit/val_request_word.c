@@ -1,16 +1,23 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * Truth table of VAL's request word (val_req_compute_next): both request
- * axes and the two reader chains in one word.  The axes are independent: a
- * reader opens a window or joins the next one whatever the write axis holds,
- * an answer serves only its window's cohort and opens the next window for the
- * readers parked since, and a grant's clear touches the write axis only.  The
- * write axis's commit and give-back act only from OPEN; from any other state
- * they, like an answer or grant for no request out, are LATE and leave the
- * word unchanged.  An exhaustive walk from the idle word over every operation
- * checks that no reachable word has a reader parked with no window out
- * (next != 0, ro clear) or a window out with nobody in it (ro set,
- * group == 0), and that the three spare bits stay clear.
+ * axes, the two reader chains and the destroy's owed answer in one word.  The
+ * axes are independent: a reader opens a window or joins the next one
+ * whatever the write axis holds, an answer serves only its window's cohort
+ * and opens the next window for the readers parked since, and a grant's clear
+ * touches the write axis only.  The write axis's commit and give-back act
+ * only from OPEN; from any other state they, like an answer or grant for no
+ * request out, are LATE and leave the word unchanged.  The destroy's notice
+ * records owed while the window is out and changes nothing otherwise; a
+ * second one is LATE.  The window's closers decide from owed: an answer
+ * serves and reopens as above with none owed, and with owed closes the window
+ * and both chains, serving nothing and opening no next window; GONE closes
+ * them likewise, its act saying whether an answer is owed, and with no
+ * window out is LATE.  An exhaustive walk from the idle word over every
+ * operation checks that no reachable word has a reader parked with no window
+ * out (next != 0, ro clear), a window out with nobody in it (ro set,
+ * group == 0), or an answer owed with no window out to close it, and that the
+ * two spare bits stay clear.
  */
 
 #include <stdio.h>
@@ -26,12 +33,13 @@ static uint64_t val_req_compute_next(uint64_t cur, int op, uint32_t idx,
 
 static int g_fail = 0;
 
-/* The layout: [rw:2 (63..62) | ro:1 (61) | spare:3 (60..58) |
+/* The layout: [rw:2 (63..62) | ro:1 (61) | owed:1 (60) | spare:2 (59..58) |
  * group:29 (57..29) | next:29 (28..0)]. */
 #define W(rw, ro, group, next)                                                 \
   ((((uint64_t)(rw)) << 62) | (((uint64_t)(ro)) << 61) |                       \
    (((uint64_t)(group)) << 29) | ((uint64_t)(next)))
-#define SPARE_BITS ((uint64_t)7u << 58)
+#define OWED ((uint64_t)1u << 60)
+#define SPARE_BITS ((uint64_t)3u << 58)
 #define I VREQ_RW_IDLE
 #define O VREQ_RW_OPEN
 #define S VREQ_RW_SENT
@@ -54,7 +62,9 @@ static void expect(const char *what, uint64_t cur, int op, uint32_t idx,
 static void check_layout(void) {
   const uint64_t w = W(S, 1, 300000000u, 7u);
   if (VREQ_RW(w) != S || VREQ_RO(w) != 1u || VREQ_GROUP(w) != 300000000u ||
-      VREQ_NEXT(w) != 7u || VREQ_HEAD_BITS != 29) {
+      VREQ_NEXT(w) != 7u || VREQ_HEAD_BITS != 29 || VREQ_OWED(w) != 0u ||
+      VREQ_OWED(w | OWED) != 1u || VREQ_OWED_BIT != OWED ||
+      VREQ_RO(w | OWED) != 1u || VREQ_GROUP(w | OWED) != 300000000u) {
     (void)fprintf(stderr, "FAIL val_request_word: the header's layout is not "
                           "the word's\n");
     g_fail = 1;
@@ -86,6 +96,7 @@ static void judge(uint64_t pre, int op, uint32_t idx, uint64_t post,
       "a window is out with nobody in it",
       "a spare bit is set",
       "the write axis left its three states",
+      "an answer is owed with no window out to close it",
   };
   static unsigned int reported;
   int kind = -1;
@@ -99,6 +110,8 @@ static void judge(uint64_t pre, int op, uint32_t idx, uint64_t post,
     kind = 3;
   } else if (VREQ_RW(post) > VREQ_RW_SENT) {
     kind = 4;
+  } else if ((post & OWED) != 0u && !VREQ_RO(post)) {
+    kind = 5;
   }
   if (kind < 0) {
     return;
@@ -123,7 +136,7 @@ static void walk(void) {
   } steps[] = {
       {VREQ_OP_ACQ_RO, 1u},   {VREQ_OP_ACQ_RO, 2u},    {VREQ_OP_ANSWER, 0u},
       {VREQ_OP_RW_CLEAR, 0u}, {VREQ_OP_RW_CLAIM, 0u},  {VREQ_OP_RW_COMMIT, 0u},
-      {VREQ_OP_RW_GIVE, 0u},
+      {VREQ_OP_RW_GIVE, 0u},  {VREQ_OP_NOTICE, 0u},    {VREQ_OP_GONE, 0u},
   };
   g_nseen = 0;
   g_seen[g_nseen++] = W(I, 0, 0, 0);
@@ -212,6 +225,53 @@ int main(void) {
          0, W(I, 1, G, ME), VREQ_ACT_LATE);
   expect("a give-back of a sent request is late", W(S, 1, G, 0),
          VREQ_OP_RW_GIVE, 0, W(S, 1, G, 0), VREQ_ACT_LATE);
+
+  /* the destroy's notice: owed recorded while the window is out, whatever
+   * the write axis and the next window's readers hold */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("a notice with the window out records owed", W(rw, 1, G, 0),
+           VREQ_OP_NOTICE, 0, W(rw, 1, G, 0) | OWED, VREQ_ACT_DEFER);
+    expect("a notice records owed beside the next window's readers",
+           W(rw, 1, G, N), VREQ_OP_NOTICE, 0, W(rw, 1, G, N) | OWED,
+           VREQ_ACT_DEFER);
+    expect("a notice with no window out changes nothing", W(rw, 0, 0, 0),
+           VREQ_OP_NOTICE, 0, W(rw, 0, 0, 0), VREQ_ACT_NONE);
+    expect("a second notice is late", W(rw, 1, G, N) | OWED, VREQ_OP_NOTICE,
+           0, W(rw, 1, G, N) | OWED, VREQ_ACT_LATE);
+  }
+
+  /* the closers with the answer owed: the window and both chains close,
+   * nothing served and no next window */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("an answer on owed closes the window", W(rw, 1, G, 0) | OWED,
+           VREQ_OP_ANSWER, 0, W(rw, 0, 0, 0), VREQ_ACT_RETIRED);
+    expect("an answer on owed opens no next window", W(rw, 1, G, N) | OWED,
+           VREQ_OP_ANSWER, 0, W(rw, 0, 0, 0), VREQ_ACT_RETIRED);
+    expect("GONE on owed closes the window", W(rw, 1, G, N) | OWED,
+           VREQ_OP_GONE, 0, W(rw, 0, 0, 0), VREQ_ACT_RETIRED);
+    expect("GONE closes the window with no answer owed", W(rw, 1, G, N),
+           VREQ_OP_GONE, 0, W(rw, 0, 0, 0), VREQ_ACT_GONE);
+    expect("GONE closes a window whose readers were served", W(rw, 1, 0, 0),
+           VREQ_OP_GONE, 0, W(rw, 0, 0, 0), VREQ_ACT_GONE);
+    expect("GONE with no window out is late", W(rw, 0, 0, 0), VREQ_OP_GONE,
+           0, W(rw, 0, 0, 0), VREQ_ACT_LATE);
+  }
+
+  /* owed is the read axis's: a reader parks beside it, and the write axis's
+   * transitions keep it */
+  expect("a reader parks for the next window beside owed",
+         W(I, 1, G, 0) | OWED, VREQ_OP_ACQ_RO, ME, W(I, 1, G, ME) | OWED,
+         VREQ_ACT_PARK);
+  expect("a grant's take keeps owed", W(S, 1, G, N) | OWED, VREQ_OP_RW_CLEAR,
+         0, W(I, 1, G, N) | OWED, VREQ_ACT_NONE);
+  expect("axis claim keeps owed", W(I, 1, G, 0) | OWED, VREQ_OP_RW_CLAIM, 0,
+         W(O, 1, G, 0) | OWED, VREQ_ACT_WON);
+  expect("commit keeps owed", W(O, 1, G, 0) | OWED, VREQ_OP_RW_COMMIT, 0,
+         W(S, 1, G, 0) | OWED, VREQ_ACT_NONE);
+  expect("give-back keeps owed", W(O, 1, G, 0) | OWED, VREQ_OP_RW_GIVE, 0,
+         W(I, 1, G, 0) | OWED, VREQ_ACT_NONE);
 
   walk();
 
