@@ -147,7 +147,7 @@ void arts_handler_db_acquire(void *item, void *args) {
     arts_db_axis_take(db);
     arts_send_db_inv_request(cache, DB_MODE_RO);
     break;
-  default: /* PARK: the fetch's committer will serve us */
+  default: /* PARK: the fetch's reply serves us, or a cover first */
     break;
   }
 }
@@ -254,9 +254,29 @@ uint64_t arts_db_grant_serve_version(struct arts_db_s *db) {
   return atomic_load_explicit(&db->hver, memory_order_acquire);
 }
 
-/* A write permission installed here serves no reader: the readers parked on
- * this rank's fetch wait for its answer. */
-void arts_db_grant_cover(struct arts_db_cache_s *cache) { (void)cache; }
+/* The cover (coherence.h): one CAS takes the readers parked on this rank's
+ * fetch, which acquires their nodes, and they are served from the copy the
+ * permission installed; the fetch stays out until its reply or GONE.  With
+ * nobody parked the acquire load decides and nothing is written: a reader
+ * whose test of the right preceded the install and whose park follows this
+ * load is served by its fetch's reply, which waits for no EDT, or by a later
+ * install's cover. */
+void arts_db_grant_cover(struct arts_db_cache_s *cache) {
+  uint32_t act;
+  uint64_t cur =
+      atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+  uint64_t next;
+  do {
+    next = inv_cache_compute_next(cur, INV_CACHE_OP_COVER, 0u, &act);
+    if (act != INV_CACHE_ACT_COVER) {
+      return;
+    }
+  } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
+                                                  next, memory_order_acq_rel,
+                                                  memory_order_acquire));
+  INCREMENT_NUM_DB_READ_COVERED_BY(1);
+  arts_db_reader_serve_chain(&cache->reader_pool, INV_CACHE_HEAD_RO(cur));
+}
 
 /* arts_db_release_ro: the shared no-op body in coherence.c applies — an INV
  * read release touches no protocol state (a valid copy persists; the EDT's

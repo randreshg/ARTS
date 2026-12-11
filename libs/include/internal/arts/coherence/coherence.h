@@ -876,6 +876,15 @@ _Noreturn
 void arts_db_gone_parked(arts_guid_t db_guid);
 #endif
 
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME) &&           \
+    defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+/* Adds n to the teardown's count of the destroy answers this rank deferred
+ * to a read request and has not sent (coherence.c, the walk's information
+ * line): +1 by the deferring step, -1 by the closer that sends the answer.
+ * Relaxed: the walk reads it only after every other thread stopped. */
+void arts_db_notice_answers_owed_add(int64_t n);
+#endif
+
 /* Shared cache_s construct/destruct sub-helpers.  The per-protocol
  * arts_db_cache_init / arts_db_cache_destructor wrap these, preserving the
  * exact order: protocol field-init runs BEFORE arts_db_cache_common_init on
@@ -1140,7 +1149,14 @@ void arts_db_grant_install(struct arts_db_cache_s *cache);
  * here, or GONE closes it; a word with nobody on its chains is left
  * untouched, and a reader that read the permission before the install and
  * parks after this step is served by its own request, as it was before the
- * install.  INV: nothing; its readers wait for their fetch's answer. */
+ * install, or by a later install's cover.  INV under the HOME read source:
+ * one CAS of the reader word takes the chain parked on the fetch out and
+ * serves it; the fetch stays out, covered, until its reply, which then serves
+ * only the readers parked since, or GONE closes it; a word with nobody parked
+ * is left untouched, and a reader that read the permission before the install
+ * and parks after this step joins or opens a fetch, and is served by its
+ * reply or by a later install's cover.  INV under the OWNER read source:
+ * nothing; its readers wait for their fetch's answer. */
 void arts_db_grant_cover(struct arts_db_cache_s *cache);
 #endif /* shared grant plane */
 

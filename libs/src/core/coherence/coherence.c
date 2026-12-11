@@ -332,6 +332,24 @@ void *arts_db_acquire_local(struct arts_db_cache_s *cache) {
 
 /* ===== Case 7: remote-RO / remote-snapshot path =================== */
 
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3 &&                     \
+    (defined(ARTS_VALIDITY_VAL) ||                                             \
+     (defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME)))
+/* The destroy answers this rank deferred to a read request and has not sent,
+ * for the teardown walk, which reads it after every other thread stopped: the
+ * descriptors that owe them are retired, so the walk cannot find them. */
+static _Atomic(int64_t) g_notice_answers_owed;
+static inline void notice_answers_owed_add(int64_t n) {
+  (void)atomic_fetch_add_explicit(&g_notice_answers_owed, n,
+                                  memory_order_relaxed);
+}
+#ifdef ARTS_VALIDITY_INV
+void arts_db_notice_answers_owed_add(int64_t n) { notice_answers_owed_add(n); }
+#endif
+#elif defined(ARTS_VALIDITY_VAL)
+static inline void notice_answers_owed_add(int64_t n) { (void)n; }
+#endif
+
 #if defined(ARTS_VALIDITY_VAL)
 /* ===== The read path and the request word ============================
  *
@@ -410,19 +428,6 @@ arts_db_acquire_remote_ro(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
   }
   return ARTS_DB_ACQUIRE_PARK;
 }
-
-#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
-/* The destroy answers this rank deferred to a window and has not sent, for
- * the teardown walk, which reads it after every other thread stopped: the
- * descriptors that owe them are retired, so the walk cannot find them. */
-static _Atomic(int64_t) g_notice_answers_owed;
-static inline void notice_answers_owed_add(int64_t n) {
-  (void)atomic_fetch_add_explicit(&g_notice_answers_owed, n,
-                                  memory_order_relaxed);
-}
-#else
-static inline void notice_answers_owed_add(int64_t n) { (void)n; }
-#endif
 
 bool arts_db_ro_combine_on_terminal(struct arts_db_cache_s *cache) {
   uint64_t post;
@@ -1521,12 +1526,20 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
           uint64_t cs =
               atomic_load_explicit(&c->cache_state, memory_order_relaxed);
           /* A parked reader after a quiescent shutdown is an unfinished
-           * acquire.  A writer thread lost between claim and commit, readers
-           * parked with no fetch out, and a fetch out with nobody parked on
-           * it are words no transition makes: always reported. */
+           * acquire.  A writer thread lost between claim and commit and
+           * readers parked with no fetch out are words no transition makes:
+           * always reported.  So is a fetch out with nobody parked on it
+           * where no cover runs (the OWNER read source); under HOME it is a
+           * covered one, whose reply may still have been in flight when the
+           * network stopped. */
           if (INV_CACHE_RW(cs) == INV_RW_OPEN ||
+#ifdef ARTS_READ_SOURCE_HOME
+              (INV_CACHE_HEAD_RO(cs) != 0u && INV_CACHE_INFLIGHT(cs) == 0u)
+#else
               (INV_CACHE_HEAD_RO(cs) != 0u) !=
-                  (INV_CACHE_INFLIGHT(cs) != 0u)) {
+                  (INV_CACHE_INFLIGHT(cs) != 0u)
+#endif
+          ) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu reader word rests where "
                        "nothing serves it (word=%llx)",
                        (unsigned long)c->db_guid, (unsigned long long)cs);
@@ -1845,10 +1858,11 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
       }
     }
   }
-#ifdef ARTS_VALIDITY_VAL
-  /* Information, never a verdict: a covered window can still be out when its
-   * block's destroy reaches the rank, and the shutdown can cut its answer, so
-   * the destroy's answer deferred to it is never sent. */
+#if defined(ARTS_VALIDITY_VAL) ||                                              \
+    (defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME))
+  /* Information, never a verdict: a covered read request can still be out
+   * when its block's destroy reaches the rank, and the shutdown can cut its
+   * answer, so the destroy's answer deferred to it is never sent. */
   int64_t answers_owed =
       atomic_load_explicit(&g_notice_answers_owed, memory_order_relaxed);
   if (answers_owed != 0) {
@@ -1944,6 +1958,8 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
 #elif defined(ARTS_VALIDITY_INV)
   uint64_t s =
       atomic_load_explicit(&db->cache.cache_state, memory_order_relaxed);
+  /* A fetch out is one open read request, whether or not a cover took its
+   * readers. */
   open += INV_CACHE_INFLIGHT(s);
   open += (INV_CACHE_RW(s) == INV_RW_SENT) ? 1u : 0u;
   open +=

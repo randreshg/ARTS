@@ -30,10 +30,13 @@
  * Invariants of the reader word (the arbiters keep them):
  *   - a fetch is open (inflight) exactly while ro is REQ or REQ_KILL, so at
  *     most one read reply is in flight per rank;
- *   - a chain is parked exactly while a fetch is open: the reader that opens
- *     a fetch parks in the same CAS, and only the fetch's reply takes the
- *     chain, so a VALID copy has an empty chain and a covering acquire is a
- *     pure load;
+ *   - a chain is parked only while a fetch is open: the reader that opens a
+ *     fetch parks in the same CAS, and the chain is taken by the fetch's
+ *     reply or, under the HOME read source, by the cover of a write
+ *     permission installed on this rank (arts_db_grant_cover), which leaves
+ *     the fetch open with nobody parked on it until that reply or GONE
+ *     closes it; so a VALID copy has an empty chain and a covering acquire
+ *     is a pure load;
  *   - a second INVALIDATE on a kill-marked fetch is unreachable: the ack it
  *     owes keeps the round that marked it open, and rounds serialize.
  */
@@ -76,8 +79,9 @@ extern "C" {
  *              committed) or SENT.  Only the thread whose claim moved it to
  *              OPEN commits or gives back that OPEN; only the grant closes a
  *              SENT.  The two axes are independent: a reader opens or joins a
- *              fetch whatever rw holds, and a grant serves the parked writers
- *              alone.
+ *              fetch whatever rw holds, and the grant's clear of rw serves
+ *              the parked writers alone (the cover, where the read source
+ *              has one, is a step of its own on the chain).
  *   owed     = the answer to the block's destroy notice waits for the open
  *              fetch: set only while inflight is set, by the CAS that defers
  *              the answer (the notice's, or the home rank's own destroy
@@ -87,10 +91,10 @@ extern "C" {
  *              reader pool (0 = empty), as wide as the pool's index space.
  *              The head lives IN the word so parking IS the acquire's own
  *              decision CAS (a parked node can never miss the fetch it
- *              joined) and the publishing CAS grabs the whole chain in the
- *              same atom (the committer owns exactly its fetch's cohort and
- *              serves it as the continuation of its own transition, however
- *              late that runs).
+ *              joined) and the publishing CAS, or a cover's, grabs the whole
+ *              chain in the same atom (its committer owns exactly the cohort
+ *              it took and serves it as the continuation of its own
+ *              transition, however late that runs).
  *
  * The WRITER plane is not here.  Write ownership is the migrating grant
  * (coherence/grant.c): this rank's writers and its possession of the grant
@@ -251,15 +255,16 @@ struct arts_db_inv_pub_s {
 struct arts_db_cache_s {
   /* Reader plane (INV_CACHE_*), and the write axis (INV_CACHE_RW_*).  Every
    * modification is an acq_rel CAS from an acquire load: a parker's CAS
-   * carries its node's fields to the CAS that grabs the chain (DELIVER), and
-   * DELIVER's carries the install it follows to every acquire that then finds
-   * the copy VALID.  The write axis's claim and clear each pair with the
-   * pending_rw stack through a seq_cst fence (arts_db_acquire_remote_rw,
-   * arts_db_grant_rearm), and its clear carries the grant's install on
-   * writer_count (under OWNER, the unconfirmed marker's clear too) to every
-   * later winner of the axis, whose claim acquires it before its re-test
-   * reads writer_count (arts_db_acquire_remote_rw).  The CAS that sets owed
-   * carries notice_home_token to the closing CAS that clears it. */
+   * carries its node's fields to the CAS that grabs the chain (DELIVER, or a
+   * cover), and DELIVER's carries the install it follows to every acquire
+   * that then finds the copy VALID.  The write axis's claim and clear each
+   * pair with the pending_rw stack through a seq_cst fence
+   * (arts_db_acquire_remote_rw, arts_db_grant_rearm), and its clear carries
+   * the grant's install on writer_count (under OWNER, the unconfirmed
+   * marker's clear too) to every later winner of the axis, whose claim
+   * acquires it before its re-test reads writer_count
+   * (arts_db_acquire_remote_rw).  The CAS that sets owed carries
+   * notice_home_token to the closing CAS that clears it. */
   _Atomic(uint64_t) cache_state;
   /* Local writers + the ownership sentinel.  A CAS-loop "increment if > 0"
    * is the whole RW fast path: > 0 means this rank holds the grant.  Every
@@ -505,6 +510,7 @@ struct arts_db_s {
 /* the destroy's answer defers while the fetch is out */
 #define INV_CACHE_OP_NOTICE 10
 #define INV_CACHE_OP_GONE 11      /* the fetch's request found no block */
+#define INV_CACHE_OP_COVER 12     /* a write permission installed here */
 
 #define INV_CACHE_ACT_NONE 0
 #define INV_CACHE_ACT_SELF_SERVE 1   /* covering VALID copy: pure load, run */
@@ -521,6 +527,7 @@ struct arts_db_s {
 #define INV_CACHE_ACT_RETIRED 11
 #define INV_CACHE_ACT_GONE 12        /* closed by GONE with no answer owed */
 #define INV_CACHE_ACT_WON 13
+#define INV_CACHE_ACT_COVER 14       /* took the chain: the caller serves it */
 /* A reply for no request, a commit or give-back of an axis that is not OPEN,
  * or a state no transition reaches: the caller raises. */
 #define INV_CACHE_ACT_LATE 15

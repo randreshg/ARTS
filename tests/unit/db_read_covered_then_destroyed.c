@@ -8,7 +8,8 @@
  * destroys the block.
  *
  * Rank 0 creates a block B homed there, fills it and releases it.  On rank 1
- * an opener E makes two pad EDTs runnable, then readies a reader R {B: RO}:
+ * an opener E makes pad EDTs runnable (two; more in three of the modes
+ * below), then readies a reader R {B: RO}:
  * rank 1 holds no copy and no right, so R parks on a read request of its own,
  * which the run holds (ARTS_REQUEST_DELAY_MS=<n>:drain) until as many EDT
  * bodies have returned on rank 1 as were runnable there at the hold: E and
@@ -17,10 +18,10 @@
  * its install, the cover, and leaves the read request out with nobody on it.
  * R runs while E and the pads still keep its request held, which no answer of
  * that request can have served; E then finds the request out and covered,
- * reading rank 1's request word through a pin of its descriptor.  Once R and
- * W have completed, rank 0 destroys B: its notice reaches rank 1 while the
- * request is still held, and E finds the destroy's answer deferred to the
- * request.
+ * reading the word that holds rank 1's read axis through a pin of its
+ * descriptor.  Once R and W have completed, rank 0 destroys B: its notice
+ * reaches rank 1 while the request is still held, and E finds the destroy's
+ * answer deferred to the request.
  *
  * Default mode: E and the pads return, the request leaves, finds no block at
  * the home (retired before its notice left) and is answered GONE, which closes
@@ -29,6 +30,40 @@
  * them, no landing left; the destroyer on rank 0 requires, where the build
  * counts them, the one round it started ended.  The end follows every EDT's
  * completion.
+ *
+ * answer: no destroy.  Once R and W ran, and W's completion readied a watcher
+ * on rank 1 (under the HOME read source W's release lands its publication in
+ * place in the home's buffer, which the answer reads, and the completion
+ * follows that release's acknowledgement; under OWNER the release lands
+ * nothing there, and the wait is the same), E and the pads return, the
+ * request leaves and the home answers it: the answer finds the request
+ * covered, serves nobody and closes it, and a checker on rank 1 requires the
+ * request closed (INV: the copy valid), R run once and, where the build
+ * counts them, no landing left.  The end follows every EDT's completion.
+ *
+ * rejoin: no destroy.  Once R and W ran the write right leaves rank 1: under
+ * PURGE W's release, rank 1's last hold, hands it back; under RETAIN a writer
+ * X0 {B: RW} on rank 0, which writes nothing, takes it.  E then readies a
+ * reader R2 {B: RO} on rank 1, which finds neither the right nor a copy and
+ * joins the covered request (VAL: its next window; INV: the covered fetch),
+ * opening no request: nothing serves it while the request is held.  Once the
+ * watcher saw W's completion, E and the pads return, the request leaves, and
+ * its answer serves R2 (VAL: the answer opens the next window, whose answer
+ * serves it; INV: the fetch's reply, which under RETAIN X0's round may have
+ * kill-marked, serves it once).
+ * A checker on rank 1, which follows R2's completion, requires the request
+ * closed, R and R2 each run once and, where the build counts them, no landing
+ * left.  The end follows every EDT's completion.
+ *
+ * recover: as rejoin, then E readies a writer W2 {B: RW} on rank 1, whose
+ * write right comes back to rank 1 while the request is still held: its
+ * install covers R2, which runs while the request is still held, and leaves
+ * the request out with nobody on it again; once the watcher saw W's and
+ * W2's completions (W2's release publishes too), its answer serves nobody.
+ * Registered where the right comes back with no round that kill-marks the
+ * covered request: every VAL cell, and INV under PURGE.  (Under INV·RETAIN
+ * X0's release round kill-marks rank 1's covered fetch and X0's ship waits
+ * for that fetch's reply, so W2's write right arrives only after it.)
  *
  * end: E and the pads end the run instead, all three calling the end, which
  * returns to none of them, so the request is still held at the end: the end
@@ -40,7 +75,8 @@
  * covered request is out at the end on a live descriptor, which rank 1's
  * teardown walk must accept.
  *
- * Arguments: [gone|end|live] [bound ms] (gone, 20000).  Needs two ranks.
+ * Arguments: [gone|answer|rejoin|recover|end|live] [bound ms] (gone,
+ * 20000).  Needs two ranks.
  */
 
 #include <stdatomic.h>
@@ -60,16 +96,45 @@
 #define REQ_RANK 1u
 #define WORDS 32u
 #define MARK 0xC0DE00u
-#define PADS 2u
-
-enum { MODE_GONE, MODE_END, MODE_LIVE };
-static const char *const g_mode_names[] = {"gone", "end", "live"};
+enum {
+  MODE_GONE,
+  MODE_ANSWER,
+  MODE_REJOIN,
+  MODE_RECOVER,
+  MODE_END,
+  MODE_LIVE,
+  MODES
+};
+static const char *const g_mode_names[MODES] = {"gone",    "answer", "rejoin",
+                                                "recover", "end",    "live"};
 static int g_mode = MODE_GONE;
 static long g_bound_ms = 20000L;
 
-/* Rank 1: set by R and by W once they ran (release), read by E (acquire). */
+/* Rank 1: counted by R and R2 and set by W once they ran, and set by the
+ * watcher once W's completion (and W2's) satisfied its dependence (release),
+ * read by E and the checker (acquire). */
 static _Atomic(int) g_reader_ran;
+static _Atomic(int) g_reader2_ran;
 static _Atomic(int) g_writer_ran;
+static _Atomic(int) g_writes_done;
+/* The modes whose held request the home answers after W's release (and W2's):
+ * under the HOME read source its publication lands in place in the home's
+ * buffer, which the answer reads, so the request may leave only once those
+ * writers completed; under OWNER a release lands nothing at the home, and the
+ * wait is the same. */
+static bool watches(void) {
+  return g_mode == MODE_ANSWER || g_mode == MODE_REJOIN ||
+         g_mode == MODE_RECOVER;
+}
+/* The pad EDTs that keep rank 1's read request held: each body that returns
+ * on rank 1 while it is held counts toward its release, so a mode keeps as
+ * many pads as the bodies that return before E lets the request go (R, W;
+ * the watcher; R2 and W2 in recover): with E itself, one body more than
+ * those returns.  Every rank derives it from the mode, which every rank reads
+ * from its arguments. */
+static unsigned int pads(void) {
+  return g_mode == MODE_RECOVER ? 5u : watches() ? 3u : 2u;
+}
 /* Rank 1: E's word to the pads (release; the pads acquire). */
 enum { STAGE_HOLD, STAGE_RETURN, STAGE_END };
 static _Atomic(int) g_stage;
@@ -113,10 +178,37 @@ static void failed(const char *what) {
   arts_test_fail();
 }
 
-/* Rank 1's word that holds B's read axis, through E's pin. */
+/* Rank 1's word that holds B's read axis, through E's pin, and what it says
+ * of the read request: out, readers parked on it, the destroy's answer owed
+ * to it. */
 static uint64_t read_word(void) {
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(g_pin);
+#ifdef ARTS_VALIDITY_VAL
   return atomic_load_explicit(&db->cache.req_state, memory_order_acquire);
+#else
+  return atomic_load_explicit(&db->cache.cache_state, memory_order_acquire);
+#endif
+}
+static bool request_out(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_RO(w) != 0u;
+#else
+  return INV_CACHE_INFLIGHT(w) != 0u;
+#endif
+}
+static bool readers_parked(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_GROUP(w) != 0u || VREQ_NEXT(w) != 0u;
+#else
+  return INV_CACHE_HEAD_RO(w) != 0u;
+#endif
+}
+static bool answer_owed_in(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_OWED(w) != 0u;
+#else
+  return INV_CACHE_OWED(w) != 0u;
+#endif
 }
 
 /* Waits, bounded, for `done` to hold; false when the bound passed. */
@@ -141,17 +233,44 @@ static bool both_ran(void) {
   return reader_ran() &&
          atomic_load_explicit(&g_writer_ran, memory_order_acquire) != 0;
 }
-static bool answer_owed(void) { return VREQ_OWED(read_word()) != 0u; }
+static bool answer_owed(void) { return answer_owed_in(read_word()); }
+static bool writes_done(void) {
+  return atomic_load_explicit(&g_writes_done, memory_order_acquire) != 0;
+}
+static bool reader2_ran(void) {
+  return atomic_load_explicit(&g_reader2_ran, memory_order_acquire) != 0;
+}
+/* Rank 1 holds no write right. */
+static bool right_left(void) {
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(g_pin);
+  return atomic_load_explicit(&db->cache.writer_count, memory_order_acquire) ==
+         0u;
+}
+/* A reader parked on the request out, as a reader that joined it after the
+ * cover: VAL, for its next window; INV, on the fetch. */
+static bool joiner_parked(uint64_t w) {
+#ifdef ARTS_VALIDITY_VAL
+  return VREQ_RO(w) != 0u && VREQ_NEXT(w) != 0u;
+#else
+  return INV_CACHE_INFLIGHT(w) != 0u && INV_CACHE_HEAD_RO(w) != 0u;
+#endif
+}
 static bool stage_set(void) {
   return atomic_load_explicit(&g_stage, memory_order_acquire) != STAGE_HOLD;
 }
-/* The read request closed, by GONE, with no answer owed; where the build
- * counts them, every landing this rank drew ended. */
+/* The read request closed, by its answer or GONE, with no answer owed (INV,
+ * by an answer: the copy it made valid); where the build counts them, every
+ * landing this rank drew ended. */
 static bool request_closed(void) {
   uint64_t w = read_word();
-  if (VREQ_RO(w) || VREQ_OWED(w)) {
+  if (request_out(w) || answer_owed_in(w)) {
     return false;
   }
+#ifdef ARTS_VALIDITY_INV
+  if (g_mode == MODE_ANSWER && INV_CACHE_RO(w) != INV_RO_VALID) {
+    return false;
+  }
+#endif
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   return arts_db_landings_outstanding() == 0;
 #else
@@ -165,24 +284,44 @@ static bool round_ended(void) {
 }
 #endif
 
+/* The creator's bytes, which no EDT of the program overwrites. */
+static void reads_creator_bytes(const arts_edt_dep_t *dep, const char *who) {
+  const uint64_t *p = (const uint64_t *)dep->ptr;
+  if (p == NULL) {
+    arts_printf("FAIL: db_read_covered_then_destroyed %s: %s got no storage\n",
+                g_mode_names[g_mode], who);
+    arts_test_fail();
+    return;
+  }
+  for (unsigned int i = 0; i < WORDS; i++) {
+    if (p[i] != MARK + i) {
+      arts_printf("FAIL: db_read_covered_then_destroyed %s: %s did not read "
+                  "the creator's bytes\n",
+                  g_mode_names[g_mode], who);
+      arts_test_fail();
+      return;
+    }
+  }
+}
+
 /* Rank 1.  depv: B (RO) */
 static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)paramv;
   (void)depc;
-  const uint64_t *p = (const uint64_t *)depv[0].ptr;
-  if (p == NULL) {
-    failed("the reader got no storage");
-  } else {
-    for (unsigned int i = 0; i < WORDS; i++) {
-      if (p[i] != MARK + i) {
-        failed("the reader did not read the creator's bytes");
-        break;
-      }
-    }
-  }
-  atomic_store_explicit(&g_reader_ran, 1, memory_order_release);
+  reads_creator_bytes(&depv[0], "the reader");
+  (void)atomic_fetch_add_explicit(&g_reader_ran, 1, memory_order_release);
+}
+
+/* Rank 1, R2.  depv: B (RO) */
+static void reader2(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                    arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  reads_creator_bytes(&depv[0], "the reader that joined the covered request");
+  (void)atomic_fetch_add_explicit(&g_reader2_ran, 1, memory_order_release);
 }
 
 /* Rank 1.  depv: B (RW).  It holds the write turn and writes nothing. */
@@ -193,6 +332,26 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   atomic_store_explicit(&g_writer_ran, 1, memory_order_release);
+}
+
+/* Rank 1, once W (and W2) completed.  depv: their completions' latch */
+static void watcher(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                    arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  atomic_store_explicit(&g_writes_done, 1, memory_order_release);
+}
+
+/* X0 on rank 0 and W2 on rank 1.  depv: B (RW).  Each holds the write turn
+ * and writes nothing. */
+static void quiet_writer(uint32_t paramc, const uint64_t *paramv,
+                         uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
 }
 
 /* Rank 1.  Runnable before the read request is held, it keeps the request
@@ -213,7 +372,8 @@ static void pad(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* Rank 1, after E: the covered request closed and its landing ended. */
+/* Rank 1, after E: the covered request closed and its landing ended; the
+ * reader the cover served was served once. */
 static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                     arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -221,8 +381,19 @@ static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   if (!wait_for(request_closed)) {
-    failed("the covered request was not closed by its answer with the "
-           "destroy's answer sent, or a landing it drew was left");
+    failed(g_mode == MODE_ANSWER
+               ? "the covered request was not closed by its answer, or a "
+                 "landing it drew was left"
+               : "the covered request was not closed by its answer with the "
+                 "destroy's answer sent, or a landing it drew was left");
+  }
+  if (atomic_load_explicit(&g_reader_ran, memory_order_acquire) != 1) {
+    failed("the reader the cover served ran more than once");
+  }
+  if ((g_mode == MODE_REJOIN || g_mode == MODE_RECOVER) &&
+      atomic_load_explicit(&g_reader2_ran, memory_order_acquire) != 1) {
+    failed("the reader that joined the covered request did not run exactly "
+           "once");
   }
   arts_shared_release(&g_pin);
 }
@@ -234,8 +405,8 @@ static void stop(const char *what) {
   arts_shutdown();
 }
 
-/* Rank 1.  paramv: B, the latch of R's and W's completions, the end's latch
- * (default mode) */
+/* Rank 1.  paramv: B, the event R's completion satisfies (and W's, where no
+ * watcher follows W), the end's latch (all but end and live) */
 static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -244,7 +415,8 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t b = (arts_guid_t)paramv[0];
   arts_guid_t rw_done = (arts_guid_t)paramv[1];
   arts_guid_t fin = (arts_guid_t)paramv[2];
-  for (unsigned int k = 0; k < PADS; k++) {
+  arts_guid_t r2_done = NULL_GUID;
+  for (unsigned int k = 0; k < pads(); k++) {
     (void)edt_on(pad, REQ_RANK, 0, NULL, 0, fin);
   }
   /* R's acquire runs inside this call: its read request opens and is held
@@ -257,37 +429,98 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t w = read_word();
-  if (!VREQ_RO(w) || VREQ_GROUP(w) == 0u) {
+  if (!request_out(w) || !readers_parked(w)) {
     stop("the reader did not park on a read request of its own");
     return;
   }
-  /* W's write request leaves; the permission it brings covers R. */
-  arts_guid_t wr = edt_on(writer, REQ_RANK, 0, NULL, 1, rw_done);
+  /* W's write request leaves; the permission it brings covers R.  Where the
+   * home answers the held request after W's release, W's completion (and
+   * W2's) readies the watcher instead of joining the end's latch. */
+  arts_guid_t w_done = NULL_GUID;
+  if (watches()) {
+    w_done = latch_on(REQ_RANK, g_mode == MODE_RECOVER ? 2 : 1);
+  }
+  arts_guid_t wr = edt_on(writer, REQ_RANK, 0, NULL, 1,
+                          w_done != NULL_GUID ? w_done : rw_done);
   arts_add_dependence(b, wr, 0, DB_MODE_RW);
-  if (!wait_for(g_mode == MODE_LIVE ? both_ran : reader_ran)) {
+  if (w_done != NULL_GUID) {
+    arts_guid_t wa = edt_on(watcher, REQ_RANK, 0, NULL, 1, fin);
+    arts_add_dependence(w_done, wa, 0, DB_MODE_NULL);
+  }
+  bool destroys = g_mode == MODE_GONE || g_mode == MODE_END;
+  if (!wait_for(destroys ? reader_ran : both_ran)) {
     stop("the reader was not served while its read request was held");
     return;
   }
   /* The destroy may have reached this rank by now: the answer may be owed. */
   w = read_word();
-  if (!VREQ_RO(w) || VREQ_GROUP(w) != 0u || VREQ_NEXT(w) != 0u ||
-      (g_mode == MODE_LIVE && VREQ_OWED(w))) {
+  if (!request_out(w) || readers_parked(w) ||
+      (!destroys && answer_owed_in(w))) {
     stop("the served reader's request is not out with nobody on it");
     return;
   }
-  if (g_mode != MODE_LIVE) {
+  if (destroys) {
     if (!wait_for(answer_owed)) {
       stop("the destroy's answer was not deferred to the covered request");
       return;
     }
     w = read_word();
-    if (!VREQ_RO(w) || VREQ_GROUP(w) != 0u || VREQ_NEXT(w) != 0u) {
+    if (!request_out(w) || readers_parked(w)) {
       stop("the deferred answer's request is not out with nobody on it");
       return;
     }
   }
-  if (g_mode == MODE_GONE) {
-    (void)edt_on(checker, REQ_RANK, 0, NULL, 0, fin);
+  if (g_mode == MODE_REJOIN || g_mode == MODE_RECOVER) {
+#ifdef ARTS_RETENTION_RETAIN
+    arts_guid_t x0 = edt_on(quiet_writer, HOME_RANK, 0, NULL, 1, fin);
+    arts_add_dependence(b, x0, 0, DB_MODE_RW);
+#endif
+    if (!wait_for(right_left)) {
+      stop("the write right did not leave rank 1");
+      return;
+    }
+    /* The checker follows R2's completion: a body runnable on rank 1 and not
+     * returned would keep a read request rank 1 sends meanwhile (VAL's next
+     * window) held. */
+    r2_done = latch_on(REQ_RANK, 1);
+    arts_guid_t r2 = edt_on(reader2, REQ_RANK, 0, NULL, 1, r2_done);
+    arts_add_dependence(b, r2, 0, DB_MODE_RO);
+    w = read_word();
+    if (reader2_ran() || !joiner_parked(w)) {
+      stop("the reader that came after the right left did not join the "
+           "covered request");
+      return;
+    }
+    if (g_mode == MODE_RECOVER) {
+      arts_guid_t w2 = edt_on(quiet_writer, REQ_RANK, 0, NULL, 1, w_done);
+      arts_add_dependence(b, w2, 0, DB_MODE_RW);
+      if (!wait_for(reader2_ran)) {
+        stop("the reader that joined the covered request was not served by "
+             "the second write permission while the request was held");
+        return;
+      }
+      w = read_word();
+      if (!request_out(w) || readers_parked(w)) {
+        stop("the second permission did not leave the request out with "
+             "nobody on it");
+        return;
+      }
+    }
+  }
+  if (g_mode != MODE_END && g_mode != MODE_LIVE) {
+    /* The home's answer reads its buffer, in which W's publication (and
+     * W2's) lands in place: the request leaves only once their completions,
+     * which follow their acknowledgements, reached this rank. */
+    if (watches() && !wait_for(writes_done)) {
+      stop("the writers' completions did not reach rank 1");
+      return;
+    }
+    if (r2_done != NULL_GUID) {
+      arts_guid_t c = edt_on(checker, REQ_RANK, 0, NULL, 1, fin);
+      arts_add_dependence(r2_done, c, 0, DB_MODE_NULL);
+    } else {
+      (void)edt_on(checker, REQ_RANK, 0, NULL, 0, fin);
+    }
     atomic_store_explicit(&g_stage, STAGE_RETURN, memory_order_release);
     return;
   }
@@ -320,9 +553,18 @@ static void final_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   if (arts_test_status() == 0) {
-    arts_printf("PASS: db_read_covered_then_destroyed gone: the reader was "
-                "served by the cover with its request held, and GONE closed "
-                "the request with the destroy's answer deferred to it\n");
+    static const char *const how[MODES] = {
+        [MODE_GONE] = "GONE closed the request with the destroy's answer "
+                      "deferred to it",
+        [MODE_ANSWER] = "the request's answer closed it serving nobody",
+        [MODE_REJOIN] = "the reader that joined the covered request after "
+                        "the right left was served by the request's answer",
+        [MODE_RECOVER] = "a second write permission served the reader that "
+                         "joined the covered request with its request held",
+    };
+    arts_printf("PASS: db_read_covered_then_destroyed %s: the reader was "
+                "served by the cover with its request held, and %s\n",
+                g_mode_names[g_mode], how[g_mode]);
   }
   arts_shutdown();
 }
@@ -355,16 +597,32 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     ((uint64_t *)p)[i] = MARK + i;
   }
   arts_db_release(b);
-  arts_guid_t rw_done = latch_on(HOME_RANK, 2);
-  /* The end's latch: E, the pads, the checker and the destroyer. */
-  arts_guid_t fin =
-      g_mode == MODE_GONE ? latch_on(HOME_RANK, (int32_t)PADS + 3) : NULL_GUID;
-  if (g_mode != MODE_LIVE) {
+  bool destroys = g_mode == MODE_GONE || g_mode == MODE_END;
+  /* The end's latch: E, the pads, the checker, and the destroyer, which
+   * follows R's and W's completions, or with no destroy R, the watcher, which
+   * follows W's completion (and W2's), and under RETAIN in rejoin and recover
+   * X0; the checker follows R2's completion. */
+  arts_guid_t fin = NULL_GUID;
+  arts_guid_t rw_done = NULL_GUID;
+  if (g_mode == MODE_GONE) {
+    fin = latch_on(HOME_RANK, (int32_t)pads() + 3);
+  } else if (watches()) {
+    int32_t later = 0;
+#ifdef ARTS_RETENTION_RETAIN
+    later = g_mode == MODE_ANSWER ? 0 : 1;
+#endif
+    fin = latch_on(HOME_RANK, (int32_t)pads() + 4 + later);
+    rw_done = fin;
+  }
+  if (rw_done == NULL_GUID) {
+    rw_done = latch_on(HOME_RANK, 2);
+  }
+  if (destroys) {
     uint64_t dpv[1] = {(uint64_t)b};
     arts_guid_t d = edt_on(destroyer, HOME_RANK, 1, dpv, 1, fin);
     arts_add_dependence(rw_done, d, 0, DB_MODE_NULL);
   }
-  if (g_mode == MODE_GONE) {
+  if (fin != NULL_GUID) {
     arts_guid_t f = edt_on(final_edt, HOME_RANK, 0, NULL, 1, NULL_GUID);
     arts_add_dependence(fin, f, 0, DB_MODE_NULL);
   }
@@ -375,10 +633,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 int main(int argc, char **argv) {
   if (argc > 1) {
     int m = 0;
-    while (m < 3 && strcmp(argv[1], g_mode_names[m]) != 0) {
+    while (m < MODES && strcmp(argv[1], g_mode_names[m]) != 0) {
       m++;
     }
-    if (m == 3) {
+    if (m == MODES) {
       arts_printf("FAIL: db_read_covered_then_destroyed: unknown mode %s\n",
                   argv[1]);
       return 1;

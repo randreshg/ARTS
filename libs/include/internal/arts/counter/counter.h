@@ -217,10 +217,11 @@ extern "C" {
    * defers the unit it charged for that request). */                          \
   X(NUM_DB_GONE)                                                               \
   X(NUM_DB_NOTICE_DEFERRED)                                                    \
-  /* Num: write permission serving reads, on the validation arm.  The          \
-   * arrivals of this rank's write permission that served readers parked on    \
-   * its read request (the request's readers and those waiting for its next    \
-   * window), one per arrival that found any; the request stays out and        \
+  /* Num: write permission serving reads, on the validation arm and on the     \
+   * invalidation arm under the HOME read source.  The arrivals of this        \
+   * rank's write permission that served readers parked on its read request    \
+   * (VAL: the request's readers and those waiting for its next window; INV:   \
+   * the fetch's), one per arrival that found any; the request stays out and   \
    * its own answer later serves no one it took. */                            \
   X(NUM_DB_READ_COVERED)
 /* End-to-end wall time is not a counter: it is the env-gated "[E2E] <ns>"

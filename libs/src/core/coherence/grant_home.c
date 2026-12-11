@@ -65,11 +65,11 @@ static void home_response_commit(struct arts_db_s *db, uint64_t home_token) {
    * writer drain turns it into the woken writers' holds. */
   arts_db_grant_install(cache);
 
-  /* The readers parked on this rank's read request, served from the copy
-   * just installed where the arm covers them (VAL; INV's readers still wait
-   * for their fetch's answer).  Before the drain wakes the first writer:
-   * until then the install's hold keeps the right on this rank, so no reader
-   * the cover takes is ordered after a write these bytes lack. */
+  /* The readers parked on this rank's read request (VAL: on the window and
+   * its next window; INV: on the fetch), served from the copy just
+   * installed.  Before the drain wakes the first writer: until then the
+   * install's hold keeps the right on this rank, so no reader the cover
+   * takes is ordered after a write these bytes lack. */
   arts_db_grant_cover(cache);
 
   /* HOME drains + runs NOW (no confirm-ack gate): home serves RO so there is

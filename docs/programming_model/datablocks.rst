@@ -326,9 +326,10 @@ its home, and its name, to the process exit.  A release message sent before the
 destroy may still reach the home after it, since nothing orders the delivery
 of the two messages; the runtime absorbs it.
 No write request can follow a legal destroy, under any coherence protocol,
-and no read request but one of VAL's: a write request's writers wait for its
-grant and a read request's readers for its own answer, so either is out only
-while an acquisition is pending.  Under VAL the arrival of a node's write
+and no read request but one of VAL's and of INV's under the HOME read source:
+a write request's writers wait for its grant and a read request's readers for
+its own answer, so either is out only while an acquisition is pending.  Under
+VAL, and under INV with the HOME read source, the arrival of a node's write
 permission serves the readers parked on the node's read request, which then
 stays out with nobody waiting on it until its own answer closes it, so a
 legal destroy can meet it.  The runtime closes such a request with no error,

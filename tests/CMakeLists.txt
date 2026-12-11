@@ -1744,14 +1744,22 @@ endif()
 # (deferred, the arms' closers differing, and under OWNER the home rank's own
 # request's unit), with GONE and the two counters they bump, and under OWNER a
 # read request the home rank sends itself on a retired home, answered GONE
-# inline as on the wire.  On VAL a write permission's install covers the
-# readers parked on the rank's read request before it wakes the first writer,
-# each cell's install in its own order: the request stays out with nobody on
-# it, a reader parked after that wake is left to its own window, a later
-# permission covers the readers parked since, and the covers that served
-# readers are counted; on VAL·RETAIN·OWNER the home rank's own permission
-# covers the reader of the next window a window's answer opened before that
-# window's request is sent, so a legal destroy can retire the home first.
+# inline as on the wire.  On VAL, and on INV under the HOME read source, a
+# write permission's install covers the readers parked on the rank's read
+# request before it wakes the first writer, each cell's install in its own
+# order: the request stays out with nobody on it, a reader parked after that
+# wake is left to its own request's answer (VAL: its own window; INV: the
+# covered fetch's reply), a later permission covers the readers parked since
+# where the right can come back first, and the covers that served readers are
+# counted; on VAL·RETAIN·OWNER the home rank's own permission covers the
+# reader of the next window a window's answer opened before that window's
+# request is sent, so a legal destroy can retire the home first.  On INV a
+# reader that arrives while a fetch's reply installs is served from the bytes
+# installed, never from the copy before them.  Where the teardown's walk is
+# compiled, the walk accepts a covered request on a live descriptor where the
+# cell covers and reports it under INV·RETAIN·OWNER, and reports a destroy
+# answer still deferred to a request out as information where the teardown
+# counts such answers.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
 endif()
@@ -4885,16 +4893,28 @@ endif()
 # nobody on it.  The block is then destroyed and the notice defers its answer
 # to the request.  By default the request then leaves, finds no block and is
 # answered GONE, which sends the deferred answer: the request closes, its
-# landing ends and the home's round ends, and the end follows every EDT's
-# completion.  `end` ends the run with the request still held, so its
-# teardown reports the answer still deferred, information that is its pass
-# line; `live` destroys nothing and ends the run with the covered request out
-# on a live descriptor, which the teardown's walk accepts.  Those two ends
+# landing ends and the home's round ends.  `answer` destroys nothing: the
+# request leaves and the home's answer, finding it covered, serves nobody and
+# closes it.  `rejoin` destroys nothing: once the write right left rank 1
+# (under PURGE its writer's release hands it back, under RETAIN a writer on
+# rank 0 takes it) a second reader on rank 1 joins the covered request and is
+# served by the request's answer; `recover` then has the right come back to
+# rank 1 while the request is still held, and the install covers that reader:
+# it registers where the right comes back with no round that kill-marks the
+# covered request, every VAL cell and INV under PURGE.  Those four ends follow
+# every EDT's completion.  `end` ends the run with the request still held, so
+# its teardown reports the answer still deferred, information that is its
+# pass line; `live` destroys nothing and ends the run with the covered request
+# out on a live descriptor, which the teardown's walk accepts.  Those two ends
 # follow neither the end callers' completion nor every release's, so the
 # walk's count line is legal there and a violation or a skipped walk is not.
-# The program reads the read axis of VAL's request word, and the hold needs
-# the injection hooks; the two information modes need the teardown's lines.
-if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_DEBUG_INJECTION)
+# The cells whose write permission covers: VAL, and INV under the HOME read
+# source; the program reads the word that holds the cell's read axis, the
+# hold needs the injection hooks, and the two information modes need the
+# teardown's lines.
+if((ARTS_VALIDITY STREQUAL "VAL" OR
+    (ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "HOME")) AND
+   ARTS_DEBUG_INJECTION)
     add_arts_test(db_read_covered_then_destroyed)
     set(_cd_bound 20000)
     set(_cd_timeout 60)
@@ -4902,7 +4922,10 @@ if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_DEBUG_INJECTION)
         set(_cd_bound 50000)
         set(_cd_timeout 300)
     endif()
-    set(_cd_modes gone)
+    set(_cd_modes gone answer rejoin)
+    if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_RETENTION STREQUAL "PURGE")
+        list(APPEND _cd_modes recover)
+    endif()
     if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
         list(APPEND _cd_modes end live)
     endif()
@@ -4910,11 +4933,17 @@ if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_DEBUG_INJECTION)
     set(_cd_info "\\[1:[0-9]+\\] [^\n]*TEARDOWN-INFO: 1 destroy answer\\(s\\) still deferred to a read request out")
     set(_cd_fail_gone "FAIL:" "QUIESCENCE-DEBUG:" "found no block"
         "TEARDOWN-INFO: [0-9]+ destroy answer" "${_cd_skip}")
+    set(_cd_fail_answer ${_cd_fail_gone})
+    set(_cd_fail_rejoin ${_cd_fail_gone})
+    set(_cd_fail_recover ${_cd_fail_gone})
     set(_cd_fail_end "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
         "QUIESCENCE-DEBUG: [^\n]*(queued_edts|ooo)=[1-9]" "found no block"
         "${_cd_skip}")
     set(_cd_fail_live ${_cd_fail_end} "TEARDOWN-INFO: [0-9]+ destroy answer")
     set(_cd_pass_gone "PASS: db_read_covered_then_destroyed gone:")
+    set(_cd_pass_answer "PASS: db_read_covered_then_destroyed answer:")
+    set(_cd_pass_rejoin "PASS: db_read_covered_then_destroyed rejoin:")
+    set(_cd_pass_recover "PASS: db_read_covered_then_destroyed recover:")
     set(_cd_pass_end
         "(PASS: db_read_covered_then_destroyed end:.*${_cd_info}|${_cd_info}.*PASS: db_read_covered_then_destroyed end:)")
     set(_cd_pass_live "PASS: db_read_covered_then_destroyed live:")
@@ -4942,9 +4971,15 @@ if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_DEBUG_INJECTION)
     unset(_cd_skip)
     unset(_cd_info)
     unset(_cd_fail_gone)
+    unset(_cd_fail_answer)
+    unset(_cd_fail_rejoin)
+    unset(_cd_fail_recover)
     unset(_cd_fail_end)
     unset(_cd_fail_live)
     unset(_cd_pass_gone)
+    unset(_cd_pass_answer)
+    unset(_cd_pass_rejoin)
+    unset(_cd_pass_recover)
     unset(_cd_pass_end)
     unset(_cd_pass_live)
 endif()

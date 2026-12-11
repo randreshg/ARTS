@@ -31,10 +31,24 @@
  *     LATE; owed survives a kill mark and the write axis's transitions;
  *   - the chain head carries the reader pool's full index width beside set
  *     request bits;
+ *   - a write permission's cover (an operation only the HOME read source's
+ *     install passes) takes the chain parked on a fetch out and leaves the
+ *     fetch out with nobody parked on it, owed and the write axis as they
+ *     were, whatever the write axis holds; on a kill-marked fetch, which no
+ *     install meets (the round that marked it holds the right away from this
+ *     rank until the fetch's reply acks it), it keeps the mark all the same;
+ *     with nobody parked (no fetch, a valid copy, a covered fetch) it leaves
+ *     the word as it is;
+ *   - a covered fetch is joined by a later reader, answered by a reply that
+ *     serves nobody (then purges, kill-marked), told of the destroy, closed
+ *     on owed, closed quietly by GONE, kill-marked by a round, and its write
+ *     axis moves as any other word's;
  *   - an exhaustive walk from the seed words over every operation: no
  *     reachable word has readers parked with no fetch out and no valid copy,
- *     a fetch out with nobody parked on it, or an answer owed with no fetch
- *     out to close it, and the spare bits stay clear;
+ *     or an answer owed with no fetch out to close it; only the cover leaves
+ *     a fetch out with nobody parked on it where its pre-image had readers
+ *     parked or no fetch out, and every cover takes exactly the chain and
+ *     touches nothing else; the spare bits stay clear;
  *
  *   round word (invalidation round):
  *   - a release that reads an idle word claims it (OPEN, and it runs its own
@@ -158,23 +172,33 @@ static void judge(uint64_t pre, int op, uint32_t idx, uint64_t post,
   static const char *const kinds[] = {
       "a LATE step changed the word",
       "readers are parked with no fetch out and no valid copy",
-      "a fetch is out with nobody parked on it",
+      "a step other than the cover left a fetch out with nobody parked on it",
       "a spare bit is set",
       "the write axis left its three states",
       "a fetch is open while ro is neither REQ nor REQ_KILL",
       "a valid copy has readers parked on it",
       "an answer is owed with no fetch out to close it",
+      "a cover did not take exactly the chain, or touched another field",
   };
   static unsigned int reported;
   uint32_t ro = INV_CACHE_RO(post);
   uint32_t inflight = INV_CACHE_INFLIGHT(post);
   uint32_t hro = INV_CACHE_HEAD_RO(post);
+  bool covered_before =
+      INV_CACHE_INFLIGHT(pre) != 0u && INV_CACHE_HEAD_RO(pre) == 0u;
   int kind = -1;
   if (act == INV_CACHE_ACT_LATE && post != pre) {
     kind = 0;
+  } else if (op == INV_CACHE_OP_COVER &&
+             (INV_CACHE_HEAD_RO(pre) != 0u
+                  ? (post != (pre & ~INV_CACHE_HEAD_FIELD) ||
+                     act != INV_CACHE_ACT_COVER)
+                  : (post != pre || act != INV_CACHE_ACT_NONE))) {
+    kind = 8;
   } else if (hro != 0u && inflight == 0u && ro != R_VALID) {
     kind = 1;
-  } else if (inflight != 0u && hro == 0u) {
+  } else if (inflight != 0u && hro == 0u && !covered_before &&
+             op != INV_CACHE_OP_COVER) {
     kind = 2;
   } else if ((post & SPARE_BITS) != 0u) {
     kind = 3;
@@ -215,7 +239,7 @@ static void walk(void) {
       {INV_CACHE_OP_KILL_PURGE, 0u}, {INV_CACHE_OP_RW_CLEAR, 0u},
       {INV_CACHE_OP_RW_CLAIM, 0u},   {INV_CACHE_OP_RW_COMMIT, 0u},
       {INV_CACHE_OP_RW_GIVE, 0u},    {INV_CACHE_OP_NOTICE, 0u},
-      {INV_CACHE_OP_GONE, 0u},
+      {INV_CACHE_OP_GONE, 0u},       {INV_CACHE_OP_COVER, 0u},
   };
   g_nseen = 0;
   g_seen[g_nseen++] = W(R_IDLE, 0u, 0u, I);
@@ -432,6 +456,69 @@ int main(void) {
   expect("give-back keeps owed", W(R_REQ, 1u, ME, O) | OWED,
          INV_CACHE_OP_RW_GIVE, 0u, W(R_REQ, 1u, ME, I) | OWED,
          INV_CACHE_ACT_NONE);
+
+  /* ---- the cover: a write permission installed on this rank ------------ */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    for (int o = 0; o < 2; o++) {
+      uint64_t owed = o != 0 ? OWED : 0u;
+      expect("a cover takes the chain and leaves the fetch out",
+             W(R_REQ, 1u, ME, rw) | owed, INV_CACHE_OP_COVER, 0u,
+             W(R_REQ, 1u, 0u, rw) | owed, INV_CACHE_ACT_COVER);
+      expect("a cover takes a kill-marked fetch's chain and keeps the mark",
+             W(R_KILL, 1u, ME, rw) | owed, INV_CACHE_OP_COVER, 0u,
+             W(R_KILL, 1u, 0u, rw) | owed, INV_CACHE_ACT_COVER);
+      expect("a cover finds nobody on a covered fetch",
+             W(R_REQ, 1u, 0u, rw) | owed, INV_CACHE_OP_COVER, 0u,
+             W(R_REQ, 1u, 0u, rw) | owed, INV_CACHE_ACT_NONE);
+      expect("a cover finds nobody on a covered kill-marked fetch",
+             W(R_KILL, 1u, 0u, rw) | owed, INV_CACHE_OP_COVER, 0u,
+             W(R_KILL, 1u, 0u, rw) | owed, INV_CACHE_ACT_NONE);
+    }
+    expect("a cover with no fetch out writes nothing", W(R_IDLE, 0u, 0u, rw),
+           INV_CACHE_OP_COVER, 0u, W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_NONE);
+    expect("a cover on a valid copy writes nothing", W(R_VALID, 0u, 0u, rw),
+           INV_CACHE_OP_COVER, 0u, W(R_VALID, 0u, 0u, rw),
+           INV_CACHE_ACT_NONE);
+  }
+  expect("a cover takes a full-width chain", W(R_REQ, 1u, WIDE, S),
+         INV_CACHE_OP_COVER, 0u, W(R_REQ, 1u, 0u, S), INV_CACHE_ACT_COVER);
+
+  /* ---- a covered fetch: out with nobody parked on it ------------------- */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("a reader joins a covered fetch", W(R_REQ, 1u, 0u, rw),
+           INV_CACHE_OP_ACQ_RO, ME, W(R_REQ, 1u, ME, rw), INV_CACHE_ACT_PARK);
+    expect("a reader joins a covered kill-marked fetch",
+           W(R_KILL, 1u, 0u, rw), INV_CACHE_OP_ACQ_RO, ME,
+           W(R_KILL, 1u, ME, rw), INV_CACHE_ACT_PARK);
+    expect("a covered fetch's reply serves nobody and publishes",
+           W(R_REQ, 1u, 0u, rw), INV_CACHE_OP_DELIVER, 0u,
+           W(R_VALID, 0u, 0u, rw), INV_CACHE_ACT_PUBLISH);
+    expect("a covered kill-marked fetch's reply serves nobody, then purges",
+           W(R_KILL, 1u, 0u, rw), INV_CACHE_OP_DELIVER, 0u,
+           W(R_VALID, 0u, 0u, rw), INV_CACHE_ACT_PUBLISH_KILL);
+    expect("an invalidate marks a covered fetch", W(R_REQ, 1u, 0u, rw),
+           INV_CACHE_OP_INVALIDATE, 0u, W(R_KILL, 1u, 0u, rw),
+           INV_CACHE_ACT_KILL_MARKED);
+    expect("a notice with a covered fetch out records owed",
+           W(R_REQ, 1u, 0u, rw), INV_CACHE_OP_NOTICE, 0u,
+           W(R_REQ, 1u, 0u, rw) | OWED, INV_CACHE_ACT_DEFER);
+    expect("a covered fetch's reply on owed closes it",
+           W(R_REQ, 1u, 0u, rw) | OWED, INV_CACHE_OP_DELIVER, 0u,
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_RETIRED);
+    expect("GONE on a covered fetch with owed closes it",
+           W(R_REQ, 1u, 0u, rw) | OWED, INV_CACHE_OP_GONE, 0u,
+           W(R_IDLE, 0u, 0u, rw), INV_CACHE_ACT_RETIRED);
+  }
+  expect("a grant's take beside a covered fetch", W(R_REQ, 1u, 0u, S),
+         INV_CACHE_OP_RW_CLEAR, 0u, W(R_REQ, 1u, 0u, I), INV_CACHE_ACT_NONE);
+  expect("axis claim beside a covered fetch", W(R_REQ, 1u, 0u, I),
+         INV_CACHE_OP_RW_CLAIM, 0u, W(R_REQ, 1u, 0u, O), INV_CACHE_ACT_WON);
+  expect("commit beside a covered fetch", W(R_REQ, 1u, 0u, O),
+         INV_CACHE_OP_RW_COMMIT, 0u, W(R_REQ, 1u, 0u, S), INV_CACHE_ACT_NONE);
+  expect("give-back beside a covered fetch", W(R_REQ, 1u, 0u, O),
+         INV_CACHE_OP_RW_GIVE, 0u, W(R_REQ, 1u, 0u, I), INV_CACHE_ACT_NONE);
 
   /* ---- invalidation round ---------------------------------------------- */
   {

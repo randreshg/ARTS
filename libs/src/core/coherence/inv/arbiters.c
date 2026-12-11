@@ -49,8 +49,10 @@
  * can never miss the fetch it joined, and the publishing CAS grabs the whole
  * chain in the same atom, so the committer owns exactly its fetch's cohort and
  * serves it as the continuation of its own transition, however late that runs.
- * Nothing but that reply serves the chain: the write axis's transitions
- * leave the read plane as they find it.
+ * The one other step that takes the chain is the cover, by a write permission
+ * installed on this rank where the read source calls it: it grabs the chain
+ * the same way and leaves the fetch open, with nobody parked on it, for its
+ * reply.  The write axis's transitions leave the read plane as they find it.
  *
  * self_idx is the caller's pre-written pool node, consumed only by the actions
  * that park it (SEND_RO / PARK).
@@ -72,7 +74,8 @@ static ARTS_ALWAYS_INLINE uint64_t inv_cache_compute_next(
     /* No covering copy: join the open fetch if there is one, else open it,
      * whatever the write axis holds.  A kill-marked fetch is joinable too:
      * its doomed reply still serves the chain once before the reserved purge
-     * retires the copy. */
+     * retires the copy.  So is a covered one: its reply, or a later cover,
+     * serves whoever parked since the cover. */
     if (inflight != 0u) {
       next = (cur & ~INV_CACHE_HEAD_FIELD) |
              (((uint64_t)self_idx & INV_CACHE_HEAD_MASK)
@@ -148,9 +151,21 @@ static ARTS_ALWAYS_INLINE uint64_t inv_cache_compute_next(
       act = INV_CACHE_ACT_LATE;
       break;
     }
-    /* The write axis only: a fetch still out keeps its chain for its own
-     * reply. */
+    /* The write axis only: whoever is parked on a fetch still out stays for
+     * that fetch's reply. */
     next &= ~INV_CACHE_RW_FIELD;
+    break;
+
+  case INV_CACHE_OP_COVER:
+    /* This rank's write permission was just installed: take the chain parked
+     * on the fetch out, for the caller to serve from the copy the permission
+     * brought.  The fetch stays out, kill-marked or not, and owed and the
+     * write axis stay as they are: its reply or GONE closes it, serving
+     * whoever parked since.  With nobody parked the word is left as it is. */
+    if (INV_CACHE_HEAD_RO(cur) != 0u) {
+      next &= ~INV_CACHE_HEAD_FIELD;
+      act = INV_CACHE_ACT_COVER;
+    }
     break;
 
   case INV_CACHE_OP_RW_CLAIM:

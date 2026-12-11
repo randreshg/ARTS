@@ -52,6 +52,15 @@
 /* ===== pure arbiters (private copy — see arbiters.c) ==================== */
 #include "arbiters.c"
 
+/* The teardown's count of the destroy answers deferred to a fetch and not yet
+ * sent, kept where a covered fetch can leave one in a legal run. */
+#if defined(ARTS_READ_SOURCE_HOME) && defined(ARTS_DEBUG_TEARDOWN) &&          \
+    ARTS_LOG_LEVEL >= 3
+#define INV_NOTICE_OWED_COUNT(n) arts_db_notice_answers_owed_add(n)
+#else
+#define INV_NOTICE_OWED_COUNT(n) ((void)0)
+#endif
+
 /* ===== the request axes (shared grant plane hooks) ======================= */
 /* Commit `op` on the reader word; returns the pre-image, *post the image. */
 static ARTS_ALWAYS_INLINE uint64_t inv_req_step(struct arts_db_cache_s *cache,
@@ -102,7 +111,9 @@ void arts_db_rw_req_giveback(struct arts_db_cache_s *cache) {
 }
 
 /* The grant lands (HOME: its install; OWNER: its confirmation) and closes the
- * write axis.  A fetch still out keeps its readers for its own reply. */
+ * write axis.  A fetch still out keeps whoever is parked on it for its own
+ * reply; under HOME the install's cover served, before this clear, every
+ * reader parked until then. */
 void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
   uint64_t post;
   uint32_t act;
@@ -134,6 +145,7 @@ bool arts_db_notice_defer(struct arts_db_s *db, uint64_t home_token) {
   if (act != INV_CACHE_ACT_DEFER) {
     return false;
   }
+  INV_NOTICE_OWED_COUNT(1);
   INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(1);
   return true;
 }
@@ -651,18 +663,25 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
 
 /* Publish + whole-chain grab: install the landed payload (home-issued
  * install-lane version; a stale install retreats and ends its landing), then
- * ONE word CAS takes {REQ->VALID, chain head -> 0} together.  At a rank that
- * holds the write right the reply's version is never above the buffer its
- * writers use, so that buffer stays and the chain reads it.  The kill-marked
- * variant serves its cohort once, then executes the reserved purge and the
- * owed ack — the ack LAST, so the round that killed this fetch cannot finish
- * (and nothing newer can complete) until the doomed serve is done.  A CAS
- * whose pre-image carries owed found the descriptor retired: the fetch
- * closes and the destroy's answer goes, nothing is served, and a landing
- * installed before it is one nothing reads.  The install comes before the
- * CAS because the CAS publishes VALID, which a covering reader then reads
- * with no message.  Runs under the fetch's count, which the CAS closes and
- * the commit drops at its end. */
+ * ONE word CAS takes {REQ->VALID, chain head -> 0} together; on a fetch a
+ * cover served, the chain is whoever parked since, often nobody.  At a rank
+ * that holds the write right the reply's version is never above the buffer
+ * its writers use, so that buffer stays and the chain reads it.  The
+ * kill-marked variant serves its cohort once, then executes the reserved
+ * purge and the owed ack — the ack LAST, so the round that killed this fetch
+ * cannot finish (and nothing newer can complete) until the doomed serve is
+ * done.  A reader that joins a fetch a cover left out past its rank's own
+ * tenure is therefore served nothing older than a release it is ordered
+ * after: the rank keeps its buffer, at its own last release's version or
+ * newer, over which a reply stamped no later installs nothing (a block with
+ * no bytes has no buffer, and nothing to be older), and another rank's
+ * release completes only behind that ack.  A CAS whose pre-image
+ * carries owed found the descriptor retired: the fetch closes and the
+ * destroy's answer goes, nothing is served, and a landing installed before
+ * it is one nothing reads.  The install comes before the CAS because the CAS
+ * publishes VALID, which a covering reader then reads with no message.  Runs
+ * under the fetch's count, which the CAS closes and the commit drops at its
+ * end. */
 static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
                                struct arts_db_buffer_s *landing,
                                uint64_t data_size) {
@@ -684,6 +703,7 @@ static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
   if (act == INV_CACHE_ACT_RETIRED) {
+    INV_NOTICE_OWED_COUNT(-1);
     arts_send_db_notice_owed(db, db->notice_home_token);
     arts_db_axis_drop(db, 1u);
     return;
@@ -824,6 +844,7 @@ void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
     arts_db_gone_parked(p->db_guid);
   }
   if (act == INV_CACHE_ACT_RETIRED) {
+    INV_NOTICE_OWED_COUNT(-1);
     arts_send_db_notice_owed(db, db->notice_home_token);
   }
   arts_db_axis_drop(db, 1u);

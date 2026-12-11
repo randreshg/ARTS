@@ -156,6 +156,13 @@ INV.*.HOME  arts_send_db_inv_deliver    load   hver                      1/1  ac
 # also order it after a landed release; this read is the one the register
 # keeps.  Under RETAIN the function is compiled and not called.
 INV.*.HOME  arts_db_grant_serve_version load   hver                      1/1  acquire
+# A write permission's install covers the fetch out: the cover's exchange
+# takes the readers parked on it and acquires their nodes, as the DELIVER
+# exchange does, and the thread that installed the copy serves them from it;
+# the exchange publishes nothing.  Its load decides alone only when nobody is
+# parked, which orders nothing.
+INV.*.HOME  arts_db_grant_cover         rmw    cache_state               1/1  acquire
+INV.*.HOME  arts_db_grant_cover         load   cache_state               -/1  -
 
 # ---- VAL ----------------------------------------------------------------
 #

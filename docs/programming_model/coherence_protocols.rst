@@ -339,14 +339,16 @@ serves of the other's waiters differs per arm (the grant's bullet below).
 - A reader that arrives while its node can serve it, by its arm's test
   below, is served there and sends nothing.
 - Write permission that reaches the node, a grant, serves the writers parked
-  there.  On VAL it also serves the readers parked on the node's read request:
-  the request's own and those waiting for the one after it, from the copy the
-  grant brought (the node's own copy when it brought none because that was
-  already current), before the writers parked on the write request run.  It
-  closes no request: the read request stays out, with nobody parked on it,
-  until its own answer closes it, and that answer serves none of the readers
-  the grant served.  On INV and EXCL a grant serves no reader: the readers
-  parked on the node's read request stay parked until that request's answer.
+  there.  On VAL, and on INV under the ``HOME`` read source, it also serves
+  the readers parked on the node's read request at the moment it arrives (on
+  VAL the request's own and those waiting for the one after it, on INV the
+  fetch's), from the copy the grant brought (the node's own copy when it
+  brought none because that was already current), before the writers parked
+  on the write request run.  It closes no request: the read request stays
+  out, with nobody parked on it, until its own answer closes it, and that
+  answer serves none of the readers the grant served.  On INV under
+  ``OWNER`` and on EXCL a grant serves no reader: the readers parked on the
+  node's read request stay parked until that request's answer.
 - A node opens a write request only on finding that it holds no write grant
   (on EXCL, no write turn).  A writer that reaches a node holding the grant
   takes its turn there, and so does a writer that parked as the grant arrived,
@@ -369,7 +371,9 @@ read request:
   once the home confirmed it) or, under ``HOME``, is the DB's home.  The
   answer is a copy from the home or, under ``OWNER``, from the holder the
   home redirects the request to, which sends the request back to the home
-  when it no longer has the bytes.
+  when it no longer has the bytes.  Under ``HOME`` a reader already parked on
+  the node's read request when the write right arrives is served by that
+  arrival (see INV below).
 - **EXCL**: the node holds a write turn, a read grant or, under ``RETAIN``,
   the DB's bytes as their owner.  The answer is a read grant, which the home
   gives only in a read phase (see EXCL below); under ``RETAIN`` the owner
@@ -419,9 +423,10 @@ this rule means for each retention of EXCL:
 
 No write request can trail a legal destroy: its writers are still parked
 until its grant, and a destroy issued while an acquire is pending is a
-program error.  Nor can a read request on INV or EXCL, whose readers are
-still parked until its answer, or a fetch on FLUSH, whose one acquirer is.
-On VAL one can: a read request whose readers the arrival of the node's write
+program error.  Nor can a read request on EXCL or on INV under the ``OWNER``
+read source, whose readers are still parked until its answer, or a fetch on
+FLUSH, whose one acquirer is.  On VAL, and on INV under the ``HOME`` read
+source, one can: a read request whose readers the arrival of the node's write
 permission served is still out, with nobody parked on it, and stays out until
 its own answer closes it; the node's answer to the destroy waits for that
 close.
@@ -432,13 +437,14 @@ down is answered with a message that names the block, and the requester
 judges it.  A request that readers are
 parked on, which only a program outside the destroy contract produces, ends
 the run there, with an error naming the block.  A request that nobody is
-parked on, which a legal destroy leaves on VAL as above, is closed with no
-error, and the node's answer to the destroy follows.  Every other request or
-hop of the three arms that finds no block ends the run at the rank that meets
-it, with an error naming the block, as a write request does and, under
-EXCL·RETAIN, a forward to the owner.  Under EXCL·PURGE a request that reaches
-the home's marked lock word before the retire is refused and answered nothing,
-and one that arrives after the retire finds no block and ends the run.
+parked on, which a legal destroy leaves on VAL and on INV under ``HOME`` as
+above, is closed with no error, and the node's answer to the destroy follows.
+Every other request or hop of the three arms that finds no block ends the run
+at the rank that meets it, with an error naming the block, as a write request
+does and, under EXCL·RETAIN, a forward to the owner.  Under EXCL·PURGE a
+request that reaches the home's marked lock word before the retire is refused
+and answered nothing, and one that arrives after the retire finds no block and
+ends the run.
 
 Every arm answers a destroy the same way.  The home that wins the retire
 owes one answer round: it takes one count of its descriptor for the round,
@@ -618,6 +624,58 @@ to the hand-back has been handled.  Under ``OWNER`` the round request is
 control-only and the home is a pure directory that registers readers and
 redirects them to the owner; the call returns only after the round has
 retired every copy the release made stale.
+
+Request combining on INV is one fetch per DB and rank.  A read acquire that
+the node cannot serve (by the test above) parks on the fetch that is out, or
+opens one, whether or not the node's write request is out; the answer to the
+fetch serves the readers parked on it and closes it, leaving the copy valid
+until an invalidation retires it (a fetch that an invalidation round met while
+it was out serves its readers once and leaves no copy).  Under ``HOME`` the
+write permission that answers the write request also serves the readers parked
+on the fetch at the moment it arrives, in one step and from the copy it
+brought (the node's own copy when it brought none because that was already
+current): before the writers parked on the write request are woken.  No
+release that a parked reader is ordered after is newer than that copy, so a
+reader the permission serves misses no release it is ordered after.  It reads
+the node's live buffer, as a reader that arrives while the node holds the
+permission does.  The fetch stays out and is closed by its own answer, which
+serves none of the readers the permission served: it serves those that parked
+after the permission served, installs its bytes only where they are newer than
+the node's own copy, and closes the fetch.  Under ``OWNER`` the write
+permission serves no reader: the readers parked on the fetch wait for its
+answer.
+
+A reader that arrives while the node holds the write right or a valid copy
+(or, under ``HOME``, is the block's home) is served from the node's copy and
+sends nothing.  Any other reader parks on the fetch, or opens it.  Under
+``OWNER`` the answer to the fetch serves it.  Under ``HOME`` it is served by
+whichever comes first, the answer to the fetch or a write permission that
+reaches the node while it is still parked: a reader the permission found
+parked is served by the permission, one that the fetch's answer took before is
+served by that answer, and one that parks after the permission served, because
+its test for the right ran before the permission was installed or because it
+arrives once the permission has left the node, is served by the answer to the
+fetch it joined or by the next permission to reach the node.  INV has no next
+fetch, so such a reader joins the fetch if it is still out, is served from the
+copy the fetch made valid if the fetch has closed, and opens a fetch of its
+own if the fetch has closed and the copy has since been dropped.  A reader that
+joins the fetch after the permission left misses no release it is ordered
+after either: the node keeps its own buffer, at its last release's version or
+newer, over which an answer stamped no later installs nothing (a block with
+no bytes has no buffer, and no bytes to miss), and another
+node's release completes only after the answer to a fetch its invalidation
+round found out has served that fetch's readers.  A program can observe what
+the permission leaving the node means for each retention of INV under
+``HOME``:
+
+- Under ``PURGE`` the right goes back to the home when the node's last write
+  hold is released, so a reader that arrives once it has gone back, while the
+  fetch is still out, joins that fetch; until then a reader reads the node's
+  copy.
+- Under ``RETAIN`` the node keeps the right after its last writer's release
+  until another node's write request revokes it, so a reader that arrives
+  meanwhile reads the node's copy and sends nothing, and one that arrives
+  after the right has shipped joins the fetch if it is still out.
 
 EXCL — queue-fair distributed reader–writer lock
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
