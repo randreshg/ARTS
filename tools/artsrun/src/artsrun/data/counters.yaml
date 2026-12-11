@@ -319,3 +319,8 @@ counters:
     group: 'Destroy meeting a read request'
     unit: count
     help: 'VAL and INV destroy answers this rank deferred to the close of its read request out at the time, the home rank''s own request included (no notice reaches the home rank: its destroy frame defers the unit it charged for that request)'
+
+  NUM_DB_READ_COVERED:
+    group: 'Write permission serving reads'
+    unit: count
+    help: 'VAL arrivals of this rank''s write permission that served readers parked on its read request (the request''s readers and those waiting for its next window), one per arrival that found any; the request stays out, and its own answer later serves no one it took'

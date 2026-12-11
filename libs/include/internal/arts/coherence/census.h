@@ -17,7 +17,12 @@
  * which the serve path knows: a path that installs a permission or a copy
  * transferred from another rank opens a remote serve section around the
  * waiters it serves, and a path that serves them from what this rank already
- * holds (a phase it flips on its own rank included) a local one.  Under the
+ * holds (a phase it flips on its own rank included) a local one.  A covered
+ * reader -- one parked on its rank's read request whom the arrival of the
+ * rank's write permission serves (arts_db_grant_cover) -- is such a waiter of
+ * the install: it counts in the section the install opened, remote for a
+ * permission that came from another rank, and the request it parked on, which
+ * stays out and is answered later, serves it nothing.  Under the
  * PURGE retention the write right belongs to the block's home, so every
  * acquisition on the home rank is a local hit.
  */

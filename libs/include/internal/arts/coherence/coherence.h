@@ -836,14 +836,14 @@ void arts_db_resolve_slot_cached(struct arts_edt_s *edt, unsigned int slot);
 #ifdef ARTS_VALIDITY_VAL
 /* Response-terminal hook of the remote-read combining window, the window's
  * closing CAS, which decides from its own pre-image: with no answer owed it
- * resumes the window's cohort against the now-current buffer, then opens the
- * next window for the readers parked since, or closes the read axis; with the
- * destroy's answer owed (the descriptor retired) it closes the window and
- * its chains, serving and opening nothing, and sends that answer.  Call at
- * every point the response path resumes the on-wire requester, after any
- * install; a call with no window out is fatal.  Returns whether the read
- * axis closed (a re-armed window keeps it open), whose count the caller then
- * drops at its end. */
+ * resumes the window's cohort against the now-current buffer (nobody, once a
+ * cover took it), then opens the next window for the readers parked since, or
+ * closes the read axis; with the destroy's answer owed (the descriptor
+ * retired) it closes the window and its chains, serving and opening nothing,
+ * and sends that answer.  Call at every point the response path resumes the
+ * on-wire requester, after any install; a call with no window out is fatal.
+ * Returns whether the read axis closed (a re-armed window keeps it open),
+ * whose count the caller then drops at its end. */
 bool arts_db_ro_combine_on_terminal(struct arts_db_cache_s *cache);
 /* GONE's closing CAS on the window: it closes the window and its chains;
  * readers parked on it end the run naming the block (arts_db_gone_parked),
@@ -937,7 +937,11 @@ void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
  * nothing else moves the axis until it commits or gives it back.
  * commit: OPEN -> SENT.  giveback: OPEN -> IDLE with nothing to ask for.
  * Either from any other state is fatal: the caller does not hold the OPEN.
- * clear: SENT -> IDLE where a grant lands; it serves no reader.  The axis
+ * clear: SENT -> IDLE where a grant's waiters are taken (under HOME the
+ * commit's drain after the install and, under PURGE, the home's drain of
+ * its own front, where nothing installs; under the OWNER read source the
+ * CONFIRM_ACK); it serves no reader: the install's cover does
+ * (arts_db_grant_cover).  The axis
  * counts: a commit's caller takes the write axis's before it sends the
  * request; clear closes it, and its count passes to the frame that runs the
  * grant. */
@@ -1121,6 +1125,23 @@ void arts_db_grant_return_arrived(
  * RETAIN; the possession bit and that same guard under PURGE).  Possession is
  * never set by an add: an add cannot state the precondition it depends on. */
 void arts_db_grant_install(struct arts_db_cache_s *cache);
+/* The cover: the readers parked on this rank's read request, served by the
+ * write permission the caller just installed, from the copy that install put
+ * in place.  The shared installs call it after the install and before the
+ * first writer the grant serves is woken (under HOME before the commit's
+ * drain, under OWNER before the CONFIRM whose answer wakes them), under the
+ * install's hold and the write request's count: the grant cannot leave this
+ * rank before the cover, so the copy it serves is still the newest, and a
+ * reader ordered after a release of the tenure the grant opens finds the
+ * word holding and does not park.  VAL defines it once, INV per read
+ * source.  VAL: one CAS of the request word takes the window's cohort and
+ * the readers parked for its next window and serves both chains; the window
+ * stays out, covered, until its own answer, which then serves no one taken
+ * here, or GONE closes it; a word with nobody on its chains is left
+ * untouched, and a reader that read the permission before the install and
+ * parks after this step is served by its own request, as it was before the
+ * install.  INV: nothing; its readers wait for their fetch's answer. */
+void arts_db_grant_cover(struct arts_db_cache_s *cache);
 #endif /* shared grant plane */
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)

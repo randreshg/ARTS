@@ -62,16 +62,19 @@ extern "C" {
  *   rw    the write request: IDLE, OPEN (claimed, not yet committed) or SENT.
  *         Only the thread whose claim moved it to OPEN commits or gives back
  *         that OPEN; only the grant closes a SENT.
- *   ro    a read request (the window) is out; then group is non-empty.
+ *   ro    a read request (the window) is out.  Its group is non-empty until
+ *         a write permission installed on this rank covers the window: the
+ *         cover takes group and next, and the window stays out, covered,
+ *         until its own answer or GONE closes it.
  *   owed  the answer to the block's destroy notice waits for the window: set
  *         only while ro is set, by the CAS that defers the answer (the
  *         notice's, or the home rank's own destroy frame), after the
  *         descriptor's retire; the closing CAS that finds it clears it with
  *         the window and sends the answer.
  *   group the window's cohort, fixed when its request left (reader pool
- *         indices); only the window's answer serves it.
+ *         indices); served by the window's answer, or earlier by the cover.
  *   next  readers waiting for the next window, which the window's answer
- *         opens; non-empty only while ro is set.
+ *         opens; served by the cover too; non-empty only while ro is set.
  */
 #define VREQ_HEAD_BITS ARTS_DB_READER_IDX_BITS
 #define VREQ_HEAD_MASK ((uint64_t)((1ULL << VREQ_HEAD_BITS) - 1))
@@ -118,6 +121,7 @@ enum {
   VREQ_OP_RW_CLEAR,  /* SENT -> IDLE where the grant lands */
   VREQ_OP_NOTICE,    /* the destroy's answer defers while the window is out */
   VREQ_OP_GONE,      /* the window's request found no block */
+  VREQ_OP_COVER,     /* a write permission installed here serves the chains */
 };
 enum {
   VREQ_ACT_NONE,
@@ -131,6 +135,9 @@ enum {
    * destroy's answer */
   VREQ_ACT_RETIRED,
   VREQ_ACT_GONE, /* closed by GONE with no answer owed */
+  /* both chains taken, the window left out: serve the pre-image's group and
+   * next from the installed copy */
+  VREQ_ACT_COVER,
   /* a transition from a state that does not allow it (an answer for no
    * request out, a commit or give-back of an axis that is not OPEN): the
    * caller raises it */
@@ -233,11 +240,11 @@ struct arts_db_cache_s {
    * arts_db_grant_rearm).  The write axis's clear also carries the grant's
    * install on writer_count (under OWNER, the unconfirmed marker's clear too)
    * to every later winner of the axis, whose claim acquires it before its
-   * re-test reads writer_count (arts_db_acquire_remote_rw).  An answer's CAS
-   * carries no fact about the bytes it answers with: its committer installed
-   * them and serves the chain it took itself, and every other reader reaches
-   * them through the slot.  The CAS that sets owed carries notice_home_token
-   * to the closing CAS that clears it. */
+   * re-test reads writer_count (arts_db_acquire_remote_rw).  An answer's CAS,
+   * and the cover's, carries no fact about the bytes it serves: its committer
+   * installed them and serves the chains it took itself, and every other
+   * reader reaches them through the slot.  The CAS that sets owed carries
+   * notice_home_token to the closing CAS that clears it. */
   _Atomic(uint64_t) req_state;
   struct arts_db_reader_pool_s reader_pool; /* nodes of the word's chains */
 #ifdef ARTS_READ_SOURCE_OWNER

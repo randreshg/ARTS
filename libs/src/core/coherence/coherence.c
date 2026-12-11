@@ -341,14 +341,20 @@ void *arts_db_acquire_local(struct arts_db_cache_s *cache) {
  * AFTER its park, because the server serves the version current when the
  * request arrives, and any release the reader is ordered after was published
  * before its park.  The read axis never waits on the write axis: a reader
- * opens its window whatever write request the rank has out, and only the
- * window's own answer serves its cohort, so a parked reader waits for
- * messages in flight and for answers no EDT's acquire holds up.
+ * opens its window whatever write request the rank has out.  A write
+ * permission installed on this rank after the park serves it too, from the
+ * copy the permission brought, which no release ordered before the park is
+ * newer than: the cover (arts_db_grant_cover) takes the window's cohort and
+ * the readers parked for the next window in one CAS and leaves the window
+ * out, covered, for its own answer (which serves no one the cover took and
+ * opens the next window for the readers parked since) or GONE to close.  So
+ * a parked reader waits for messages in flight and for answers no EDT's
+ * acquire holds up, whichever of them serves it first.
  *
  * The chains live in the request word (val/types.h), so parking IS the
- * acquire's decision CAS and the answer takes the whole cohort in the CAS
- * that decides it: no reader can miss the request it joined or be served
- * twice. */
+ * acquire's decision CAS, and the answer or the cover takes the chains in
+ * the CAS that decides it: no reader can miss the request it joined or be
+ * served twice. */
 
 /* ---- the arbiter (val/arbiters.c: a pure function of the word) ---------- */
 #include "val/arbiters.c"
@@ -405,6 +411,19 @@ arts_db_acquire_remote_ro(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
   return ARTS_DB_ACQUIRE_PARK;
 }
 
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+/* The destroy answers this rank deferred to a window and has not sent, for
+ * the teardown walk, which reads it after every other thread stopped: the
+ * descriptors that owe them are retired, so the walk cannot find them. */
+static _Atomic(int64_t) g_notice_answers_owed;
+static inline void notice_answers_owed_add(int64_t n) {
+  (void)atomic_fetch_add_explicit(&g_notice_answers_owed, n,
+                                  memory_order_relaxed);
+}
+#else
+static inline void notice_answers_owed_add(int64_t n) { (void)n; }
+#endif
+
 bool arts_db_ro_combine_on_terminal(struct arts_db_cache_s *cache) {
   uint64_t post;
   uint32_t act;
@@ -415,6 +434,7 @@ bool arts_db_ro_combine_on_terminal(struct arts_db_cache_s *cache) {
                (unsigned long)cache->db_guid, (unsigned long long)pre);
   }
   if (act == VREQ_ACT_RETIRED) {
+    notice_answers_owed_add(-1);
     arts_send_db_notice_owed(arts_db_of_cache(cache), cache->notice_home_token);
     return true;
   }
@@ -440,6 +460,7 @@ void arts_db_ro_gone(struct arts_db_cache_s *cache) {
     arts_db_gone_parked(cache->db_guid);
   }
   if (act == VREQ_ACT_RETIRED) {
+    notice_answers_owed_add(-1);
     arts_send_db_notice_owed(arts_db_of_cache(cache), cache->notice_home_token);
   }
 }
@@ -465,6 +486,7 @@ bool arts_db_notice_defer(struct arts_db_s *db, uint64_t home_token) {
   if (act != VREQ_ACT_DEFER) {
     return false;
   }
+  notice_answers_owed_add(1);
   INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(1);
   return true;
 }
@@ -508,6 +530,19 @@ void arts_db_rw_req_clear(struct arts_db_cache_s *cache) {
                "(word=%llx)",
                (unsigned long)cache->db_guid, (unsigned long long)pre);
   }
+}
+
+/* ---- the cover, for the shared grant plane's installs ------------------- */
+void arts_db_grant_cover(struct arts_db_cache_s *cache) {
+  uint64_t post;
+  uint32_t act;
+  uint64_t pre = val_req_step(cache, VREQ_OP_COVER, 0u, &post, &act);
+  if (act != VREQ_ACT_COVER) {
+    return;
+  }
+  INCREMENT_NUM_DB_READ_COVERED_BY(1);
+  arts_db_reader_serve_chain(&cache->reader_pool, VREQ_GROUP(pre));
+  arts_db_reader_serve_chain(&cache->reader_pool, VREQ_NEXT(pre));
 }
 #endif /* the versioned-snapshot read path */
 
@@ -1447,9 +1482,10 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
               atomic_load_explicit(&c->req_state, memory_order_relaxed);
           /* A parked reader is an unfinished acquire: reported after a
            * quiescent shutdown.  A write axis left OPEN has lost its writer
-           * thread; a window out with nobody in it, and a reader parked for
-           * a next window with no window out whose answer opens it, are words
-           * no transition makes: always reported. */
+           * thread, and a reader parked for a next window with no window out
+           * whose answer opens it is a word no transition makes: always
+           * reported.  A window out with nobody in it is a covered one, whose
+           * answer may still have been in flight when the network stopped. */
           if (quiescent && (VREQ_GROUP(rq) != 0u || VREQ_NEXT(rq) != 0u)) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu has a parked read after a "
                        "quiescent shutdown (word=%llx)",
@@ -1457,7 +1493,6 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
             viol++;
           }
           if (VREQ_RW(rq) == VREQ_RW_OPEN ||
-              (VREQ_RO(rq) && VREQ_GROUP(rq) == 0u) ||
               (VREQ_NEXT(rq) != 0u && !VREQ_RO(rq))) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu request word rests where "
                        "nothing serves it (word=%llx)",
@@ -1810,6 +1845,18 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
       }
     }
   }
+#ifdef ARTS_VALIDITY_VAL
+  /* Information, never a verdict: a covered window can still be out when its
+   * block's destroy reaches the rank, and the shutdown can cut its answer, so
+   * the destroy's answer deferred to it is never sent. */
+  int64_t answers_owed =
+      atomic_load_explicit(&g_notice_answers_owed, memory_order_relaxed);
+  if (answers_owed != 0) {
+    ARTS_DEBUG("TEARDOWN-INFO: %lld destroy answer(s) still deferred to a "
+               "read request out",
+               (long long)answers_owed);
+  }
+#endif
   /* Every contributor is printed, so "nothing was left undone" and "work was
    * left undone, and it is why a residue went unreported" read apart -- the
    * two look identical from the violation count alone. */
@@ -1885,6 +1932,7 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
   unsigned int open = 0u;
 #if defined(ARTS_VALIDITY_VAL)
   uint64_t s = atomic_load_explicit(&db->cache.req_state, memory_order_relaxed);
+  /* A covered window is an open read request like any other: one count. */
   open += VREQ_RO(s);
   open += (VREQ_RW(s) == VREQ_RW_SENT) ? 1u : 0u;
 #ifdef ARTS_READ_SOURCE_HOME

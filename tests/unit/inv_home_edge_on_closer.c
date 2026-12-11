@@ -177,6 +177,9 @@ static bool request_waits(void) {
       arts_shared_debug_refs(d->self_cb) != 1) {
     return false;
   }
+  /* The count's relaxed read, made an acquire of the dispatcher's release of
+   * its reference: the handler's put-down of the baton is then ordered before
+   * the releasing writer's claim of it. */
   atomic_thread_fence(memory_order_acquire);
   return true;
 #else

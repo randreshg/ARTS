@@ -13,13 +13,20 @@
  * serves and reopens as above with none owed, and with owed closes the window
  * and both chains, serving nothing and opening no next window; GONE closes
  * them likewise, its act saying whether an answer is owed, and with no
- * window out is LATE.  An exhaustive walk from the idle word over every
- * operation checks that no reachable word has a reader parked with no window
- * out (next != 0, ro clear), a window out with nobody in it (ro set,
- * group == 0), or an answer owed with no window out to close it, and that the
+ * window out is LATE.  The cover, run where a write permission is installed,
+ * takes both chains of a window out and leaves the window out, the write axis
+ * and owed as they are; with nobody on the chains, or no window out, it
+ * writes nothing.  A covered window (out with nobody in its group) is joined
+ * on its next window, answered by serving nobody, and closed by GONE.  An
+ * exhaustive walk from the idle word over every operation checks that no
+ * reachable word has a reader parked with no window out (next != 0, ro
+ * clear) or an answer owed with no window out to close it, that only the
+ * cover empties the group of a window it leaves out, that every cover takes
+ * exactly the chains of a window out and touches nothing else, and that the
  * two spare bits stay clear.
  */
 
+#include <stdbool.h>
 #include <stdio.h>
 
 #include "arts/coherence/val/types.h"
@@ -40,6 +47,7 @@ static int g_fail = 0;
    (((uint64_t)(group)) << 29) | ((uint64_t)(next)))
 #define OWED ((uint64_t)1u << 60)
 #define SPARE_BITS ((uint64_t)3u << 58)
+#define CHAINS (VREQ_GROUP_FIELD | VREQ_NEXT_FIELD)
 #define I VREQ_RW_IDLE
 #define O VREQ_RW_OPEN
 #define S VREQ_RW_SENT
@@ -88,24 +96,34 @@ static int seen(uint64_t w) {
 
 /* Each kind of bad word is reported once, at its first occurrence; the walk
  * goes on, so every kind a broken arbiter reaches is named. */
+static bool covered(uint64_t w) { return VREQ_RO(w) && VREQ_GROUP(w) == 0u; }
+
 static void judge(uint64_t pre, int op, uint32_t idx, uint64_t post,
                   uint32_t act) {
   static const char *const kinds[] = {
       "a LATE step changed the word",
       "a reader is parked with no window out",
-      "a window is out with nobody in it",
+      "a step other than the cover left a window out with nobody in its "
+      "group",
       "a spare bit is set",
       "the write axis left its three states",
       "an answer is owed with no window out to close it",
+      "a cover did not take exactly the chains of a window out, or touched "
+      "the window, the write axis or owed",
   };
   static unsigned int reported;
   int kind = -1;
+  bool takes = VREQ_RO(pre) && (pre & CHAINS) != 0u;
   if (act == VREQ_ACT_LATE && post != pre) {
     kind = 0;
   } else if (VREQ_NEXT(post) != 0u && !VREQ_RO(post)) {
     kind = 1;
-  } else if (VREQ_RO(post) && VREQ_GROUP(post) == 0u) {
+  } else if (op != VREQ_OP_COVER && covered(post) && !covered(pre)) {
     kind = 2;
+  } else if (op == VREQ_OP_COVER &&
+             (takes ? (act != VREQ_ACT_COVER || post != (pre & ~CHAINS))
+                    : (act != VREQ_ACT_NONE || post != pre))) {
+    kind = 6;
   } else if ((post & SPARE_BITS) != 0u) {
     kind = 3;
   } else if (VREQ_RW(post) > VREQ_RW_SENT) {
@@ -137,6 +155,7 @@ static void walk(void) {
       {VREQ_OP_ACQ_RO, 1u},   {VREQ_OP_ACQ_RO, 2u},    {VREQ_OP_ANSWER, 0u},
       {VREQ_OP_RW_CLEAR, 0u}, {VREQ_OP_RW_CLAIM, 0u},  {VREQ_OP_RW_COMMIT, 0u},
       {VREQ_OP_RW_GIVE, 0u},  {VREQ_OP_NOTICE, 0u},    {VREQ_OP_GONE, 0u},
+      {VREQ_OP_COVER, 0u},
   };
   g_nseen = 0;
   g_seen[g_nseen++] = W(I, 0, 0, 0);
@@ -272,6 +291,57 @@ int main(void) {
          W(S, 1, G, 0) | OWED, VREQ_ACT_NONE);
   expect("give-back keeps owed", W(O, 1, G, 0) | OWED, VREQ_OP_RW_GIVE, 0,
          W(I, 1, G, 0) | OWED, VREQ_ACT_NONE);
+
+  /* the cover: a write permission installed here takes the window's cohort
+   * and the readers parked for its next window, and leaves the window out,
+   * whatever the write axis holds */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("a cover takes the window's cohort", W(rw, 1, G, 0),
+           VREQ_OP_COVER, 0, W(rw, 1, 0, 0), VREQ_ACT_COVER);
+    expect("a cover takes the readers parked for the next window",
+           W(rw, 1, 0, N), VREQ_OP_COVER, 0, W(rw, 1, 0, 0), VREQ_ACT_COVER);
+    expect("a cover takes both chains", W(rw, 1, G, N), VREQ_OP_COVER, 0,
+           W(rw, 1, 0, 0), VREQ_ACT_COVER);
+    expect("a cover of a window with nobody on it writes nothing",
+           W(rw, 1, 0, 0), VREQ_OP_COVER, 0, W(rw, 1, 0, 0), VREQ_ACT_NONE);
+    expect("a cover with no window out writes nothing", W(rw, 0, 0, 0),
+           VREQ_OP_COVER, 0, W(rw, 0, 0, 0), VREQ_ACT_NONE);
+    expect("a cover keeps owed", W(rw, 1, G, N) | OWED, VREQ_OP_COVER, 0,
+           W(rw, 1, 0, 0) | OWED, VREQ_ACT_COVER);
+    expect("a cover of a window with nobody on it keeps owed",
+           W(rw, 1, 0, 0) | OWED, VREQ_OP_COVER, 0, W(rw, 1, 0, 0) | OWED,
+           VREQ_ACT_NONE);
+  }
+
+  /* a covered window: a reader joins its next window, never a second
+   * request; its answer serves nobody and opens the next window for the
+   * readers parked since; the notice defers to it; GONE closes it */
+  for (int k = 0; k < 3; k++) {
+    uint32_t rw = rws[k];
+    expect("a reader joins the next window of a covered window",
+           W(rw, 1, 0, 0), VREQ_OP_ACQ_RO, ME, W(rw, 1, 0, ME),
+           VREQ_ACT_PARK);
+    expect("a covered window's answer serves nobody and closes it",
+           W(rw, 1, 0, 0), VREQ_OP_ANSWER, 0, W(rw, 0, 0, 0), VREQ_ACT_SERVE);
+    expect("a covered window's answer opens the next window",
+           W(rw, 1, 0, N), VREQ_OP_ANSWER, 0, W(rw, 1, N, 0),
+           VREQ_ACT_SERVE_SEND);
+    expect("a notice with a covered window out records owed", W(rw, 1, 0, 0),
+           VREQ_OP_NOTICE, 0, W(rw, 1, 0, 0) | OWED, VREQ_ACT_DEFER);
+    expect("a covered window's answer on owed closes it",
+           W(rw, 1, 0, 0) | OWED, VREQ_OP_ANSWER, 0, W(rw, 0, 0, 0),
+           VREQ_ACT_RETIRED);
+    expect("GONE on owed closes a covered window", W(rw, 1, 0, 0) | OWED,
+           VREQ_OP_GONE, 0, W(rw, 0, 0, 0), VREQ_ACT_RETIRED);
+  }
+  /* the write axis's steps leave a covered window as it is */
+  expect("a grant's take leaves a covered window out", W(S, 1, 0, 0),
+         VREQ_OP_RW_CLEAR, 0, W(I, 1, 0, 0), VREQ_ACT_NONE);
+  expect("axis claim beside a covered window", W(I, 1, 0, 0),
+         VREQ_OP_RW_CLAIM, 0, W(O, 1, 0, 0), VREQ_ACT_WON);
+  expect("commit beside a covered window", W(O, 1, 0, N), VREQ_OP_RW_COMMIT,
+         0, W(S, 1, 0, N), VREQ_ACT_NONE);
 
   walk();
 

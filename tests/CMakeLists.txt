@@ -1744,7 +1744,14 @@ endif()
 # (deferred, the arms' closers differing, and under OWNER the home rank's own
 # request's unit), with GONE and the two counters they bump, and under OWNER a
 # read request the home rank sends itself on a retired home, answered GONE
-# inline as on the wire.
+# inline as on the wire.  On VAL a write permission's install covers the
+# readers parked on the rank's read request before it wakes the first writer,
+# each cell's install in its own order: the request stays out with nobody on
+# it, a reader parked after that wake is left to its own window, a later
+# permission covers the readers parked since, and the covers that served
+# readers are counted; on VAL·RETAIN·OWNER the home rank's own permission
+# covers the reader of the next window a window's answer opened before that
+# window's request is sent, so a legal destroy can retire the home first.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
 endif()
@@ -4869,6 +4876,77 @@ if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
             PASS_REGULAR_EXPRESSION "PASS: db_read_while_write_waits"
             FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
     endforeach()
+endif()
+
+# db_read_covered_then_destroyed: rank 1's read request, held
+# (ARTS_REQUEST_DELAY_MS, the count of bodies kept running), is covered by the
+# write permission rank 1 receives: its reader runs while the request is
+# still held, which only the cover can serve, and the request stays out with
+# nobody on it.  The block is then destroyed and the notice defers its answer
+# to the request.  By default the request then leaves, finds no block and is
+# answered GONE, which sends the deferred answer: the request closes, its
+# landing ends and the home's round ends, and the end follows every EDT's
+# completion.  `end` ends the run with the request still held, so its
+# teardown reports the answer still deferred, information that is its pass
+# line; `live` destroys nothing and ends the run with the covered request out
+# on a live descriptor, which the teardown's walk accepts.  Those two ends
+# follow neither the end callers' completion nor every release's, so the
+# walk's count line is legal there and a violation or a skipped walk is not.
+# The program reads the read axis of VAL's request word, and the hold needs
+# the injection hooks; the two information modes need the teardown's lines.
+if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_DEBUG_INJECTION)
+    add_arts_test(db_read_covered_then_destroyed)
+    set(_cd_bound 20000)
+    set(_cd_timeout 60)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_cd_bound 50000)
+        set(_cd_timeout 300)
+    endif()
+    set(_cd_modes gone)
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        list(APPEND _cd_modes end live)
+    endif()
+    set(_cd_skip "teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+    set(_cd_info "\\[1:[0-9]+\\] [^\n]*TEARDOWN-INFO: 1 destroy answer\\(s\\) still deferred to a read request out")
+    set(_cd_fail_gone "FAIL:" "QUIESCENCE-DEBUG:" "found no block"
+        "TEARDOWN-INFO: [0-9]+ destroy answer" "${_cd_skip}")
+    set(_cd_fail_end "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+        "QUIESCENCE-DEBUG: [^\n]*(queued_edts|ooo)=[1-9]" "found no block"
+        "${_cd_skip}")
+    set(_cd_fail_live ${_cd_fail_end} "TEARDOWN-INFO: [0-9]+ destroy answer")
+    set(_cd_pass_gone "PASS: db_read_covered_then_destroyed gone:")
+    set(_cd_pass_end
+        "(PASS: db_read_covered_then_destroyed end:.*${_cd_info}|${_cd_info}.*PASS: db_read_covered_then_destroyed end:)")
+    set(_cd_pass_live "PASS: db_read_covered_then_destroyed live:")
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        foreach(_m IN LISTS _cd_modes)
+            if(_m STREQUAL "gone")
+                set(_name db_read_covered_then_destroyed_${_v})
+            else()
+                set(_name db_read_covered_then_destroyed_${_m}_${_v})
+            endif()
+            arts_add_multinode_test(${_name}
+                COMMAND db_read_covered_then_destroyed ${_m} ${_cd_bound})
+            arts_test_properties(${_name} PROPERTIES
+                LABELS "multinode" TIMEOUT ${_cd_timeout}
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_REQUEST_DELAY_MS=60000:drain"
+                PASS_REGULAR_EXPRESSION "${_cd_pass_${_m}}"
+                FAIL_REGULAR_EXPRESSION "${_cd_fail_${_m}}")
+        endforeach()
+    endforeach()
+    unset(_cd_bound)
+    unset(_cd_timeout)
+    unset(_cd_modes)
+    unset(_cd_skip)
+    unset(_cd_info)
+    unset(_cd_fail_gone)
+    unset(_cd_fail_end)
+    unset(_cd_fail_live)
+    unset(_cd_pass_gone)
+    unset(_cd_pass_end)
+    unset(_cd_pass_live)
 endif()
 
 # db_read_parked_under_write_turn: a rank's read request held at its home

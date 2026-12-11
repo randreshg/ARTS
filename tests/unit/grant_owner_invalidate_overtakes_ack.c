@@ -67,6 +67,7 @@ UNREACHED(void arts_send_db_grant_invalidate(
     const struct arts_rdzv_landing_s *r, uint64_t h, uint64_t t))
 UNREACHED(void arts_db_grant_note_ex_holder(struct arts_db_s *db,
                                             unsigned int r))
+UNREACHED(void arts_db_grant_cover(struct arts_db_cache_s *c))
 UNREACHED(void arts_transport_send_async(int r, char *m, unsigned int n))
 UNREACHED(void *arts_shared_get(arts_shared_ptr_t h))
 

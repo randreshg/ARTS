@@ -30,13 +30,38 @@
  *               retired with no answer owed, and a pairing the teardown
  *               discards (the
  *               count is then the sweep's); opened while the rank's write
- *               request is out, the grant serving the writer alone and an
- *               answer that moves no bytes at the write holder serving the
- *               reader against the holder's buffer; a one-sided answer at
- *               the write holder likewise, the holder's buffer staying; a
- *               reply of each kind (one that moves no bytes, one-sided)
- *               arriving with no request out is fatal;
- *     INV:      a fetch opened while the write request is out, kill-marked
+ *               request is out, and then an answer that moves no bytes, or a
+ *               one-sided one, at the write holder, the holder's buffer
+ *               staying; a reply of each kind (one that moves no bytes,
+ *               one-sided) arriving with no request out is fatal;
+ *     VAL:      the write grant's install covers that request: it serves
+ *               the readers parked on the window and on its next window
+ *               against the installed copy before it wakes the first writer
+ *               (HOME: before the drain; PURGE: before the commit's drain;
+ *               OWNER: before the CONFIRM), the one-sided grant's as the
+ *               one that moves no bytes, counts one cover and each covered
+ *               reader as a remote serve, and leaves the
+ *               window out with nobody on it, whose answer then serves
+ *               nobody and ends its landing; a reader under the installed
+ *               permission is a local hit; the permission leaves and a
+ *               reader joins the covered window's next window, opening no
+ *               request, and a second permission covers it (with nobody
+ *               there, writes nothing); a reader that parks once the first
+ *               writer released and the permission left, inside the
+ *               install's frame at the earliest point the cell allows, is
+ *               not served by that cover but by its own window; a reader
+ *               whose exchange parks while the cover serves joins the next
+ *               window and is served by it; a reader whose test of the right
+ *               ran before the install and that parks after a cover that
+ *               found nobody opens its own request, or joins a covered
+ *               window's next window, and is served by its request's answer
+ *               (OWNER: the holder's own) while the writer holds the turn,
+ *               counted as no cover; a covered window's answer that opens
+ *               the next window before a second permission covers it: one
+ *               request per window, each reader served once;
+ *     INV:      the grant serves the writer alone, the fetch's reply the
+ *               reader against the holder's buffer; a fetch opened while the
+ *               write request is out, kill-marked
  *               by a round, whose reply serves once, purges and acks the
  *               round; (OWNER) opened while the rank's install awaits its
  *               confirmation, the CONFIRM_ACK waking the writer alone;
@@ -84,14 +109,18 @@
  *               (the answer that moves no bytes, the one-sided answer's
  *               pairing callback, under INV·OWNER the holder's self-serve,
  *               and GONE on a request out with nobody parked on it, which
- *               one CAS of the test's makes) installs or (GONE) ends the
- *               landing the request advertised, closes the request, wakes
- *               nobody, sends the deferred answer once, to the home with the
- *               notice's token and only after the retire, and drops the
- *               request's count once, the notice run before the closer or
- *               inside its install; a closer run at the retire's entry or
+ *               on VAL a write permission's cover makes and on INV one CAS
+ *               of the test's) installs or (GONE) ends the landing the
+ *               request advertised, closes the request, wakes nobody, sends
+ *               the deferred answer once, to the home with the notice's
+ *               token and only after the retire, and drops the request's
+ *               count once, the notice run before the closer or inside its
+ *               install; on VAL the same on a covered window, and the
+ *               deferral counted for the teardown's information line until
+ *               its closer sends it; a closer run at the retire's entry or
  *               inside the notice's window (the fuzz point between the retire
- *               and the decision) commits as on a live descriptor and the
+ *               and the decision) commits as on a live descriptor (serving
+ *               nobody on a covered request) and the
  *               notice then answers at once, once: a kill-marked fetch
  *               committing so sends its round the INVALIDATE ack it owes
  *               (INV), and a window committing so opens the next window for
@@ -110,16 +139,19 @@
  *               when no request is out or a closer ran inside the window;
  *               the round ends once, and never before the home rank's
  *               closer; (VAL·OWNER) the next window a window's answer opens
- *               for a reader parked meanwhile, its reader served by the
- *               cover and its block destroyed before the window's request is
- *               sent, the home rank's unit deferred to it: the send finds
+ *               for a reader parked meanwhile, its reader served by the cover
+ *               of the home rank's own write permission (the holder's ship
+ *               answering the revocation its writer's request caused) and
+ *               its block destroyed before the window's request is sent,
+ *               the home rank's unit deferred to it: the send finds
  *               the home retired and is answered GONE inline, ending the
  *               landing it drew, closing quietly and consuming the deferred
  *               unit, the round ending there, once, and the descriptor's
  *               last count dropped inside the send;
  *   the counters: one GONE per GONE this rank sends, its own included, and
  *               one deferral per answer deferred, the home rank's included;
- *               none on a notice with no request out;
+ *               none on a notice with no request out; on VAL one cover per
+ *               install that served readers, none for one that found none;
  *   the home's refusal of a request from another rank that advertises no
  *               landing for a block with bytes, on either axis, ending the
  *               run with the plane's line; a zero-size block's request from
@@ -132,7 +164,7 @@
  *               sending); where a write half's record lies in its EDT's
  *               queue, its pin is dropped by the continuation that the
  *               ACK's unit runs after the landing, and the record closes;
- *   the teardown sweep: one count per open axis;
+ *   the teardown sweep: one count per open axis, a covered window's one;
  *   a self-send on a retired home descriptor (the grant request, the
  *               publish, the grant invalidate and the INV invalidate, as the
  *               cell compiles them): the run ends at arts_db_miss naming the
@@ -165,11 +197,19 @@ static void tap_fuzz_point(void);
 /* The destroy's counters, counted whatever the tree's counter set. */
 #include "arts/counter/Preamble.h"
 #include <stdint.h>
-static uint64_t g_n_gone, g_n_deferred;
+static uint64_t g_n_gone, g_n_deferred, g_n_covered;
+/* The acquire census: each served acquisition, remote or local. */
+static uint64_t g_n_remote, g_n_local;
+#undef INCREMENT_NUM_DB_ACQUIRE_REMOTE_BY
+#define INCREMENT_NUM_DB_ACQUIRE_REMOTE_BY(v) ((void)(g_n_remote += (v)))
+#undef INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY
+#define INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(v) ((void)(g_n_local += (v)))
 #undef INCREMENT_NUM_DB_GONE_BY
 #define INCREMENT_NUM_DB_GONE_BY(v) ((void)(g_n_gone += (v)))
 #undef INCREMENT_NUM_DB_NOTICE_DEFERRED_BY
 #define INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(v) ((void)(g_n_deferred += (v)))
+#undef INCREMENT_NUM_DB_READ_COVERED_BY
+#define INCREMENT_NUM_DB_READ_COVERED_BY(v) ((void)(g_n_covered += (v)))
 
 /* The self-sends the scenarios drive run their bodies inside this bracket,
  * which counts the depth and refuses every self-send the unit does not list. */
@@ -385,9 +425,6 @@ UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
-UNREACHED(void arts_transport_send_payload_async_free(
-    int r, char *m, unsigned int n, char *p, unsigned int o, uint64_t s,
-    void (*f)(void *)))
 UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
@@ -611,6 +648,20 @@ void arts_transport_send_async(int rank, char *message, unsigned int length) {
   }
 }
 
+/* A grant's ship from this rank: its header is captured as any message, and
+ * the inline map that follows it is freed as the send would free it. */
+void arts_transport_send_payload_async_free(int rank, char *message,
+                                            unsigned int length, char *payload,
+                                            unsigned int offset, uint64_t size,
+                                            void (*free_payload)(void *)) {
+  (void)offset;
+  (void)size;
+  if (free_payload != NULL) {
+    free_payload(payload);
+  }
+  arts_transport_send_async(rank, message, length);
+}
+
 static const void *sent(unsigned int type, int nth) {
   for (int i = 0; i < g_nsent; i++) {
     if (g_sent[i].type == type && nth-- == 0) {
@@ -692,7 +743,11 @@ static int g_miss_copies;
 
 _Noreturn void arts_db_miss(arts_guid_t db_guid, const char *what) {
   if (!g_expect_abort || g_miss_what == NULL) {
-    fail("a miss no scenario expected");
+    char m[160];
+    snprintf(m, sizeof(m),
+             "a miss no scenario expected: data block %lu: %s found no block",
+             (unsigned long)db_guid, what);
+    fail(m);
   }
   if (db_guid != g_miss_guid) {
     fail("the miss named another block");
@@ -717,6 +772,14 @@ struct fake_edt {
 static struct fake_edt *g_edts[8];
 static int g_nedts;
 static int g_wakes;
+/* The EDTs woken, in the order they woke. */
+#define MAXWOKEN 16
+static struct arts_edt_s *g_woken[MAXWOKEN];
+/* A scenario's step, run once at the wake of one EDT, after its slot
+ * resolved: the work that EDT's body, on another thread, or other threads do
+ * while the thread that woke it has not yet returned. */
+static struct arts_edt_s *g_wake_step_edt;
+static void (*g_wake_step)(void);
 /* The next woken waiter's EDT destroys the block in its body and completes:
  * its release drops the buffer hold its slot resolved to, and the test's
  * reference, which stands for the install's and the EDT's, goes at the
@@ -753,6 +816,9 @@ static void release_buffer_hold(struct arts_edt_s *edt) {
   }
 }
 void arts_db_acquire_account(struct arts_edt_s *edt) {
+  if (g_wakes < MAXWOKEN) {
+    g_woken[g_wakes] = edt;
+  }
   g_wakes++;
   if (g_wake_drops_ref) {
     g_wake_drops_ref = false;
@@ -760,11 +826,20 @@ void arts_db_acquire_account(struct arts_edt_s *edt) {
     arts_shared_ptr_t h = g_db->self_cb;
     arts_shared_release(&h);
   }
+  if (g_wake_step != NULL && edt == g_wake_step_edt) {
+    void (*step)(void) = g_wake_step;
+    g_wake_step = NULL;
+    step();
+  }
 }
+/* A dependence the frame that fired it resolved on the spot: a read's local
+ * hit wakes its EDT; a write turn taken there had no request, which no
+ * scenario makes. */
 void arts_db_acquire_resolved(struct arts_edt_s *edt, unsigned int slot) {
-  (void)edt;
-  (void)slot;
-  fail("a write turn taken without a request");
+  if (((arts_edt_dep_t *)arts_get_depv(edt))[slot].mode != DB_MODE_RO) {
+    fail("a write turn taken without a request");
+  }
+  arts_db_acquire_account(edt);
 }
 #ifndef NDEBUG
 void arts_dep_acq_resolve_once(struct arts_edt_s *edt, uint32_t slot) {
@@ -783,6 +858,41 @@ void arts_dep_waiter_check(const struct arts_edt_s *edt, arts_guid_t edt_guid,
 #endif
 
 /* ---- the descriptor and the oracle ---- */
+
+/* The arrivals of a write permission that served readers parked on this
+ * rank's read request, as the scenario expects them counted. */
+static uint64_t g_expect_covered;
+
+/* The destroy answers this rank deferred to a read request and has not sent,
+ * where the teardown counts them for its information line; -1 where the tree
+ * does not. */
+static int64_t answers_owed(void) {
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_DEBUG_TEARDOWN) &&             \
+    ARTS_LOG_LEVEL >= 3
+  return atomic_load_explicit(&g_notice_answers_owed, memory_order_relaxed);
+#else
+  return -1;
+#endif
+}
+static bool answers_owed_are(int64_t n) {
+  int64_t a = answers_owed();
+  return a < 0 || a == n;
+}
+
+/* The counts every scenario ends with: each deferred answer uncounted by
+ * the closer that sent it, and the covers as the scenario expects. */
+static void counts_at_end(void) {
+  if (!answers_owed_are(0)) {
+    fail("a deferred destroy answer the closer sent is still counted");
+  }
+  if (g_n_covered != g_expect_covered) {
+    char m[96];
+    snprintf(m, sizeof(m), "%llu covers served readers, expected %llu",
+             (unsigned long long)g_n_covered,
+             (unsigned long long)g_expect_covered);
+    fail(m);
+  }
+}
 
 static int g_deleted;
 /* A second home on this rank, in the scenario that runs two: its deleter's
@@ -869,6 +979,12 @@ static void begin_as(const char *name, arts_guid_t guid, bool home,
   g_send_hook = NULL;
   g_n_gone = 0u;
   g_n_deferred = 0u;
+  g_n_covered = 0u;
+  g_expect_covered = 0u;
+  g_n_remote = 0u;
+  g_n_local = 0u;
+  g_wake_step = NULL;
+  g_wake_step_edt = NULL;
   g_adopts = 0;
   g_installed_v = 0u;
   g_landing_why = NULL;
@@ -967,6 +1083,7 @@ static void end(int wakes) {
     snprintf(m, sizeof(m), "%d waiters woke, expected %d", g_wakes, wakes);
     fail(m);
   }
+  counts_at_end();
   if (g_expect_arg != NULL) {
     fail("an expectation left unfired");
   }
@@ -998,6 +1115,7 @@ static void end_dropped(int wakes) {
     snprintf(m, sizeof(m), "%d waiters woke, expected %d", g_wakes, wakes);
     fail(m);
   }
+  counts_at_end();
   if (g_expect_arg != NULL) {
     fail("an expectation left unfired");
   }
@@ -1152,7 +1270,7 @@ static void write_answer(int nth, bool payload) {
   m.hdr.header.rank = HOME;
   m.hdr.db_guid = r->db_guid;
   m.hdr.version = payload ? 3u : 0u;
-  m.hdr.data_size = SIZE;
+  m.hdr.data_size = r->db_guid == GUID_EMPTY ? 0u : SIZE;
   m.hdr.rdzv_txid = payload ? r->rdzv.txid : 0u;
   m.hdr.rdzv_cookie = r->rdzv.cookie;
   m.hdr.token = r->token;
@@ -2314,15 +2432,7 @@ static void taken_in_bare(int how) {
   arts_global_rank_count = 2u;
 }
 
-#ifdef ARTS_VALIDITY_VAL
-/* The reader parked on the open window, which only the window's answer
- * serves. */
-static bool reader_parked(void) {
-  uint64_t w =
-      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
-  return VREQ_RO(w) && VREQ_GROUP(w) != 0u;
-}
-#else
+#ifdef ARTS_VALIDITY_INV
 /* The reader parked on the open fetch, which only the fetch's reply serves. */
 static bool reader_parked(void) {
   uint64_t w =
@@ -2330,6 +2440,9 @@ static bool reader_parked(void) {
   return INV_CACHE_INFLIGHT(w) != 0u && INV_CACHE_HEAD_RO(w) != 0u;
 }
 #endif
+
+/* The word that holds the read axis. */
+static uint64_t read_word(void);
 
 /* The buffer this rank's slot holds. */
 static struct arts_db_buffer_s *slot_buffer(void) {
@@ -2357,11 +2470,175 @@ static void served_by_holder_buffer(struct arts_db_buffer_s *b, int reader) {
   release_buffer_hold(&g_edts[1]->edt);
 }
 
+#ifdef ARTS_VALIDITY_VAL
+/* ---- the cover: a write permission installed here serves the readers on
+ * this rank's read request ---- */
+
+/* The window out with nobody on it and no answer owed: covered. */
+static bool window_covered(void) {
+  uint64_t w =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  return VREQ_RO(w) && VREQ_GROUP(w) == 0u && VREQ_NEXT(w) == 0u &&
+         !VREQ_OWED(w);
+}
+
+/* Where an EDT woke in the wake order; -1 if it has not. */
+static int woke_at(const struct fake_edt *f) {
+  for (int i = 0; i < g_wakes && i < MAXWOKEN; i++) {
+    if (g_woken[i] == &f->edt) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+#ifdef ARTS_RETENTION_PURGE
+static void qedt_begin(void);
+static void qedt_end(void);
+static struct arts_edt_s *g_qedt;
+/* The home's answer to the hand-back that just left, from inside its send:
+ * its unit ends the releaser's wait, handled where no EDT runs. */
+static void answer_return(void) {
+  const struct arts_msg_grant_return_packet_s *r =
+      (const struct arts_msg_grant_return_packet_s *)g_sent[g_nsent - 1].buf;
+  struct arts_db_publish_ack_args_s a = {.db_guid = r->db_guid, .cut = r->cut};
+  struct arts_edt_s *self = arts_current_edt;
+  arts_current_edt = NULL;
+  arts_handler_db_publish_ack(&a);
+  arts_current_edt = self;
+}
+#endif
+
+/* The writer a grant woke releases its hold, standing in for its body's end:
+ * under RETAIN its count-dropping edge; under PURGE, as the rank's last hold,
+ * the claim of the whole right, whose hand-back rides the release's publish,
+ * or for a block with no bytes, which publishes nothing, the edge, whose
+ * hand-back leaves from a record of its own in the releasing EDT's queue and
+ * is answered at once. */
+static void writer_releases(void) {
+#ifdef ARTS_RETENTION_PURGE
+  if (g_db->cache.db_guid != GUID_EMPTY) {
+    if (!arts_db_grant_release_claim(&g_db->cache, true)) {
+      fail("the writer's release, its rank's last hold, did not win the "
+           "claim");
+    }
+    return;
+  }
+  qedt_begin();
+  g_send_hook = answer_return;
+  g_send_hook_type = MSG_DB_GRANT_RETURN;
+  arts_current_edt = g_qedt;
+  arts_db_grant_release_commit(&g_db->cache);
+  arts_current_edt = NULL;
+  if (g_send_hook != NULL) {
+    g_send_hook = NULL;
+    fail("the last hold of a block with no bytes did not hand the right "
+         "back");
+  }
+  qedt_end();
+#else
+  arts_db_grant_release_commit(&g_db->cache);
+#endif
+}
+
+#ifndef ARTS_RETENTION_PURGE
+#define HOME_OWN_TOKEN ((uint64_t)0x4a4a00u)
+#define TRANSFER_TOKEN ((uint64_t)0x4b4b00u)
+/* The home's round revokes this rank for the home's own write request, which
+ * advertises no landing. */
+static void revoked_for_home(void) {
+  struct arts_db_grant_invalidate_args_s a = {
+      .db_guid = g_db->cache.db_guid,
+      .new_owner_rank = HOME,
+      .new_owner_rdzv = ARTS_RDZV_NO_LANDING,
+      .new_owner_have = ARTS_GRANT_VERSION_NONE,
+      .new_owner_token = HOME_OWN_TOKEN,
+      .home_token = TRANSFER_TOKEN,
+  };
+  arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
+  arts_handler_db_grant_invalidate(g_db, &a);
+  arts_shared_release(&pin);
+}
+
+/* The grant shipped to the home once, carrying the round's tokens and no
+ * payload. */
+static void shipped_to_home(int nth) {
+  int i = 0, k = nth;
+  while (i < g_nsent && (g_sent[i].type != MSG_DB_GRANT_RESPONSE || k-- > 0)) {
+    i++;
+  }
+  if (i == g_nsent || g_sent[i].rank != (int)HOME ||
+      count_sent(MSG_DB_GRANT_RESPONSE) != nth + 1) {
+    fail("the revoked grant did not ship to the home once");
+  }
+  const struct arts_msg_grant_response_packet_s *p =
+      (const struct arts_msg_grant_response_packet_s *)g_sent[i].buf;
+  if (p->token != HOME_OWN_TOKEN || p->home_token != TRANSFER_TOKEN ||
+      p->rdzv_txid != 0u) {
+    fail("the ship does not carry the round's tokens, or moves bytes");
+  }
+}
+#endif
+
+/* The write permission leaves the rank once its writers released: under
+ * RETAIN the home's round revokes the rank for the home's own request and the
+ * grant ships there; under PURGE the last writer's claim already took it.
+ * The rank then holds no right. */
+static void permission_leaves(void) {
+#ifndef ARTS_RETENTION_PURGE
+  int ships = count_sent(MSG_DB_GRANT_RESPONSE);
+  revoked_for_home();
+  shipped_to_home(ships);
+#endif
+  if (atomic_load_explicit(&g_db->cache.writer_count, memory_order_acquire) !=
+      0u) {
+    fail("the rank still holds the write permission");
+  }
+}
+
+/* This rank's write permission arrives while its read request is out: a
+ * writer parks and its request is granted (under OWNER with the CONFIRM_ACK;
+ * on the home rank, the holder's ship).  The install serves every reader
+ * parked on the window and on its next window before it wakes the writer,
+ * and leaves the window out with nobody on it.  The EDTs woken then release,
+ * the writer last. */
+static void grant_covers(void) {
+  int before = g_wakes;
+  int parked = g_nedts - g_wakes;
+  acquire(DB_MODE_RW);
+  struct fake_edt *writer = g_edts[g_nedts - 1];
+#ifdef ARTS_READ_SOURCE_OWNER
+  if (arts_global_rank_id == HOME) {
+    holder_ships_to_home(count_sent(MSG_DB_GRANT_INVALIDATE) - 1);
+  } else
+#endif
+  {
+    write_answer(count_sent(MSG_DB_GRANT_REQUEST) - 1, false);
+    confirm_ack_at(count_sent(MSG_DB_GRANT_CONFIRM) - 1);
+  }
+  if (g_wakes != before + parked + 1 || woke_at(writer) != g_wakes - 1) {
+    fail("the install did not serve the readers on the request before it "
+         "woke the writer");
+  }
+  if (!window_covered()) {
+    fail("the install did not leave the window out with nobody on it");
+  }
+  g_expect_covered += parked > 0 ? 1u : 0u;
+  for (int i = before; i < g_wakes; i++) {
+    release_buffer_hold(g_woken[i]);
+  }
+  writer_releases();
+}
+#endif
+
 /* A reader that arrives while its rank's write request is out opens its own
- * read request.  The grant serves the writer alone; the read answer, naming
- * the version the rank now holds and moving nothing, serves the reader
- * against the holder's buffer.  The slot holds the bytes the grant certifies
- * as current from the start. */
+ * read request.  VAL: the grant's install serves the reader, before it wakes
+ * the writer, against the holder's buffer, which the slot holds from the
+ * start, and leaves the window out with nobody on it; the window's answer,
+ * naming that version and moving nothing, then serves nobody, closes the
+ * window and returns its landing.  INV: the grant serves the writer alone;
+ * the fetch's reply, naming the version the rank now holds and moving
+ * nothing, serves the reader against the holder's buffer. */
 static void read_opened_under_write(void) {
   begin("read request opened while the write request is out", GUID_SIZED,
         false);
@@ -2374,17 +2651,47 @@ static void read_opened_under_write(void) {
   }
   write_answer(0, false);
   confirm_ack();
+#ifdef ARTS_VALIDITY_VAL
+  g_expect_covered = 1u;
+  if (g_wakes != 2 || woke_at(g_edts[1]) != 0) {
+    fail("the install did not serve the reader before it woke the writer");
+  }
+  if (!window_covered()) {
+    fail("the install did not leave the window out with nobody on it");
+  }
+  if (g_edts[1]->acq[0].ptr != b->data) {
+    fail("the cover did not serve the reader the holder's buffer");
+  }
+  /* The covered reader is a waiter of the install, which brought the
+   * permission from another rank: a remote serve, as the writer's. */
+  if (ARTS_DB_CENSUS && (g_n_remote != 2u || g_n_local != 0u)) {
+    fail("the covered reader and the writer were not each counted once as "
+         "a remote serve");
+  }
+  int adopts = g_adopts;
+  read_answer_at(0, 0u, 3u);
+  if (g_wakes != 2 || read_word() != 0u || g_adopts != adopts) {
+    fail("the covered window's answer served a reader, left the window out "
+         "or kept its landing");
+  }
+  if (ARTS_DB_CENSUS && (g_n_remote != 2u || g_n_local != 0u)) {
+    fail("the covered window's answer counted a serve");
+  }
+#else
   if (g_wakes != 1 || !reader_parked()) {
     fail("the write grant served the reader");
   }
   read_answer_at(0, 0u, 3u);
+#endif
   served_by_holder_buffer(b, 1);
   end(2);
 }
 
 /* A one-sided read answer that lands once the rank holds the write right
  * offers its bytes at their version, which is not above the holder's: the
- * holder's buffer stays, and the reader is served against it. */
+ * holder's buffer stays.  VAL: the install covered the reader against that
+ * buffer before it woke the writer, and the answer serves nobody and closes
+ * the window.  INV: the reply serves the reader against it. */
 static void read_put_at_holder(void) {
   begin("one-sided read answer at the write holder", GUID_SIZED, false);
   home_buffer(3u);
@@ -2393,18 +2700,448 @@ static void read_put_at_holder(void) {
   acquire(DB_MODE_RW);
   write_answer(0, false);
   confirm_ack();
+#ifdef ARTS_VALIDITY_VAL
+  g_expect_covered = 1u;
+  if (g_wakes != 2 || woke_at(g_edts[0]) != 0 || !window_covered()) {
+    fail("the install did not cover the reader before it woke the writer");
+  }
+#else
   if (g_wakes != 1 || !reader_parked()) {
     fail("the write grant served the reader");
   }
+#endif
   g_installed_v = 0u;
   read_answer(0, 1u);
   pairing_fire(true);
   if (g_installed_v != 3u) {
     fail("the answer's bytes were not offered at their version");
   }
+#ifdef ARTS_VALIDITY_VAL
+  if (g_wakes != 2 || read_word() != 0u) {
+    fail("the covered window's answer served a reader or left the window "
+         "out");
+  }
+#endif
   served_by_holder_buffer(b, 0);
   end(2);
 }
+
+#ifdef ARTS_VALIDITY_VAL
+/* The one-sided grant's install covers the window as the one that moves no
+ * bytes does; with the window covered and the write permission installed, a
+ * later reader is a local hit: served at once, with no request and nothing
+ * parked on the window, whose answer then serves nobody and closes it. */
+static void covered_reader_hits(void) {
+  begin("a reader under the permission that covered the window is a local "
+        "hit",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  acquire(DB_MODE_RW);
+  write_answer(0, true);
+  pairing_fire(true);
+  confirm_ack();
+  g_expect_covered = 1u;
+  if (g_wakes != 2 || woke_at(g_edts[0]) != 0 || !window_covered()) {
+    fail("the one-sided grant's install did not cover the reader before it "
+         "woke the writer");
+  }
+  int requests = read_requests();
+  acquire(DB_MODE_RO);
+  if (g_wakes != 3 || woke_at(g_edts[2]) != 2 ||
+      read_requests() != requests || !window_covered()) {
+    fail("a reader under the installed permission was not a local hit");
+  }
+  for (int i = 0; i < 3; i++) {
+    release_buffer_hold(&g_edts[i]->edt);
+  }
+  writer_releases();
+  read_answer(0, 0u);
+  if (g_wakes != 3 || read_word() != 0u) {
+    fail("the covered window's answer served a reader or left the window "
+         "out");
+  }
+  end(3);
+}
+
+/* The write permission leaves the rank while its covered window is still
+ * out; a reader that arrives then finds no permission and joins the window's
+ * next window, opening no second request.  When the permission comes back
+ * before the window's answer, its install covers that reader too, before it
+ * wakes its writer, and leaves the window out; with nobody parked it writes
+ * nothing.  The window's answer then serves nobody and closes it. */
+static void recover(bool reader) {
+  begin(reader ? "a second write permission covers the readers parked since "
+                 "the first covered the window"
+               : "a second write permission with nobody on the covered "
+                 "window writes nothing",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  grant_covers();
+  permission_leaves();
+  int requests = read_requests();
+  if (reader) {
+    acquire(DB_MODE_RO);
+    uint64_t w =
+        atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+    if (woke_at(g_edts[g_nedts - 1]) >= 0 || !VREQ_RO(w) ||
+        VREQ_GROUP(w) != 0u || VREQ_NEXT(w) == 0u ||
+        read_requests() != requests) {
+      fail("the reader did not join the covered window's next window");
+    }
+  }
+  uint64_t before =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  grant_covers();
+  uint64_t after =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  if (!reader && ((before ^ after) & ~VREQ_RW_FIELD) != 0u) {
+    fail("a cover with nobody on the window wrote the read axis");
+  }
+  if (read_requests() != requests) {
+    fail("a second read request opened beside the covered one");
+  }
+  int wakes = g_wakes;
+  read_answer(0, 0u);
+  if (g_wakes != wakes || read_word() != 0u) {
+    fail("the covered window's answer served a reader or left the window "
+         "out");
+  }
+  end(wakes);
+}
+
+/* A reader that parks once the first writer the install woke has released
+ * and the write permission has left the rank -- a reader that may be ordered
+ * after a later writer's release on another rank, whose bytes this rank's
+ * copy lacks -- is not served by that install's cover: the cover runs under
+ * the install's hold, before the first writer is woken, so it serves the
+ * readers parked before the install and none parked after.  The permission
+ * leaves at the earliest point each cell's install allows: under PURGE at the
+ * writer's own release, its rank's last hold, from inside the drain that woke
+ * it; under RETAIN·HOME once the CONFIRM left (the home's next round revokes
+ * the rank for the home's own request) and the commit's finish dropped the
+ * drain guard; under OWNER inside the CONFIRM's send, once the CONFIRM_ACK
+ * that piggybacks that revocation woke the writer and dropped the guard.  The
+ * late reader parks on the window's next window: the covered window's answer
+ * opens that window for it, and its answer, naming a later version, serves
+ * it. */
+static struct fake_edt *g_late;
+static void late_reader_parks(void) {
+  int requests = read_requests();
+  acquire(DB_MODE_RO);
+  g_late = g_edts[g_nedts - 1];
+  uint64_t w =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  if (woke_at(g_late) >= 0 || !VREQ_RO(w) || VREQ_NEXT(w) == 0u ||
+      read_requests() != requests) {
+    fail("the late reader did not park on the next window of the request "
+         "out");
+  }
+}
+#ifdef ARTS_RETENTION_PURGE
+static void writer_leaves_at_wake(void) {
+  writer_releases();
+  late_reader_parks();
+}
+#elif defined(ARTS_READ_SOURCE_OWNER)
+/* The CONFIRM_ACK, piggybacking the home's revocation of this rank for the
+ * home's own request. */
+static void confirm_ack_revoking(void) {
+  const struct arts_msg_grant_confirm_packet_s *c =
+      (const struct arts_msg_grant_confirm_packet_s *)sent(
+          MSG_DB_GRANT_CONFIRM, count_sent(MSG_DB_GRANT_CONFIRM) - 1);
+  struct arts_msg_grant_confirm_ack_packet_s p;
+  memset(&p, 0, sizeof(p));
+  p.db_guid = c->db_guid;
+  p.token = c->token;
+  p.new_owner_rank = HOME;
+  p.new_owner_have = ARTS_GRANT_VERSION_NONE;
+  p.new_owner_token = HOME_OWN_TOKEN;
+  p.home_token = TRANSFER_TOKEN;
+  arts_handler_db_grant_confirm_ack(&p);
+}
+static void confirmed_then_revoked(void) {
+  confirm_ack_revoking();
+  g_send_hook = late_reader_parks;
+  g_send_hook_type = MSG_DB_GRANT_RESPONSE;
+  writer_releases();
+}
+#else
+static void revoked_after_confirm(void) {
+  revoked_for_home();
+  writer_releases();
+  g_send_hook = late_reader_parks;
+  g_send_hook_type = MSG_DB_GRANT_RESPONSE;
+}
+#endif
+static void cover_before_first_wake(void) {
+  begin("a reader parked after the first writer's wake is not served by the "
+        "earlier install's cover",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  acquire(DB_MODE_RW);
+  g_late = NULL;
+#ifdef ARTS_RETENTION_PURGE
+  g_wake_step_edt = &g_edts[1]->edt;
+  g_wake_step = writer_leaves_at_wake;
+#elif defined(ARTS_READ_SOURCE_OWNER)
+  g_send_hook = confirmed_then_revoked;
+  g_send_hook_type = MSG_DB_GRANT_CONFIRM;
+#else
+  g_send_hook = revoked_after_confirm;
+  g_send_hook_type = MSG_DB_GRANT_CONFIRM;
+#endif
+  write_answer(0, false);
+  if (g_late == NULL || g_send_hook != NULL || g_wake_step != NULL) {
+    fail("the write permission did not leave the rank inside the install's "
+         "frame");
+  }
+  g_expect_covered = 1u;
+  if (woke_at(g_late) >= 0) {
+    fail("the earlier install's cover served a reader that parked after its "
+         "first writer's wake");
+  }
+  if (woke_at(g_edts[0]) != 0 || woke_at(g_edts[1]) != 1) {
+    fail("the install woke the writer before it served the reader parked "
+         "before it");
+  }
+  uint64_t w =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  if (!VREQ_RO(w) || VREQ_GROUP(w) != 0u || VREQ_NEXT(w) == 0u ||
+      VREQ_OWED(w)) {
+    fail("the window is not out with the late reader on its next window");
+  }
+#ifndef ARTS_RETENTION_PURGE
+  shipped_to_home(0);
+#endif
+  release_buffer_hold(&g_edts[0]->edt);
+  release_buffer_hold(&g_edts[1]->edt);
+  int requests = read_requests();
+  read_answer(0, 0u);
+  if (woke_at(g_late) >= 0 || read_requests() != requests + 1) {
+    fail("the covered window's answer did not open the next window for the "
+         "late reader");
+  }
+  g_installed_v = 0u;
+  read_answer_at(1, 1u, 5u);
+  pairing_fire(true);
+  if (g_installed_v != 5u || woke_at(g_late) != g_wakes - 1) {
+    fail("the late reader was not served by its own window's answer at the "
+         "later version");
+  }
+  release_buffer_hold(&g_late->edt);
+  end(3);
+}
+
+/* A reader whose test of the rank's right ran before the install parks by its
+ * own exchange on the request word. */
+static void reader_parks_late(void) {
+  struct fake_edt *f = new_edt(DB_MODE_RO);
+  (void)arts_db_acquire_remote_ro(&g_db->cache, &f->edt, 0u);
+  g_late = f;
+}
+/* Such a reader parks while the cover serves the readers its exchange took:
+ * ordered after the cover's, it finds the window out and joins its next
+ * window, which the window's answer opens for it.  The cover serves what its
+ * exchange took and nothing else, so no reader is lost or served twice. */
+static void cover_meets_parker(void) {
+  begin("a reader that parks while the cover serves is left to its own "
+        "window",
+        GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  acquire(DB_MODE_RW);
+  g_late = NULL;
+  g_wake_step_edt = &g_edts[0]->edt;
+  g_wake_step = reader_parks_late;
+  write_answer(0, false);
+  confirm_ack();
+  if (g_late == NULL) {
+    fail("the cover did not serve the reader it took");
+  }
+  g_expect_covered = 1u;
+  if (woke_at(g_edts[0]) != 0 || woke_at(g_edts[1]) != 1) {
+    fail("the install woke the writer before it served the reader parked "
+         "before it");
+  }
+  uint64_t w =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  if (woke_at(g_late) >= 0 || !VREQ_RO(w) || VREQ_GROUP(w) != 0u ||
+      VREQ_NEXT(w) == 0u || read_requests() != 1) {
+    fail("a reader that parked while the cover served was lost, or served "
+         "by it");
+  }
+  release_buffer_hold(&g_edts[0]->edt);
+  release_buffer_hold(&g_edts[1]->edt);
+  writer_releases();
+  read_answer(0, 0u);
+  if (woke_at(g_late) >= 0 || read_requests() != 2) {
+    fail("the covered window's answer did not open the next window for the "
+         "reader parked since");
+  }
+  read_answer_at(1, 0u, 0u);
+  if (woke_at(g_late) != g_wakes - 1 || read_word() != 0u) {
+    fail("the reader parked since was not served by its own window's "
+         "answer");
+  }
+  release_buffer_hold(&g_late->edt);
+  end(3);
+}
+
+/* The answer to this rank's nth read request, on the cell's path, naming the
+ * version the rank's copy holds and moving nothing: under HOME the home's;
+ * under OWNER, where this rank holds the write grant, the home sends the
+ * request on to this rank, whose holder answers it from its own copy. */
+static void own_request_answered(int nth) {
+#ifdef ARTS_READ_SOURCE_OWNER
+  const struct arts_msg_snapshot_request_packet_s *r = read_request(nth);
+  struct arts_db_snapshot_redirect_args_s a = {
+      .db_guid = r->db_guid,
+      .requester_rank = REQ,
+      .rdzv = {.addr = r->rdzv.addr,
+               .key = r->rdzv.key,
+               .txid = r->rdzv.txid,
+               .cookie = r->rdzv.cookie},
+      .token = r->token,
+  };
+  arts_handler_db_snapshot_redirect(g_db, &a);
+#else
+  read_answer_at(nth, 0u, 3u);
+#endif
+}
+
+/* A reader whose test of the rank's right ran before the install parks after
+ * a cover that found nobody on the chains and wrote nothing, while the
+ * writer the install woke holds the turn: under the installed permission it
+ * opens a request of its own or, with a window out that an earlier
+ * permission covered, joins that window's next window, which the covered
+ * window's answer opens for it.  The install serves it nothing and counts no
+ * cover; its own request's answer serves it against the installed copy while
+ * the writer still holds the turn, so it waits on no EDT.  It parks in the
+ * first writer's wake: under HOME and PURGE inside the install's frame, in
+ * the drain after the cover; under OWNER in the CONFIRM_ACK's drain. */
+static void cover_misses_arriving_reader(bool covered_window) {
+  begin(covered_window
+            ? "a reader parked after a cover that found nobody joins the "
+              "covered window's next window and is served by it"
+            : "a reader parked after a cover that found nobody is served by "
+              "its own request",
+        GUID_SIZED, false);
+  home_buffer(3u);
+  struct arts_db_buffer_s *b = slot_buffer();
+  int requests = 0;
+  if (covered_window) {
+    acquire(DB_MODE_RO);
+    grant_covers();
+    permission_leaves();
+    requests = read_requests();
+  }
+  int before = g_wakes;
+  uint64_t covers = g_expect_covered;
+  acquire(DB_MODE_RW);
+  struct fake_edt *writer = g_edts[g_nedts - 1];
+  g_late = NULL;
+  g_wake_step_edt = &writer->edt;
+  g_wake_step = reader_parks_late;
+  write_answer(count_sent(MSG_DB_GRANT_REQUEST) - 1, false);
+  confirm_ack_at(count_sent(MSG_DB_GRANT_CONFIRM) - 1);
+  if (g_late == NULL) {
+    fail("the install did not wake its writer");
+  }
+  uint64_t w =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  if (woke_at(g_late) >= 0 || g_n_covered != covers || !VREQ_RO(w) ||
+      (covered_window ? (VREQ_GROUP(w) != 0u || VREQ_NEXT(w) == 0u)
+                      : (VREQ_GROUP(w) == 0u || VREQ_NEXT(w) != 0u)) ||
+      read_requests() != requests + (covered_window ? 0 : 1)) {
+    fail("a reader that parked after a cover that found nobody was served "
+         "or counted by that install, or did not park on its own request");
+  }
+  if (g_wakes != before + 1 || woke_at(writer) != before) {
+    fail("the install did not wake its writer alone");
+  }
+  if (atomic_load_explicit(&g_db->cache.writer_count, memory_order_acquire) ==
+      0u) {
+    fail("the writer does not hold the turn");
+  }
+  if (covered_window) {
+    own_request_answered(0);
+    if (woke_at(g_late) >= 0 || read_requests() != requests + 1) {
+      fail("the covered window's answer did not open the next window for "
+           "the reader parked since");
+    }
+  }
+  own_request_answered(read_requests() - 1);
+  if (woke_at(g_late) != g_wakes - 1 || g_late->acq[0].ptr != b->data ||
+      read_word() != 0u) {
+    fail("the reader was not served by its own request's answer against "
+         "the installed copy");
+  }
+  release_buffer_hold(&writer->edt);
+  release_buffer_hold(&g_late->edt);
+  writer_releases();
+  end(g_wakes);
+}
+
+/* A covered window's answer arrives with a reader on its next window: it
+ * serves nobody, opens the next window (one request), and ends its landing
+ * once.  A write permission then arrives and covers the new window's group:
+ * exactly that reader, before the writer.  The new window's answer serves
+ * nobody.  One request per window, each reader served once, each counted
+ * once as a remote serve. */
+static void answer_opens_before_recover(void) {
+  begin("a covered window's answer opens the next window before a second "
+        "permission covers it",
+        GUID_SIZED, false);
+  home_buffer(3u);
+  acquire(DB_MODE_RO);
+  struct fake_edt *first = g_edts[0];
+  grant_covers();
+  permission_leaves();
+  acquire(DB_MODE_RO);
+  struct fake_edt *second = g_edts[g_nedts - 1];
+  if (read_requests() != 1 || woke_at(second) >= 0 || g_landings != 1) {
+    fail("the second reader did not join the covered window's next window");
+  }
+  int wakes = g_wakes;
+  read_answer_at(0, 0u, 3u);
+  uint64_t w =
+      atomic_load_explicit(&g_db->cache.req_state, memory_order_acquire);
+  if (g_wakes != wakes || read_requests() != 2 || !VREQ_RO(w) ||
+      VREQ_GROUP(w) == 0u || VREQ_NEXT(w) != 0u) {
+    fail("the covered window's answer served a reader or did not open one "
+         "window for the reader parked since");
+  }
+  /* The first window's landing ended (a second end of it fails at the end),
+   * the new window's drawn. */
+  if (g_landings != 1) {
+    fail("the covered window's answer did not end its landing once");
+  }
+  grant_covers();
+  if (read_requests() != 2) {
+    fail("a request opened beside the window the second permission "
+         "covered");
+  }
+  read_answer_at(1, 0u, 3u);
+  if (g_wakes != wakes + 2 || read_word() != 0u) {
+    fail("the second covered window's answer served a reader or left the "
+         "window out");
+  }
+  for (int i = 0; i < g_wakes; i++) {
+    for (int j = i + 1; j < g_wakes; j++) {
+      if (g_woken[i] == g_woken[j]) {
+        fail("an EDT was woken twice");
+      }
+    }
+  }
+  if (woke_at(first) < 0 || woke_at(second) < 0) {
+    fail("a reader was never served");
+  }
+  if (ARTS_DB_CENSUS && (g_n_remote != 4u || g_n_local != 0u)) {
+    fail("the covered readers and the writers were not each counted once as "
+         "a remote serve");
+  }
+  end(g_wakes);
+}
+#endif
 
 #ifdef ARTS_VALIDITY_INV
 /* The round's home token an INVALIDATE names. */
@@ -2604,34 +3341,26 @@ static uint64_t read_cookie(void) {
   return read_request(0)->rdzv.cookie;
 }
 
-/* A request out with nobody parked on it, as a write permission that reaches
- * the rank leaves one when it serves the request's readers: one CAS of the
- * test's takes the readers off the request, which stays out, and serves
- * them. */
+/* The rank's read request out with nobody parked on it.  VAL: the rank's
+ * write permission arrives and its install covers the request.  INV, whose
+ * write permission serves no reader: one CAS of the test's takes the readers
+ * off the request, which stays out, and serves them. */
 static void cover(void) {
 #ifdef ARTS_VALIDITY_VAL
-  _Atomic(uint64_t) *word = &g_db->cache.req_state;
-  const uint64_t chains = VREQ_GROUP_FIELD | VREQ_NEXT_FIELD;
+  grant_covers();
 #else
   _Atomic(uint64_t) *word = &g_db->cache.cache_state;
-  const uint64_t chains = INV_CACHE_HEAD_FIELD;
-#endif
   uint64_t w = atomic_load_explicit(word, memory_order_acquire);
-  while (!atomic_compare_exchange_weak_explicit(word, &w, w & ~chains,
-                                                memory_order_acq_rel,
-                                                memory_order_acquire)) {
+  while (!atomic_compare_exchange_weak_explicit(
+      word, &w, w & ~INV_CACHE_HEAD_FIELD, memory_order_acq_rel,
+      memory_order_acquire)) {
   }
-  /* The permission is this rank's: the readers it serves are local hits. */
   uint8_t census = arts_db_census_serving(false);
-#ifdef ARTS_VALIDITY_VAL
-  arts_db_reader_serve_chain(&g_db->cache.reader_pool, VREQ_GROUP(w));
-  arts_db_reader_serve_chain(&g_db->cache.reader_pool, VREQ_NEXT(w));
-#else
   arts_db_reader_serve_chain(&g_db->cache.reader_pool, INV_CACHE_HEAD_RO(w));
-#endif
   arts_db_census_served(census);
-  w = read_word();
-  if (!read_out(w) || readers_in(w)) {
+#endif
+  uint64_t r = read_word();
+  if (!read_out(r) || readers_in(r)) {
     fail("the cover did not leave the request out with nobody on it");
   }
 }
@@ -2755,10 +3484,12 @@ static void run_closer(void) {
  * retire's entry, or inside the window between the retire and the decision,
  * finds no answer owed and commits as on a live descriptor, and the notice
  * then answers at once.  Either way exactly one answer leaves, after the
- * retire.  GONE's request had its readers served by the cover; the
+ * retire.  GONE's request, and a covered one, had its readers served by the
+ * cover, so a closer that commits as on a live descriptor serves nobody; the
  * one-sided answer's packet arrives before the notice and its pairing
- * callback is the closer. */
-static void deferred_answer(int closer, int order) {
+ * callback is the closer.  A deferred answer counts for the teardown's
+ * information line until its closer sends it. */
+static void deferred_answer(int closer, int order, bool covered) {
   static const char *const closers[CLOSE_KINDS] = {
       "the answer that moves no bytes", "the one-sided answer's pairing",
       "the holder's self-serve", "GONE on a covered request"};
@@ -2766,16 +3497,22 @@ static void deferred_answer(int closer, int order) {
       "closes on the deferred answer", "at the notice's retire commits",
       "inside the notice's window commits",
       "with the notice inside its install closes on the deferred answer"};
-  static char name[160];
-  snprintf(name, sizeof(name), "%s %s", closers[closer], orders[order]);
+  static char name[200];
+  covered = covered || closer == CLOSE_GONE;
+  snprintf(name, sizeof(name), "%s%s %s", closers[closer],
+           covered && closer != CLOSE_GONE ? " on a covered window" : "",
+           orders[order]);
   begin(name, GUID_SIZED, false);
   acquire(DB_MODE_RO);
-  if (closer == CLOSE_LANDED) {
-    read_answer(0, 1u);
-  } else if (closer == CLOSE_GONE) {
+  if (covered) {
     cover();
   }
+  if (closer == CLOSE_LANDED) {
+    read_answer(0, 1u);
+  }
   int served = g_wakes;
+  int adopts = g_adopts;
+  g_installed_v = 0u;
   g_closer = closer;
   install_ref();
   if (order == ORDER_AT_RETIRE) {
@@ -2802,6 +3539,9 @@ static void deferred_answer(int closer, int order) {
     if (!read_out(w) || !owed_in(w) || g_n_deferred != 1u) {
       fail("the notice did not record its answer owed on the request out");
     }
+    if (!answers_owed_are(1)) {
+      fail("the deferred answer was not counted for the teardown's line");
+    }
     run_closer();
   } else if (order == ORDER_IN_WINDOW) {
     window_reached();
@@ -2816,9 +3556,10 @@ static void deferred_answer(int closer, int order) {
     fail("the notice was not answered exactly once");
   }
   check_ack(0, GUID_SIZED, FOREIGN_HOME_TOKEN);
-  int wakes = served + (live && closer != CLOSE_GONE ? 1 : 0);
+  int wakes = served + (live && !covered ? 1 : 0);
   if (g_wakes != wakes) {
-    fail(live ? "a closer with no answer owed did not commit"
+    fail(live ? "a closer with no answer owed did not commit as on a live "
+                "descriptor"
               : "a closer on the deferred answer woke a reader");
   }
   if (read_word() !=
@@ -2826,8 +3567,8 @@ static void deferred_answer(int closer, int order) {
     fail("the closer left its request out or the answer owed");
   }
   if (closer == CLOSE_LANDED ? g_installed_v != 3u
-      : closer == CLOSE_GONE ? (g_adopts != 0 || g_installed_v != 0u)
-                             : g_adopts != 1) {
+      : closer == CLOSE_GONE ? (g_adopts != adopts || g_installed_v != 0u)
+                             : g_adopts != adopts + 1) {
     fail("the closer did not install what its answer brought");
   }
   if (g_n_deferred != (live ? 0u : 1u) || g_n_gone != 0u) {
@@ -2846,6 +3587,7 @@ static void gone_quiet(void) {
         GUID_SIZED, false);
   acquire(DB_MODE_RO);
   cover();
+  int served = g_wakes;
   int n = g_nsent;
   gone_arrives();
   if (g_deleted != 0) {
@@ -2856,7 +3598,7 @@ static void gone_quiet(void) {
     fail("GONE with no answer owed sent something or left the request out");
   }
   g_landing_why = "GONE left the landing its request drew";
-  end(1);
+  end(served);
 }
 
 #ifdef ARTS_VALIDITY_INV
@@ -3074,6 +3816,7 @@ static void gone_no_landing(void) {
     fail("a request for a block with no bytes advertised a landing");
   }
   cover();
+  int served = g_wakes;
   int n = g_nsent;
   gone_arrives();
   if (g_deleted != 0) {
@@ -3082,7 +3825,7 @@ static void gone_no_landing(void) {
   if (g_nsent != n || read_word() != 0u) {
     fail("GONE with no answer owed sent something or left the request out");
   }
-  end(1);
+  end(served);
 }
 
 #ifdef ARTS_READ_SOURCE_OWNER
@@ -3220,6 +3963,7 @@ static void home_unit_gone(bool self) {
   g_poison = true;
   home_read_out();
   cover();
+  int served = g_wakes;
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
   destroy_arrives();
   arts_shared_release(&held);
@@ -3249,22 +3993,44 @@ static void home_unit_gone(bool self) {
   }
   g_landing_why = "GONE left the landing its request drew";
   rounds_over(1u);
-  end_dropped(1);
+  end_dropped(served);
 }
 
 #ifdef ARTS_VALIDITY_VAL
+/* The home rank's writer, whose request asked for the write permission. */
+static struct fake_edt *g_home_writer;
+
 /* At the send of the home rank's next window, after its closer opened it and
  * served the previous cohort and the send drew its landing, before it looks
- * at the home: the cover serves the window's reader, its block is destroyed
- * (the readers' releases precede it), the destroy frame defers the home
- * rank's unit to that window, and the roster's answer leaves that unit the
- * round's last. */
+ * at the home (in a run: the progress thread that runs the window's answer,
+ * descheduled there): the home rank's write permission arrives -- the
+ * holder's ship answering the revocation the home's baton sent it for the
+ * home rank's writer -- and its install covers the window's reader before the
+ * CONFIRM, whose answer the home rank gives itself inline and which wakes the
+ * writer; the readers and the writer release (their EDTs' ends, on workers);
+ * the program then destroys the block, ordered after those releases: the
+ * destroy frame retires the home, charges the home rank's unit and defers it
+ * to that window, out and covered; the roster's answer (the ex-holder's, to
+ * its notice) leaves that unit the round's last. */
 static void destroy_before_next_send(void) {
   uint64_t w = read_word();
   if (!read_out(w) || VREQ_GROUP(w) == 0u || VREQ_NEXT(w) != 0u) {
     fail("the next window was not open with its reader on it at its send");
   }
-  cover();
+  struct fake_edt *reader = g_edts[1];
+  int served = g_wakes;
+  holder_ships_to_home(0);
+  g_expect_covered = 1u;
+  if (g_wakes != served + 2 || woke_at(reader) != served ||
+      woke_at(g_home_writer) != served + 1 || g_n_covered != 1u ||
+      !window_covered()) {
+    fail("the home rank's write permission did not cover the next window's "
+         "reader before it woke the writer, leaving the window out");
+  }
+  for (int i = 0; i < g_wakes; i++) {
+    release_buffer_hold(g_woken[i]);
+  }
+  writer_releases();
   destroy_arrives();
   w = read_word();
   if (g_n_deferred != 1u || !read_out(w) || !owed_in(w)) {
@@ -3279,12 +4045,21 @@ static void destroy_before_next_send(void) {
 
 /* The home rank's next window, which a window's answer opens for a reader
  * parked meanwhile and sends after serving the previous cohort, finds its
- * home retired by a destroy that the unit's cover made legal: the send is
- * answered GONE inline, which ends the landing the send drew, closes the
- * request quietly and consumes the home rank's deferred unit, so that the
- * round ends there, once; the request's count is the descriptor's last,
- * dropped once inside the send, and nothing touches the descriptor after
- * it. */
+ * home retired by a destroy that the write permission's cover made legal:
+ * the send is answered GONE inline, which ends the landing the send drew,
+ * closes the request quietly and consumes the home rank's deferred unit, so
+ * that the round ends there, once; the request's count is the descriptor's
+ * last, dropped once inside the send, and nothing touches the descriptor
+ * after it.
+ *
+ * The write permission on the home rank of the OWNER cell: the block's
+ * creator, REQ, holds the write grant; the home rank's writer finds none and
+ * asks, its write request a self-send to the home's body, whose baton revokes
+ * the holder for the home (GRANT_INVALIDATE to REQ).  REQ's zero edge ships
+ * the grant (GRANT_RESPONSE), whose handler on the home rank installs it
+ * unconfirmed, runs the cover and sends the CONFIRM to its own rank, where
+ * the home flips the holder and answers CONFIRM_ACK inline, which wakes the
+ * writer: the install the scenario runs is the real one. */
 static void next_window_sent_on_retired_home(void) {
   begin("the home rank's next window sent on its home retired by a destroy "
         "is answered GONE on the deferred unit",
@@ -3293,8 +4068,12 @@ static void next_window_sent_on_retired_home(void) {
   g_poison = true;
   home_read_out();
   acquire(DB_MODE_RO);
-  if (g_n_gone != 0u || g_wakes != 0) {
-    fail("the home's readers were served or answered before the answer");
+  acquire(DB_MODE_RW);
+  g_home_writer = g_edts[g_nedts - 1];
+  if (g_n_gone != 0u || g_wakes != 0 ||
+      count_sent(MSG_DB_GRANT_INVALIDATE) != 1) {
+    fail("the home's readers were served before the answer, or its writer's "
+         "request revoked no holder");
   }
   g_at_draw = destroy_before_next_send;
   home_answered();
@@ -3316,7 +4095,7 @@ static void next_window_sent_on_retired_home(void) {
   }
   g_landing_why = "the GONE left the landing its send drew";
   rounds_over(1u);
-  end_dropped(2);
+  end_dropped(3);
 }
 #endif
 #endif
@@ -3554,6 +4333,24 @@ static void sweep_rows(void) {
   end(0);
 }
 
+#ifdef ARTS_VALIDITY_VAL
+/* A covered window the end cut is an open read request like any other: the
+ * sweep drops its one count, and the grant that covered it had closed the
+ * write axis. */
+static void sweep_covered(void) {
+  begin("teardown sweep drops a covered window's one count", GUID_SIZED,
+        false);
+  acquire(DB_MODE_RO);
+  grant_covers();
+  int served = g_wakes;
+  /* The window's answer, which the end cut, would have ended its landing. */
+  landing_end(
+      (struct arts_db_buffer_s *)(uintptr_t)read_request(0)->rdzv.cookie);
+  arts_db_sweep_open_items(g_db, g_db->self_cb);
+  end(served);
+}
+#endif
+
 /* ---- a self-send on a retired home descriptor ----
  *
  * The caller holds the home's descriptor, which a destroy retired: a
@@ -3686,6 +4483,16 @@ int main(void) {
   read_answered();
   read_opened_under_write();
   read_put_at_holder();
+#ifdef ARTS_VALIDITY_VAL
+  covered_reader_hits();
+  recover(true);
+  recover(false);
+  cover_before_first_wake();
+  cover_meets_parker();
+  cover_misses_arriving_reader(false);
+  cover_misses_arriving_reader(true);
+  answer_opens_before_recover();
+#endif
 #ifdef ARTS_VALIDITY_INV
   read_killed_under_write();
 #endif
@@ -3695,10 +4502,14 @@ int main(void) {
   read_reply_without_request(0);
   read_reply_without_request(1);
   for (int order = 0; order < ORDER_KINDS; order++) {
-    deferred_answer(CLOSE_PACKET, order);
-    deferred_answer(CLOSE_LANDED, order);
+    deferred_answer(CLOSE_PACKET, order, false);
+    deferred_answer(CLOSE_LANDED, order, false);
 #if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-    deferred_answer(CLOSE_SELF, order);
+    deferred_answer(CLOSE_SELF, order, false);
+#endif
+#ifdef ARTS_VALIDITY_VAL
+    deferred_answer(CLOSE_PACKET, order, true);
+    deferred_answer(CLOSE_LANDED, order, true);
 #endif
   }
 #ifdef ARTS_VALIDITY_INV
@@ -3762,6 +4573,9 @@ int main(void) {
   flight_retired();
 #endif
   sweep_rows();
+#ifdef ARTS_VALIDITY_VAL
+  sweep_covered();
+#endif
   self_send_misses("a grant request on a retired descriptor",
                    "MSG_DB_GRANT_REQUEST", 1, miss_grant_request);
 #ifdef ARTS_READ_SOURCE_OWNER
@@ -3788,7 +4602,7 @@ int main(void) {
   gone_on_killed_fetch();
 #endif
   for (int order = 0; order < ORDER_KINDS; order++) {
-    deferred_answer(CLOSE_GONE, order);
+    deferred_answer(CLOSE_GONE, order, true);
   }
 #ifdef ARTS_READ_SOURCE_OWNER
   home_unit_gone(false);

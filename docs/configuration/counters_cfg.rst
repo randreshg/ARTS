@@ -209,8 +209,10 @@ its rank that the home has not yet confirmed).  One that parks without it is
 classified by where what it waits for comes from, whichever serve takes it:
 remote when that serve installs a permission or a copy another rank sent (a
 grant, a migration, a read reply), local when it serves from what the rank
-already holds (a phase change on the rank).  On a one-rank run every
-acquisition is a local hit.
+already holds (a phase change on the rank).  Under ``VAL`` a read parked on its
+rank's read request that the arrival of the rank's write right serves is
+remote: the grant is what serves it, and the request it parked on serves it
+nothing.  On a one-rank run every acquisition is a local hit.
 ``NUM_DB_ACQUIRE_LOCAL_HIT + NUM_DB_ACQUIRE_REMOTE = NUM_DB_ACQUIRE_READ +
 NUM_DB_ACQUIRE_WRITE`` holds on every cell for a run whose shutdown is
 quiescent, as the teardown walk of an ``ARTS_DEBUG_TEARDOWN`` tree judges it:
@@ -615,6 +617,25 @@ answers only once that request has closed.
        out at the time, the home rank's own request included (no notice
        reaches the home rank: its destroy frame defers the unit it charged
        for that request).
+
+Write Permission Serving Reads
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the validation arm the write permission that reaches a rank serves the
+readers parked on that rank's read request, from the copy it brought (the
+rank's own copy when it brought none because that was already current); the
+request stays out until its own answer, which then serves no one it took.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Counter
+     - Description
+   * - ``NUM_DB_READ_COVERED``
+     - Arrivals of this rank's write permission that served readers parked on
+       its read request (the request's readers and those waiting for its next
+       window), one per arrival that found any.
 
 .. note::
 

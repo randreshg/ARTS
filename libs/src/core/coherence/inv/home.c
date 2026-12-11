@@ -254,6 +254,10 @@ uint64_t arts_db_grant_serve_version(struct arts_db_s *db) {
   return atomic_load_explicit(&db->hver, memory_order_acquire);
 }
 
+/* A write permission installed here serves no reader: the readers parked on
+ * this rank's fetch wait for its answer. */
+void arts_db_grant_cover(struct arts_db_cache_s *cache) { (void)cache; }
+
 /* arts_db_release_ro: the shared no-op body in coherence.c applies — an INV
  * read release touches no protocol state (a valid copy persists; the EDT's
  * buffer ref is dropped by the dep-release path). */

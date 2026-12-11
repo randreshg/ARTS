@@ -94,6 +94,15 @@ static ARTS_ALWAYS_INLINE uint64_t val_req_compute_next(uint64_t cur, int op,
     next &= ~(VREQ_RO_BIT | VREQ_OWED_BIT | VREQ_GROUP_FIELD | VREQ_NEXT_FIELD);
     act = VREQ_OWED(cur) != 0u ? VREQ_ACT_RETIRED : VREQ_ACT_GONE;
     break;
+  case VREQ_OP_COVER:
+    /* The caller serves the pre-image's group and next.  The window stays
+     * out with owed as it is, and its answer then serves no one taken here;
+     * a word with nobody on its chains is left as it is. */
+    if (ro && (VREQ_GROUP(cur) != 0u || waiting != 0u)) {
+      next &= ~(VREQ_GROUP_FIELD | VREQ_NEXT_FIELD);
+      act = VREQ_ACT_COVER;
+    }
+    break;
   default:
     break;
   }

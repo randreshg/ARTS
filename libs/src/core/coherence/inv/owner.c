@@ -233,6 +233,11 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
   release_write_half(cache);
 }
 
+/* A write permission installed here serves no reader: the readers parked on
+ * this rank's fetch wait for its answer, and a read that finds an install the
+ * home has not confirmed opens or joins a fetch (the acquire above). */
+void arts_db_grant_cover(struct arts_db_cache_s *cache) { (void)cache; }
+
 /* ===== read request at the home =========================================
  * The home holds no bytes, so it cannot answer.  It registers the requester in
  * the roster — BEFORE the redirect departs, so a copy that is about to exist is

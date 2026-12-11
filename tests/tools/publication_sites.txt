@@ -173,6 +173,11 @@ VAL.*.*  val_req_step                    rmw   req_state                       1
 # before reading it.
 VAL.*.*  arts_db_notice_defer            call  val_req_step                    -/1  -
 VAL.*.*  arts_db_ro_gone                 call  val_req_step                    -/1  -
+# A write permission's install covers the window: the same exchange takes the
+# window's cohort and the readers parked for its next window, acquiring their
+# nodes as the answer's does, and the thread that installed the copy serves
+# them from it.
+VAL.*.*  arts_db_grant_cover             call  val_req_step                    -/1  -
 # HOME: a release's bytes land in place in the home's buffer and
 # the stamp publishes them; the home and an owner serve reads from it.
 VAL.*.HOME  pub_landed_cb            call  arts_db_buf_bump_inplace  -/1  -

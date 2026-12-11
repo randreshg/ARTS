@@ -107,6 +107,7 @@ void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int r) {
   }
 UNREACHED(void arts_db_grant_ship_pending(struct arts_db_cache_s *c))
 UNREACHED(void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *c))
+UNREACHED(void arts_db_grant_cover(struct arts_db_cache_s *c))
 UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t g))
 UNREACHED(void arts_db_rdzv_discard_landing(uint64_t t, uint64_t s, uint64_t c))
 UNREACHED(void *arts_route_table_borrow_or_lookup(arts_shared_ptr_t h,

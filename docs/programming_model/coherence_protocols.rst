@@ -325,8 +325,9 @@ Requests per node
 ~~~~~~~~~~~~~~~~~
 
 The three arms that aggregate a node's acquires (VAL, INV, EXCL) follow one
-rule: **a node's read request and its write request neither wait for nor
-stand in for each other, and each is closed only by its own answer.**
+rule: **a node's read request and its write request do not wait for each
+other, and each is closed only by its own answer.**  What the answer of one
+serves of the other's waiters differs per arm (the grant's bullet below).
 
 - A node has at most one read request and one write request out per DB.  An
   acquire that finds its axis's request out sends no other: it joins that
@@ -338,8 +339,14 @@ stand in for each other, and each is closed only by its own answer.**
 - A reader that arrives while its node can serve it, by its arm's test
   below, is served there and sends nothing.
 - Write permission that reaches the node, a grant, serves the writers parked
-  there and no reader: the readers parked on the node's read request stay
-  parked until that request's answer.
+  there.  On VAL it also serves the readers parked on the node's read request:
+  the request's own and those waiting for the one after it, from the copy the
+  grant brought (the node's own copy when it brought none because that was
+  already current), before the writers parked on the write request run.  It
+  closes no request: the read request stays out, with nobody parked on it,
+  until its own answer closes it, and that answer serves none of the readers
+  the grant served.  On INV and EXCL a grant serves no reader: the readers
+  parked on the node's read request stay parked until that request's answer.
 - A node opens a write request only on finding that it holds no write grant
   (on EXCL, no write turn).  A writer that reaches a node holding the grant
   takes its turn there, and so does a writer that parked as the grant arrived,
@@ -353,9 +360,11 @@ The arms differ in what serves a reader at its node and in what answers its
 read request:
 
 - **VAL**: the node holds the write right or, under ``HOME``, is the DB's
-  home.  The answer is a snapshot from the home or, under ``OWNER``, from
-  the node the home redirects the request to; it brings no payload when the
-  node's copy is already current.
+  home; a reader already parked on the node's read request when the write
+  right arrives is served by that arrival (see VAL below).  The answer is a
+  snapshot from the home or, under ``OWNER``, from the node the home redirects
+  the request to; it brings no payload when the node's copy is already
+  current.
 - **INV**: the node holds a valid copy or the write right (under ``OWNER``
   once the home confirmed it) or, under ``HOME``, is the DB's home.  The
   answer is a copy from the home or, under ``OWNER``, from the holder the
@@ -384,7 +393,7 @@ once it counts no write turn, so there every dependence, read or write, is
 acquired in the GUID order.  The home counts a write turn under ``PURGE``
 until the release that ends it, and under ``RETAIN`` until the new owner
 confirms the migration that brought it the DB.  A program can observe what
-this rule means for each retention:
+this rule means for each retention of EXCL:
 
 - Under ``PURGE`` (both CXL stores included) a reader whose read request is
   out when its node's write turn arrives waits for that turn to come back:
@@ -408,20 +417,28 @@ this rule means for each retention:
   write turn moving the DB to another node waits for that reader's release is
   held behind that turn.
 
-No request can trail a legal destroy: a read request's readers and a write
-request's writers are still parked until its answer, and a destroy issued
-while an acquire is pending is a program error.
-On VAL and INV a read request that reaches the home after the retire, or a
-hop of one the home took in (under ``OWNER`` a redirect or, on INV, a
-holder's bounce) that finds the DB torn down, which only such a program
-produces, is answered with a message that names the block, and the requester
-judges it: a request that readers are parked on ends the run there, with an
-error naming the block.  Every other request or hop of the three arms that
-finds no block ends the run at the rank that meets it, with an error naming
-the block, as a write request does and, under EXCL·RETAIN, a forward to the
-owner.  Under EXCL·PURGE a request that reaches the home's marked lock word
-before the retire is refused and answered nothing, and one that arrives after
-the retire finds no block and ends the run.
+No write request can trail a legal destroy: its writers are still parked
+until its grant, and a destroy issued while an acquire is pending is a
+program error.  Nor can a read request on INV or EXCL, whose readers are
+still parked until its answer, or a fetch on FLUSH, whose one acquirer is.
+On VAL one can: a read request whose readers the arrival of the node's write
+permission served is still out, with nobody parked on it, and stays out until
+its own answer closes it; the node's answer to the destroy waits for that
+close.
+On VAL and INV a read request that reaches the home after the retire (the
+home node's own request included), or a hop of one the home took in (under
+``OWNER`` a redirect or, on INV, a holder's bounce) that finds the DB torn
+down is answered with a message that names the block, and the requester
+judges it.  A request that readers are
+parked on, which only a program outside the destroy contract produces, ends
+the run there, with an error naming the block.  A request that nobody is
+parked on, which a legal destroy leaves on VAL as above, is closed with no
+error, and the node's answer to the destroy follows.  Every other request or
+hop of the three arms that finds no block ends the run at the rank that meets
+it, with an error naming the block, as a write request does and, under
+EXCL·RETAIN, a forward to the owner.  Under EXCL·PURGE a request that reaches
+the home's marked lock word before the retire is refused and answered nothing,
+and one that arrives after the retire finds no block and ends the run.
 
 Every arm answers a destroy the same way.  The home that wins the retire
 owes one answer round: it takes one count of its descriptor for the round,
@@ -527,7 +544,28 @@ its response; a reader is never served by a request sent before it parked,
 whose response may predate the releases it is ordered after. The node's
 write request changes none of this: a reader opens or joins a read request
 whether or not the write request is out, and the answer to a read request
-opens the next one for the readers parked meanwhile. Every remote read-only
+opens the next one for the readers parked meanwhile. The write permission
+that answers the write request does serve the readers parked at the time it
+arrives, the read request's own and those waiting for the next one, in one
+step and from the copy it brought (the node's own copy when it brought none
+because that was already current): before the writers parked on the write
+request are woken, and under ``OWNER`` before the node confirms the
+permission to the home, whose answer starts those writers. No release that a
+parked reader is ordered after is newer than that copy, so a reader the
+permission serves misses no release it is ordered after. It reads the node's
+live buffer, as a reader that arrives while the node holds the permission
+does. The read request stays out and is closed by its own answer, which serves
+none of those readers and opens the next request only for the readers that
+parked after the permission served. A reader that arrives while the node holds
+the permission is served from the node's copy and sends nothing; one that
+arrives as the permission does, having found the node without it, parks as
+any reader does: the permission serves it if it is still parked when the
+permission serves, and otherwise the answer to a read request sent after it
+parked does, or a later permission; one that arrives after the permission has
+left the node, while the earlier read request is still out, joins the next
+request as before, and is served by the answer to the request that the
+earlier one's answer opens or by the next permission to reach the node,
+whichever comes first. Every remote read-only
 acquire combines. It is orthogonal to the retention and the read source, and
 it is how the validation pull path suppresses duplicate concurrent requests,
 as every other message class does structurally (parked acquires under
@@ -891,7 +929,8 @@ Read consistency
 What version of the DB's contents does a reader observe?
 
 * **Position-dependent** (current VAL) — a reader co-located with the owner
-  binds to the live shared buffer; a remote reader receives an
+  binds to the live shared buffer, a reader parked on its node's read request
+  when the node becomes the owner included; a remote reader receives an
   installed-version snapshot copy. Both are legal under both contracts.
 * **Durable-copy** (current INV) — a reader's copy stays legal until an
   invalidation retires it, so every re-read between two writes is

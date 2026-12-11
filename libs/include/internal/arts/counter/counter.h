@@ -216,7 +216,13 @@ extern "C" {
    * request included (no notice reaches the home rank: its destroy frame      \
    * defers the unit it charged for that request). */                          \
   X(NUM_DB_GONE)                                                               \
-  X(NUM_DB_NOTICE_DEFERRED)
+  X(NUM_DB_NOTICE_DEFERRED)                                                    \
+  /* Num: write permission serving reads, on the validation arm.  The          \
+   * arrivals of this rank's write permission that served readers parked on    \
+   * its read request (the request's readers and those waiting for its next    \
+   * window), one per arrival that found any; the request stays out and        \
+   * its own answer later serves no one it took. */                            \
+  X(NUM_DB_READ_COVERED)
 /* End-to-end wall time is not a counter: it is the env-gated "[E2E] <ns>"
  * stderr marker (rank 0; see runtime.c / shutdown.c), identical
  * across arts/xsocr/ocr-vx. */
