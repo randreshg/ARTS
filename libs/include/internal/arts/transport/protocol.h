@@ -128,7 +128,7 @@ enum arts_msg_type {
                          install lanes and nothing else — the sharer plane is
                          versionless: only an INVALIDATE retires a copy. */
   MSG_DB_INV_INVALIDATE,     /* home → sharer: retire the copy (the guid and
-                                the home's token, no data) */
+                                the round's token, no data) */
   MSG_DB_INV_INVALIDATE_ACK, /* sharer → home: round ack (the same two) */
   MSG_DB_INV_REDIRECT, /* home → current grant holder (OWNER read source only):
                           serve this reader from your bytes, or bounce the
@@ -284,11 +284,12 @@ struct ARTS_PACKED arts_msg_rdzv_landing_s {
  * requester dereferences it: the answer acts on that descriptor instead of
  * resolving the GUID again, the open request holding a count that keeps it
  * valid (coherence.h).  The cookie stays the landing alone.  A round the home
- * itself starts for answers it waits on (the INV invalidation round, the
- * transfer of the write right where the home revokes, and on every arm the
- * destroy round its teardown starts) names the home's descriptor the same
- * way, as a `home_token` the round's messages carry to the answer, which only
- * the home dereferences. */
+ * itself starts for answers it waits on (the transfer of the write right
+ * where the home revokes, and on every arm the destroy round its teardown
+ * starts) names the home's descriptor the same way, as a `home_token` the
+ * round's messages carry to the answer, which only the home dereferences;
+ * the INV invalidation round names the descriptor of the rank that runs it,
+ * the home's, as its `round_token`. */
 
 struct ARTS_PACKED arts_msg_grant_request_packet_s {
   struct arts_msg_header_s header;
@@ -312,13 +313,13 @@ struct ARTS_PACKED arts_msg_grant_request_packet_s {
 #define ARTS_GRANT_VERSION_NONE ((uint64_t)0)
 
 /* GRANT_RESPONSE — the single ownership-transfer wire message, ONE layout
- * for both read sources: a serialized cached_version map (map_entry_count
+ * for both read sources: a serialized cached_version map (trailer_count
  * pairs) rides INLINE after the header; the buffer payload does NOT ride the
  * wire — it travels one-sided (the old owner PUTs it into the landing the
  * requester advertised in its GRANT_REQUEST) and this packet pairs with that
  * write completion by rdzv_txid.  VAL·OWNER serializes its owner-side map; HOME
  * (which dedups RO via the home's cached_version) and INV (which keeps no
- * ledger) send map_entry_count=0.
+ * ledger) send trailer_count=0.
  *
  *   rdzv_txid != 0 : `data_size` payload bytes were PUT into the requester's
  *                    landing (named by rdzv_cookie, the requester's own
@@ -334,8 +335,8 @@ struct ARTS_PACKED arts_msg_grant_response_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t version;
-  uint32_t map_entry_count; /* arts_msg_rank_version_pair_s entries that
-                               follow the header */
+  uint32_t trailer_count; /* arts_msg_rank_version_pair_s entries that
+                             follow the header */
   uint32_t pad;
   uint64_t data_size;   /* the DB's size (descriptor state, always set);
                            payload presence = rdzv_txid */
@@ -346,7 +347,7 @@ struct ARTS_PACKED arts_msg_grant_response_packet_s {
   uint64_t home_token; /* the transfer's, for the CONFIRM; 0 where the home
                           serves the grant itself and asks for none */
 #endif
-  /* followed by arts_msg_rank_version_pair_s pairs[map_entry_count], and
+  /* followed by arts_msg_rank_version_pair_s pairs[trailer_count], and
    * nothing after them. */
 };
 
@@ -610,9 +611,9 @@ struct ARTS_PACKED arts_msg_snapshot_redirect_packet_s {
 #endif
 };
 
-/* One entry of GRANT_RESPONSE's dedup-map trailer: map_entry_count of them
+/* One entry of GRANT_RESPONSE's dedup-map trailer: trailer_count of them
  * follow the GRANT_RESPONSE header.  Only VAL·OWNER sends any; every other
- * grant-bearing arm, INV·OWNER included, sends map_entry_count = 0.  Nothing
+ * grant-bearing arm, INV·OWNER included, sends trailer_count = 0.  Nothing
  * trails the map: the payload travels one-sided. */
 struct ARTS_PACKED arts_msg_rank_version_pair_s {
   uint32_t rank;
@@ -900,18 +901,19 @@ struct ARTS_PACKED arts_msg_inv_deliver_packet_s {
   uint64_t token; /* the request's, echoed */
 };
 
-/* The round's INVALIDATE and its ACK: the ACK answers the home's round, on
- * the home descriptor `home_token` names. */
+/* The round's INVALIDATE and its ACK: the ACK answers the round, on the
+ * descriptor `round_token` names, that of the rank that runs the round (the
+ * home's). */
 struct ARTS_PACKED arts_msg_inv_invalidate_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  uint64_t home_token; /* the round's */
+  uint64_t round_token; /* the round's */
 };
 
 struct ARTS_PACKED arts_msg_inv_invalidate_ack_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
-  uint64_t home_token; /* the round's, echoed */
+  uint64_t round_token; /* the round's, echoed */
 };
 
 /* OWNER read source only: the home forwards a read it cannot answer. */

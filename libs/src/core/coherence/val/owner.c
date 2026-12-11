@@ -203,7 +203,8 @@ void arts_db_cache_destructor(struct arts_db_cache_s *cache) {
 
 void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
                        unsigned int nranks) {
-  atomic_store_explicit(&db->rw_holder, rw_holder, memory_order_relaxed);
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder),
+                        memory_order_relaxed);
   arts_home_grantreq_queue_init(&db->pending_rw);
   atomic_store_explicit(&db->grant_baton, 0u, memory_order_relaxed);
   arts_rank_bitset_init(&db->cached_ranks, nranks);
@@ -258,8 +259,8 @@ void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
                (unsigned long)cache->db_guid, requester,
                (unsigned long long)db_size);
   }
-  unsigned int owner =
-      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  unsigned int owner = arts_db_holder_rank(
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
   arts_send_db_snapshot_redirect(db, owner, requester, &a->rdzv, a->token);
 }
 
@@ -433,7 +434,7 @@ void arts_db_create_install_home_buffer(struct arts_db_cache_s *cache,
 
 /* Readers re-check a version at every acquire, so an ex-holder's retained
  * buffer can never be mistaken for current: nothing to register. */
-void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int rank) {
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank) {
   (void)db;
   (void)rank;
 }

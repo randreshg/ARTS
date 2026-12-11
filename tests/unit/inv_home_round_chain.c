@@ -62,7 +62,7 @@ struct arts_db_s;
 static void round_ran(struct arts_db_s *db);
 static void drive_began(void);
 #undef INCREMENT_NUM_INVALIDATE_ROUND_BY
-#define INCREMENT_NUM_INVALIDATE_ROUND_BY(v) round_ran(db)
+#define INCREMENT_NUM_INVALIDATE_ROUND_BY(v) round_ran(runner)
 #undef INCREMENT_NUM_PUB_FLIGHT_BY
 #define INCREMENT_NUM_PUB_FLIGHT_BY(v) drive_began()
 
@@ -392,11 +392,11 @@ static uint64_t hver(void) {
   return atomic_load_explicit(&g_db->hver, memory_order_relaxed);
 }
 static uintptr_t round_word_of(struct arts_db_s *d) {
-  return atomic_load_explicit(&d->round_queue, memory_order_relaxed);
+  return atomic_load_explicit(&d->round.round_queue, memory_order_relaxed);
 }
 static uintptr_t round_word(void) { return round_word_of(g_db); }
 static uint32_t round_acks(void) {
-  return atomic_load_explicit(&g_db->round_acks, memory_order_relaxed);
+  return atomic_load_explicit(&g_db->round.round_acks, memory_order_relaxed);
 }
 static uint64_t baton(void) {
   return atomic_load_explicit(&g_db->grant_baton, memory_order_relaxed);
@@ -480,7 +480,8 @@ static struct {
   unsigned int rank;
   int call;
   uint64_t version;
-  uint64_t home_token;
+  uint64_t round_token; /* an INVALIDATE's */
+  uint64_t home_token;  /* a GRANT_RESPONSE's */
   uint64_t token;
   uint64_t txid;
   uint64_t cookie;
@@ -515,7 +516,8 @@ static int record(enum msg_kind k, unsigned int rank, arts_guid_t guid) {
   g_msg[i].call = g_call;
   g_msg[i].round = round_word_of(d);
   g_msg[i].round_x = round_word();
-  g_msg[i].acks = atomic_load_explicit(&d->round_acks, memory_order_relaxed);
+  g_msg[i].acks =
+      atomic_load_explicit(&d->round.round_acks, memory_order_relaxed);
   g_msg[i].hver = atomic_load_explicit(&d->hver, memory_order_relaxed);
   g_msg[i].wc =
       atomic_load_explicit(&d->cache.writer_count, memory_order_relaxed);
@@ -562,7 +564,7 @@ void arts_transport_send_async(int rank, char *message, unsigned int length) {
   struct arts_msg_inv_invalidate_packet_s *p =
       (struct arts_msg_inv_invalidate_packet_s *)message;
   int i = record(M_INVALIDATE, (unsigned int)rank, p->db_guid);
-  g_msg[i].home_token = p->home_token;
+  g_msg[i].round_token = p->round_token;
 }
 
 /* The grant, the home's GRANT_RESPONSE to the requester; the trailing map is
@@ -835,16 +837,16 @@ static void ack_body(void *arg) {
       (const struct arts_msg_inv_invalidate_ack_packet_s *)arg);
 }
 /* The requester's acknowledgement of block g's round's INVALIDATE, echoing
- * its home token. */
+ * its round token. */
 static int hand_invalidate_ack_on(arts_guid_t g) {
   int i = find_msg_of(M_INVALIDATE, g);
-  CHECK(g_msg[i].home_token == arts_db_token(blk(g)));
+  CHECK(g_msg[i].round_token == arts_db_token(blk(g)));
   struct arts_msg_inv_invalidate_ack_packet_s p;
   memset(&p, 0, sizeof(p));
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_INVALIDATE_ACK);
   p.header.rank = REQ;
   p.db_guid = g;
-  p.home_token = g_msg[i].home_token;
+  p.round_token = g_msg[i].round_token;
   return as_handler(ack_body, &p);
 }
 static int hand_invalidate_ack(void) { return hand_invalidate_ack_on(GUID_X); }
@@ -1056,7 +1058,8 @@ static void expect_served(uint64_t stamp, int call, uintptr_t round) {
   CHECK(g_db->cache.incoming_new_owner == ARTS_NO_PENDING_OWNER);
   CHECK(baton() == 1u);
   hand_confirm();
-  CHECK(atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed) == REQ);
+  CHECK(arts_db_holder_rank(atomic_load_explicit(&g_db->rw_holder,
+                                                 memory_order_relaxed)) == REQ);
 #else
   CHECK(g_msg[r].home_token == 0u);
   CHECK(!request_queued());
@@ -1096,11 +1099,11 @@ static void finish(void) {
   arts_shared_release(&h);
   CHECK(g_buf_deleted == 1);
   if (g_dby != NULL) {
-    CHECK(
-        round_word_of(g_dby) == 0u &&
-        atomic_load_explicit(&g_dby->round_acks, memory_order_relaxed) == 0u &&
-        atomic_load_explicit(&g_dby->cache.pub_flight, memory_order_relaxed) ==
-            0u);
+    CHECK(round_word_of(g_dby) == 0u &&
+          atomic_load_explicit(&g_dby->round.round_acks,
+                               memory_order_relaxed) == 0u &&
+          atomic_load_explicit(&g_dby->cache.pub_flight,
+                               memory_order_relaxed) == 0u);
     CHECK(g_dby_deleted == 0 && refs(g_dby->self_cb) == 1);
     h = g_dby->self_cb;
     arts_shared_release(&h);
@@ -1295,7 +1298,8 @@ static void edge_on_worker_nested(void) {
   CHECK(g_msg[r].home_token == arts_db_token(y));
   CHECK(y->cache.incoming_new_owner == ARTS_NO_PENDING_OWNER);
   hand_confirm_on(GUID_Y);
-  CHECK(atomic_load_explicit(&y->rw_holder, memory_order_relaxed) == REQ);
+  CHECK(arts_db_holder_rank(
+            atomic_load_explicit(&y->rw_holder, memory_order_relaxed)) == REQ);
 #else
   CHECK(g_msg[r].home_token == 0u &&
         !arts_home_grantreq_queue_pending(&y->pending_rw));

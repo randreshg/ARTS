@@ -11,14 +11,15 @@
  * shares (writer_count and the grant fields below; coherence/grant.c).
  *
  * The home adds the invalidation round, which is what makes this arm INV:
- * one word (round_queue) that is both the hold admitting one round at a time
- * and the queue of releases awaiting the next round, the armed round's
- * outstanding acks (round_acks), and the copy roster a round snapshots.  A
- * release completes only once the round that covers it has an ack from every
- * copy it retired: under HOME the call returns, and its EDT's later
- * synchronizing operations and its later operations on the block wait behind
- * its record in the EDT's queue until then; under OWNER the call returns
- * only then.
+ * its three words (struct arts_db_inv_round_s) — one word (round_queue) that
+ * is both the hold admitting one round at a time and the queue of releases
+ * awaiting the next round, the armed round's outstanding acks (round_acks)
+ * and the armed round's batch (round_entries) — and the copy roster a round
+ * snapshots.  A release completes only once the round that covers it has an
+ * ack from every copy it retired: under HOME the call returns, and its EDT's
+ * later synchronizing operations and its later operations on the block wait
+ * behind its record in the EDT's queue until then; under OWNER the call
+ * returns only then.
  *
  * The read source decides only where the canonical bytes live.  Under HOME a
  * release's publish carries its payload into the home's stable buffer and
@@ -208,18 +209,18 @@ static_assert(INV_CACHE_RO(INV_CACHE_PIN_) == INV_RO_REQ_KILL &&
 #undef INV_CACHE_SPARE_
 static_assert(INV_ROUND_OPEN == 1u, "the hold is bit 0 of round_queue");
 
-/* ── publish-queue entry ─────────────────────────────────────────────────── */
+/* ── round entry ─────────────────────────────────────────────────────────── */
 /* One per RW release awaiting its invalidation round at the home.  A batch is
  * every entry a round's holder took at once; it is order-insensitive (at most
  * one entry carries data).  Every field is written by the producer before
  * the round_queue CAS that publishes the entry (or before the claim, when the
  * producer runs the entry itself) and read by the holder that took it: plain.
  */
-struct arts_db_inv_pub_s {
+struct arts_db_inv_entry_s {
   /* The next entry of the batch: written by the producer before the
    * round_queue CAS that publishes the entry, read by the holder after the
    * RMW that took it. */
-  struct arts_db_inv_pub_s *next;
+  struct arts_db_inv_entry_s *next;
   uint64_t vnew;
   unsigned int releaser_rank;
   uint64_t token; /* the releaser's flight's answer token */
@@ -233,6 +234,41 @@ struct arts_db_inv_pub_s {
    * buffer's version.  A same-rank release moves no bytes. */
   bool landed;
 #endif
+};
+
+/* ── the invalidation round's three words ─────────────────────────────── */
+/* The engine's run, finish and submit take them with the descriptor of the
+ * rank that runs the round, which holds what a round reads beside them (the
+ * roster, the count of an armed round and, under HOME, the publication axis)
+ * and which the round's INVALIDATEs name as its token.  That rank is the
+ * block's home. */
+struct arts_db_inv_round_s {
+  /* [releases awaiting the next round | INV_ROUND_OPEN]: 0 = no round, OPEN =
+   * a round is held with nothing waiting, and entries imply OPEN.  The hold
+   * lasts from a claim to an end: it belongs to whoever runs a round (the
+   * release that claimed it, or a finisher that took more), to the acks
+   * while a round is armed, and to whoever finishes it.  Every write after
+   * init is an RMW: a release claims an idle word (CAS 0 -> OPEN, acquire:
+   * the previous holder's end; it runs its own entry) or pushes onto a held
+   * one (CAS h -> e|OPEN, release: the entry); the holder ends the round (CAS
+   * OPEN -> 0, release: what it wrote under the hold, to the next claim) or
+   * takes what arrived (exchange -> OPEN, acquire: every entry pushed since).
+   * Of a push and an end, the later reads the other, so no release is left
+   * behind and no store->load pair exists. */
+  _Atomic(uintptr_t) round_queue;
+  /* Outstanding INVALIDATE_ACKs of the armed round.  The holder arms it with
+   * a release store before the first INVALIDATE leaves, so every ack (caused
+   * by one of those messages) follows the ARM and no write races it; each
+   * ack is an acq_rel fetch_sub, and the one that returns 1 finishes the
+   * round, acquiring the ARM's writes (round_entries) and every earlier ack.
+   * A round that retires no copy is never armed. */
+  _Atomic(uint32_t) round_acks;
+  /* The armed round's batch: written by the holder before the ARM, read and
+   * cleared by the ack that finishes the round, so round_acks orders every
+   * access (and round_queue between holders): plain.  The teardown reads it
+   * after the last reference, the quiescence walk after the teardown's
+   * stop. */
+  struct arts_db_inv_entry_s *round_entries;
 };
 
 /* ── per-rank DB cache ──────────────────────────────────────────────────── */
@@ -273,6 +309,8 @@ struct arts_db_cache_s {
    * sees the right held, and a writer's acq_rel decrement carries its bytes
    * and version bump to whichever decrement reaches the transfer edge. */
   _Atomic(unsigned int) writer_count;
+  /* The rank owed_ack_token's ack goes to (see there). */
+  unsigned int owed_ack_rank;
   /* The installed buffer.  Orders: a slot's (arts_shared_slot_t,
    * shared.h): an install's release carries the bytes to whoever loads the
    * slot.  A covering reader decides from cache_state before it loads the
@@ -283,12 +321,12 @@ struct arts_db_cache_s {
    * waiter is woken regardless of order, so a LIFO stack suffices. */
   arts_lf_stack_t pending_rw;
   struct arts_db_reader_pool_s reader_pool; /* nodes of the reader chain */
-  /* The home token of the round whose ack a kill-marked fetch owes.  Written
-   * by the INVALIDATE that marks the fetch, before its cache_state CAS
-   * commits the mark; read, to send the ack, by the doomed DELIVER, whose
-   * cache_state CAS finds the mark.  Plain, ordered by cache_state: a block
-   * runs one round at a time, and the next round's INVALIDATE follows this
-   * ack. */
+  /* The token of the round whose ack a kill-marked fetch owes, and in
+   * owed_ack_rank the rank that sent its INVALIDATE.  Both written by the
+   * INVALIDATE that marks the fetch, before its cache_state CAS commits the
+   * mark; read, to send the ack, by the doomed DELIVER, whose cache_state CAS
+   * finds the mark.  Plain, ordered by cache_state: a block runs one round at
+   * a time, and the next round's INVALIDATE follows this ack. */
   uint64_t owed_ack_token;
 #ifndef ARTS_RETENTION_PURGE
   /* Next transfer target, published by the INVALIDATE handler BEFORE it
@@ -349,7 +387,7 @@ struct arts_db_cache_s {
  *
  *  The per-rank coherence cache is embedded by value as the FIRST member.
  *  Non-home ranks allocate a cache-only footprint
- *  (arts_db_cache_stub_size() = offsetof(round_queue)) that includes
+ *  (arts_db_cache_stub_size() = offsetof(round)) that includes
  *  home_initialized, notice_home_token and the grant plane's home fields but
  *  omits the invalidation round's.
  *
@@ -358,8 +396,8 @@ struct arts_db_cache_s {
  *      rw_holder / pending_install_owner where the home revokes and the return
  *      latch where it does not), identical to every other grant-bearing arm
  *      and driven by coherence/grant.c;
- *    - the invalidation round (round_queue / round_acks / roster), which is
- *      what makes this arm INV.
+ *    - the invalidation round (round / roster), which is what makes this
+ *      arm INV.
  *  Both read sources carry these fields; HOME adds the publication axis its
  *  serves stamp (hver). */
 struct arts_db_s {
@@ -421,26 +459,7 @@ struct arts_db_s {
 #endif
 
   /* ---- invalidation round (home side; INV's own) ---- */
-  /* [releases awaiting the next round | INV_ROUND_OPEN]: 0 = no round, OPEN =
-   * a round is held with nothing waiting, and entries imply OPEN.  The hold
-   * lasts from a claim to an end: it belongs to whoever runs a round (the
-   * release that claimed it, or a finisher that took more), to the acks
-   * while a round is armed, and to whoever finishes it.  Every write after
-   * init is an RMW: a release claims an idle word (CAS 0 -> OPEN, acquire:
-   * the previous holder's end; it runs its own entry) or pushes onto a held
-   * one (CAS h -> e|OPEN, release: the entry); the holder ends the round (CAS
-   * OPEN -> 0, release: what it wrote under the hold, to the next claim) or
-   * takes what arrived (exchange -> OPEN, acquire: every entry pushed since).
-   * Of a push and an end, the later reads the other, so no release is left
-   * behind and no store->load pair exists. */
-  _Atomic(uintptr_t) round_queue;
-  /* Outstanding INVALIDATE_ACKs of the armed round.  The holder arms it with
-   * a release store before the first INVALIDATE leaves, so every ack (caused
-   * by one of those messages) follows the ARM and no write races it; each
-   * ack is an acq_rel fetch_sub, and the one that returns 1 finishes the
-   * round, acquiring the ARM's writes (round_entries) and every earlier ack.
-   * A round that retires no copy is never armed. */
-  _Atomic(uint32_t) round_acks;
+  struct arts_db_inv_round_s round;
 #ifdef ARTS_READ_SOURCE_HOME
   /* The home's canonical publication axis, advanced to each round's highest
    * published version.  It is NOT the installed buffer's version, and must not
@@ -456,12 +475,6 @@ struct arts_db_s {
    * the bytes it then sends are at least the ones the stamp names. */
   _Atomic(uint64_t) hver;
 #endif
-  /* The armed round's batch: written by the holder before the ARM, read and
-   * cleared by the ack that finishes the round, so round_acks orders every
-   * access (and round_queue between holders): plain.  The teardown reads it
-   * after the last reference, the quiescence walk after the teardown's
-   * stop. */
-  struct arts_db_inv_pub_s *round_entries;
   /* Copy roster (the round's targets).  A read serve's fetch_or and the
    * round's snapshot exchange pair on the word itself: the later of the two
    * reads the other, so either the round names the reader or the serve is
@@ -488,6 +501,19 @@ struct arts_db_s {
   unsigned int time_stamp;       /* LC time stamp */
 #endif
 } ARTS_ALIGNED_MAX;
+
+#ifndef ARTS_RETENTION_PURGE
+/* ── the holder word's encoding (rw_holder) ─────────────────────────────── */
+/* The holder's rank is the whole word.  A load of the word passes the value
+ * it read through arts_db_holder_rank, and a store writes a word made by
+ * arts_db_holder_word; each access states its own order (directory.h). */
+static inline unsigned int arts_db_holder_rank(unsigned int word) {
+  return word;
+}
+static inline unsigned int arts_db_holder_word(unsigned int rank) {
+  return rank;
+}
+#endif
 
 /* ── pure arbiters (see arbiters.c) ─────────────────────────────────────── */
 /* Pure functions, identical under both read sources, in arbiters.c, which

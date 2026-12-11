@@ -49,6 +49,13 @@
  *      the read axis carries owed in its highest spare bit: bit 60 of VAL's
  *      req_state, bit 58 of INV's cache_state, the word's other fields where
  *      they were.
+ *  11. (INV) The invalidation round's three words are one struct, the
+ *      descriptor's first home-arm field (3), wholly in the home region;
+ *      under the HOME read source the publication axis hver follows it.
+ *      The cache's owed_ack_rank, the rank a kill-marked fetch's owed ack
+ *      goes to, lies in the hole between writer_count and the buffer's slot
+ *      and costs no byte: the slot stays at the first offset its alignment
+ *      allows after writer_count.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -78,7 +85,7 @@
 #if defined(ARTS_VALIDITY_EXCL)
 #define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, lock_state)
 #elif defined(ARTS_VALIDITY_INV)
-#define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, round_queue)
+#define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, round)
 #elif defined(ARTS_VALIDITY_FLUSH)
 #define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, sharers)
 #elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_RETENTION_PURGE)
@@ -143,6 +150,9 @@ typedef struct arts_home_grantreq_queue_s grantreq_queue_t;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 typedef struct arts_db_reader_pool_s reader_pool_t;
 typedef struct arts_db_reader_node_s reader_node_t;
+#endif
+#ifdef ARTS_VALIDITY_INV
+typedef struct arts_db_inv_round_s inv_round_t;
 #endif
 #ifdef ARTS_VALIDITY_EXCL
 typedef struct arts_lock_ro_node_s lock_ro_node_t;
@@ -225,6 +235,7 @@ static void print_fingerprint(void) {
 #endif
 #ifdef ARTS_VALIDITY_INV
   MEMBER(cache_t, owed_ack_token);
+  MEMBER(cache_t, owed_ack_rank);
   MEMBER(db_t, notice_home_token);
 #else
   MEMBER(cache_t, notice_home_token);
@@ -309,12 +320,14 @@ static void print_fingerprint(void) {
   MEMBER(db_t, cached_version);
 #endif
 #ifdef ARTS_VALIDITY_INV
-  MEMBER(db_t, round_queue);
-  MEMBER(db_t, round_acks);
+  MEMBER(db_t, round);
+  TYPE(inv_round_t);
+  MEMBER(inv_round_t, round_queue);
+  MEMBER(inv_round_t, round_acks);
+  MEMBER(inv_round_t, round_entries);
 #ifdef ARTS_READ_SOURCE_HOME
   MEMBER(db_t, hver);
 #endif
-  MEMBER(db_t, round_entries);
   MEMBER(db_t, roster);
 #endif
 #ifdef ARTS_VALIDITY_EXCL
@@ -605,6 +618,45 @@ int main(void) {
     (void)fprintf(stderr, "FAIL db_cache_layout: owed is not bit 58 of the "
                           "cache word, or its fields do not fill bits 63..58 "
                           "and 28..0\n");
+    rc = 1;
+  }
+  /* (11) the round in the home region, hver after it, and owed_ack_rank in
+   * a hole. */
+  size_t off_inv_round = offsetof(struct arts_db_s, round);
+  if (!(off_inv_round >= stub &&
+        off_inv_round + sizeof(struct arts_db_inv_round_s) <=
+            sizeof(struct arts_db_s))) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: the invalidation round [%zu, %zu) is "
+                  "not in the home region [%llu, %zu)\n",
+                  off_inv_round,
+                  off_inv_round + sizeof(struct arts_db_inv_round_s),
+                  (unsigned long long)stub, sizeof(struct arts_db_s));
+    rc = 1;
+  }
+#ifdef ARTS_READ_SOURCE_HOME
+  if (!(offsetof(struct arts_db_s, hver) >=
+        off_inv_round + sizeof(struct arts_db_inv_round_s))) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: hver does not follow the "
+                          "invalidation round\n");
+    rc = 1;
+  }
+#endif
+  size_t wc_end = offsetof(struct arts_db_cache_s, writer_count) +
+                  sizeof(((struct arts_db_cache_s *)0)->writer_count);
+  size_t buffer_align = __alignof__(((struct arts_db_cache_s *)0)->buffer);
+  size_t off_owed_rank = offsetof(struct arts_db_cache_s, owed_ack_rank);
+  if (!(off_owed_rank >= wc_end &&
+        off_owed_rank + sizeof(((struct arts_db_cache_s *)0)->owed_ack_rank) <=
+            offsetof(struct arts_db_cache_s, buffer) &&
+        offsetof(struct arts_db_cache_s, buffer) ==
+            (wc_end + buffer_align - 1u) / buffer_align * buffer_align)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: owed_ack_rank at %zu is not in the "
+                  "hole between writer_count (end %zu) and the buffer's slot "
+                  "(%zu, aligned %zu)\n",
+                  off_owed_rank, wc_end,
+                  offsetof(struct arts_db_cache_s, buffer), buffer_align);
     rc = 1;
   }
 #endif

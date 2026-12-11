@@ -252,7 +252,7 @@ static void step_hook(arts_guid_t db, unsigned int step, uint64_t version,
             "closed F's record");
       }
       uintptr_t rq =
-          atomic_load_explicit(&g_db->round_queue, memory_order_acquire);
+          atomic_load_explicit(&g_db->round.round_queue, memory_order_acquire);
       atomic_store_explicit(&g_f2_held, (rq & INV_ROUND_OPEN) != 0u,
                             memory_order_relaxed);
       atomic_store_explicit(&g_f2_ver, version, memory_order_relaxed);
@@ -382,8 +382,10 @@ static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       break;
     }
   }
-  uintptr_t rq = atomic_load_explicit(&g_db->round_queue, memory_order_acquire);
-  uint32_t ra = atomic_load_explicit(&g_db->round_acks, memory_order_acquire);
+  uintptr_t rq =
+      atomic_load_explicit(&g_db->round.round_queue, memory_order_acquire);
+  uint32_t ra =
+      atomic_load_explicit(&g_db->round.round_acks, memory_order_acquire);
   if (rq != 0u || ra != 0u) {
     bad("the round's hold was not released");
   }

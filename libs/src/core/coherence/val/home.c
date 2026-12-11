@@ -241,7 +241,8 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
   /* A revoking home names the holder it will revoke; a home whose grants
    * come back unasked names none — its own possession is its directory. */
 #ifndef ARTS_RETENTION_PURGE
-  atomic_store_explicit(&db->rw_holder, rw_holder, memory_order_relaxed);
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder),
+                        memory_order_relaxed);
 #endif
   arts_home_grantreq_queue_init(&db->pending_rw);
   atomic_store_explicit(&db->grant_baton, 0u, memory_order_relaxed);
@@ -557,7 +558,7 @@ uint64_t arts_db_grant_serve_version(struct arts_db_s *db) {
 
 /* Readers re-check a version at every acquire, so an ex-holder's retained
  * buffer can never be mistaken for current: nothing to register. */
-void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int rank) {
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank) {
   (void)db;
   (void)rank;
 }

@@ -303,7 +303,7 @@ accept: {
   /* The ex-holder keeps the bytes it wrote, so its copy must be on the sharer
    * roster BEFORE any next owner can be served — a serve that overtook this
    * would leave that copy outside the round that retires it. */
-  arts_db_grant_note_ex_holder(db, latched);
+  arts_db_grant_holder_left(db, latched);
   /* Take possession back.  The write right is issued from here one rank at a
    * time, so the home provably holds nothing at this point and the CAS
    * commits.  The one state that could have made it fail — two ranks each

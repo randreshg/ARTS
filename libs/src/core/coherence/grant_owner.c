@@ -14,7 +14,7 @@
  *
  * Nothing here is protocol-specific: VAL and INV link this same TU.  What a
  * transfer means for the ex-holder's copy IS protocol-specific and is the
- * arts_db_grant_note_ex_holder seam.
+ * arts_db_grant_holder_left seam.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -65,7 +65,7 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
    * buffer payload travels one-sided into our advertised landing. */
   char *map_start = (char *)payload + sizeof(*hdr);
   size_t map_size =
-      (sizeof(uint32_t) * 2) + ((size_t)hdr->map_entry_count *
+      (sizeof(uint32_t) * 2) + ((size_t)hdr->trailer_count *
                                 sizeof(struct arts_msg_rank_version_pair_s));
   if (map_size != size - sizeof(*hdr)) {
     ARTS_ERROR("GRANT_RESPONSE for DB[Guid:%lu] from rank %u: its header "
@@ -97,7 +97,7 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
   if (!arts_rank_u64_map_load(cache->cached_version, map_start, map_size)) {
     ARTS_ERROR("GRANT_RESPONSE for DB[Guid:%lu] from rank %u: its version map "
                "names more entries than the %u its header declares",
-               (unsigned long)db_guid, hdr->header.rank, hdr->map_entry_count);
+               (unsigned long)db_guid, hdr->header.rank, hdr->trailer_count);
   }
 
   /* A first touch may reach its first grant with the size still unlearned,
@@ -257,13 +257,14 @@ void arts_handler_db_grant_confirm(
   /* Publish the new rw_holder (visible to the read redirect path). */
   unsigned int new_owner =
       atomic_load_explicit(&db->pending_install_owner, memory_order_relaxed);
-  unsigned int prev_holder =
-      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
-  atomic_store_explicit(&db->rw_holder, new_owner, memory_order_release);
+  unsigned int prev_holder = arts_db_holder_rank(
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(new_owner),
+                        memory_order_release);
   /* Protocol seam: the ex-holder keeps the bytes it wrote.  Whether that
    * retained copy needs registering is the protocol's question, not the
    * read source's. */
-  arts_db_grant_note_ex_holder(db, prev_holder);
+  arts_db_grant_holder_left(db, prev_holder);
 
   /* The directory now names the new owner: tell it to run its gated RW EDTs.
    * If a next requester is linked, the round advances in the SAME message —

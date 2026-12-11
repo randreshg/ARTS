@@ -1588,11 +1588,12 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
            * holder, and every later release queues behind it for ever.  An
            * armed round is not reported by itself: its acks may still be in
            * flight when the network stopped. */
+          struct arts_db_inv_round_s *round = &db->round;
           uintptr_t rq =
-              atomic_load_explicit(&db->round_queue, memory_order_relaxed);
+              atomic_load_explicit(&round->round_queue, memory_order_relaxed);
           uint32_t ra =
-              atomic_load_explicit(&db->round_acks, memory_order_relaxed);
-          if (ra == 0u && (rq != 0u || db->round_entries != NULL)) {
+              atomic_load_explicit(&round->round_acks, memory_order_relaxed);
+          if (ra == 0u && (rq != 0u || round->round_entries != NULL)) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu round held with no thread "
                        "to end it (queue=%llx)",
                        (unsigned long)c->db_guid, (unsigned long long)rq);
@@ -1643,9 +1644,9 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
             viol++;
           }
 #else
-          bool named =
-              atomic_load_explicit(&db->rw_holder, memory_order_relaxed) ==
-              arts_global_rank_id;
+          bool named = arts_db_holder_rank(atomic_load_explicit(
+                           &db->rw_holder, memory_order_relaxed)) ==
+                       arts_global_rank_id;
           unsigned int hw =
               atomic_load_explicit(&c->writer_count, memory_order_relaxed);
           /* Directory and word must agree outside a round.  Inside one the
@@ -1903,9 +1904,10 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
   }
 #if defined(ARTS_VALIDITY_INV)
   /* An armed invalidation round. */
-  open += atomic_load_explicit(&db->round_acks, memory_order_relaxed) != 0u
-              ? 1u
-              : 0u;
+  open +=
+      atomic_load_explicit(&db->round.round_acks, memory_order_relaxed) != 0u
+          ? 1u
+          : 0u;
 #endif
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
   /* The home's count, held while w is above zero: after the stop, a write

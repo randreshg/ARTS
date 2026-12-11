@@ -130,7 +130,7 @@ static inline uint64_t arts_db_cache_stub_size(void) {
 #if defined(ARTS_VALIDITY_EXCL)
   return offsetof(struct arts_db_s, lock_state);
 #elif defined(ARTS_VALIDITY_INV)
-  return offsetof(struct arts_db_s, round_queue);
+  return offsetof(struct arts_db_s, round);
 #elif defined(ARTS_VALIDITY_FLUSH)
   return offsetof(struct arts_db_s, sharers);
 #elif defined(ARTS_VALIDITY_VAL) && defined(ARTS_RETENTION_PURGE)

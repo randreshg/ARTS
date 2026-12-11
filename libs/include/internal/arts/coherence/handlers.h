@@ -58,9 +58,11 @@
  *     the descriptor's own stable buffer, once any bytes in flight have
  *     landed).  The answers to a round
  *     the home started (INV_INVALIDATE_ACK, GRANT_CONFIRM, and EXCL_CONFIRM,
- *     which ends a migration) take the home's descriptor from the home token
- *     the same way, under the round's count (on EXCL the home's count, held
- *     while w is above zero), and on a retired one take only the round's
+ *     which ends a migration) take the home's descriptor from the token the
+ *     round's messages carried (INV_INVALIDATE_ACK's round token, the
+ *     others' home token) the same way, under the round's count (on EXCL the
+ *     home's count, held while w is above zero), and on a retired one take
+ *     only the round's
  *     counting step.  EXCL·RETAIN's RORET, a read grant's return, takes the
  *     home's descriptor from the home token the grant's serve carried, under
  *     that grant's unit in r: the install's count keeps the descriptor until
@@ -679,12 +681,15 @@ void arts_handler_db_inv_request(void *item_v, void *args_v);
 void arts_handler_db_publish(void *item_v, void *args_v);
 void arts_handler_db_inv_deliver(void *payload, size_t size);
 /* INVALIDATE at a sharer (resolved by GUID, or the home's descriptor on a
- * self-send, once arts_db_self_live found it live); home_token is the
- * round's, which the ack echoes or, when the ack is owed to a kill-marked
- * fetch, the cache keeps until it is sent. */
-void arts_handler_db_inv_invalidate(struct arts_db_s *db, uint64_t home_token);
+ * self-send, once arts_db_self_live found it live); round_rank is the
+ * INVALIDATE's sender and round_token the round's, which the ack echoes;
+ * when the ack is owed to a kill-marked fetch, the cache keeps both until it
+ * is sent. */
+void arts_handler_db_inv_invalidate(struct arts_db_s *db,
+                                    unsigned int round_rank,
+                                    uint64_t round_token);
 /* INVALIDATE_ACK at the home (an answer to its round) on the descriptor the
- * home token names, under the round's count: the decrement that ends the
+ * round token names, under the round's count: the decrement that ends the
  * round finishes it, unless the home was retired meanwhile, and drops the
  * count. */
 void arts_handler_db_inv_invalidate_ack(
@@ -721,13 +726,16 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
                               struct arts_db_s *db,
                               const struct arts_rdzv_landing_s *rdzv,
                               uint64_t token);
-/* db: the home's descriptor, which the caller holds. */
+/* db: the descriptor of the rank that runs the round (the home's), which the
+ * caller holds; it is the round's token. */
 void arts_send_db_inv_invalidate(struct arts_db_s *db,
                                  unsigned int sharer_rank);
-/* home_token: the round's, from its INVALIDATE; a home on this rank
- * accounts the ack inline on the descriptor it names. */
-void arts_send_db_inv_invalidate_ack(unsigned int home_rank,
-                                     arts_guid_t db_guid, uint64_t home_token);
+/* round_rank: the rank the ack goes to; round_token: the round's, from its
+ * INVALIDATE.  A round run on this rank accounts the ack inline on the
+ * descriptor the token names. */
+void arts_send_db_inv_invalidate_ack(unsigned int round_rank,
+                                     arts_guid_t db_guid,
+                                     uint64_t round_token);
 #endif /* ARTS_VALIDITY_INV */
 
 #ifdef ARTS_VALIDITY_EXCL
@@ -933,11 +941,13 @@ void arts_send_db_excl_roret(struct arts_db_s *db, uint64_t home_token);
 
 #endif /* ARTS_COHERENCE_HANDLERS_H */
 
-/* Protocol seam invoked where a retention has a point of its own between
- * an ex-holder's last release round and the next owner's first — OWNER's gated
- * CONFIRM, PURGE's hand-back: the PREVIOUS holder still has the bytes it
- * wrote.  A protocol whose readers re-validate at every acquire has nothing to
- * do; a write-invalidate protocol registers that rank as a sharer.
+/* Protocol seam: the home knows that rank's tenure of the write right has
+ * ended, at a point a retention has of its own between that holder's last
+ * release round and the next owner's first — OWNER's gated CONFIRM (the
+ * holder shipped the right and the new owner installed), PURGE's accepted
+ * hand-back (the holder gave the right back).  The rank still has the bytes
+ * it wrote.  A protocol whose readers re-validate at every acquire has
+ * nothing to do; a write-invalidate protocol registers that rank as a sharer.
  * RETAIN·HOME has no such point and never calls it: INV's round keeps every
  * releaser registered as it releases (inv/engine.c). */
-void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int rank);
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank);

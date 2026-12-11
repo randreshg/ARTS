@@ -423,9 +423,9 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
   hdr.header.rank = arts_global_rank_id;
   hdr.db_guid = cache->db_guid;
   hdr.version = version;
-  hdr.map_entry_count = (map_size >= sizeof(uint32_t) * 2)
-                            ? ((const uint32_t *)map_buf)[0]
-                            : 0u;
+  hdr.trailer_count = (map_size >= sizeof(uint32_t) * 2)
+                          ? ((const uint32_t *)map_buf)[0]
+                          : 0u;
   hdr.pad = 0;
   hdr.token = token;
   hdr.home_token = home_token;

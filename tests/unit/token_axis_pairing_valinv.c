@@ -2118,7 +2118,8 @@ static void home_teardown_once(void) {
     fail("a second destroy told the roster again");
   }
 #ifdef ARTS_VALIDITY_INV
-  if (atomic_load_explicit(&g_db->round_acks, memory_order_relaxed) != 0u) {
+  if (atomic_load_explicit(&g_db->round.round_acks, memory_order_relaxed) !=
+      0u) {
     fail("the destroy round counted on the invalidation round's acks");
   }
 #endif
@@ -3300,20 +3301,20 @@ static void answer_opens_before_recover(void) {
 #endif
 
 #ifdef ARTS_VALIDITY_INV
-/* The round's home token an INVALIDATE names. */
+/* The round's token an INVALIDATE names. */
 #define ROUND_TOKEN ((uint64_t)0x7a7a00u)
 
 /* A round's INVALIDATE finds the fetch out: it marks the fetch, and the ack
  * it owes stays with the rank. */
 static void round_kill_marks(void) {
-  arts_handler_db_inv_invalidate(g_db, ROUND_TOKEN);
+  arts_handler_db_inv_invalidate(g_db, HOME, ROUND_TOKEN);
   if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 0) {
     fail("an ack owed to a kill-marked fetch left at once");
   }
 }
 
 /* The kill-marked fetch's reply served its one reader, purged the copy and
- * then sent the round's ack, once, echoing the round's home token. */
+ * then sent the round's ack, once, echoing the round's token. */
 static void killed_reply_acked(void) {
   if (g_wakes != 1) {
     fail("the reply did not serve its cohort");
@@ -3328,15 +3329,15 @@ static void killed_reply_acked(void) {
       (const struct arts_msg_inv_invalidate_ack_packet_s *)sent(
           MSG_DB_INV_INVALIDATE_ACK, 0);
   if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 1 ||
-      a->home_token != ROUND_TOKEN || a->db_guid != g_db->cache.db_guid) {
-    fail("the owed ack did not leave once with the round's home token");
+      a->round_token != ROUND_TOKEN || a->db_guid != g_db->cache.db_guid) {
+    fail("the owed ack did not leave once with the round's token");
   }
 }
 
 /* A round reaches the rank while its write request is out and kill-marks
  * the fetch opened beside it.  The fetch's reply serves its cohort once,
  * purges the copy and only then sends the round its ack, echoing the round's
- * home token; the grant arrives after that ack, as the round orders it, and
+ * token; the grant arrives after that ack, as the round orders it, and
  * serves the writer alone: the fetch is closed by then, so nobody is parked
  * for a cover to take and the read axis stays as the purge left it. */
 static void read_killed_under_write(void) {
@@ -3715,8 +3716,8 @@ static void fetch_killed_after_cover(bool joiners) {
   const struct arts_msg_inv_invalidate_ack_packet_s *a =
       (const struct arts_msg_inv_invalidate_ack_packet_s *)sent(
           MSG_DB_INV_INVALIDATE_ACK, 0);
-  if (a->home_token != ROUND_TOKEN || a->db_guid != g_db->cache.db_guid) {
-    fail("the owed ack did not name the round's home token and the block");
+  if (a->round_token != ROUND_TOKEN || a->db_guid != g_db->cache.db_guid) {
+    fail("the owed ack did not name the round's token and the block");
   }
   if (read_word() != 0u) {
     fail("the doomed reply left the copy valid or the fetch out");
@@ -4202,7 +4203,7 @@ static void killed_fetch_in_window(void) {
       (const struct arts_msg_inv_invalidate_ack_packet_s *)sent(
           MSG_DB_INV_INVALIDATE_ACK, 0);
   if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 1 ||
-      a->home_token != ROUND_TOKEN || a->db_guid != GUID_SIZED) {
+      a->round_token != ROUND_TOKEN || a->db_guid != GUID_SIZED) {
     fail("the live commit did not send its round's ack once");
   }
   if (read_word() != 0u) {
@@ -4653,8 +4654,7 @@ static void next_window_sent_on_retired_home(void) {
 
 #if PUBLISHES
 #ifdef ARTS_VALIDITY_INV
-/* REQ's ack to the INVALIDATE that just left, echoing the round's home
- * token. */
+/* REQ's ack to the INVALIDATE that just left, echoing the round's token. */
 static void ack_remote_invalidate(void) {
   const struct arts_msg_inv_invalidate_packet_s *inv =
       (const struct arts_msg_inv_invalidate_packet_s *)g_sent[g_nsent - 1].buf;
@@ -4663,7 +4663,7 @@ static void ack_remote_invalidate(void) {
   p.header.message_type = MSG_DB_INV_INVALIDATE_ACK;
   p.header.rank = REQ;
   p.db_guid = inv->db_guid;
-  p.home_token = inv->home_token;
+  p.round_token = inv->round_token;
   arts_handler_db_inv_invalidate_ack(&p);
 }
 #endif

@@ -44,7 +44,9 @@
  *     flight have landed).  The answers
  *     to a round the home started (an INV round's acks, a transfer's
  *     CONFIRM, the EXCL_CONFIRM that ends a migration) take the home's
- *     descriptor from the home token the same way, under the round's count.
+ *     descriptor from the token the round's messages carried (the INV
+ *     round's round token, the others' home token) the same way, under the
+ *     round's count.
  *     So does EXCL·RETAIN's RORET, a read grant's return, under that grant's
  *     unit in r: the install's count until the home's retire, the teardown
  *     frame's until its torn CAS, and the count for the debts after it.  A

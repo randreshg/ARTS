@@ -554,7 +554,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #endif /* ARTS_VALIDITY_FLUSH */
   /* GRANT_RESPONSE: the single ownership-transfer wire message.  One layout
    * carries the dedup map, which only VAL·OWNER fills (every other arm sends
-   * map_entry_count=0); the payload travels one-sided.  EXCL has no
+   * trailer_count=0); the payload travels one-sided.  EXCL has no
    * ownership transfer and fatals to catch a binary mode mismatch. */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm has none of these rounds. */
@@ -971,7 +971,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     arts_shared_ptr_t h =
         arts_db_resolve(pack->db_guid, "MSG_DB_INV_INVALIDATE");
     arts_handler_db_inv_invalidate((struct arts_db_s *)arts_shared_get(h),
-                                   pack->home_token);
+                                   pack->header.rank, pack->round_token);
     arts_shared_release(&h);
     break;
   }
@@ -979,7 +979,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh INV_INVALIDATE_ACK Received");
     struct arts_msg_inv_invalidate_ack_packet_s *pack =
         (struct arts_msg_inv_invalidate_ack_packet_s *)(packet);
-    /* An answer to the home's round, on the home descriptor the home token
+    /* An answer to the home's round, on the home descriptor the round token
      * names; on a retired one (the block destroyed with a round open,
      * outside the destroy contract) it only takes the round's count step. */
     arts_handler_db_inv_invalidate_ack(pack);

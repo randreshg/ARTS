@@ -45,7 +45,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NONE, NULL);
     arts_db_release(hdr.db_guid);
     hdr.header.rank = arts_get_current_rank();
-    hdr.map_entry_count = trail ? 0u : 4u;
+    hdr.trailer_count = trail ? 0u : 4u;
     hdr.data_size = 64;
     size_t size = sizeof(hdr) + sizeof(uint32_t) * 2 + (trail ? 1u : 0u);
     unsigned char *pkt = (unsigned char *)calloc(1, size);

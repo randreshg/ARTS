@@ -89,8 +89,8 @@ void arts_db_grant_advance(struct arts_db_cache_s *cache, struct arts_db_s *db,
    * the create returned it to the creator, which installs first, so the
    * target's cache is installed when the INVALIDATE arrives and it is never
    * deferred. */
-  unsigned int holder =
-      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  unsigned int holder = arts_db_holder_rank(
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
   /* The rank rw_holder names holds its sentinel until a round revokes it, so
    * it sends no write request. */
   assert(next_owner != holder &&

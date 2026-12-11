@@ -206,6 +206,13 @@ _Static_assert(sizeof(struct arts_msg_time_sync_req_packet_s) == 24,
                "time_sync_req sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_time_sync_resp_packet_s) == 32,
                "time_sync_resp sizeof drifted");
+/* GRANT_RESPONSE's count of the trailer that follows it, in every cell. */
+_Static_assert(offsetof(struct arts_msg_grant_response_packet_s,
+                        trailer_count) == 32,
+               "ownership_response trailer_count drifted");
+_Static_assert(
+    sizeof(((struct arts_msg_grant_response_packet_s *)0)->trailer_count) == 4,
+    "ownership_response trailer_count width drifted");
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 /* The answer token follows the fields every cell has, and a home round's
  * home token follows it; GRANT_RESPONSE's map trails both.  A request's
@@ -362,14 +369,21 @@ _Static_assert(offsetof(struct arts_msg_inv_deliver_packet_s, token) == 56,
                "inv_deliver token drifted");
 _Static_assert(sizeof(struct arts_msg_inv_invalidate_packet_s) == 32,
                "inv_invalidate sizeof drifted");
-_Static_assert(offsetof(struct arts_msg_inv_invalidate_packet_s, home_token) ==
+_Static_assert(offsetof(struct arts_msg_inv_invalidate_packet_s, round_token) ==
                    24,
-               "inv_invalidate home_token drifted");
+               "inv_invalidate round_token drifted");
+_Static_assert(
+    sizeof(((struct arts_msg_inv_invalidate_packet_s *)0)->round_token) == 8,
+    "inv_invalidate round_token width drifted");
 _Static_assert(sizeof(struct arts_msg_inv_invalidate_ack_packet_s) == 32,
                "inv_invalidate_ack sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_inv_invalidate_ack_packet_s,
-                        home_token) == 24,
-               "inv_invalidate_ack home_token drifted");
+                        round_token) == 24,
+               "inv_invalidate_ack round_token drifted");
+_Static_assert(
+    sizeof(((struct arts_msg_inv_invalidate_ack_packet_s *)0)->round_token) ==
+        8,
+    "inv_invalidate_ack round_token width drifted");
 _Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, requester) == 24,
                "inv_redirect requester drifted");
 _Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, pad) == 28,

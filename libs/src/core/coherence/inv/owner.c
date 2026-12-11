@@ -273,8 +273,8 @@ void arts_handler_db_inv_request(void *item_v, void *args_v) {
    * still sent to the previous holder is one unordered with that round's
    * write, and may read the older version. */
   (void)arts_rank_bitset_set(&db->roster, a->requester);
-  unsigned int holder =
-      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  unsigned int holder = arts_db_holder_rank(
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
   if (holder == arts_global_rank_id) {
     /* The home happens to hold the grant: serve from here, no redirect. */
     arts_send_db_inv_deliver(a->requester, db, &a->rdzv, a->token);

@@ -22,7 +22,7 @@
  * through (inv/engine.c), so the new owner's first release already retires
  * it — nothing this TU could add at the transfer or the CONFIRM would be
  * earlier than that, and a registration made here was erased by the
- * ex-holder's own in-flight release round.  The arts_db_grant_note_ex_holder
+ * ex-holder's own in-flight release round.  The arts_db_grant_holder_left
  * seam belongs to the read source and the retention that do have a point of
  * their own between the ex-holder's last round and the new owner's first:
  * OWNER (its gated CONFIRM) and PURGE (the hand-back).
@@ -154,7 +154,7 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
    * ledger (it dedups RO via home->cached_version), so the map is only
    * bounded here. */
   size_t map_size =
-      (sizeof(uint32_t) * 2) + ((size_t)hdr->map_entry_count *
+      (sizeof(uint32_t) * 2) + ((size_t)hdr->trailer_count *
                                 sizeof(struct arts_msg_rank_version_pair_s));
   if (map_size != size - sizeof(*hdr)) {
     ARTS_ERROR("GRANT_RESPONSE for DB[Guid:%lu] from rank %u: its header "
@@ -243,7 +243,8 @@ void arts_handler_db_grant_confirm(
 
   unsigned int new_owner =
       atomic_load_explicit(&db->pending_install_owner, memory_order_relaxed);
-  atomic_store_explicit(&db->rw_holder, new_owner, memory_order_release);
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(new_owner),
+                        memory_order_release);
 
   /* Advance the queue by revoking the new owner again, or put the baton
    * down.  This handler inherits the hold, so it reads the claim count before

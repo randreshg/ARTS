@@ -1767,6 +1767,8 @@ endif()
 # answered GONE to its requester, echoing the request's token and the cookie
 # of the landing it advertised, and runs no body; one that finds its block runs
 # its body on the request as it came; GONE reaches its handler as it came.
+# On INV an INVALIDATE runs its handler once, on the block it names, with the
+# packet's sender, the rank its acks go to, and the round's token.
 # The read requests and hops the dispatcher resolves differ per cell (the
 # redirects and the holder's bounce under OWNER), so every VAL and INV tree.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
@@ -1808,12 +1810,15 @@ endif()
 # A round the home starts for answers it waits on owns one count on the
 # home's descriptor, taken where the round starts and dropped once where it
 # ends (the last ack, the put-down, or the teardown sweep); its answers reach
-# the home through the home token the round's messages carry, and an answer on
-# a retired home takes only the round's counting step.  The invalidation round
-# is INV's, in every INV tree; the baton's tenure exists where the home
-# revokes the write right, the RETAIN trees of VAL and INV: a tenure is
-# carried to its next transfer by the next INVALIDATE or, under OWNER, by
-# the CONFIRM_ACK's piggyback, and both read sources end it at the put-down.
+# the home through the token the round's messages carry (the invalidation
+# round's token, the tenure's home token), and an answer on a retired home
+# takes only the round's counting step.  Every ack of an INVALIDATE goes to
+# the rank that sent it, at once or, owed to a kill-marked fetch, from that
+# fetch's reply.  The invalidation round is INV's, in every INV tree; the
+# baton's tenure exists where the home revokes the write right, the RETAIN
+# trees of VAL and INV: a tenure is carried to its next transfer by the next
+# INVALIDATE or, under OWNER, by the CONFIRM_ACK's piggyback, and both read
+# sources end it at the put-down.
 if(ARTS_VALIDITY STREQUAL "INV" OR
    (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN"))
     arts_grant_home_unit(token_home_rounds_valinv 30)

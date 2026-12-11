@@ -5,7 +5,9 @@
  * request's token and the cookie of the landing it advertised (0 when it
  * advertised none), and runs no body; one that finds its block runs its body
  * on the request as it came and sends no GONE.  GONE itself reaches its
- * handler as it came.
+ * handler as it came.  On INV an INVALIDATE runs its handler on the block it
+ * names with the packet's sender, the rank every ack of the INVALIDATE goes
+ * to, and the round's token.
  *
  * Each read request and hop the cell dispatches is driven through the
  * dispatcher's one entry point with a whole packet whose token and cookie
@@ -18,8 +20,9 @@
  * a block with bytes, which advertises a landing on a run of several ranks,
  * and the bounce forwards it verbatim, so no bounce carries cookie 0.
  *
- * PURE test: the dispatcher compiled in; the route table's lookup, the GONE
- * sender and every handler stubbed.  No arts_rt, no ports, no threads.
+ * PURE test: the dispatcher compiled in; the route table's lookup, the
+ * block's resolve, the GONE sender and every handler stubbed.  No arts_rt, no
+ * ports, no threads.
  */
 #include "transport/dispatcher.c"
 
@@ -141,6 +144,32 @@ void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
   body_ran(item_v, a->requester, a->token, a->rdzv.cookie);
 }
 #endif
+
+/* ---- the INVALIDATE: its block's resolve and its handler ---- */
+
+static bool g_invalidating;
+static int g_resolves, g_invalidates;
+static arts_guid_t g_resolved;
+static void *g_inv_db;
+static unsigned int g_inv_rank;
+static uint64_t g_inv_token;
+arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what) {
+  (void)what;
+  if (!g_invalidating) {
+    fail("a message other than an INVALIDATE resolved its block");
+  }
+  g_resolves++;
+  g_resolved = guid;
+  return HANDLE;
+}
+void arts_handler_db_inv_invalidate(struct arts_db_s *db,
+                                    unsigned int round_rank,
+                                    uint64_t round_token) {
+  g_invalidates++;
+  g_inv_db = db;
+  g_inv_rank = round_rank;
+  g_inv_token = round_token;
+}
 #endif
 
 /* ---- everything else the dispatcher can call: never reached here ---- */
@@ -152,7 +181,9 @@ void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
+#ifdef ARTS_VALIDITY_VAL
 UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *w))
+#endif
 UNREACHED(void arts_edt_create_enter(
     const struct arts_msg_object_blob_packet_s *p, const void *e, uint32_t s))
 UNREACHED(void arts_event_create_enter(
@@ -196,8 +227,6 @@ UNREACHED(void arts_handler_db_snapshot_response(
     struct arts_db_snapshot_response_args_s *a))
 #else
 UNREACHED(void arts_handler_db_inv_deliver(void *p, size_t s))
-UNREACHED(void arts_handler_db_inv_invalidate(struct arts_db_s *d,
-                                              uint64_t t))
 UNREACHED(void arts_handler_db_inv_invalidate_ack(
     const struct arts_msg_inv_invalidate_ack_packet_s *p))
 #endif
@@ -336,6 +365,37 @@ static void inv_request(const char *name, bool found, bool landing,
     answered_gone(REQ, landing ? COOKIE : 0u);
   }
 }
+/* An INVALIDATE from OTHER, neither the block's home nor this rank: the
+ * dispatcher resolves the block, hands its handler the packet's sender and
+ * the round's token, and releases the handle. */
+static void inv_invalidate(void) {
+  begin("an INVALIDATE runs its handler with its sender and its round's "
+        "token",
+        true);
+  g_resolves = 0;
+  g_invalidates = 0;
+  g_invalidating = true;
+  struct arts_msg_inv_invalidate_packet_s p;
+  memset(&p, 0, sizeof(p));
+  arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_INVALIDATE);
+  p.header.rank = OTHER;
+  p.db_guid = GUID;
+  p.round_token = TOKEN;
+  arts_transport_dispatch_packet(&p.header);
+  g_invalidating = false;
+  if (g_resolves != 1 || g_resolved != GUID || g_invalidates != 1 ||
+      g_inv_db != &g_object || g_releases != 1) {
+    fail("the INVALIDATE did not run its handler once on the block it names");
+  }
+  if (g_inv_rank != OTHER || g_inv_token != TOKEN) {
+    fail("the handler was not handed the INVALIDATE's sender and token");
+  }
+  if (g_gones != 0 || g_bodies != 0) {
+    fail("the INVALIDATE was answered GONE or ran a read request's body");
+  }
+  printf("ok   %s\n", g_scenario);
+}
+
 #ifdef ARTS_READ_SOURCE_OWNER
 /* The home's redirect to the holder names the reader, whose landing and token
  * it forwards; the sender is the home. */
@@ -407,6 +467,7 @@ int main(void) {
               false, false, false);
   inv_request("a read request that finds its block runs its body", true, true,
               false);
+  inv_invalidate();
 #ifdef ARTS_READ_SOURCE_OWNER
   inv_request("a holder's bounce that finds no block is answered GONE to its "
               "subject",

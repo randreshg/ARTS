@@ -328,9 +328,10 @@ void arts_db_home_destroy_now(struct arts_db_s *db) {
 
 /* Under the hold.  Returns the batch when no copy needs retiring (the caller
  * finishes it), NULL when the round is armed (its last ack finishes it). */
-static struct arts_db_inv_pub_s *
-inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
-  struct arts_db_cache_s *cache = &db->cache;
+static struct arts_db_inv_entry_s *
+inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
+              struct arts_db_inv_entry_s *batch) {
+  struct arts_db_cache_s *cache = &runner->cache;
   INCREMENT_NUM_INVALIDATE_ROUND_BY(1);
 #ifdef ARTS_READ_SOURCE_HOME
   /* Single publication point: a landed entry's bytes are already IN PLACE in
@@ -341,7 +342,7 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
    * and the write right migrates only after) — which the stamp's
    * monotonicity check enforces loudly. */
   uint64_t maxv = 0;
-  for (struct arts_db_inv_pub_s *e = batch; e != NULL; e = e->next) {
+  for (struct arts_db_inv_entry_s *e = batch; e != NULL; e = e->next) {
     if (e->vnew > maxv) {
       maxv = e->vnew;
     }
@@ -354,8 +355,8 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
    * owner's working buffer) but its round still retires every remote copy,
    * so it is a publication and readers served after it must be given a
    * stamp that says so. */
-  if (maxv > atomic_load_explicit(&db->hver, memory_order_relaxed)) {
-    atomic_store_explicit(&db->hver, maxv, memory_order_release);
+  if (maxv > atomic_load_explicit(&runner->hver, memory_order_relaxed)) {
+    atomic_store_explicit(&runner->hver, maxv, memory_order_release);
   }
   /* The home rank is exempt outright ONLY where the home's own buffer is the
    * canonical copy: under HOME it is, and this round just stamped it; under
@@ -377,7 +378,7 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
    * unasked, the home names no holder at all. */
   unsigned int writers[8];
   unsigned int nwriters = 0;
-  for (struct arts_db_inv_pub_s *e = batch; e != NULL; e = e->next) {
+  for (struct arts_db_inv_entry_s *e = batch; e != NULL; e = e->next) {
     bool seen = false;
     for (unsigned int k = 0; k < nwriters; k++) {
       if (writers[k] == e->releaser_rank) {
@@ -405,7 +406,7 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
    * release find the ex-holder however that owner's CONFIRM is timed where
    * the home revokes; a snapshot that dropped the writer left its copy live
    * and uninvalidated whenever that round beat the CONFIRM. */
-  struct arts_rank_bitset_s *bs = &db->roster;
+  struct arts_rank_bitset_s *bs = &runner->roster;
   const unsigned int nwords = bs->nwords; /* <= INV_ROUND_MAX_WORDS (init) */
   uint64_t tmask[INV_ROUND_MAX_WORDS];
   uint32_t ntargets = 0;
@@ -422,20 +423,20 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
   if (ntargets == 0u) {
     return batch;
   }
-  db->round_entries = batch;
+  round->round_entries = batch;
   /* The round's count, under the caller's own: every ack reaches this
-   * descriptor through the home token its INVALIDATE carries, and the one
+   * descriptor through the round token its INVALIDATE carries, and the one
    * that ends the round drops the count after the finish. */
-  arts_db_axis_take(db);
+  arts_db_axis_take(runner);
   /* ARM, before the first INVALIDATE leaves.  From here on nothing of the
    * round's state is read, only locals and the descriptor's fixed GUID and
    * self_cb: the last ack can finish this round, and start the next, before
    * this loop returns (under OWNER the home's own ack runs inline inside
    * it). */
-  atomic_store_explicit(&db->round_acks, ntargets, memory_order_release);
+  atomic_store_explicit(&round->round_acks, ntargets, memory_order_release);
   for (unsigned int wi = 0; wi < nwords; wi++) {
     for (uint64_t m = tmask[wi]; m != 0u; m &= m - 1u) {
-      arts_send_db_inv_invalidate(db,
+      arts_send_db_inv_invalidate(runner,
                                   wi * 64u + (unsigned int)__builtin_ctzll(m));
     }
   }
@@ -444,14 +445,15 @@ inv_round_run(struct arts_db_s *db, struct arts_db_inv_pub_s *batch) {
 
 /* The batch's round is over.  Acknowledge its releasers, accept a hand-back,
  * then end the hold — or keep it for what arrived meanwhile and run that. */
-static void inv_round_finish(struct arts_db_s *db,
-                             struct arts_db_inv_pub_s *batch) {
+static void inv_round_finish(struct arts_db_inv_round_s *round,
+                             struct arts_db_s *runner,
+                             struct arts_db_inv_entry_s *batch) {
   for (;;) {
     /* At most one entry in a batch can hand the write right back: only its
      * holder can, and there is exactly one. */
-    struct arts_db_inv_pub_s *returning = NULL;
+    struct arts_db_inv_entry_s *returning = NULL;
     while (batch != NULL) {
-      struct arts_db_inv_pub_s *e = batch;
+      struct arts_db_inv_entry_s *e = batch;
       batch = e->next;
       if (e->returns_grant != 0u) {
         assert(returning == NULL &&
@@ -462,11 +464,11 @@ static void inv_round_finish(struct arts_db_s *db,
 #ifdef ARTS_READ_SOURCE_HOME
       /* Under HOME a commit lands in the stable buffer, so the ACK refills
        * the releaser's in-place credit. */
-      arts_send_db_publish_ack(e->releaser_rank, db, 0u, e->vnew,
+      arts_send_db_publish_ack(e->releaser_rank, runner, 0u, e->vnew,
                                /*credit=*/true, e->token);
 #else
       /* Under OWNER a release carries no payload — nothing to credit. */
-      arts_send_db_publish_ack(e->releaser_rank, db, 0u, e->vnew,
+      arts_send_db_publish_ack(e->releaser_rank, runner, 0u, e->vnew,
                                /*credit=*/false, e->token);
 #endif
       arts_free(e);
@@ -492,7 +494,7 @@ static void inv_round_finish(struct arts_db_s *db,
       };
       unsigned int returner = returning->releaser_rank;
       arts_free(returning);
-      arts_db_grant_return_arrived(db, returner, &reply);
+      arts_db_grant_return_arrived(runner, returner, &reply);
     }
     arts_sched_fuzz_point(); /* widen the window for a release to reach the
                                 held round */
@@ -501,18 +503,19 @@ static void inv_round_finish(struct arts_db_s *db,
      * gets the entry, or the push reads 0 and claims the next round. */
     uintptr_t want = INV_ROUND_OPEN;
     if (atomic_compare_exchange_strong_explicit(
-            &db->round_queue, &want, (uintptr_t)0, memory_order_release,
+            &round->round_queue, &want, (uintptr_t)0, memory_order_release,
             memory_order_relaxed)) {
       return;
     }
     /* The end failed, so entries arrived: only the holder ends or empties
      * the word, and a push only adds.  Take them all and run them. */
-    batch = (struct arts_db_inv_pub_s *)(atomic_exchange_explicit(
-                                             &db->round_queue, INV_ROUND_OPEN,
-                                             memory_order_acquire) &
-                                         ~INV_ROUND_OPEN);
+    batch = (struct arts_db_inv_entry_s *)(atomic_exchange_explicit(
+                                               &round->round_queue,
+                                               INV_ROUND_OPEN,
+                                               memory_order_acquire) &
+                                           ~INV_ROUND_OPEN);
     assert(batch != NULL && "a failed end leaves entries to take");
-    batch = inv_round_run(db, batch);
+    batch = inv_round_run(round, runner, batch);
     if (batch == NULL) {
       return; /* armed: its last ack finishes it */
     }
@@ -522,24 +525,27 @@ static void inv_round_finish(struct arts_db_s *db,
 /* Every release's entry point (the publish handler, the commit leg's pairing
  * continuation): claim an idle round and run it, or queue behind the held
  * one for its holder to take. */
-static void inv_round_submit(struct arts_db_s *db,
-                             struct arts_db_inv_pub_s *e) {
+static void inv_round_submit(struct arts_db_inv_round_s *round,
+                             struct arts_db_s *runner,
+                             struct arts_db_inv_entry_s *e) {
   assert(((uintptr_t)e & INV_ROUND_OPEN) == 0u &&
          "an entry's address leaves bit 0 for the hold");
-  uintptr_t h = atomic_load_explicit(&db->round_queue, memory_order_relaxed);
+  uintptr_t h =
+      atomic_load_explicit(&round->round_queue, memory_order_relaxed);
   bool claim;
   for (;;) {
     uintptr_t next = inv_round_submit_next(h, (uintptr_t)e, &claim);
-    e->next = claim ? NULL : (struct arts_db_inv_pub_s *)(h & ~INV_ROUND_OPEN);
+    e->next =
+        claim ? NULL : (struct arts_db_inv_entry_s *)(h & ~INV_ROUND_OPEN);
     arts_sched_fuzz_point(); /* widen the load<->CAS window */
     /* Same-word pairing with inv_round_finish's end (see there).  A claim
      * acquires the previous holder's end; a push releases its entry. */
     if (claim
-            ? atomic_compare_exchange_weak_explicit(&db->round_queue, &h, next,
-                                                    memory_order_acquire,
+            ? atomic_compare_exchange_weak_explicit(&round->round_queue, &h,
+                                                    next, memory_order_acquire,
                                                     memory_order_relaxed)
-            : atomic_compare_exchange_weak_explicit(&db->round_queue, &h, next,
-                                                    memory_order_release,
+            : atomic_compare_exchange_weak_explicit(&round->round_queue, &h,
+                                                    next, memory_order_release,
                                                     memory_order_relaxed)) {
       break;
     }
@@ -547,9 +553,9 @@ static void inv_round_submit(struct arts_db_s *db,
   if (!claim) {
     return; /* the holder takes it */
   }
-  struct arts_db_inv_pub_s *b = inv_round_run(db, e);
+  struct arts_db_inv_entry_s *b = inv_round_run(round, runner, e);
   if (b != NULL) {
-    inv_round_finish(db, b); /* nothing to retire: finish it here */
+    inv_round_finish(round, runner, b); /* nothing to retire: finish it here */
   }
 }
 
@@ -562,14 +568,14 @@ static void inv_round_submit(struct arts_db_s *db,
  * until the round's ACK, which keeps the block's destroy behind it. */
 struct inv_pub_landed_ctx_s {
   arts_shared_ptr_t db_h;
-  struct arts_db_inv_pub_s *entry;
+  struct arts_db_inv_entry_s *entry;
 };
 
 static void inv_pub_landed_cb(void *arg) {
   struct inv_pub_landed_ctx_s *ctx = (struct inv_pub_landed_ctx_s *)arg;
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(ctx->db_h);
   arts_db_grant_leg_landed(db);
-  inv_round_submit(db, ctx->entry);
+  inv_round_submit(&db->round, db, ctx->entry);
   arts_shared_release(&ctx->db_h);
   arts_free(ctx);
 }
@@ -632,8 +638,8 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
                (unsigned long)a->db_guid, a->releaser);
   }
 #endif
-  struct arts_db_inv_pub_s *e =
-      (struct arts_db_inv_pub_s *)arts_malloc(sizeof(*e));
+  struct arts_db_inv_entry_s *e =
+      (struct arts_db_inv_entry_s *)arts_malloc(sizeof(*e));
   e->vnew = a->version;
   e->releaser_rank = a->releaser;
   e->token = a->token;
@@ -656,7 +662,7 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
     return;
   }
 #endif
-  inv_round_submit(db, e);
+  inv_round_submit(&db->round, db, e);
 }
 
 /* ===== Answers on tokens: DELIVER, INVALIDATE_ACK ======================= */
@@ -725,8 +731,7 @@ static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
     } while (!atomic_compare_exchange_weak_explicit(
         &cache->cache_state, &cur, next, memory_order_acq_rel,
         memory_order_acquire));
-    arts_send_db_inv_invalidate_ack(arts_guid_get_rank(cache->db_guid),
-                                    cache->db_guid,
+    arts_send_db_inv_invalidate_ack(cache->owed_ack_rank, cache->db_guid,
                                     cache->owed_ack_token); /* owed ack, LAST */
   }
   arts_db_axis_drop(db, 1u);
@@ -850,9 +855,14 @@ void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
   arts_db_axis_drop(db, 1u);
 }
 
-void arts_handler_db_inv_invalidate(struct arts_db_s *db, uint64_t home_token) {
+/* Every ack of an INVALIDATE goes to round_rank, the rank that sent it (the
+ * one that runs the round, the block's home), with the round's token: at
+ * once, or, when the INVALIDATE kill-marks a fetch, by that fetch's DELIVER
+ * through owed_ack_rank. */
+void arts_handler_db_inv_invalidate(struct arts_db_s *db,
+                                    unsigned int round_rank,
+                                    uint64_t round_token) {
   struct arts_db_cache_s *cache = &db->cache;
-  unsigned int home_rank = arts_guid_get_rank(cache->db_guid);
   uint32_t act;
   uint64_t cur, next;
   do {
@@ -868,19 +878,20 @@ void arts_handler_db_inv_invalidate(struct arts_db_s *db, uint64_t home_token) {
     next = inv_cache_compute_next(cur, INV_CACHE_OP_INVALIDATE, 0u, &act);
     if (act == INV_CACHE_ACT_KILL_MARKED) {
       /* Published by the CAS that commits the mark. */
-      cache->owed_ack_token = home_token;
+      cache->owed_ack_token = round_token;
+      cache->owed_ack_rank = round_rank;
     }
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
   if (act == INV_CACHE_ACT_PURGE_ACK || act == INV_CACHE_ACT_NOOP_ACK) {
-    arts_send_db_inv_invalidate_ack(home_rank, cache->db_guid, home_token);
+    arts_send_db_inv_invalidate_ack(round_rank, cache->db_guid, round_token);
   }
   /* KILL_MARKED: the ack is owed — the doomed DELIVER fires it after its
    * serve-once, keeping every pre-ack serve legally racy. */
 }
 
-/* An answer to the home's round: the home token names the descriptor that
+/* An answer to the home's round: the round token names the descriptor that
  * armed it, and the round's count keeps it.  The decrement is the round's
  * counting step, taken whether or not the home was retired since; the one
  * that ends the round finishes it on a live home, and on a retired one
@@ -888,10 +899,11 @@ void arts_handler_db_inv_invalidate(struct arts_db_s *db, uint64_t home_token) {
  * descriptor), then drops the round's count, the frame's last access. */
 void arts_handler_db_inv_invalidate_ack(
     const struct arts_msg_inv_invalidate_ack_packet_s *p) {
-  struct arts_db_s *db = arts_db_from_token(p->home_token, p->db_guid);
+  struct arts_db_s *db = arts_db_from_token(p->round_token, p->db_guid);
+  struct arts_db_inv_round_s *round = &db->round;
   INCREMENT_NUM_INVALIDATE_ACK_BY(1);
   uint32_t prev =
-      atomic_fetch_sub_explicit(&db->round_acks, 1u, memory_order_acq_rel);
+      atomic_fetch_sub_explicit(&round->round_acks, 1u, memory_order_acq_rel);
   if (prev == 0u) {
     /* Every ack answers an INVALIDATE of the armed round, which stays armed
      * until its last ack: an ack that finds none outstanding breaks the
@@ -903,9 +915,9 @@ void arts_handler_db_inv_invalidate_ack(
     return;
   }
   if (!arts_db_token_retired(db, p->db_guid)) {
-    struct arts_db_inv_pub_s *batch = db->round_entries;
-    db->round_entries = NULL;
-    inv_round_finish(db, batch);
+    struct arts_db_inv_entry_s *batch = round->round_entries;
+    round->round_entries = NULL;
+    inv_round_finish(round, db, batch);
   }
   arts_db_axis_drop(db, 1u);
 }
@@ -915,12 +927,12 @@ void arts_handler_db_inv_invalidate_ack(
  * (deliver/publish) lands with the data-plane implementation. */
 
 /* One message per sharer in the roster snapshot: the multicast whose width is
- * what the round costs.  db is the home's descriptor, which the caller
- * holds; it is the round's home token. */
+ * what the round costs.  db is the descriptor of the rank that runs the
+ * round (the home's), which the caller holds; it is the round's token. */
 void arts_send_db_inv_invalidate(struct arts_db_s *db,
                                  unsigned int sharer_rank) {
   arts_guid_t db_guid = db->cache.db_guid;
-  uint64_t home_token = arts_db_token(db);
+  uint64_t round_token = arts_db_token(db);
   if (sharer_rank == arts_global_rank_id) {
     /* Local hit: run the retirement inline, on the home's descriptor, which
      * is this sharer's cache.  Reachable under OWNER, where the home holds no
@@ -930,32 +942,33 @@ void arts_send_db_inv_invalidate(struct arts_db_s *db,
      * retires the home meanwhile; one no longer live ends the run.  No count
      * of its own: the body drops no count its caller runs under. */
     arts_db_self_live(db, "MSG_DB_INV_INVALIDATE");
-    arts_handler_db_inv_invalidate(db, home_token);
+    arts_handler_db_inv_invalidate(db, arts_global_rank_id, round_token);
     return;
   }
   struct arts_msg_inv_invalidate_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_INVALIDATE);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
-  p.home_token = home_token;
+  p.round_token = round_token;
   arts_transport_send_async((int)sharer_rank, (char *)&p, sizeof(p));
 }
 
-void arts_send_db_inv_invalidate_ack(unsigned int home_rank,
-                                     arts_guid_t db_guid, uint64_t home_token) {
+void arts_send_db_inv_invalidate_ack(unsigned int round_rank,
+                                     arts_guid_t db_guid,
+                                     uint64_t round_token) {
   struct arts_msg_inv_invalidate_ack_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_INVALIDATE_ACK);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
-  p.home_token = home_token;
-  if (home_rank == arts_global_rank_id) {
-    /* The answer, as on the wire, on the home descriptor the token names,
-     * under the round's count, which the body drops last.  No count of its
-     * own: the body drops no count its caller runs under. */
+  p.round_token = round_token;
+  if (round_rank == arts_global_rank_id) {
+    /* The answer, as on the wire, on the descriptor the token names, under
+     * the round's count, which the body drops last.  No count of its own:
+     * the body drops no count its caller runs under. */
     arts_handler_db_inv_invalidate_ack(&p);
     return;
   }
-  arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
+  arts_transport_send_async((int)round_rank, (char *)&p, sizeof(p));
 }
 
 void arts_send_db_inv_request(struct arts_db_cache_s *cache,
@@ -1103,15 +1116,16 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
 
 
 
-/* The ex-holder keeps the bytes it wrote, so from the flip onward it is a
- * sharer: the new owner's first release must invalidate it like any other.
+/* A rank whose tenure of the write right ended keeps the bytes it wrote, so
+ * from then on it is a sharer: the next owner's first release must
+ * invalidate it like any other.
  *
  * Under HOME the home rank is exempt — its buffer IS the canonical copy, kept
  * current by every release's publish, so it is never stale and never a target.
  * Under OWNER nothing is exempt: the home holds no canonical bytes, so a copy
  * that happens to sit on the home rank goes stale exactly like any other and
  * must be registered. */
-void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int rank) {
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank) {
 #ifdef ARTS_READ_SOURCE_HOME
   if (rank == arts_global_rank_id) {
     return;

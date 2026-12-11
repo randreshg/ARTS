@@ -238,7 +238,8 @@ static void step_hook(arts_guid_t g, unsigned int step, uint64_t version,
       return;
     }
     struct arts_db_s *d = db();
-    uintptr_t rq = atomic_load_explicit(&d->round_queue, memory_order_acquire);
+    uintptr_t rq =
+        atomic_load_explicit(&d->round.round_queue, memory_order_acquire);
     if ((rq & INV_ROUND_OPEN) == 0u) {
       bad("E's flight landed outside its round's hold");
       return;
@@ -253,7 +254,8 @@ static void step_hook(arts_guid_t g, unsigned int step, uint64_t version,
       return;
     }
     if (cur != NULL ||
-        atomic_load_explicit(&d->round_acks, memory_order_acquire) != 0u) {
+        atomic_load_explicit(&d->round.round_acks, memory_order_acquire) !=
+            0u) {
       bad("E's armed round was not finished by the progress thread of its "
           "last acknowledgement");
       return;

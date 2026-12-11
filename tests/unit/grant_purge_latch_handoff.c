@@ -107,7 +107,7 @@ void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *c) {
     atomic_fetch_add_explicit(&c->writer_count, 1u, memory_order_acq_rel);
   }
 }
-void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int r) {
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int r) {
   (void)db;
   (void)r;
 }

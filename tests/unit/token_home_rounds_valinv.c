@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * A round the home starts for answers it waits on owns one count on the
- * home's descriptor, and its answers reach that descriptor through the home
- * token its messages carry (coherence.h): the INV invalidation round (taken
- * just before its ack count is armed, dropped by the ack that ends the round,
- * after the finish), and, where the home revokes the write right, the baton's
- * tenure (taken by the claim that lifts the baton off zero, carried across
- * every pop of the tenure, dropped by the put-down that ends it).  An answer
- * that finds the home retired takes the round's counting step and nothing
- * else, and the step that ends the round drops the count.
+ * home's descriptor, and its answers reach that descriptor through the token
+ * its messages carry (coherence.h): the INV invalidation round, whose
+ * INVALIDATEs carry the round's token (its count taken just before its ack
+ * count is armed, dropped by the ack that ends the round, after the finish),
+ * and, where the home revokes the write right, the baton's tenure, whose
+ * messages carry the home token (its count taken by the claim that lifts the
+ * baton off zero, carried across every pop of the tenure, dropped by the
+ * put-down that ends it).  An answer that finds the home retired takes the
+ * round's counting step and nothing else, and the step that ends the round
+ * drops the count.  Every ack of an INVALIDATE goes to the rank that sent
+ * the INVALIDATE.
  *
  * Pairing oracle.  Each scenario builds a descriptor whose control block
  * carries the test's one reference and a counting deleter, drives the round
@@ -24,9 +27,12 @@
  *     which decrement without a finish, the last dropping the count; a round
  *     re-armed inside the finish, which takes its own count; the sweep's row
  *     for an armed round; under OWNER, the home's own copy retired
- *     inline, its ack counted inline through the round's home token; a
- *     sharer's ack, sent at once with the round's home token or, owed to a
- *     kill-marked fetch, kept with it until the doomed reply sends the ack.
+ *     inline, its ack counted inline through the round's token; a sharer's
+ *     ack, sent to the INVALIDATE's sender (a rank other than the block's
+ *     home here) with the round's token, at once when the sharer holds no
+ *     copy or purges a valid one, or, owed to a kill-marked fetch, kept with
+ *     the sender's rank until the doomed reply sends it there, a later
+ *     round's mark keeping its own sender's rank.
  *   VAL and INV where the home revokes: a tenure that pops nothing; a tenure
  *     ended by its CONFIRM; a tenure carried across a second pop (HOME:
  *     the next INVALIDATE; OWNER: the CONFIRM_ACK's piggyback); a CONFIRM
@@ -94,6 +100,9 @@
 #define GUID_SIZED arts_db_name_make(HOME, 1u, 0x61u)
 /* A home token from the wire, opaque to every rank but the home's. */
 #define FOREIGN_HOME_TOKEN ((uint64_t)0x40c0ffee00u)
+/* A round's token from the wire, opaque to every rank but the one that runs
+ * the round. */
+#define FOREIGN_ROUND_TOKEN ((uint64_t)0x50c0ffee00u)
 
 unsigned int arts_global_rank_id = HOME;
 unsigned int arts_global_rank_count = 4u;
@@ -499,29 +508,29 @@ static void release_at_home(unsigned int releaser, uint64_t version) {
   arts_handler_db_publish(g_db, &a);
 }
 
-/* The sharer's ack to the nth INVALIDATE, echoing its home token. */
+/* The sharer's ack to the nth INVALIDATE, echoing its round token. */
 static void ack(int nth) {
   int i = sent_index(MSG_DB_INV_INVALIDATE, nth);
   const struct arts_msg_inv_invalidate_packet_s *inv =
       (const struct arts_msg_inv_invalidate_packet_s *)g_sent[i].buf;
-  if (inv->home_token != arts_db_token(g_db)) {
-    fail("an INVALIDATE does not carry the round's home token");
+  if (inv->round_token != arts_db_token(g_db)) {
+    fail("an INVALIDATE does not carry the round's token");
   }
   struct arts_msg_inv_invalidate_ack_packet_s p;
   memset(&p, 0, sizeof(p));
   p.header.message_type = MSG_DB_INV_INVALIDATE_ACK;
   p.header.rank = (unsigned int)g_sent[i].rank;
   p.db_guid = inv->db_guid;
-  p.home_token = inv->home_token;
+  p.round_token = inv->round_token;
   arts_handler_db_inv_invalidate_ack(&p);
 }
 
 static uint32_t acks_out(void) {
-  return atomic_load_explicit(&g_db->round_acks, memory_order_relaxed);
+  return atomic_load_explicit(&g_db->round.round_acks, memory_order_relaxed);
 }
 
 static uintptr_t round_word(void) {
-  return atomic_load_explicit(&g_db->round_queue, memory_order_relaxed);
+  return atomic_load_explicit(&g_db->round.round_queue, memory_order_relaxed);
 }
 
 static void round_last_ack(void) {
@@ -601,10 +610,9 @@ static void round_swept(void) {
 #ifdef ARTS_READ_SOURCE_OWNER
 /* Under OWNER the home's own copy is retired like any other: its
  * INVALIDATE runs inline on the home's descriptor, and so does its ack, which
- * reaches the round through the home token the INVALIDATE was given. */
+ * reaches the round through the round's token the INVALIDATE was given. */
 static void round_home_sharer(void) {
-  begin("the home's own ack counts inline through the round's home token",
-        true);
+  begin("the home's own ack counts inline through the round's token", true);
   arts_rank_bitset_set(&g_db->roster, HOME);
   arts_rank_bitset_set(&g_db->roster, 1u);
   release_at_home(3u, 1u);
@@ -623,28 +631,41 @@ static void round_home_sharer(void) {
 
 /* ---- the sharer's ack ---- */
 
-static const struct arts_msg_inv_invalidate_ack_packet_s *sharer_ack(int nth) {
+/* The handler takes the INVALIDATE's sender as it came, and every ack of the
+ * INVALIDATE goes to that rank.  The senders here are ranks other than the
+ * block's home, which the block's name resolves to, and other than the
+ * sharer. */
+#define SENDER 2u
+#define LATER_SENDER 3u
+
+static uint32_t read_axis(void) {
+  return INV_CACHE_RO(
+      atomic_load_explicit(&g_db->cache.cache_state, memory_order_relaxed));
+}
+
+/* The sharer's nth ack: the nth to leave, to `to`, naming the block and
+ * echoing `token`. */
+static void sharer_acked(int nth, unsigned int to, uint64_t token) {
   if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != nth + 1) {
     fail("an ack the sharer owes did not leave once");
   }
   int i = sent_index(MSG_DB_INV_INVALIDATE_ACK, nth);
-  if (g_sent[i].rank != (int)HOME) {
-    fail("an ack left for another rank than the home");
+  const struct arts_msg_inv_invalidate_ack_packet_s *a =
+      (const struct arts_msg_inv_invalidate_ack_packet_s *)g_sent[i].buf;
+  if (g_sent[i].rank != (int)to) {
+    fail("an ack left for another rank than its INVALIDATE's sender");
   }
-  return (const struct arts_msg_inv_invalidate_ack_packet_s *)g_sent[i].buf;
+  if (a->round_token != token || a->db_guid != GUID_SIZED) {
+    fail("an ack does not echo its round's token or name the block");
+  }
 }
 
-/* A copy the INVALIDATE retires, or none to retire: the ack leaves at once,
- * echoing the round's home token. */
-static void sharer_acks_at_once(void) {
-  begin("a sharer acks at once with the round's home token", false);
-  arts_handler_db_inv_invalidate(g_db, FOREIGN_HOME_TOKEN);
-  if (sharer_ack(0)->home_token != FOREIGN_HOME_TOKEN) {
-    fail("a sharer with no copy acks without the round's home token");
-  }
-  acquire(DB_MODE_RO);
+/* The home's reply to the sharer's nth read request, with no one-sided
+ * payload. */
+static void reply(int nth) {
   const struct arts_msg_inv_request_packet_s *r =
-      (const struct arts_msg_inv_request_packet_s *)sent(MSG_DB_INV_REQUEST, 0);
+      (const struct arts_msg_inv_request_packet_s *)sent(MSG_DB_INV_REQUEST,
+                                                         nth);
   struct arts_msg_inv_deliver_packet_s p;
   memset(&p, 0, sizeof(p));
   p.header.rank = HOME;
@@ -653,49 +674,67 @@ static void sharer_acks_at_once(void) {
   p.rdzv_cookie = r->rdzv.cookie;
   p.token = r->token;
   arts_handler_db_inv_deliver(&p, sizeof(p));
-  arts_handler_db_inv_invalidate(g_db, FOREIGN_HOME_TOKEN + 64u);
-  if (sharer_ack(1)->home_token != FOREIGN_HOME_TOKEN + 64u) {
-    fail("a purged copy acks without the round's home token");
+}
+
+/* A sharer that holds no copy, and one whose valid copy the INVALIDATE
+ * purges, ack at once, each to its INVALIDATE's sender with that round's
+ * token. */
+static void sharer_acks_at_once(void) {
+  begin("a sharer acks at once to the INVALIDATE's sender with the round's "
+        "token",
+        false);
+  if (read_axis() != INV_RO_IDLE) {
+    fail("the sharer starts with a copy or a fetch");
   }
+  arts_handler_db_inv_invalidate(g_db, SENDER, FOREIGN_ROUND_TOKEN);
+  sharer_acked(0, SENDER, FOREIGN_ROUND_TOKEN);
+  acquire(DB_MODE_RO);
+  reply(0);
+  if (read_axis() != INV_RO_VALID) {
+    fail("the reply left no valid copy");
+  }
+  arts_handler_db_inv_invalidate(g_db, LATER_SENDER, FOREIGN_ROUND_TOKEN + 64u);
+  if (read_axis() != INV_RO_IDLE) {
+    fail("the INVALIDATE did not purge the valid copy");
+  }
+  sharer_acked(1, LATER_SENDER, FOREIGN_ROUND_TOKEN + 64u);
   end(1);
 }
 
-static void sharer_invalidated(void) {
-  arts_handler_db_inv_invalidate(g_db, FOREIGN_HOME_TOKEN);
-  if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 0) {
+/* The sharer's fetch out meets an INVALIDATE: it is kill-marked, and the ack
+ * is owed, so none leaves. */
+static void sharer_marked(unsigned int sender, uint64_t token) {
+  int before = count_sent(MSG_DB_INV_INVALIDATE_ACK);
+  arts_handler_db_inv_invalidate(g_db, sender, token);
+  if (read_axis() != INV_RO_REQ_KILL) {
+    fail("the INVALIDATE did not kill-mark the fetch out");
+  }
+  if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != before) {
     fail("an ack owed to a kill-marked fetch left at once");
   }
 }
 
-static void sharer_acked(void) {
-  if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 1) {
-    fail("the owed ack did not leave once");
-  }
-  const struct arts_msg_inv_invalidate_ack_packet_s *a =
-      (const struct arts_msg_inv_invalidate_ack_packet_s *)sent(
-          MSG_DB_INV_INVALIDATE_ACK, 0);
-  if (a->home_token != FOREIGN_HOME_TOKEN || a->db_guid != GUID_SIZED) {
-    fail("the owed ack does not echo the round's home token");
-  }
-}
-
+/* The kill-marked fetch's reply (here the home's) serves its reader, purges
+ * the copy and sends the owed ack to the INVALIDATE's sender with the round's
+ * token.  A block runs one round at a time, so the next round's INVALIDATE
+ * follows that ack; when it marks a later fetch, the ack goes to its own
+ * sender. */
 static void sharer_owed_deliver(void) {
-  begin("a kill-marked fetch's reply sends the owed ack with its home token",
+  begin("a kill-marked fetch's reply sends the owed ack to the INVALIDATE's "
+        "sender with the round's token",
         false);
   acquire(DB_MODE_RO);
-  sharer_invalidated();
-  const struct arts_msg_inv_request_packet_s *r =
-      (const struct arts_msg_inv_request_packet_s *)sent(MSG_DB_INV_REQUEST, 0);
-  struct arts_msg_inv_deliver_packet_s p;
-  memset(&p, 0, sizeof(p));
-  p.header.rank = HOME;
-  p.db_guid = r->db_guid;
-  p.data_size = SIZE;
-  p.rdzv_cookie = r->rdzv.cookie;
-  p.token = r->token;
-  arts_handler_db_inv_deliver(&p, sizeof(p));
-  sharer_acked();
-  end(1);
+  sharer_marked(SENDER, FOREIGN_ROUND_TOKEN);
+  reply(0);
+  if (read_axis() != INV_RO_IDLE) {
+    fail("the doomed reply did not purge the copy");
+  }
+  sharer_acked(0, SENDER, FOREIGN_ROUND_TOKEN);
+  acquire(DB_MODE_RO);
+  sharer_marked(LATER_SENDER, FOREIGN_ROUND_TOKEN + 64u);
+  reply(1);
+  sharer_acked(1, LATER_SENDER, FOREIGN_ROUND_TOKEN + 64u);
+  end(2);
 }
 
 #endif /* ARTS_VALIDITY_INV */
@@ -719,7 +758,8 @@ static uint64_t baton(void) {
 }
 
 static unsigned int holder(void) {
-  return atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed);
+  return arts_db_holder_rank(
+      atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed));
 }
 
 static const struct arts_msg_grant_invalidate_packet_s *invalidate(int nth) {

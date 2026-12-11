@@ -92,7 +92,7 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
 #if ARTS_DB_CENSUS
 ARTS_THREAD_LOCAL uint8_t arts_db_census_serve;
 #endif
-void arts_db_grant_note_ex_holder(struct arts_db_s *db, unsigned int r) {
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int r) {
   (void)db;
   (void)r;
 }
@@ -265,7 +265,8 @@ static void *confirm(void *arg) {
     if (new_owner != target) {
       fail("the CONFIRM reads another round's target");
     }
-    atomic_store_explicit(&g_db->rw_holder, new_owner, memory_order_release);
+    atomic_store_explicit(&g_db->rw_holder, arts_db_holder_word(new_owner),
+                          memory_order_release);
     arts_db_grant_advance(
         cache, g_db, false,
         atomic_load_explicit(&g_db->grant_baton, memory_order_acquire));
@@ -348,7 +349,7 @@ static int run(int owner_shape) {
   arts_home_grantreq_queue_init(&g_db->pending_rw);
   atomic_init(&g_db->grant_baton, 0u);
   /* The block's creator, which holds the right and so asks for none. */
-  atomic_init(&g_db->rw_holder, NPROD * PER_PROD);
+  atomic_init(&g_db->rw_holder, arts_db_holder_word(NPROD * PER_PROD));
   atomic_init(&g_db->pending_install_owner, 0u);
   for (unsigned int p = 0; p < NPROD; p++) {
     atomic_store_explicit(&g_next_seq[p], 0u, memory_order_relaxed);

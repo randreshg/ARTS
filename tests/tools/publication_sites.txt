@@ -431,7 +431,6 @@ reference                    net_rdzv_slot                        addr  slot    
 reference                    net_rdzv_teardown                    addr  slot          -/1  -
 reference                    regpool_class_slot                   addr  slot          -/1  -
 EXCL.PURGE.*                 arts_db_cache_stub_size              addr  lock_state    -/1  -
-INV.*.HOME                   arts_db_cache_stub_size              addr  round_queue   -/1  -
 reference                    route_key_cas                        rmw   word          -/1  -
 reference                    arts_shared_slot_empty               load  slot          -/1  -
 reference                    arts_shared_slot_holds               load  slot          -/1  -

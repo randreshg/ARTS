@@ -118,7 +118,8 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * count keeps.
  *
  * A round the home starts for answers it waits on is an axis of the home's
- * descriptor under the same rule, its messages carrying the home's token:
+ * descriptor under the same rule, its messages carrying a token of that
+ * descriptor (the INV round's round token, the others' home token):
  * the INV invalidation round (taken just before its ack count is armed,
  * dropped by the ack that ends the round, after the round's finish), and,
  * where the home revokes the write right, the transfer baton's tenure (taken
@@ -251,7 +252,7 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  * holder body's last access is the send of the ship its zero edge may make,
  * to another rank: that ship's CONFIRM may end the tenure the caller runs
  * under, on another thread, after the body is done with the descriptor.  The
- * INV invalidate's ack to its own home is an answer through the home token,
+ * INV invalidate's ack to its own rank is an answer through the round token,
  * whose body runs under the round's count and drops it last.
  * A DESTROY runs on the destroyer's own reference, checked the same way, and
  * resolves the name only when the destroyer held nothing
