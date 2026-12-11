@@ -14,10 +14,11 @@
  * directory lifecycle are in directory.c.  Write ownership is the shared
  * migrating grant (coherence/grant.c).
  *
- * The redirect is a retry, never a park: a rank that no longer holds the bytes
- * bounces the request back through the home, and each pass re-resolves against
- * a later ownership generation.  Nothing queues and nothing sleeps, which is
- * what keeps a reader from ever waiting behind a writer.
+ * The redirect is a retry, never a park: a rank with no buffer for a block of
+ * nonzero size bounces the request back through the home, and each pass
+ * re-resolves against a later ownership generation.  Nothing queues and
+ * nothing sleeps, which is what keeps a reader from ever waiting behind a
+ * writer.
  */
 #include "arts/coherence/inv/types.h"
 
@@ -285,10 +286,10 @@ void arts_handler_db_inv_request(void *item_v, void *args_v) {
 }
 
 /* ===== redirect (home -> current holder) ================================
- * The holder serves the named requester from its own buffer.  A MISS — the
- * bytes left this rank between the home's directory read and this arrival —
- * bounces the request back to the home rather than queueing: nothing here may
- * block a reader, and the next pass resolves against a later generation.
+ * The holder serves the named requester from its own buffer.  A MISS — no
+ * buffer on this rank for a block of nonzero size — bounces the request back to
+ * the home rather than queueing: nothing here may block a reader, and the next
+ * pass resolves against a later generation.
  */
 void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
@@ -304,9 +305,8 @@ void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
     bool have = (arts_shared_get(buf_h) != NULL);
     arts_db_buf_release(&buf_h);
     if (!have) {
-      /* The bytes moved on between the home's directory read and this
-       * arrival.  Bounce rather than queue — a reader must never wait here —
-       * and let the next pass resolve against a later generation. */
+      /* Bounce rather than queue — a reader must never wait here — and let
+       * the next pass resolve against a later generation. */
       arts_send_db_inv_request_for(cache->db_guid, a->requester, &a->rdzv,
                                    a->token);
       return;
@@ -341,9 +341,9 @@ void arts_send_db_inv_redirect(unsigned int holder_rank, arts_guid_t db_guid,
   arts_transport_send_async((int)holder_rank, (char *)&p, sizeof(p));
 }
 
-/* The bounce: a holder that no longer has the bytes re-sends the read request
- * to the home on the reader's behalf.  A retry, not a park — the next pass
- * resolves against a later ownership generation. */
+/* The bounce: a holder with no buffer for a sized block re-sends the read
+ * request to the home on the reader's behalf.  A retry, not a park — the next
+ * pass resolves against a later ownership generation. */
 void arts_send_db_inv_request_for(arts_guid_t db_guid, unsigned int requester,
                                   const struct arts_rdzv_landing_s *rdzv,
                                   uint64_t token) {

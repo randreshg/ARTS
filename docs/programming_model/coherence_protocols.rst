@@ -171,9 +171,12 @@ ARTS deliberately provides only the minimal mode algebra:
   through this mode extends OCR's control-dependence contract.
 
 A mode describes a *sharing pattern* the runtime needs for replica management;
-it never carries synchronization semantics. Synchronization is the exclusive
-business of events (plus intra-node hardware atomics). For this reason ARTS
-**permanently omits** OCR's two service modes:
+it never carries synchronization semantics. An atomic access to a payload word
+keeps the program's own accesses to that word free of data races, and nothing
+more: a read that races a write still falls under the racing-read rule above,
+and the access orders no acquisition, and no access to any other data, after
+a release. Synchronization is the exclusive business of events. For this
+reason ARTS **permanently omits** OCR's two service modes:
 
 * OCR ``Exclusive write`` (a critical-section service embedded in a mode) —
   mutual exclusion is the program's job, exactly as on hardware shared memory.
@@ -401,7 +404,10 @@ this rule means for each retention of EXCL:
 
 - Under ``PURGE`` (both CXL stores included) a reader whose read request is
   out when its node's write turn arrives waits for that turn to come back:
-  the home grants the request in the read phase that follows it.  An EDT that
+  the home grants a read request only in a read phase, and at the end of a
+  turn it grants the next queued write turn first, so the request is granted
+  in the read phase that follows the turn and every write turn queued behind
+  it, those of write requests that arrive meanwhile included.  An EDT that
   holds a DB's write turn while its acquire walk waits for another DB (walks
   are ordered by GUID and every acquire of a walk names a block that exists, so
   the wait is bounded) therefore keeps waiting every reader of the first DB
@@ -409,12 +415,16 @@ this rule means for each retention of EXCL:
   asked before the turn arrived included.
 - Under ``RETAIN`` the home sends a read request to the owner its lock word
   names: at once when no migration is under way, and otherwise at the
-  confirmation that leaves no write request queued.  A reader whose read
+  confirmation that leaves no write request queued (a confirmation that finds
+  one starts that request's migration first, so a read request waits for the
+  turn of every write request that reached the home before the confirmation
+  that leaves none).  A reader whose read
   request is out when its own node's write turn arrives is therefore answered
   by its own node, the new owner, while that node's writers still hold the
-  turn, unless another node's write request reached the home before that
-  confirmation: then the request waits for that node's turn as well, held
-  through its migration and served by that node once its writers released.
+  turn, unless another node's write request reached the home before the
+  confirmation of the migration that brought that turn: then the request
+  waits for that node's turn as well, held through its migration and served
+  by that node once its writers released.
   An owner serves the readers of other nodes only while none of its writers
   holds the turn.  A reader on the owner's node is counted at the owner alone
   and opens no read phase at the home, so a read request that arrives while a
@@ -494,10 +504,16 @@ side's ordering comes from *outside* the read path: write access is granted to
 at most one node at a time via a single-owner grant. Within the owning node,
 multiple RW acquirers share a local buffer, so intra-node writes are
 multi-writer (hardware cache coherence keeps them consistent). A remote RW
-acquire requests ownership from the current owner; the owner completes its
-release, ships the payload and transfers the grant. This serializes inter-node
-writes — the OCR non-overlapping rule holds because intra-node concurrent
-writes are hardware-coherent and inter-node ones never overlap in time. A
+acquire asks the DB's home for the grant. Under ``RETAIN`` the home queues the
+request and names the requester to the current owner, which, once its last
+local writer has released, ships the grant to the requester directly, with
+the payload unless the requester's copy is current. Under ``PURGE`` no owner
+is asked: a holder hands the grant back to the home when its last local
+writer finishes, and the home serves the queued request from the payload that
+hand-back left there (the permission alone when the requester's copy is
+current). This serializes inter-node writes — the OCR non-overlapping rule
+holds because intra-node concurrent writes are hardware-coherent and
+inter-node ones never overlap in time. A
 release bumps the version of the buffer its node's writers wrote and, under
 ``HOME``, sends the payload to the home from any other node.
 ``arts_db_publish`` does exactly that and keeps the hold, so a reader's next
@@ -693,7 +709,8 @@ is granted to nodes, not to EDTs: on the node that holds the write grant, its
 writers share the turn, as on the node-exclusive arms, and a reader that
 arrives while the node holds the turn joins it (a write grant covers reads);
 a reader whose read request was already out waits for that request's answer:
-under ``PURGE`` in the read phase after the turn, under ``RETAIN`` from the
+under ``PURGE`` in the read phase after the turn and the write turns queued
+behind it, under ``RETAIN`` from the
 node itself once it has confirmed to the home the migration that brought the
 turn, unless another node's write request reached the home before that
 confirmation (see `Requests per node`_). Priority between read and write

@@ -258,12 +258,10 @@ arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
   return ARTS_DB_ACQUIRE_PARK;
 }
 
-/* The arts_handler_db_acquire 8-case body lives per-read-source in
- * coherence/val/home.c and coherence/val/owner.c — the two builds differ only
- * on the RO-has-local-data predicate (HOME: is_home||is_owner; OWNER:
- * is_owner), which the C-preprocessor seam forbids in a shared TU.  Both call
- * the shared arts_db_acquire_rw_local_fast / arts_db_acquire_remote_rw above
- * and arts_db_acquire_remote_ro (coherence/coherence.c).
+/* VAL and INV define arts_handler_db_acquire once per read source: the
+ * handlers differ in the predicate that lets a read be served from this rank
+ * and share the write side, arts_db_acquire_rw_local_fast and
+ * arts_db_acquire_remote_rw above.
  */
 
 /* ===== GRANT drain (called where a write grant commits on this rank) ===== */
