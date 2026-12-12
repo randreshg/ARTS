@@ -114,7 +114,9 @@ static void qstep(struct arts_edt_queue_s *q, int step);
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(ARTS_PUB_CUT, "this cell's write halves are queued records");
+#ifndef ARTS_READ_SOURCE_HOME
+#error "this cell's write halves are queued records under the HOME read source"
+#endif
 
 #define HOME 0u
 #define RELEASER 1u

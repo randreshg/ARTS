@@ -197,7 +197,8 @@ phase on that rank (read turns recalled, a read-only phase ended), and remote
 when the write right had to move to its rank from another rank.  A read is
 a local hit when its rank holds a copy it may read without asking (a read
 turn or read-only phase with a valid copy, a durable copy, the write right,
-or, under ``VAL``, the block's home answering itself), and remote when the
+or, under ``VAL`` and under ``INV`` with the ``HOME`` read source, the block's
+home answering itself), and remote when the
 copy or the read permission had to come from another rank; under ``VAL`` a
 read off the block's home rank that its rank's write right does not cover is
 remote, since its version check goes to the home.  Under the ``PURGE``
@@ -209,8 +210,8 @@ its rank that the home has not yet confirmed).  One that parks without it is
 classified by where what it waits for comes from, whichever serve takes it:
 remote when that serve installs a permission or a copy another rank sent (a
 grant, a migration, a read reply), local when it serves from what the rank
-already holds (a phase change on the rank).  Under ``VAL``, and under ``INV``
-with the ``HOME`` read source, a read parked on its rank's read request that
+already holds (a phase change on the rank).  Under ``VAL`` and under ``INV``, a
+read parked on its rank's read request that
 the arrival of the rank's write right serves is remote: the grant is what
 serves it, and the request it parked on serves it nothing.  On a one-rank run
 every acquisition is a local hit.
@@ -231,7 +232,8 @@ neither of the two.
      - Acquisitions whose rank held what they need at their decision (a write
        right installed but not yet confirmed included): the write right for a
        write; for a read, a valid copy it may read, a read turn, the write
-       right or (``VAL``) the block's home answering itself.  A create's hold,
+       right or (``VAL``, and ``INV`` under ``HOME``) the block's home answering
+       itself.  A create's hold,
        a zero-size block, and a serve from what the rank holds (a phase change
        on the rank) included; under ``PURGE`` every acquisition on the block's
        home rank.
@@ -449,9 +451,11 @@ request.  Inert unless the build's validity is VAL.
 Invalidation Arm (INV)
 ~~~~~~~~~~~~~~~~~~~~~~
 
-A round batches every release and publish queued at the home when it starts,
-and retires them with one multicast; each completes once its round's acks are
-in, and under ``OWNER`` its call blocks until then.
+A round batches every release and publish queued at the rank that runs it when
+it starts (the home under ``HOME``, the rank that holds the write grant under
+``OWNER``), and retires them with one multicast; each completes once its
+round's acks are in, and no call waits for that: the EDT's later synchronizing
+operations and its later operations on the block take effect only after it.
 
 .. list-table::
    :header-rows: 1
@@ -460,19 +464,12 @@ in, and under ``OWNER`` its call blocks until then.
    * - Counter
      - Description
    * - ``NUM_INVALIDATE_ROUND``
-     - Invalidation rounds at the home that retired at least one release or
-       publish.
+     - Invalidation rounds this rank ran — the home under ``HOME``, the
+       rank holding the write grant under ``OWNER`` — each covering at least
+       one release or publish.
    * - ``NUM_INVALIDATE_ACK``
-     - Sharer copies the rounds targeted, one ack each (a target that held
-       no valid copy and, under ``OWNER``, the home's own copy included).
-   * - ``TIME_INVALIDATE_ROUND``
-     - Time an RW release or a publish blocks on its round under ``OWNER``,
-       the one read source whose release waits for it; one that joined
-       another's flight waits for that flight.  Under ``HOME`` the call does
-       not wait for its round, and the EDT's later synchronizing operations
-       and its later operations on the block take effect only once the home's
-       acknowledgement, sent when the round has retired every stale copy, has
-       been handled, so nothing is timed.
+     - Sharer copies this rank's rounds targeted, one ack each (a target
+       that held no valid copy included).
 
 Migrating Write Permission
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -521,7 +518,8 @@ Write-Through Publish Flight Machine
 
 These count the RARE transitions a green suite cannot prove exercised —
 a campaign where one stays zero ran no coverage of that path, not a
-healthy path.
+healthy path.  A release under the ``OWNER`` read source publishes nothing, so
+these stay zero there.
 
 .. list-table::
    :header-rows: 1
@@ -622,7 +620,7 @@ answers only once that request has closed.
 Write Permission Serving Reads
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-On the validation arm, and on the invalidation arm under the HOME read source,
+On the validation and invalidation arms,
 the write permission that reaches a rank serves the readers parked on that
 rank's read request, from the copy it brought (the rank's own copy when it
 brought none because that was already current); the request stays out until

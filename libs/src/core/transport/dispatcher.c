@@ -577,9 +577,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
 #endif /* model dispatch for MSG_DB_GRANT_RESPONSE */
 /* The CTS leg exists only when a publish or a release carries payload — i.e.
- * under HOME (and EXCL·PURGE·HOME in rank memory).  INV's OWNER publish is
- * control-only, so it never announces, and so is every release of the CXL
- * store. */
+ * under HOME (and EXCL·PURGE·HOME in rank memory).  A release under OWNER
+ * publishes nothing, and every release of the CXL store is control-only, so
+ * none of them announces. */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm has none of these rounds. */
 #elif (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)) ||       \
@@ -630,13 +630,13 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     break;
   }
 #endif /* arm dispatch for MSG_DB_PUBLISH_CTS */
-/* Every arm that publishes at a release: the HOME read source's (payload
- * write-through) and INV under either read source (its release always asks the
- * home for an invalidation round, carrying payload only under HOME). */
+/* Every cell that publishes at a release: the HOME read source's (payload
+ * write-through; under INV also the request for the home's invalidation
+ * round).  Under OWNER a release publishes nothing: VAL's ownership moves
+ * owner to owner, and INV's owner runs its round itself. */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm publishes nothing at a release. */
-#elif defined(ARTS_VALIDITY_EXCL) ||                                         \
-    (defined(ARTS_READ_SOURCE_OWNER) && !defined(ARTS_VALIDITY_INV))
+#elif defined(ARTS_VALIDITY_EXCL) || defined(ARTS_READ_SOURCE_OWNER)
   case MSG_DB_PUBLISH:
   case MSG_DB_PUBLISH_ACK: {
     ARTS_ERROR("this build received publish message type %d from rank %u — "
@@ -928,6 +928,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
          * read request on the reader's behalf. */
         .requester = pack->requester,
         .bounce = (pack->flags & ARTS_INV_REQ_BOUNCE) != 0u,
+        /* A bounce's sender is the holder that returned it, and its flags
+         * echo the number of the redirect that holder answered. */
+        .bouncer = pack->header.rank,
+        .number = ARTS_INV_REQ_NUMBER(pack->flags),
 #else
         .requester = pack->header.rank,
 #endif
@@ -962,12 +966,11 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh INV_INVALIDATE Received");
     struct arts_msg_inv_invalidate_packet_s *pack =
         (struct arts_msg_inv_invalidate_packet_s *)(packet);
-    /* The round runs for a release whose EDT's later operations wait for its
-     * acknowledgement (in a record of the EDT's queue under HOME; under
-     * OWNER the releasing worker sleeps for it), and every roster rank
-     * installed its descriptor before the request that put it on the roster,
-     * so inside the destroy contract the sharer's cache is installed; a miss
-     * ends the run. */
+    /* The round runs for a release whose EDT's later operations wait in a
+     * record of the EDT's queue for the round's end, and every rank the
+     * round targets installed its descriptor before the read that put it on
+     * the round's list, so inside the destroy contract the sharer's cache is
+     * installed; a miss ends the run. */
     arts_shared_ptr_t h =
         arts_db_resolve(pack->db_guid, "MSG_DB_INV_INVALIDATE");
     arts_handler_db_inv_invalidate((struct arts_db_s *)arts_shared_get(h),
@@ -979,9 +982,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     ARTS_DEBUG("Coh INV_INVALIDATE_ACK Received");
     struct arts_msg_inv_invalidate_ack_packet_s *pack =
         (struct arts_msg_inv_invalidate_ack_packet_s *)(packet);
-    /* An answer to the home's round, on the home descriptor the round token
-     * names; on a retired one (the block destroyed with a round open,
-     * outside the destroy contract) it only takes the round's count step. */
+    /* An answer to a round, on the descriptor of the rank that runs it,
+     * which the round token names; on a retired one (the block destroyed
+     * with a round open, outside the destroy contract) it only takes the
+     * round's count step. */
     arts_handler_db_inv_invalidate_ack(pack);
     break;
   }
@@ -994,6 +998,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
         (struct arts_msg_inv_redirect_packet_s *)(packet);
     struct arts_db_inv_redirect_args_s args = {
         .requester = pack->requester,
+        .number = pack->number,
         .db_guid = pack->db_guid,
         .rdzv = {.addr = pack->rdzv.addr,
                  .key = pack->rdzv.key,

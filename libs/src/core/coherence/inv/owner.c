@@ -4,21 +4,22 @@
  *
  * OWNER means the canonical payload stays with whoever wrote it last and moves
  * only on demand, so the home holds no bytes at all.  That single fact is this
- * file: an RO acquire never reads a local home buffer, a release publishes
- * control only (the round still runs — the invalidation IS what makes this
- * INV), and a read request at the home is redirected to the current grant
- * holder, which serves the requester directly.
+ * file: an RO acquire never reads a local home buffer, a read request at the
+ * home is redirected to the current grant holder, which serves the requester
+ * directly, and the invalidation round runs at that holder, over the list of
+ * the ranks it served (served), which travels with the grant.  A release
+ * sends the home nothing: its write half joins its own rank's round.
  *
- * Everything else — the reader plane, the invalidation round, the cache
+ * Everything else — the reader plane, the round's run and finish, the cache
  * lifecycle, the senders — is in engine.c; the home request FIFO and
  * directory lifecycle are in directory.c.  Write ownership is the shared
  * migrating grant (coherence/grant.c).
  *
- * The redirect is a retry, never a park: a rank with no buffer for a block of
- * nonzero size bounces the request back through the home, and each pass
- * re-resolves against a later ownership generation.  Nothing queues and
- * nothing sleeps, which is what keeps a reader from ever waiting behind a
- * writer.
+ * A read never waits for an EDT.  A holder that shipped the grant bounces a
+ * redirect back to the home, which redirects it again at once when the
+ * holder word moved on since that redirect, and otherwise holds it until the
+ * CONFIRM of the shipment already under way, then redirects it to the new
+ * holder: what a read waits for is messages in flight and their handlers.
  */
 #include "arts/coherence/inv/types.h"
 
@@ -47,22 +48,24 @@
 
 /* ===== acquire ==========================================================
  * The two planes are answered independently: a write waits for the write
- * right, which other ranks' writers release, and a read waits for no EDT
- * that can itself be waiting for an acquire.
+ * right, which other ranks' writers release, and a read waits for messages
+ * in flight and their handlers alone.
  *
  *   RO — no rank can serve a read from a home buffer here (there is none), so
- *        a rank without a covering copy always fetches: it joins or opens the
- *        single in-flight fetch, and the home redirects that fetch to the
- *        current holder.
+ *        a rank with neither a covering copy nor the write grant fetches: it
+ *        joins or opens the single in-flight fetch, and the home redirects
+ *        that fetch to the current holder.
  *   RW — the migrating sentinel grant, verbatim from the shared plane.
  */
 
 bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
   /* A write acquire can wait for another rank's writers to release, so
    * acquire-all issues it in the one global GUID order.  A read acquire
-   * stays off that walk: its fetch, the home's redirect, a holder's bounce
-   * and the reply are messages in flight, and the home and the holder answer
-   * without waiting for any EDT that can itself be waiting for an acquire. */
+   * stays off that walk: it waits for messages in flight and their handlers
+   * alone.  A holder serves it on any non-zero writer count and returns it
+   * to the home only after its own zero edge, and the home holds a returned
+   * read only for a CONFIRM whose shipment has already begun — never for an
+   * EDT's acquire, start or release. */
   return mode == DB_MODE_RW;
 }
 
@@ -78,9 +81,12 @@ void arts_handler_db_acquire(void *item, void *args) {
   if (mode != DB_MODE_RO) {
     /* RW: the shared grant.  A positive writer_count IS "this rank holds it",
      * and an install whose directory flip the home has not yet published may
-     * NOT run: its stores would be observable while the directory still names
-     * the previous owner, and a reader registered in that window is redirected
-     * to that rank's retained (now stale) copy.
+     * NOT run: no writer of this rank runs before the CONFIRM_ACK, which the
+     * home sends after its flip and after the redirect of the reads it held
+     * for this transfer, and which follows this rank's merge of the grant's
+     * trailer.  So the first writer runs once the home sends readers here,
+     * and its release's round reads a list that names every copy an earlier
+     * holder served; a holder that shipped bounces another rank's read.
      *
      * Both facts live in the one word — ARTS_GRANT_UNCONFIRMED makes such an
      * install read back negative — so the fast path's CAS is the entire test
@@ -97,14 +103,13 @@ void arts_handler_db_acquire(void *item, void *args) {
     return;
   }
 
-  /* Covering-copy fast path: pure loads, no CAS, no node.  A rank holding a
-   * CONFIRMED grant covers reads too — it has the newest bytes by definition.
-   * An unconfirmed install does not: until the home publishes the flip, the
-   * bytes here are not yet the ones the directory points readers at, so a
-   * reader there opens or joins a fetch like any other and is served by its
-   * reply, never by the CONFIRM_ACK.  The SIGNED test is what draws that
-   * line: ARTS_GRANT_UNCONFIRMED puts such an install below zero, so "> 0"
-   * already means "held and confirmed". */
+  /* Covering-copy fast path: pure loads, no CAS, no node.  A rank whose
+   * writer_count is non-zero holds the write grant, its install confirmed or
+   * not, and covers reads: its bytes are the newest, since the previous
+   * holder shipped them at its own zero edge and no writer of this rank runs
+   * before the confirmation, and a copy an earlier holder served is named by
+   * this rank's list once the grant's trailer merged, so this rank's first
+   * round retires it. */
   uint64_t peek =
       atomic_load_explicit(&cache->cache_state, memory_order_acquire);
   /* One observation governs both the decision to answer locally and the
@@ -113,7 +118,7 @@ void arts_handler_db_acquire(void *item, void *args) {
    * handing the EDT no pointer for a sized block. */
   unsigned int wc =
       atomic_load_explicit(&cache->writer_count, memory_order_acquire);
-  bool own = (int)wc > 0;
+  bool own = wc != 0u;
   if (INV_CACHE_RO(peek) == INV_RO_VALID || own) {
     /* First use of a block whose create took no hold: its storage was left
      * for whoever uses it first, and holding the block's OWNERSHIP is what
@@ -142,9 +147,7 @@ void arts_handler_db_acquire(void *item, void *args) {
   node->edt = edt;
   ARTS_DEP_WAITER_SET(node, edt);
   node->slot = slot;
-  /* Nonzero here is an install whose confirmation is still out: the right
-   * that covers this read is already on this rank. */
-  ARTS_DB_CENSUS_SET_HELD(node, wc != 0u);
+  ARTS_DB_CENSUS_SET_HELD(node, false);
 
   uint32_t act;
   uint64_t cur, next;
@@ -175,40 +178,41 @@ void arts_handler_db_acquire(void *item, void *args) {
     arts_db_axis_take(db);
     arts_send_db_inv_request(cache, DB_MODE_RO);
     break;
-  default: /* PARK: the fetch's committer will serve us */
+  default: /* PARK: the fetch's reply serves us, or a cover first */
     break;
   }
 }
 
 /* ===== release_rw (OWNER read source) =====================================
- * The HOME arm with one argument changed: the payload does not travel to the
- * home, because the home never serves it.  On a run of several ranks the
- * round still runs — that is what makes this INV and not VAL — so the release
- * still returns only once every stale copy is dead, and the count is still
- * dropped only after the round acks, which is what orders any ownership
- * transfer behind it.  A run of one rank has no stale copy and no transfer.
- * A publish is the bump and the round alone.
+ * Bump the version, run the round, then the count-dropping edge, which on the
+ * 0-edge ships the grant onward with this rank's list.  Only the rank that
+ * holds the write grant writes, so the round is its own: on a run of several
+ * ranks the write half's entry joins this rank's round with a record in the
+ * calling EDT's queue (arts_db_inv_round_write_half), and the call returns;
+ * the EDT's later synchronizing operations and its later operations on the
+ * block take effect only once the round that covers the entry retired every
+ * copy this rank's list named.  A release's record runs the count-dropping
+ * edge as its continuation, so any ownership transfer is ordered behind its
+ * round; a round with no copy to retire finishes on the thread that ran it,
+ * whose own record then reads its last unit at its frame's drop.  A run of
+ * one rank has no other copy and no transfer.  A publish is everything
+ * before the edge.  The write half returns whether it opened a record: a
+ * release's edge then belongs to the record, and otherwise to the caller.
  */
-static ARTS_ALWAYS_INLINE void
-release_write_half(struct arts_db_cache_s *cache) {
+static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
+                                                  bool releasing) {
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
-  uint64_t new_version = 0;
   if (buf != NULL) {
-    new_version =
-        atomic_fetch_add_explicit(&buf->version, 1u, memory_order_acq_rel) + 1u;
+    (void)atomic_fetch_add_explicit(&buf->version, 1u, memory_order_acq_rel);
     arts_db_buf_release(&buf_h);
   }
-  /* Control-only publish: ask the home for this release's invalidation round
-   * and block until every ack is in.  No bytes move.  A run of one rank asks
-   * for none: its roster can name only this rank, the releaser of every
-   * round there, and a round never targets its releasers. */
-  if (arts_global_rank_count > 1) {
-    TIME_INVALIDATE_ROUND_START();
-    (void)arts_db_publish_sync(cache, new_version, false);
-    TIME_INVALIDATE_ROUND_STOP();
+  if (arts_global_rank_count == 1) {
+    return false;
   }
+  arts_db_inv_round_write_half(cache, releasing);
+  return true;
 }
 
 void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
@@ -218,12 +222,9 @@ void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  release_write_half(cache);
-
-  /* The count-dropping edge, sequenced after the round where one runs: the
-   * last releaser ships the grant onward when an INVALIDATE has already named
-   * a target. */
-  arts_db_grant_release_commit(cache);
+  if (!release_write_half(cache, true)) {
+    arts_db_grant_release_commit(cache);
+  }
 }
 
 void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
@@ -231,20 +232,157 @@ void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload) {
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
-  release_write_half(cache);
+  (void)release_write_half(cache, false);
 }
 
-/* A write permission installed here serves no reader: the readers parked on
- * this rank's fetch wait for its answer, and a read that finds an install the
- * home has not confirmed opens or joins a fetch (the acquire above). */
-void arts_db_grant_cover(struct arts_db_cache_s *cache) { (void)cache; }
+/* The cover (coherence.h): one CAS takes the readers parked on this rank's
+ * fetch, which acquires their nodes, and they are served from the copy the
+ * permission installed; the fetch stays out until its reply or GONE.  With
+ * nobody parked the acquire load decides and nothing is written: a reader
+ * whose test of the right preceded the install and whose park follows this
+ * load is served by its fetch's reply, which waits for no EDT, or by a later
+ * install's cover. */
+void arts_db_grant_cover(struct arts_db_cache_s *cache) {
+  uint32_t act;
+  uint64_t cur =
+      atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+  uint64_t next;
+  do {
+    next = inv_cache_compute_next(cur, INV_CACHE_OP_COVER, 0u, &act);
+    if (act != INV_CACHE_ACT_COVER) {
+      return;
+    }
+  } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
+                                                  next, memory_order_acq_rel,
+                                                  memory_order_acquire));
+  INCREMENT_NUM_DB_READ_COVERED_BY(1);
+  arts_db_reader_serve_chain(&cache->reader_pool, INV_CACHE_HEAD_RO(cur));
+}
+
+/* ===== the reader list's rows ===========================================
+ * The home redirects a read to the rank its holder word names, with the
+ * word's number; that holder serves it while it holds the grant, recording
+ * the reader in its list first, and bounces it back once it shipped; the
+ * home redirects a bounce of an earlier tenure at once and holds one of the
+ * current tenure on `bounced` until that tenure's CONFIRM.  What the home
+ * would send itself it runs inline, on the descriptor the caller holds. */
+
+static void inv_home_bounced(struct arts_db_s *db, unsigned int bouncer,
+                             unsigned int number, unsigned int requester,
+                             const struct arts_rdzv_landing_s *rdzv,
+                             uint64_t token);
+
+/* At the holder, for a read the home redirected with holder number `number`:
+ * the holder's own read is answered from its bytes.  Another rank's read is
+ * recorded in the list, then served on a non-zero writer count, and bounced
+ * once that count reached its zero edge.  The fetch_or of the reader's bit is
+ * an acq_rel RMW of the word the ship exchanges, so either the ship's
+ * exchange takes the bit into the trailer, or the fetch_or reads that
+ * exchange and the load below, after it, reads the count no older than its
+ * zero edge: 0, and the read bounces, or a later tenure's count of this rank,
+ * which serves it, its bit surviving for that tenure's rounds. */
+static void inv_holder_serve(struct arts_db_s *db, unsigned int requester,
+                             const struct arts_rdzv_landing_s *rdzv,
+                             uint64_t token, unsigned int number) {
+  struct arts_db_cache_s *cache = &db->cache;
+  if (requester == arts_global_rank_id) {
+    arts_send_db_inv_deliver(requester, db, rdzv, token);
+    return;
+  }
+  ARTS_DB_INV_LIST_STEP(cache->db_guid, REDIRECT_IN);
+  (void)arts_rank_bitset_set(&cache->served, requester);
+  ARTS_DB_INV_LIST_STEP(cache->db_guid, REDIRECT);
+  if (atomic_load_explicit(&cache->writer_count, memory_order_acquire) != 0u) {
+    /* A holder serves from its bytes; the first use of a block whose create
+     * took no hold makes them here, as the holder's own read would. */
+    (void)arts_db_buf_ensure(
+        cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
+    arts_send_db_inv_deliver(requester, db, rdzv, token);
+    return;
+  }
+  ARTS_DB_INV_LIST_STEP(cache->db_guid, BOUNCED);
+  if (arts_guid_get_rank(cache->db_guid) == arts_global_rank_id) {
+    inv_home_bounced(db, arts_global_rank_id, number, requester, rdzv, token);
+    return;
+  }
+  arts_send_db_inv_request_for(cache->db_guid, requester, rdzv, token, number);
+}
+
+/* At the home: a read sent on to the holder the word `holder_word` names. */
+static void inv_home_redirect(struct arts_db_s *db, unsigned int holder_word,
+                              unsigned int requester,
+                              const struct arts_rdzv_landing_s *rdzv,
+                              uint64_t token) {
+  unsigned int holder = arts_db_holder_rank(holder_word);
+  unsigned int number = arts_db_holder_number(holder_word);
+  if (holder == arts_global_rank_id) {
+    inv_holder_serve(db, requester, rdzv, token, number);
+    return;
+  }
+  arts_send_db_inv_redirect(holder, db->cache.db_guid, requester, rdzv, token,
+                            number);
+}
+
+/* At the home: every held read, redirected to the holder `holder_word` names.
+ * One unconditional exchange of the head takes them (no emptiness probe in
+ * front: the exchange is the RMW the push pairs with). */
+static void inv_home_drain(struct arts_db_s *db, unsigned int holder_word) {
+  arts_lf_link_t *n = arts_lf_stack_drain(&db->bounced);
+  while (n != NULL) {
+    struct arts_db_inv_bounced_s *b = (struct arts_db_inv_bounced_s *)n;
+    n = atomic_load_explicit(&n->next, memory_order_relaxed);
+    struct arts_rdzv_landing_s rdzv = b->rdzv;
+    unsigned int requester = b->requester;
+    uint64_t token = b->token;
+    arts_free(b);
+    ARTS_DB_INV_LIST_STEP(db->cache.db_guid, DRAINED);
+    inv_home_redirect(db, holder_word, requester, &rdzv, token);
+  }
+}
+
+/* At the home, a read that `bouncer` returned, echoing the number of the
+ * redirect it answered.  A word other than (bouncer, number) is a tenure that
+ * ended since: the read goes on at once.  Otherwise the CONFIRM of the
+ * bouncer's shipment, already under way, is still to come: the read is
+ * pushed on `bounced`, and the word loaded again.  The push and the CONFIRM's
+ * drain are acq_rel RMWs of the head, the flip's store comes before that
+ * drain and the re-load after the push, so either the drain takes the read,
+ * or the push reads the drain and the re-load reads the flip, and this frame
+ * drains the list itself. */
+static void inv_home_bounced(struct arts_db_s *db, unsigned int bouncer,
+                             unsigned int number, unsigned int requester,
+                             const struct arts_rdzv_landing_s *rdzv,
+                             uint64_t token) {
+  unsigned int word =
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  if (word != arts_db_holder_word(bouncer, number)) {
+    ARTS_DB_INV_LIST_STEP(db->cache.db_guid, STALE);
+    inv_home_redirect(db, word, requester, rdzv, token);
+    return;
+  }
+  struct arts_db_inv_bounced_s *b =
+      (struct arts_db_inv_bounced_s *)arts_malloc(sizeof(*b));
+  b->requester = requester;
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+  b->held_at = word;
+#endif
+  b->rdzv = *rdzv;
+  b->token = token;
+  arts_lf_stack_push(&db->bounced, &b->link);
+  ARTS_DB_INV_LIST_STEP(db->cache.db_guid, HELD);
+  unsigned int now =
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  if (now != word) {
+    inv_home_drain(db, now);
+  }
+}
 
 /* ===== read request at the home =========================================
- * The home holds no bytes, so it cannot answer.  It registers the requester in
- * the roster — BEFORE the redirect departs, so a copy that is about to exist is
- * already a target of the next round — and points the requester at the rank the
- * directory currently names, the requester itself included: that rank answers
- * its own request from the copy it holds.
+ * The home holds no bytes, so it cannot answer from its own: it notes the
+ * requester for the destroy and points it at the rank the holder word names,
+ * the requester itself included (that rank answers its own read from the copy
+ * it holds), or, for a bounce, redirects it again or holds it.  A request or
+ * a bounce that finds no block was answered GONE by its resolve.
  */
 void arts_handler_db_inv_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
@@ -268,53 +406,39 @@ void arts_handler_db_inv_request(void *item_v, void *args_v) {
      * GRANT_REQUEST.  This handler serves readers only. */
     return;
   }
-  /* Roster bit BEFORE the serve/redirect departs.  Same-word pairing with
-   * the round's snapshot exchange (inv_round_run): either that round names
-   * this reader, or this serve is ordered after the snapshot.  A reader
-   * still sent to the previous holder is one unordered with that round's
-   * write, and may read the older version. */
-  (void)arts_rank_bitset_set(&db->roster, a->requester);
-  unsigned int holder = arts_db_holder_rank(
-      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
-  if (holder == arts_global_rank_id) {
-    /* The home happens to hold the grant: serve from here, no redirect. */
-    arts_send_db_inv_deliver(a->requester, db, &a->rdzv, a->token);
+  if (a->bounce) {
+    inv_home_bounced(db, a->bouncer, a->number, a->requester, &a->rdzv,
+                     a->token);
     return;
   }
-  arts_send_db_inv_redirect(holder, cache->db_guid, a->requester, &a->rdzv,
-                            a->token);
+  inv_home_redirect(db,
+                    atomic_load_explicit(&db->rw_holder, memory_order_acquire),
+                    a->requester, &a->rdzv, a->token);
 }
 
 /* ===== redirect (home -> current holder) ================================
- * The holder serves the named requester from its own buffer.  A MISS — no
- * buffer on this rank for a block of nonzero size — bounces the request back to
- * the home rather than queueing: nothing here may block a reader, and the next
- * pass resolves against a later generation.
+ * The holder serves the named requester from its own buffer while it holds
+ * the write grant, and once it shipped the grant bounces the request back to
+ * the home rather than queueing it here: the home redirects it again, at
+ * once or at the CONFIRM of that shipment.
  */
 void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   struct arts_db_inv_redirect_args_s *a =
       (struct arts_db_inv_redirect_args_s *)args_v;
-  struct arts_db_cache_s *cache = &db->cache;
-  /* "Do I still hold the bytes?" is a question only a DB that HAS bytes can be
-   * asked.  A zero-size block never installs a buffer — NULL is its
-   * defined value — so testing for one would bounce every read back to the
-   * home forever.  Serve it unconditionally; the reply is header-only. */
-  if (atomic_load_explicit(&cache->db_size, memory_order_relaxed) != 0) {
-    arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
-    bool have = (arts_shared_get(buf_h) != NULL);
-    arts_db_buf_release(&buf_h);
-    if (!have) {
-      /* Bounce rather than queue — a reader must never wait here — and let
-       * the next pass resolve against a later generation. */
-      arts_send_db_inv_request_for(cache->db_guid, a->requester, &a->rdzv,
-                                   a->token);
-      return;
-    }
-  }
-  arts_send_db_inv_deliver(a->requester, db, &a->rdzv, a->token);
+  inv_holder_serve(db, a->requester, &a->rdzv, a->token, a->number);
 }
 
+/* The CONFIRM's drain (handlers.h): the reads held for this tenure go to the
+ * new holder, with the number the flip just stored.  Only a CONFIRM writes
+ * rw_holder, and the next one follows this frame's CONFIRM_ACK, so the load
+ * reads this frame's own flip.  The new owner's list already names `rank`,
+ * through the trailer it merged at its install. */
+void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank) {
+  (void)rank;
+  inv_home_drain(db,
+                 atomic_load_explicit(&db->rw_holder, memory_order_relaxed));
+}
 
 /* ===== OWNER-only senders =============================================== */
 
@@ -324,44 +448,45 @@ void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
 void arts_send_db_inv_redirect(unsigned int holder_rank, arts_guid_t db_guid,
                                unsigned int requester,
                                const struct arts_rdzv_landing_s *rdzv,
-                               uint64_t token) {
+                               uint64_t token, unsigned int number) {
   struct arts_msg_inv_redirect_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_REDIRECT);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.requester = requester;
-  p.pad = 0u;
+  p.number = number;
   p.rdzv.addr = rdzv->addr;
   p.rdzv.key = rdzv->key;
   p.rdzv.txid = rdzv->txid;
   p.rdzv.cookie = rdzv->cookie;
   p.token = token;
-  /* The home serves the reader itself when it holds the grant. */
+  /* The home serves a reader itself when it holds the grant. */
   assert(holder_rank != arts_global_rank_id);
   arts_transport_send_async((int)holder_rank, (char *)&p, sizeof(p));
 }
 
-/* The bounce: a holder with no buffer for a sized block re-sends the read
- * request to the home on the reader's behalf.  A retry, not a park — the next
- * pass resolves against a later ownership generation. */
+/* The bounce: a holder that shipped the write grant re-sends the read
+ * request to the home on the reader's behalf, echoing the number of the
+ * redirect it answers. */
 void arts_send_db_inv_request_for(arts_guid_t db_guid, unsigned int requester,
                                   const struct arts_rdzv_landing_s *rdzv,
-                                  uint64_t token) {
+                                  uint64_t token, unsigned int number) {
   unsigned int home_rank = arts_guid_get_rank(db_guid);
   struct arts_msg_inv_request_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_REQUEST);
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.mode = (uint16_t)DB_MODE_RO;
-  p.flags = ARTS_INV_REQ_BOUNCE;
+  p.flags = (uint16_t)(ARTS_INV_REQ_BOUNCE |
+                       ((number & ARTS_DB_HOLDER_NUMBER_MASK)
+                        << ARTS_INV_REQ_NUMBER_SHIFT));
   p.requester = requester;
   p.rdzv.addr = rdzv->addr;
   p.rdzv.key = rdzv->key;
   p.rdzv.txid = rdzv->txid;
   p.rdzv.cookie = rdzv->cookie;
   p.token = token;
-  /* The holder a home redirects to is another rank (the home serves itself
-   * when it holds the grant), so a bounce always leaves this rank. */
+  /* The home's own bounce runs inline. */
   assert(home_rank != arts_global_rank_id);
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }

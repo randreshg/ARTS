@@ -38,16 +38,17 @@
 ******************************************************************************/
 
 /// @file shutdown_blocked_release_ends.c
-/// @brief A release whose publish or write-back awaits the home's answer
-///        never gets it when the shutdown overtakes that answer, and every
-///        rank still ends.
+/// @brief A release that awaits an answer never gets it when the shutdown
+///        overtakes that answer, and every rank still ends.
 ///
-/// A release that publishes, or writes back, awaits the home's answer: its
-/// worker sleeps until it comes, or, where the release opens a cut in its
-/// EDT's queue instead (FLUSH's write-back; the publish of VAL and INV under
-/// the HOME read source, and under PURGE its hand-back of the write right),
-/// the call returns and the EDT's later synchronizing operations and its later
-/// operations on the block are held until it comes.  A publish flight's
+/// A release that publishes, writes back or retires copies awaits an answer,
+/// and no release puts its worker to sleep for it: it opens a cut in its EDT's
+/// queue (FLUSH's write-back; the publish of VAL and INV under the HOME read
+/// source, and under PURGE its hand-back of the write right; under INV with
+/// the OWNER read source the round of the rank that holds the write grant,
+/// whose INVALIDATEs the copies that rank's list names acknowledge), the call
+/// returns, and the EDT's later synchronizing operations and its later
+/// operations on the block are held until the answer comes.  A publish flight's
 /// acknowledgement completes the flight and answers every waiter whose
 /// version it covers; the clear-to-send that
 /// names a landing in the home's copy to a releasing rank that holds none,
@@ -55,10 +56,10 @@
 /// pointer; under EXCL·PURGE·HOME in rank memory the clear-to-send names the
 /// releaser's descriptor, on which the release, which returned at once, left
 /// its PUT and its commit.  Once a rank's shutdown begins, that answer may
-/// never arrive (the home has ended, or its answer is dropped at the closed
-/// send gate): a sleeping releaser then stays blocked until the process ends,
-/// the operations held behind a cut never run, and a PUT and commit left on a
-/// descriptor are never sent, the teardown releasing what they hold.  Nothing
+/// never arrive (its sender has ended, or the answer is dropped at the closed
+/// send gate): the operations held behind a cut never run, and a PUT and
+/// commit left on a descriptor are never sent, the teardown releasing what
+/// they hold.  Nothing
 /// on the way out waits for any of them, so every rank still ends, with the
 /// status the shutdown gives it.
 ///
@@ -72,7 +73,8 @@
 ///     landing the earlier write's acknowledgement left; under FLUSH the burst
 ///     write's own fetch brings one; under EXCL·PURGE·HOME the grant carries it
 ///     and nothing acknowledges the release; under INV·OWNER the release
-///     publishes control only, with no landing;
+///     moves no bytes and asks for no landing: it joins its rank's round,
+///     whose INVALIDATEs the copies its list names acknowledge;
 ///   - a burst of blocks homed on rank 0 that no rank has written, each first
 ///     written on another rank.  That rank holds no landing for the block, so
 ///     under {VAL,INV}·HOME its first payload flight asks the home for one and
@@ -89,14 +91,14 @@
 ///
 /// With the argument "contended" the burst is instead every writer of the
 /// warmup's block at once, several on each rank, so a release finds its
-/// rank's publish of the block already in flight and joins it.  Writers of
+/// rank's publish of the block already in flight and joins it (under
+/// INV·OWNER, its rank's round held, and pushes its entry on it).  Writers of
 /// one block with no order among them are outside CDAG; that form runs only
 /// where the OCR model holds.
 ///
 /// With the argument "nocreate" the burst leaves the away creators out, so
-/// the end leaves no create homed on another rank pending: where a release
-/// that awaits the home's answer opens a cut in its EDT's queue instead of
-/// putting its worker to sleep, no thread of any rank is still in a runtime
+/// the end leaves no create homed on another rank pending, the one runtime
+/// call a worker still sleeps in: no thread of any rank is still in a runtime
 /// call when the end stops it.
 ///
 /// Correct behavior is every rank ending with status 0, a release still
@@ -153,8 +155,10 @@ static void shutdown_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  /* Releases of the burst may still be waiting for their answers; each stays
-   * blocked until its answer posts or the process ends. */
+  /* Releases of the burst may still be waiting for their answers; each
+   * leaves its record open in its EDT's queue (under EXCL·PURGE·HOME in rank
+   * memory, its PUT and commit on its descriptor) until its answer posts or
+   * the process ends. */
   arts_printf("PASS: shutdown_blocked_release_ends reached shutdown\n");
   arts_shutdown();
 }

@@ -213,17 +213,12 @@ counters:
   NUM_INVALIDATE_ROUND:
     group: 'Invalidation arm'
     unit: count
-    help: 'INV invalidation rounds at the home that retired at least one release or publish (a round batches every release and publish queued when it starts)'
+    help: 'INV invalidation rounds this rank ran (the home under HOME, the rank holding the write grant under OWNER), each covering at least one release or publish (a round batches every release and publish queued when it starts)'
 
   NUM_INVALIDATE_ACK:
     group: 'Invalidation arm'
     unit: count
-    help: 'Sharer copies the home''s rounds targeted, one ack each (a target that held no valid copy and, under OWNER, the home''s own copy included)'
-
-  TIME_INVALIDATE_ROUND:
-    group: 'Invalidation arm'
-    unit: ns
-    help: 'Time an INV RW release or publish blocks on its round under OWNER, the one read source whose release waits for it (one that joined a flight waits for that flight); under HOME the call does not wait for its round, and the EDT''s later synchronizing operations and its later operations on the block take effect only once the home''s acknowledgement, sent when the round has retired every stale copy, has been handled, so nothing is timed'
+    help: 'Sharer copies this rank''s rounds targeted, one ack each (a target that held no valid copy included)'
 
   NUM_GRANT_MIGRATE:
     group: 'Write grant'

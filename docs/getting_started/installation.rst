@@ -328,10 +328,11 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        fault, a runtime error or a backpressure end, when the rank's node
        state was not ready, or when a thread did not stop in time or stopped
        in the middle of a transition (a worker blocked in a data-block
-       release is the first).  The tests that judge the teardown register
-       only where this is on; the validation trees and their sanitizer twins
-       turn it on.  It also raises the time bound of a rank's end from 10 s to
-       60 s.  After the quiescence walk the oracle runs the retired-home walk
+       create whose home is another rank is the first).  The tests that
+       judge the teardown register only where this is on; the validation
+       trees and their sanitizer twins turn it on.  It also raises the time
+       bound of a rank's end from 10 s to 60 s.  After the quiescence walk the
+       oracle runs the retired-home walk
        over the homes whose destroy round the run's end cut: once the
        transport's close shut the fabric's writes out, it closes each open
        round and drops the counts of the home's other open rounds, so the

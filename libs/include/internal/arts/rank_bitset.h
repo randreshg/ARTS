@@ -35,7 +35,11 @@ extern "C" {
  * the set's acquire half: a read serve's set and the round's snapshot exchange
  * RMW the same word, so either the round names the reader, or the set reads
  * the exchange and the serve is ordered after the round's stamp (see that
- * roster's declaration). */
+ * roster's declaration).  INV's list of served ranks under OWNER needs the
+ * set's acquire half too: either the exchange takes the bit, or the set reads
+ * the exchange, and then the serve's load of its writer count is ordered after
+ * the ship's zero edge and its DELIVER after the round's release (see
+ * `served`'s declaration, and the round's exchange in inv/engine.c). */
 struct arts_rank_bitset_s {
   _Atomic(uint64_t) *words;
   unsigned int nranks;

@@ -16,8 +16,9 @@
  *      bounds (the destructor reads it on a stub).
  *   3. stub_size == offsetof(arts_db_s, <first home-arm field>) — the stub ends
  *      exactly at the first home-directory field (for VAL rw_holder, or
- *      pending_rw where the home names no holder; lock_state for EXCL), so it
- *      INCLUDES home_initialized but omits the bulky home directory.
+ *      pending_rw where the home names no holder; lock_state for EXCL; for
+ *      INV the round under the HOME read source and bounced under OWNER), so
+ *      it INCLUDES home_initialized but omits the bulky home directory.
  *   4. home_initialized is laid out AFTER db_type which is AFTER the cache —
  *      i.e. offsetof(cache)==0 < offsetof(db_type) <
  * offsetof(home_initialized).
@@ -49,13 +50,30 @@
  *      the read axis carries owed in its highest spare bit: bit 60 of VAL's
  *      req_state, bit 58 of INV's cache_state, the word's other fields where
  *      they were.
- *  11. (INV) The invalidation round's three words are one struct, the
- *      descriptor's first home-arm field (3), wholly in the home region;
- *      under the HOME read source the publication axis hver follows it.
+ *  11. (INV) The invalidation round's three words are one struct.  Under
+ *      the HOME read source it is the descriptor's first home-arm field (3),
+ *      wholly in the home region, and the publication axis hver follows it.
  *      The cache's owed_ack_rank, the rank a kill-marked fetch's owed ack
  *      goes to, lies in the hole between writer_count and the buffer's slot
  *      and costs no byte: the slot stays at the first offset its alignment
  *      allows after writer_count.
+ *  12. (INV under the OWNER read source) The round runs at the rank that
+ *      holds the write grant, which can be any rank: the list of the ranks
+ *      it served (served) and the round's struct lie in the cache, in that
+ *      order at its end, and so wholly inside the cache-only stub, and the
+ *      descriptor's home region carries no round.  The home's held reads
+ *      (bounced) are the descriptor's first home-arm field (3), one
+ *      lock-free stack head wholly in the home region, before the destroy
+ *      roster.  Where the cache carries the census flag of its last install
+ *      and no GPU staging state, the cache is 224 bytes, the descriptor 384
+ *      and bounced lies at 344.
+ *  13. (VAL and INV where the home revokes) The holder word's encoding.
+ *      Under INV with the OWNER read source rw_holder, 32 bits, is
+ *      [number:15 | rank:16]: a word made from a rank and a number gives
+ *      both back, a rank fills its field without reaching the number's, the
+ *      number is taken modulo 2^15, and a word made with number 0 is the
+ *      rank itself, which a descriptor starts with.  On every other such
+ *      cell the word is the rank and the number reads 0.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -84,6 +102,8 @@
  * arts_db_cache_stub_size() in coherence/types.h. */
 #if defined(ARTS_VALIDITY_EXCL)
 #define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, lock_state)
+#elif defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+#define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, bounced)
 #elif defined(ARTS_VALIDITY_INV)
 #define FIRST_HOME_ARM_OFF offsetof(struct arts_db_s, round)
 #elif defined(ARTS_VALIDITY_FLUSH)
@@ -153,6 +173,9 @@ typedef struct arts_db_reader_node_s reader_node_t;
 #endif
 #ifdef ARTS_VALIDITY_INV
 typedef struct arts_db_inv_round_s inv_round_t;
+#ifdef ARTS_READ_SOURCE_OWNER
+typedef struct arts_db_inv_bounced_s inv_bounced_t;
+#endif
 #endif
 #ifdef ARTS_VALIDITY_EXCL
 typedef struct arts_lock_ro_node_s lock_ro_node_t;
@@ -217,15 +240,13 @@ static void print_fingerprint(void) {
   MEMBER(cache_t, incoming_new_owner_home_token);
 #endif
   MEMBER(cache_t, cached_version);
-#if defined(ARTS_VALIDITY_INV) || defined(ARTS_READ_SOURCE_HOME)
+#ifdef ARTS_READ_SOURCE_HOME
   MEMBER(cache_t, pub_flight);
   MEMBER(cache_t, pub_waiters);
   MEMBER(cache_t, pub_parked);
-#ifdef ARTS_READ_SOURCE_HOME
   MEMBER(cache_t, home_pub_addr);
   MEMBER(cache_t, home_pub_rkey);
   MEMBER(cache_t, home_pub_txid);
-#endif
 #endif
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
@@ -294,6 +315,10 @@ static void print_fingerprint(void) {
   MEMBER(cache_t, ro_aside);
 #endif
   MEMBER(cache_t, payload_pending);
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  MEMBER(cache_t, served);
+  MEMBER(cache_t, round);
+#endif
 
   TYPE(db_t);
   MEMBER(db_t, cache);
@@ -320,15 +345,24 @@ static void print_fingerprint(void) {
   MEMBER(db_t, cached_version);
 #endif
 #ifdef ARTS_VALIDITY_INV
+#ifdef ARTS_READ_SOURCE_HOME
   MEMBER(db_t, round);
+#endif
   TYPE(inv_round_t);
   MEMBER(inv_round_t, round_queue);
   MEMBER(inv_round_t, round_acks);
   MEMBER(inv_round_t, round_entries);
 #ifdef ARTS_READ_SOURCE_HOME
   MEMBER(db_t, hver);
-#endif
   MEMBER(db_t, roster);
+#else
+  MEMBER(db_t, bounced);
+  TYPE(inv_bounced_t);
+  MEMBER(inv_bounced_t, link);
+  MEMBER(inv_bounced_t, requester);
+  MEMBER(inv_bounced_t, rdzv);
+  MEMBER(inv_bounced_t, token);
+#endif
 #endif
 #ifdef ARTS_VALIDITY_EXCL
   MEMBER(db_t, lock_state);
@@ -620,8 +654,9 @@ int main(void) {
                           "and 28..0\n");
     rc = 1;
   }
-  /* (11) the round in the home region, hver after it, and owed_ack_rank in
-   * a hole. */
+  /* (11) under the HOME read source the round in the home region and hver
+   * after it; owed_ack_rank in a hole. */
+#ifdef ARTS_READ_SOURCE_HOME
   size_t off_inv_round = offsetof(struct arts_db_s, round);
   if (!(off_inv_round >= stub &&
         off_inv_round + sizeof(struct arts_db_inv_round_s) <=
@@ -634,13 +669,61 @@ int main(void) {
                   (unsigned long long)stub, sizeof(struct arts_db_s));
     rc = 1;
   }
-#ifdef ARTS_READ_SOURCE_HOME
   if (!(offsetof(struct arts_db_s, hver) >=
         off_inv_round + sizeof(struct arts_db_inv_round_s))) {
     (void)fprintf(stderr, "FAIL db_cache_layout: hver does not follow the "
                           "invalidation round\n");
     rc = 1;
   }
+#else
+  /* (12) the list and the round at the cache's end, inside the stub; the
+   * held reads the first home-arm field, in the home region before the
+   * destroy roster. */
+  size_t off_served = offsetof(struct arts_db_cache_s, served);
+  size_t off_cache_round = offsetof(struct arts_db_cache_s, round);
+  if (!(off_served >=
+            offsetof(struct arts_db_cache_s, payload_pending) +
+                sizeof(((struct arts_db_cache_s *)0)->payload_pending) &&
+        off_cache_round >= off_served + sizeof(struct arts_rank_bitset_s) &&
+        off_cache_round + sizeof(struct arts_db_inv_round_s) <=
+            sizeof(struct arts_db_cache_s) &&
+        sizeof(struct arts_db_cache_s) <= stub)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: served [%zu, %zu) and the round "
+                  "[%zu, %zu) are not the last members of the cache (%zu "
+                  "bytes), inside the cache-only stub (%llu)\n",
+                  off_served, off_served + sizeof(struct arts_rank_bitset_s),
+                  off_cache_round,
+                  off_cache_round + sizeof(struct arts_db_inv_round_s),
+                  sizeof(struct arts_db_cache_s), (unsigned long long)stub);
+    rc = 1;
+  }
+  size_t off_bounced = offsetof(struct arts_db_s, bounced);
+  if (!(off_bounced == stub &&
+        sizeof(((struct arts_db_s *)0)->bounced) == sizeof(arts_lf_stack_t) &&
+        off_bounced + sizeof(arts_lf_stack_t) <=
+            offsetof(struct arts_db_s, cached_ranks) &&
+        offsetof(struct arts_db_inv_bounced_s, link) == 0)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: bounced at %zu is not one stack head "
+                  "at the stub's end (%llu), before the destroy roster (%zu), "
+                  "or a held read's link is not its first member\n",
+                  off_bounced, (unsigned long long)stub,
+                  offsetof(struct arts_db_s, cached_ranks));
+    rc = 1;
+  }
+#if ARTS_DB_CENSUS && !defined(ARTS_GPU_LAYOUT)
+  if (sizeof(struct arts_db_cache_s) != 224u ||
+      sizeof(struct arts_db_s) != 384u || off_bounced != 344u) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: the cache is %zu bytes, the "
+                  "descriptor %zu and bounced lies at %zu; expected 224, 384 "
+                  "and 344\n",
+                  sizeof(struct arts_db_cache_s), sizeof(struct arts_db_s),
+                  off_bounced);
+    rc = 1;
+  }
+#endif
 #endif
   size_t wc_end = offsetof(struct arts_db_cache_s, writer_count) +
                   sizeof(((struct arts_db_cache_s *)0)->writer_count);
@@ -659,6 +742,45 @@ int main(void) {
                   offsetof(struct arts_db_cache_s, buffer), buffer_align);
     rc = 1;
   }
+#endif
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    !defined(ARTS_RETENTION_PURGE)
+  /* (13) the holder word. */
+  if (sizeof(db.rw_holder) != sizeof(uint32_t)) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: rw_holder is not 32 bits\n");
+    rc = 1;
+  }
+  const unsigned int top_rank = (unsigned int)ARTS_RANK_LIMIT - 1u;
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  if (arts_db_holder_word(top_rank, 0x7FFFu) !=
+          (((unsigned int)0x7FFFu << 16) | top_rank) ||
+      arts_db_holder_rank(arts_db_holder_word(top_rank, 0x7FFFu)) != top_rank ||
+      arts_db_holder_number(arts_db_holder_word(top_rank, 0x7FFFu)) !=
+          0x7FFFu ||
+      arts_db_holder_rank(arts_db_holder_word(1u, 0x5A5Au)) != 1u ||
+      arts_db_holder_number(arts_db_holder_word(1u, 0x5A5Au)) != 0x5A5Au ||
+      arts_db_holder_number(arts_db_holder_word(top_rank, 0u)) != 0u ||
+      arts_db_holder_word(top_rank, 0u) != top_rank ||
+      arts_db_holder_word(3u, 0x7FFFu + 1u) != arts_db_holder_word(3u, 0u) ||
+      arts_db_holder_word(3u, 0x7FFFu + 2u) != arts_db_holder_word(3u, 1u) ||
+      (arts_db_holder_word(top_rank, 0x7FFFu) >> 31) != 0u ||
+      arts_db_holder_word(2u, 1u) == arts_db_holder_word(2u, 2u) ||
+      arts_db_holder_word(2u, 1u) == arts_db_holder_word(1u, 1u)) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: the holder word is not "
+                          "[number:15 | rank:16], its number modulo 2^15\n");
+    rc = 1;
+  }
+#else
+  if (arts_db_holder_word(top_rank, 0x7FFFu) != top_rank ||
+      arts_db_holder_word(top_rank, 0u) != top_rank ||
+      arts_db_holder_rank(top_rank) != top_rank ||
+      arts_db_holder_number(arts_db_holder_word(top_rank, 0x7FFFu)) != 0u ||
+      arts_db_holder_number(~0u) != 0u) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: the holder word is not the "
+                          "holder's rank alone, its number 0\n");
+    rc = 1;
+  }
+#endif
 #endif
 #ifdef ARTS_VALIDITY_EXCL
   if (sizeof(db.cache.ro_aside) != sizeof(uint32_t)) {

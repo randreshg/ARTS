@@ -57,12 +57,13 @@
  *     landing and drops that count (coherence.h; on EXCL, whose landing is
  *     the descriptor's own stable buffer, once any bytes in flight have
  *     landed).  The answers to a round
- *     the home started (INV_INVALIDATE_ACK, GRANT_CONFIRM, and EXCL_CONFIRM,
- *     which ends a migration) take the home's descriptor from the token the
- *     round's messages carried (INV_INVALIDATE_ACK's round token, the
- *     others' home token) the same way, under the round's count (on EXCL the
- *     home's count, held while w is above zero), and on a retired one take
- *     only the round's
+ *     a rank started (INV_INVALIDATE_ACK, which reaches the home under HOME
+ *     and the write grant's holder under OWNER, GRANT_CONFIRM, and
+ *     EXCL_CONFIRM, which ends a migration) take that rank's descriptor from
+ *     the token the round's messages carried (INV_INVALIDATE_ACK's round
+ *     token, the others' home token) the same way, under the round's count
+ *     (on EXCL the home's count, held while w is above zero), and on a
+ *     retired one take only the round's
  *     counting step.  EXCL·RETAIN's RORET, a read grant's return, takes the
  *     home's descriptor from the home token the grant's serve carried, under
  *     that grant's unit in r: the install's count keeps the descriptor until
@@ -652,7 +653,12 @@ struct arts_db_inv_request_args_s {
                              behalf */
   arts_guid_t db_guid;
   arts_db_access_mode_t mode;      /* DB_MODE_RO or DB_MODE_RW */
-  bool bounce;                     /* re-sent by a holder that had no bytes */
+  bool bounce;                     /* re-sent by a holder that shipped the
+                                      write grant */
+#ifdef ARTS_READ_SOURCE_OWNER
+  unsigned int bouncer; /* a bounce's: the holder that re-sent it */
+  unsigned int number;  /* a bounce's: the number its redirect carried */
+#endif
   struct arts_rdzv_landing_s rdzv; /* deliver/grant landing; txid==0 = no
                                       payload moves here (a zero-size block,
                                       a one-rank run) */
@@ -662,10 +668,11 @@ struct arts_db_inv_request_args_s {
 #ifdef ARTS_READ_SOURCE_OWNER
 /* The home forwarding a read it cannot answer to the current grant holder.
  * The requester is the subject, never the sender: the holder replies to it
- * directly, or bounces the request back to the home if the bytes have already
- * moved on. */
+ * directly, or bounces the request back to the home if it shipped the grant
+ * since. */
 struct arts_db_inv_redirect_args_s {
   unsigned int requester;
+  unsigned int number; /* the holder word's number the home sent */
   arts_guid_t db_guid;
   struct arts_rdzv_landing_s rdzv;
   uint64_t token; /* the requester's answer token */
@@ -673,43 +680,55 @@ struct arts_db_inv_redirect_args_s {
 #endif
 
 /* The home's bodies (the request on the descriptor the dispatcher resolved or
- * a self-send's count holds).  Both read sources run the same set; what
- * differs is what a read request is answered WITH (the home's own bytes, or a
- * redirect to the current grant holder) and whether a publish carries
- * payload. */
+ * a self-send's count holds): a read request is answered with the home's own
+ * bytes under HOME and redirected to the current grant holder under OWNER;
+ * only HOME's releases publish, so only HOME has the publish body. */
 void arts_handler_db_inv_request(void *item_v, void *args_v);
+#ifdef ARTS_READ_SOURCE_HOME
 void arts_handler_db_publish(void *item_v, void *args_v);
+#endif
 void arts_handler_db_inv_deliver(void *payload, size_t size);
-/* INVALIDATE at a sharer (resolved by GUID, or the home's descriptor on a
- * self-send, once arts_db_self_live found it live); round_rank is the
- * INVALIDATE's sender and round_token the round's, which the ack echoes;
+/* INVALIDATE at a sharer, a rank other than the round's (resolved by GUID by
+ * the dispatcher); round_rank is the INVALIDATE's sender and round_token the
+ * round's, which the ack echoes;
  * when the ack is owed to a kill-marked fetch, the cache keeps both until it
  * is sent. */
 void arts_handler_db_inv_invalidate(struct arts_db_s *db,
                                     unsigned int round_rank,
                                     uint64_t round_token);
-/* INVALIDATE_ACK at the home (an answer to its round) on the descriptor the
- * round token names, under the round's count: the decrement that ends the
- * round finishes it, unless the home was retired meanwhile, and drops the
- * count. */
+/* INVALIDATE_ACK at the rank that runs the round (an answer to its round) on
+ * the descriptor the round token names, under the round's count: the
+ * decrement that ends the round finishes it, unless that descriptor was
+ * retired meanwhile, and drops the count. */
 void arts_handler_db_inv_invalidate_ack(
     const struct arts_msg_inv_invalidate_ack_packet_s *p);
 #ifdef ARTS_READ_SOURCE_OWNER
 /* The home holds no bytes, so a read request is forwarded to the holder; a
- * holder that no longer has the bytes bounces it back rather than queueing.
- * A redirect or a bounce continues a request the home already took in; one
- * that finds the block torn down since is answered GONE to the reader by the
- * dispatcher and runs no body. */
+ * holder that shipped the write grant bounces it back to the home, which
+ * redirects it again or holds it until the CONFIRM of the tenure the
+ * redirect named.  A redirect or a bounce continues a request the home
+ * already took in; one that finds the block torn down since is answered GONE
+ * to the reader by the dispatcher and runs no body. */
 void arts_handler_db_inv_redirect(void *item_v, void *args_v);
-/* Never a self-send: the home serves a reader itself when it holds the grant,
- * and a holder that bounces is never the home. */
+/* Never a self-send: what the home would send itself it runs inline.
+ * `number` is the holder word's number the redirect names (inv/types.h), and
+ * the bounce echoes the number of the redirect it answers. */
 void arts_send_db_inv_redirect(unsigned int holder_rank, arts_guid_t db_guid,
                                unsigned int requester,
                                const struct arts_rdzv_landing_s *rdzv,
-                               uint64_t token);
+                               uint64_t token, unsigned int number);
 void arts_send_db_inv_request_for(arts_guid_t db_guid, unsigned int requester,
                                   const struct arts_rdzv_landing_s *rdzv,
-                                  uint64_t token);
+                                  uint64_t token, unsigned int number);
+/* The write half of a release (`edge`: its count-dropping edge follows the
+ * round) or of a publish on the rank that holds the write grant: a record in
+ * the calling EDT's queue, pinned on the block's descriptor, whose entry
+ * joins this rank's round; the round's finish takes the record's unit, and
+ * the thread whose unit closes it runs the edge and the operations parked
+ * behind the record.  The caller holds the block for writing on this rank
+ * and calls from an EDT's body or end, or from its queued operation at its
+ * turn. */
+void arts_db_inv_round_write_half(struct arts_db_cache_s *cache, bool edge);
 #endif
 
 /* Senders. */
@@ -726,13 +745,13 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
                               struct arts_db_s *db,
                               const struct arts_rdzv_landing_s *rdzv,
                               uint64_t token);
-/* db: the descriptor of the rank that runs the round (the home's), which the
- * caller holds; it is the round's token. */
+/* db: the descriptor of the rank that runs the round, which the caller holds;
+ * it is the round's token.  sharer_rank is another rank: a round never
+ * targets the rank that runs it. */
 void arts_send_db_inv_invalidate(struct arts_db_s *db,
                                  unsigned int sharer_rank);
-/* round_rank: the rank the ack goes to; round_token: the round's, from its
- * INVALIDATE.  A round run on this rank accounts the ack inline on the
- * descriptor the token names. */
+/* round_rank: the rank the ack goes to, the INVALIDATE's sender, another
+ * rank; round_token: the round's, from its INVALIDATE. */
 void arts_send_db_inv_invalidate_ack(unsigned int round_rank,
                                      arts_guid_t db_guid,
                                      uint64_t round_token);
@@ -942,12 +961,15 @@ void arts_send_db_excl_roret(struct arts_db_s *db, uint64_t home_token);
 #endif /* ARTS_COHERENCE_HANDLERS_H */
 
 /* Protocol seam: the home knows that rank's tenure of the write right has
- * ended, at a point a retention has of its own between that holder's last
- * release round and the next owner's first — OWNER's gated CONFIRM (the
- * holder shipped the right and the new owner installed), PURGE's accepted
- * hand-back (the holder gave the right back).  The rank still has the bytes
- * it wrote.  A protocol whose readers re-validate at every acquire has
- * nothing to do; a write-invalidate protocol registers that rank as a sharer.
- * RETAIN·HOME has no such point and never calls it: INV's round keeps every
- * releaser registered as it releases (inv/engine.c). */
+ * ended.  Called at two points: the OWNER read source's CONFIRM, after the
+ * flip of rw_holder and before the CONFIRM_ACK (the holder shipped the right
+ * and the new owner installed), and PURGE's accepted hand-back (the holder
+ * gave the right back).  RETAIN·HOME has neither and never calls it: INV's
+ * round keeps every releaser registered as it releases (inv/engine.c).  The
+ * rank still has the bytes it wrote.  VAL, whose readers re-validate at every
+ * acquire, does nothing.  INV under the HOME read source (its PURGE cell)
+ * registers that rank as a sharer of the home's round.  INV under the OWNER
+ * read source, whose new owner's list already names that rank through the
+ * grant's trailer, redirects the reads the home held for this CONFIRM to the
+ * new holder. */
 void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank);

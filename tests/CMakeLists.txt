@@ -1735,7 +1735,11 @@ endif()
 # VAL and INV tree compiles that accounting differently: the two arms keep the
 # read axis in different words, the read sources close the write axis at
 # different sites (the grant, or the CONFIRM_ACK), PURGE adds the home's
-# self-served front, and only the publishing cells have a flight.  The home's
+# self-served front, and only the publishing cells have a flight; under
+# INV·RETAIN·OWNER a write half is instead a record in its EDT's queue that
+# its own rank's invalidation round closes, on the call when that rank served
+# no copy and at the round's last ack otherwise, the release's hold and a
+# revocation's ship behind it.  The home's
 # teardown, which tells the roster only once its retire detached the block,
 # and the destroy round it starts, which ends with the last of its frame's
 # finish and the roster's answers, run here too, with the per-home step of the
@@ -1744,7 +1748,7 @@ endif()
 # (deferred, the arms' closers differing, and under OWNER the home rank's own
 # request's unit), with GONE and the two counters they bump, and under OWNER a
 # read request the home rank sends itself on a retired home, answered GONE
-# inline as on the wire.  On VAL, and on INV under the HOME read source, a
+# inline as on the wire.  On every one of these cells a
 # write permission's install covers the readers parked on the rank's read
 # request before it wakes the first writer, each cell's install in its own
 # order: the request stays out with nobody on it, a reader parked after that
@@ -1753,13 +1757,19 @@ endif()
 # where the right can come back first, and the covers that served readers are
 # counted; on VAL·RETAIN·OWNER the home rank's own permission covers the
 # reader of the next window a window's answer opened before that window's
-# request is sent, so a legal destroy can retire the home first.  On INV a
+# request is sent, so a legal destroy can retire the home first.  Under
+# INV·RETAIN·OWNER the grant carries its shipper's list of the ranks it
+# served, and the install's order (install, cover, merge of that list, clear
+# of the rank's own bit, CONFIRM) is read at the covered reader's wake and at
+# the CONFIRM's send; a reader that arrives while the install awaits its
+# confirmation is a local hit, and no writer wakes before the CONFIRM_ACK.
+# On INV a
 # reader that arrives while a fetch's reply installs is served from the bytes
 # installed, never from the copy before them.  Where the teardown's walk is
-# compiled, the walk accepts a covered request on a live descriptor where the
-# cell covers and reports it under INV·RETAIN·OWNER, and reports a destroy
-# answer still deferred to a request out as information where the teardown
-# counts such answers.
+# compiled, the walk reports a request out with its reader still parked,
+# accepts one with nobody parked on it on a live descriptor, and reports a
+# destroy answer still deferred to a request out as information.  A scenario
+# named on the command line runs alone.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(token_axis_pairing_valinv 30)
 endif()
@@ -1768,11 +1778,23 @@ endif()
 # of the landing it advertised, and runs no body; one that finds its block runs
 # its body on the request as it came; GONE reaches its handler as it came.
 # On INV an INVALIDATE runs its handler once, on the block it names, with the
-# packet's sender, the rank its acks go to, and the round's token.
+# packet's sender, the rank its acks go to, and the round's token; under
+# INV·RETAIN·OWNER a read request reaches its body as a first request or as a
+# holder's bounce, the bounce with its sender and the holder number its flags
+# echo, and a redirect with the number its packet names.
 # The read requests and hops the dispatcher resolves differ per cell (the
 # redirects and the holder's bounce under OWNER), so every VAL and INV tree.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(dispatcher_read_gone 30)
+endif()
+# Under the OWNER read source of VAL and INV no release publishes, so a
+# PUBLISH, a PUBLISH_ACK or a PUBLISH_CTS that reaches the dispatcher is
+# refused: the run ends there as a fatal error, with the dispatcher's report
+# of the message and its sender, and no handler runs.  The refusal is one
+# case of the dispatcher that both cells compile, so both register it.
+if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
+   ARTS_READ_SOURCE STREQUAL "OWNER")
+    arts_grant_home_unit(dispatcher_publish_refused 30)
 endif()
 # A rank that holds the write grant sends no write request: the write axis's
 # winner re-tests the word and serves the stack under its own hold, and a
@@ -1807,21 +1829,55 @@ if(ARTS_VALIDITY STREQUAL "EXCL" AND
    NOT ARTS_CXL_TREE_RESIDENCY STREQUAL "DIRECT")
     arts_grant_home_unit(token_pairing_excl 30)
 endif()
-# A round the home starts for answers it waits on owns one count on the
-# home's descriptor, taken where the round starts and dropped once where it
+# A round a rank starts for answers it waits on owns one count on that
+# rank's descriptor, taken where the round starts and dropped once where it
 # ends (the last ack, the put-down, or the teardown sweep); its answers reach
-# the home through the token the round's messages carry (the invalidation
-# round's token, the tenure's home token), and an answer on a retired home
-# takes only the round's counting step.  Every ack of an INVALIDATE goes to
-# the rank that sent it, at once or, owed to a kill-marked fetch, from that
-# fetch's reply.  The invalidation round is INV's, in every INV tree; the
+# the rank through the token the round's messages carry (the invalidation
+# round's token, the tenure's home token), and an answer on a retired
+# descriptor takes only the round's counting step.  Every ack of an INVALIDATE
+# goes to the rank that sent it, at once or, owed to a kill-marked fetch, from
+# that fetch's reply.  The invalidation round is INV's, in every INV tree: the
+# home's under the HOME read source, and under INV·RETAIN·OWNER the round of
+# the rank that holds the write grant, on a cache that is no home, started by
+# a writer's release whose record in its EDT's queue the round's last ack
+# closes, the home's copy a target over the wire like any other.  The
 # baton's tenure exists where the home revokes the write right, the RETAIN
 # trees of VAL and INV: a tenure is carried to its next transfer by the next
 # INVALIDATE or, under OWNER, by the CONFIRM_ACK's piggyback, and both read
-# sources end it at the put-down.
+# sources end it at the put-down; each CONFIRM's flip of the holder word
+# names the new owner and, under INV·RETAIN·OWNER, advances the word's number,
+# which the home sends on a read's redirect.
 if(ARTS_VALIDITY STREQUAL "INV" OR
    (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN"))
     arts_grant_home_unit(token_home_rounds_valinv 30)
+endif()
+# inv_owner_list: INV under the OWNER read source keeps the list of readers
+# and the invalidation round at the rank that holds the write grant.  Every
+# rank of a scenario is played in one process, each with its own descriptor,
+# through the arm's, the round's, the grant plane's, the buffer plane's, the
+# queue's and the record's sources and the transport's dispatcher, the wire
+# stubbed and each message delivered in the order the scenario states: a
+# read that crosses a migration is recorded by the holder before it loads its
+# writer count, served on a non-zero count and returned to the home on zero,
+# echoing its redirect's number, in either order of the ship and the reader's
+# bit; the home redirects a returned read of an earlier tenure at once and
+# holds one of the current tenure until the CONFIRM, whose flip advances the
+# number (15 bits, across its wrap) and whose drain redirects the held reads
+# before the CONFIRM_ACK and the baton's step, that frame's last use of the
+# home, and a frame whose push follows that drain drains the list itself;
+# what the home would send its own rank runs inline; the ship's trailer is
+# the holder's list with the holder, one rank word per 64 ranks, merged at
+# the new owner, which keeps what it held and clears its own bit; a release
+# that meets an armed round waits for it, the finisher takes every entry's
+# unit, and an owed ack goes to the round's rank; a returned read or a
+# redirect that finds no block is answered GONE (in forked children), and a
+# destroy's answer waits for a read request that is out as a returned read;
+# a block with no bytes, a block whose create took no hold and a run of one
+# rank; where the teardown's walk is compiled, its rows for the round on a
+# cache that is no home and for a read the home still holds.  Only this cell
+# compiles the list at the holder.
+if(ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "OWNER")
+    arts_grant_home_unit(inv_owner_list 30)
 endif()
 # FLUSH's home teardown through the arm's own source, the route table's retire
 # and the notices' sender stubbed: the destroy returns the slot first, only
@@ -1955,9 +2011,10 @@ set_tests_properties(config_ports_contract PROPERTIES
 register_pure_unit_test(config_flux_setup TIMEOUT 30)
 set_tests_properties(config_flux_setup PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS config_flux_setup")
-# A release's wait for its answer, with the rank's shutdown point taken:
-# still blocked seconds later, and back once the answer posts.  Every arm
-# compiles the one wait; it starts no runtime.
+# A remote create's wait for its answer, the one wait a worker still sleeps
+# in, with the rank's shutdown point taken: still blocked seconds later, and
+# back once the answer posts.  Every arm compiles the one wait; it starts no
+# runtime.
 register_pure_unit_test(await_ack_never_escapes TIMEOUT 30)
 set_tests_properties(await_ack_never_escapes PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS await_ack_never_escapes")
@@ -2665,18 +2722,19 @@ endif()
 
 # arts_db_publish: a write hold's writes published and the hold kept.  Where
 # the block's home is changes what a publish sends (the payload goes to the
-# home only from another rank, under {VAL,INV}·HOME and FLUSH; INV's round
-# runs at the home; under OWNER a reader off the writer's rank is sent to
-# it), so each far shape runs with the home on the publisher's rank, on the
-# readers' rank and on a third rank.  A create's hold reaches the arm through
-# its own entry and, off the home under HOME and FLUSH, is the block's first
-# publication.  Under VAL, INV and FLUSH a reader on another rank is answered
-# while the publisher holds the block; under EXCL it is admitted only at the
-# hold's end, so there only the near shapes, whose readers share the
-# publisher's rank, can end, and no far shape registers.  Near on FLUSH is a
-# reader off the home, which shares no bytes with a writer of its own rank.
-# On one rank every reader shares the publisher's bytes, so a SINGLE run
-# shows only that the call works where nothing is sent.
+# home only from another rank, under {VAL,INV}·HOME and FLUSH; INV's round runs
+# at the home under HOME and at the writer's rank under OWNER; under OWNER a
+# reader off the writer's rank is sent to it), so each far shape runs with the
+# home on the publisher's rank, on the readers' rank and on a third rank.  A
+# create's hold reaches the arm through its own entry and, off the home under
+# HOME and FLUSH, is the block's first publication.  Under VAL, INV and FLUSH a
+# reader on another rank is answered while the publisher holds the block; under
+# EXCL it is admitted only at the hold's end, so there only the near shapes,
+# whose readers share the publisher's rank, can end, and no far shape
+# registers.  Near on FLUSH is a reader off the home, which shares no bytes
+# with a writer of its own rank.  On one rank every reader shares the
+# publisher's bytes, so a SINGLE run shows only that the call works where
+# nothing is sent.
 set(_pub_copy OFF)
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV"
    OR ARTS_VALIDITY STREQUAL "FLUSH")
@@ -2906,6 +2964,115 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
     endforeach()
     unset(_rm_hold_ms)
     unset(_rm_timeout)
+endif()
+
+# Under INV with the OWNER read source the reader list and the invalidation
+# round are the write grant holder's.  A read that crosses a migration: the
+# holder's redirect steps (arts_db_inv_list_step_hook) are held on rank 1 so
+# that its reader's bit lands before the ship's exchange (crossing) or after it
+# (after_ship), or so that the bounce reaches the home only once the grant came
+# back to its sender (stale) or once the block was destroyed (destroyed: the
+# bounce finds no block and is answered GONE, which closes the fetch the
+# destroy's round waits for; it reads the landing count); the bounce must be
+# held and drained, or redirected at once, as the home's holder word says, and
+# rank 0's install must serve the reader parked on its fetch.  Two progress
+# threads per rank: a held handler holds the rest of its dispatch batch, so
+# each shape makes the message its hold waits for leave its sender only after
+# the hook's step fired, and a round's creator sends rank 1 the dependence that
+# starts the round after every other message it sends rank 1 (one thread's
+# messages to a peer arrive in send order).  A hold that ends by its bound
+# fails the run.  Each shape once more under the schedule fuzz.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
+   ARTS_READ_SOURCE STREQUAL "OWNER")
+    add_arts_test(inv_owner_crossing_read)
+    add_arts_test(inv_round_meets_on_owner)
+    add_arts_test(db_local_successor_after_release)
+    set(_ol_hold_ms 2000)
+    set(_ol_timeout 90)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_ol_hold_ms 20000)
+        set(_ol_timeout 600)
+    endif()
+    arts_test_cfg(_ol_cfg 2n_8w_2p)
+    set(_ol_shapes crossing after_ship stale)
+    if(ARTS_DEBUG_LANDING_BALANCE)
+        list(APPEND _ol_shapes destroyed)
+    endif()
+    foreach(_shape IN LISTS _ol_shapes)
+        foreach(_fz "" "_fuzz")
+            set(_name inv_owner_crossing_read_${_shape}${_fz}_2n_8w_2p)
+            set(_env "ARTS_CONFIG=${_ol_cfg}")
+            if(_fz STREQUAL "_fuzz")
+                list(APPEND _env "ARTS_SCHED_FUZZ=25")
+            endif()
+            arts_add_multinode_test(${_name}
+                COMMAND inv_owner_crossing_read ${_shape} 8 ${_ol_hold_ms})
+            arts_test_properties(${_name} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT ${_ol_timeout}
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "${_env}"
+                PASS_REGULAR_EXPRESSION
+                    "PASS: inv_owner_crossing_read ${_shape}: 8 rounds"
+                FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+        endforeach()
+    endforeach()
+    # Two writers of one block on the rank that holds its grant: one release
+    # claims the rank's round and is held there (ROUND_CLAIMED) until the
+    # other's release pushed its entry on the held round and its EDT ended;
+    # the round has no target, so its finish runs on the claimer's worker and
+    # takes the pushed entry's unit there, running that EDT's parked satisfy
+    # inside the claimer's release.  A unit no thread takes leaves the run to
+    # its time limit.
+    register_multinode_test(inv_round_meets_on_owner
+        TIMEOUT ${_ol_timeout} ARGS 21 ${_ol_hold_ms}
+        VARIANTS 2n_9w_1p 2n_8w_2p)
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_properties(inv_round_meets_on_owner_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: inv_round_meets_on_owner: 21 rounds"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    # A satisfy an EDT issues after a write release waits for the release's
+    # round, also toward an EDT of its own rank: the INVALIDATE that retires
+    # another rank's copy is held there (arts_db_inv_invalidate_hook) until a
+    # successor the satisfy readies sets a flag, or for its bound.  The one
+    # forced test that passes by its hold's bound: the correct code readies no
+    # such successor while the round is open.
+    register_multinode_test(db_local_successor_after_release
+        TIMEOUT ${_ol_timeout} ARGS ${_ol_hold_ms}
+        VARIANTS 2n_8w_2p)
+    arts_test_properties(db_local_successor_after_release_2n_8w_2p PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_local_successor_after_release:"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    unset(_ol_hold_ms)
+    unset(_ol_timeout)
+    unset(_ol_cfg)
+    unset(_ol_shapes)
+endif()
+# A rank reads a block it does not home and then writes it, across migrations
+# of the write right, with a second reader beside the write that may run in
+# the write right's unconfirmed window on that rank: no reader ordered after a
+# write reads older bytes.  A soak: which window a reader meets is the
+# schedule's (the forced order is token_axis_pairing_valinv's
+# read_in_unconfirmed_window).  The reader list at the write grant's holder is
+# INV·RETAIN·OWNER's.
+if(ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "OWNER")
+    add_arts_test(db_read_then_write_owner)
+    register_multinode_test(db_read_then_write_owner TIMEOUT 120 ARGS 48)
+    foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
+        arts_test_properties(db_read_then_write_owner_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: db_read_then_write_owner 48 rounds"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+endif()
+# The INVALIDATE that kill-marks a fetch stores its sender's rank and its
+# round's token before the CAS that commits the mark, and the fetch's reply
+# reads both once its own CAS saw the mark: two threads, as two progress
+# threads dispatch an INVALIDATE and a DELIVER that arrived together.  Only
+# ThreadSanitizer sees a store placed after the CAS, so the INV cells'
+# ThreadSanitizer trees alone register it.
+if(ARTS_VALIDITY STREQUAL "INV" AND ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+    arts_grant_home_unit(inv_owed_ack_rank_race 60)
 endif()
 
 # A release on the block's home rank under INV with the HOME read source that
@@ -3951,8 +4118,12 @@ endif()
 # rank and their descendants, and a reader on the last rank reads the block its
 # opener wrote and released before its DECR while the opener is still running.
 # The block has one writer, then a reader, so every cell runs it, CDAG
-# included; only INV·OWNER is known to fail without the opener's release (the
-# run ends with its release wait cut).
+# included.  Without the opener's release before its DECR, the INV cells fail
+# by the walk, which names the opener's end release's open record and the
+# retire behind it (the round has the reader's copy to retire, its
+# acknowledgement cut by the run's end), and the EXCL cells by the time limit
+# (the reader waits for the opener's write turn); VAL and FLUSH pass, their
+# release at the home awaiting nothing.
 add_arts_test(group_explicit_members)
 register_multinode_test(group_explicit_members TIMEOUT 60)
 foreach(_v 2n_9w_1p 4n_4w_1p 2n_8w_2p)
@@ -4906,19 +5077,19 @@ endif()
 # served by the request's answer; `recover` then has the right come back to
 # rank 1 while the request is still held, and the install covers that reader:
 # it registers where the right comes back with no round that kill-marks the
-# covered request, every VAL cell and INV under PURGE.  Those four ends follow
+# covered request, every VAL cell and INV under PURGE (under RETAIN the rank-0
+# writer's round kill-marks it, and that writer's ship waits for the
+# request's answer).  Those four ends follow
 # every EDT's completion.  `end` ends the run with the request still held, so
 # its teardown reports the answer still deferred, information that is its
 # pass line; `live` destroys nothing and ends the run with the covered request
 # out on a live descriptor, which the teardown's walk accepts.  Those two ends
 # follow neither the end callers' completion nor every release's, so the
 # walk's count line is legal there and a violation or a skipped walk is not.
-# The cells whose write permission covers: VAL, and INV under the HOME read
-# source; the program reads the word that holds the cell's read axis, the
-# hold needs the injection hooks, and the two information modes need the
-# teardown's lines.
-if((ARTS_VALIDITY STREQUAL "VAL" OR
-    (ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "HOME")) AND
+# The cells whose write permission covers: every VAL and INV cell; the
+# program reads the word that holds the cell's read axis, the hold needs the
+# injection hooks, and the two information modes need the teardown's lines.
+if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
    ARTS_DEBUG_INJECTION)
     add_arts_test(db_read_covered_then_destroyed)
     set(_cd_bound 20000)

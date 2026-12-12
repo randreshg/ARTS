@@ -330,19 +330,22 @@ and a later create of the class on that rank may issue it for another block.  Th
 name of a block of a GPU kind (``ARTS_DB_GPU``, ``ARTS_DB_GPU_PIN``) is never
 returned.
 Destroy, dependence, try, satisfy and acquire are fire-and-forget, as is the
-create of an event or an EDT; a data-block create whose home is another rank
-waits for the home's answer; that create, a release (an explicit one, the one a
+create of an event or an EDT, and so are a release (an explicit one, the one a
 destroy runs on its caller's own hold, or the EDT's end), a downgrade and a
-publish are the only points where a coherence protocol may wait, so no task's
-time includes a round trip it does not need; a message for an EDT or an event
+publish: each returns without waiting for another rank, and what the release
+awaits holds the EDT's later synchronizing operations and its later operations
+on the block in the EDT's own queue; a data-block create whose home is another
+rank waits for the home's answer, the one point where a coherence protocol
+makes a worker wait, so no task's time includes a round trip it does not
+need; a message for an EDT or an event
 that arrives before the object exists waits on the home's out-of-order queue
 until the object is installed, while a message that names a data block reaches
 a rank that already holds the block (the home installs it before any rank
 learns its name, and a caching rank before the request that makes the home
 name it), and one that finds no block ends the run with an error naming the
-block (under VAL, and under INV with the HOME read source, a read request
-whose readers its node's write permission already served is the one a legal
-destroy can overtake: its requester closes it with no error).  Labeled GUIDs,
+block (under VAL and under INV, a read request whose readers its node's write
+permission already served is the one a legal destroy can overtake: its
+requester closes it with no error).  Labeled GUIDs,
 and destroying and creating one GUID again, are there to run OCR programs that
 use them; they exist for events and EDTs only, since a data block's name comes
 from its create and names one block at a time.

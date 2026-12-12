@@ -28,7 +28,8 @@
  * block is destroyed before every check was made: the checkers form a group,
  * and each rank destroys the blocks it is home of only after the group
  * completed, then waits for its route table to hold none of the program's
- * blocks.
+ * blocks.  The program's work runs in a set-up EDT, whose completion the
+ * final EDT also waits for, so the end follows every EDT's completion.
  */
 
 #include <stdatomic.h>
@@ -189,12 +190,13 @@ static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-              arts_edt_dep_t depv[]) {
+/* paramv: the set-up's own completion event. */
+static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                  arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
+  arts_guid_t setup_done = (arts_guid_t)paramv[0];
   unsigned int here = arts_get_current_rank();
   unsigned int n = arts_get_total_ranks();
   arts_event_hint_t fh = ARTS_EVENT_HINT_LATCH(1);
@@ -279,8 +281,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Once every checker completed, each rank reaps its blocks. */
   arts_guid_t reaped = latch_on_rank(here, (int32_t)n);
-  arts_guid_t fin = edt_on(finish, here, 0, NULL, 1, NULL_GUID, NULL_GUID);
+  arts_guid_t fin = edt_on(finish, here, 0, NULL, 2, NULL_GUID, NULL_GUID);
   arts_add_dependence(reaped, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(setup_done, fin, 1, DB_MODE_NULL);
   uint64_t rpv[3u + 2u + MAX_REMOTE];
   rpv[0] = (uint64_t)reaped;
   rpv[1] = 0u;
@@ -291,6 +294,21 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(group, rp, 0, DB_MODE_NULL);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+}
+
+void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+              arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_event_hint_t sh = ARTS_EVENT_HINT_LATCH(1);
+  arts_guid_t setup_done = arts_event_create(&sh);
+  uint64_t pv = (uint64_t)setup_done;
+  arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+  h.rank = arts_get_current_rank();
+  h.completion_event = setup_done;
+  (void)arts_edt_create(setup, 1, &pv, 0, &h);
 }
 
 int main(int argc, char **argv) {

@@ -136,6 +136,11 @@ INV.*.*  arts_handler_db_acquire  load  cache_state                 1/2  acquire
 INV.*.*  arts_handler_db_acquire  load  writer_count                1/1  acquire
 INV.*.*  arts_handler_db_acquire  load  cache_state                 2/2  acquire
 INV.*.*  arts_handler_db_acquire  rmw   cache_state                 1/1  release
+# OWNER: a holder serves another rank's read from its own bytes on a non-zero
+# writer count; the load after the reader's bit acquires the install's
+# release of that count (owner_response_commit), so the bytes it serves are
+# the installed ones, not older.
+INV.*.OWNER  inv_holder_serve     load  writer_count                1/1  acquire
 # HOME: a release's bytes land in place in the home's buffer; the
 # round stamps the buffer, then the home's publication axis.
 # The landed entry reaches the thread that runs the round: the landing's own
@@ -161,8 +166,8 @@ INV.*.HOME  arts_db_grant_serve_version load   hver                      1/1  ac
 # exchange does, and the thread that installed the copy serves them from it;
 # the exchange publishes nothing.  Its load decides alone only when nobody is
 # parked, which orders nothing.
-INV.*.HOME  arts_db_grant_cover         rmw    cache_state               1/1  acquire
-INV.*.HOME  arts_db_grant_cover         load   cache_state               -/1  -
+INV.*.*     arts_db_grant_cover         rmw    cache_state               1/1  acquire
+INV.*.*     arts_db_grant_cover         load   cache_state               -/1  -
 
 # ---- VAL ----------------------------------------------------------------
 #
@@ -366,7 +371,7 @@ INV.*.*                        arts_handler_db_inv_invalidate       load  writer
 EXCL.PURGE.*                   arts_db_destroy_arrived              load  lock_state    -/1  -
 EXCL.PURGE.*                   arts_db_destroy_arrived              rmw   lock_state    -/1  -
 INV.*.*,VAL.*.*                release_write_half                   rmw   version       -/1  -
-INV.*.*,VAL.*.HOME             pub_flight_drive                     load  version       -/1  -
+INV.*.HOME,VAL.*.HOME          pub_flight_drive                     load  version       -/1  -
 INV.*.*,VAL.*.*                arts_send_db_grant_request           load  version       -/1  -
 
 # The destroy's cancel of a read grant (RETAIN), at a rank's notice or at the

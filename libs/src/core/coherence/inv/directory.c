@@ -36,9 +36,9 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
   /* Grant plane: the creator boots holding it (arts_db_create defaults to an
    * RW acquire under the OCR contract).  No count here: ownership lives on
    * the holder's writer_count, and a revoking home also names the holder
-   * now; a home whose grants come back unasked names none. */
+   * now, at number 0; a home whose grants come back unasked names none. */
 #ifndef ARTS_RETENTION_PURGE
-  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder),
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder, 0u),
                         memory_order_relaxed);
 #endif
   arts_home_grantreq_queue_init(&db->pending_rw);
@@ -51,18 +51,21 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
                         memory_order_relaxed);
 #endif
 
+#ifdef ARTS_READ_SOURCE_HOME
   /* Round plane: no round held, no ack outstanding. */
   struct arts_db_inv_round_s *round = &db->round;
   atomic_store_explicit(&round->round_queue, (uintptr_t)0,
                         memory_order_relaxed);
   atomic_store_explicit(&round->round_acks, 0u, memory_order_relaxed);
-#ifdef ARTS_READ_SOURCE_HOME
   atomic_store_explicit(&db->hver, 1u, memory_order_relaxed);
-#endif
   round->round_entries = NULL;
   arts_rank_bitset_init(&db->roster, nranks);
   assert(db->roster.nwords <= INV_ROUND_MAX_WORDS &&
          "a round keeps one target mask per roster word on its stack");
+#else
+  /* No read held: the round and its list are every rank's cache's. */
+  arts_lf_stack_init(&db->bounced);
+#endif
   arts_rank_bitset_init(&db->cached_ranks, nranks);
   /* A creator on another rank holds a cache of the block from the moment it
    * made it, so the destroy must reach that rank too: its cache would
@@ -78,6 +81,20 @@ void arts_db_home_teardown(struct arts_db_s *db) {
     return;
   }
   arts_home_grantreq_queue_destroy(&db->pending_rw);
+#ifdef ARTS_READ_SOURCE_OWNER
+  /* Free the reads still held.  Under the destroy contract none is (the
+   * destroy round ends with the list empty); outside it a shutdown can cut
+   * the CONFIRM a held read waits for.  Relaxed: the descriptor's
+   * last-reference decrement orders this after every pusher, each of which
+   * pushed under a reference it released after. */
+  arts_lf_link_t *n =
+      atomic_exchange_explicit(&db->bounced.head, NULL, memory_order_relaxed);
+  while (n != NULL) {
+    arts_lf_link_t *nx = atomic_load_explicit(&n->next, memory_order_relaxed);
+    arts_free(n);
+    n = nx;
+  }
+#else
   /* Free the releases still queued and the batch of a round that never
    * finished.  Under the destroy contract both are empty.  Outside it the
    * round can be held here, unarmed with its batch, when its last ack found
@@ -104,5 +121,6 @@ void arts_db_home_teardown(struct arts_db_s *db) {
   }
   round->round_entries = NULL;
   arts_rank_bitset_destroy(&db->roster);
+#endif
   arts_rank_bitset_destroy(&db->cached_ranks);
 }

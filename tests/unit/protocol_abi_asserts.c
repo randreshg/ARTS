@@ -215,7 +215,9 @@ _Static_assert(
     "ownership_response trailer_count width drifted");
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 /* The answer token follows the fields every cell has, and a home round's
- * home token follows it; GRANT_RESPONSE's map trails both.  A request's
+ * home token follows it; GRANT_RESPONSE's trailer follows both: a map of
+ * rank-version pairs on every cell but INV·RETAIN·OWNER, whose trailer is
+ * rank words.  A request's
  * version follows its landing, 8-aligned, in every cell. */
 _Static_assert(sizeof(struct arts_msg_grant_request_packet_s) == 72,
                "ownership_request sizeof drifted");
@@ -348,7 +350,26 @@ _Static_assert(sizeof(struct arts_msg_snapshot_response_packet_s) == 64,
 #endif
 #ifdef ARTS_VALIDITY_INV
 /* A read request and its redirect: the request's flags follow its mode,
- * and the redirect's pad keeps its 64-bit fields 8-aligned. */
+ * and the redirect's number, 32 bits after its requester, keeps its 64-bit
+ * fields 8-aligned.  The flags' bit 0 marks a holder's bounce and bits 15..1
+ * echo the holder number of the redirect it answers: fifteen bits, the whole
+ * number, which the 32-bit field of the redirect carries to the holder. */
+_Static_assert(ARTS_INV_REQ_BOUNCE == 0x1u, "the bounce flag is bit 0");
+_Static_assert(ARTS_INV_REQ_NUMBER_SHIFT == 1u,
+               "the echoed number starts at bit 1");
+_Static_assert(ARTS_INV_REQ_NUMBER(0xFFFFu) == 0x7FFFu &&
+                   ARTS_INV_REQ_NUMBER(0xFFFEu) == 0x7FFFu &&
+                   ARTS_INV_REQ_NUMBER(ARTS_INV_REQ_BOUNCE) == 0u &&
+                   ARTS_INV_REQ_NUMBER((0x5A5Au << ARTS_INV_REQ_NUMBER_SHIFT) |
+                                       ARTS_INV_REQ_BOUNCE) == 0x5A5Au,
+               "the echoed number is bits 15..1 of the request's flags");
+_Static_assert(
+    (uint16_t)(ARTS_INV_REQ_BOUNCE | (0x7FFFu << ARTS_INV_REQ_NUMBER_SHIFT)) ==
+        0xFFFFu,
+    "the bounce flag and a whole number fill the request's 16 flag bits");
+_Static_assert(sizeof(((struct arts_msg_inv_redirect_packet_s *)0)->number) ==
+                   4,
+               "inv_redirect number width drifted");
 _Static_assert(offsetof(struct arts_msg_inv_request_packet_s, mode) == 24,
                "inv_request mode drifted");
 _Static_assert(offsetof(struct arts_msg_inv_request_packet_s, flags) == 26,
@@ -386,8 +407,8 @@ _Static_assert(
     "inv_invalidate_ack round_token width drifted");
 _Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, requester) == 24,
                "inv_redirect requester drifted");
-_Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, pad) == 28,
-               "inv_redirect pad drifted");
+_Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, number) == 28,
+               "inv_redirect number drifted");
 _Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, rdzv) == 32,
                "inv_redirect rdzv drifted");
 _Static_assert(sizeof(struct arts_msg_inv_redirect_packet_s) == 72,
@@ -488,6 +509,15 @@ _Static_assert(sizeof(struct arts_msg_gone_packet_s) == 32,
 #endif
 _Static_assert(sizeof(struct arts_msg_rank_version_pair_s) == 16,
                "rank_version_pair sizeof drifted");
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* The element of this cell's GRANT_RESPONSE trailer: one 64-bit word of a
+ * rank list, so the trailer keeps what follows the header 8-aligned. */
+_Static_assert(sizeof(struct arts_msg_rank_word_s) == 8,
+               "rank_word sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_rank_word_s, bits) == 0 &&
+                   sizeof(((struct arts_msg_rank_word_s *)0)->bits) == 8,
+               "rank_word bits drifted");
+#endif
 _Static_assert(sizeof(struct arts_msg_grant_return_packet_s) == 32,
                "grant_return sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_publish_cts_packet_s, landing) == 24,

@@ -20,10 +20,16 @@
  *
  * The opener stays in its body past the checker's shutdown, so the run ends
  * while it is still running: without the release before the DECR it still
- * holds the block then.  The reader runs either way; in INV·OWNER that hold
- * leaves the opener's worker asleep in its release when the run ends, so it
- * never stops, the teardown's walk is skipped, and the skip fails the test.
- * Other cells are not claimed: VAL·HOME passes without the release.
+ * holds the block then, and its end releases it after the run's end began.
+ * Under INV, every read source and retention, that release's round has a copy
+ * to retire, the reader's on the last rank, whose acknowledgement never comes
+ * once the run ended: the release's record stays open with the retire behind
+ * it (the opener has no completion event and no group), and the teardown's
+ * walk names both (admitted_edts=1 queued_ops=2), which the fail list
+ * rejects.  Under EXCL the reader waits for the opener's write turn, which the
+ * opener keeps while it waits for the checker, which waits for the reader: the
+ * run never ends, and the time limit fails it.  Under VAL and FLUSH a release
+ * at the block's home awaits nothing, and the test passes without it.
  *
  * The opener's stay is counted from the checker's verdict, not from its own
  * DECR: it must end after the other ranks have ended and well before the

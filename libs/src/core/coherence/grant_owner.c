@@ -6,16 +6,28 @@
  * the home FIFO, the transfer baton, the owner->owner ship).  This TU holds
  * what the OWNER read source decides on top of it: a new owner installs but may
  * NOT run until the home confirms the directory flip (CONFIRM -> CONFIRM_ACK).
- * The gate is load-bearing here and absent under HOME for one reason — with no
- * bytes at the home, a reader registered after the install would be redirected
- * to whichever rank the directory still names, and that rank's retained copy is
- * stale the instant the new owner stores.  HOME has no such window because the
- * home serves reads itself.
+ * The gate is load-bearing here and absent under HOME: with no bytes at the
+ * home, the directory names the previous holder until the flip.  Under VAL a
+ * reader registered after the install would be redirected to that rank's
+ * retained copy, stale the instant the new owner stores.  Under INV that holder
+ * bounces the read (its writer count reads 0) and the home holds it until the
+ * flip; the gate keeps the first writer behind the trailer's merge, so its
+ * round names every copy an earlier holder served, and behind that redirect,
+ * so a destroy, which follows the writers' releases, finds no read held
+ * (inv/owner.c's RW branch).  HOME has no such window because the home serves
+ * reads itself.
  *
- * Nothing here is protocol-specific: VAL and INV link this same TU.  What a
- * transfer means for the ex-holder's copy IS protocol-specific and is the
- * arts_db_grant_holder_left seam.
+ * VAL and INV link this same TU.  What a transfer means for the readers is
+ * protocol-specific, and so is the GRANT_RESPONSE's trailer: VAL's is the
+ * owner-side dedup map; INV's is the old owner's list of the ranks it served
+ * with the old owner itself, which the install merges into this rank's list
+ * after its cover and before its CONFIRM.  What the CONFIRM means for the
+ * reads the home holds and for the ex-holder's copy is the
+ * arts_db_grant_holder_left seam, and the cover is arts_db_grant_cover.
  */
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+#define OWNER_TRAILER_WORDS 1
+#endif
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -46,8 +58,18 @@ struct owner_response_landed_ctx_s {
   uint64_t version;
   uint64_t data_size;
   uint64_t home_token; /* the transfer's, for the CONFIRM */
+#ifdef OWNER_TRAILER_WORDS
+  unsigned int ntrailer;
+  uint64_t trailer[]; /* the packet's trailer words, copied */
+#endif
 };
+#ifdef OWNER_TRAILER_WORDS
+static void owner_response_commit(struct arts_db_s *db, uint64_t home_token,
+                                  const uint64_t *trailer,
+                                  unsigned int ntrailer);
+#else
 static void owner_response_commit(struct arts_db_s *db, uint64_t home_token);
+#endif
 static void owner_response_landed_cb(void *arg);
 static void owner_response_landed_discard(void *arg);
 
@@ -61,6 +83,21 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
   }
   arts_guid_t db_guid = hdr->db_guid;
 
+#ifdef OWNER_TRAILER_WORDS
+  /* Wire layout: header | trailer_count rank words, and nothing after them:
+   * the buffer payload travels one-sided into our advertised landing. */
+  const struct arts_msg_rank_word_s *words =
+      (const struct arts_msg_rank_word_s *)((char *)payload + sizeof(*hdr));
+  size_t trailer_size =
+      (size_t)hdr->trailer_count * sizeof(struct arts_msg_rank_word_s);
+  if (trailer_size != size - sizeof(*hdr)) {
+    ARTS_ERROR("GRANT_RESPONSE for DB[Guid:%lu] from rank %u: its header "
+               "declares a %zu-byte trailer of rank words, but %zu bytes "
+               "follow it",
+               (unsigned long)db_guid, hdr->header.rank, trailer_size,
+               size - sizeof(*hdr));
+  }
+#else
   /* Wire layout: header | map (count pairs, inline), and nothing after it: the
    * buffer payload travels one-sided into our advertised landing. */
   char *map_start = (char *)payload + sizeof(*hdr);
@@ -73,6 +110,7 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
                (unsigned long)db_guid, hdr->header.rank, map_size,
                size - sizeof(*hdr));
   }
+#endif
 
   /* An answer: the body runs on the requester's descriptor the token names,
    * under its write request's count.  A retired one (a destroy while the
@@ -87,18 +125,29 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
     return;
   }
 
+  struct arts_db_cache_s *cache = &db->cache;
+#ifdef OWNER_TRAILER_WORDS
+  /* The old owner's list is one word per word of this rank's: both are
+   * sized for the run's ranks. */
+  if (hdr->trailer_count != cache->served.nwords) {
+    ARTS_ERROR("GRANT_RESPONSE for DB[Guid:%lu] from rank %u: its trailer "
+               "names %u rank words, this rank's list has %u",
+               (unsigned long)db_guid, hdr->header.rank, hdr->trailer_count,
+               cache->served.nwords);
+  }
+#else
   /* The owner-side dedup ledger moves with the grant, so this rank can skip
    * redundant SNAPSHOT_RESPONSE sends to readers that already hold a
    * sufficiently fresh copy.  Loaded here, from the packet, ahead of the
    * install.  A redirect served meanwhile from an earlier tenure's buffer can
    * advance an entry this load overwrites; that only understates what a
    * reader holds, so it costs a payload send, never a stale reply. */
-  struct arts_db_cache_s *cache = &db->cache;
   if (!arts_rank_u64_map_load(cache->cached_version, map_start, map_size)) {
     ARTS_ERROR("GRANT_RESPONSE for DB[Guid:%lu] from rank %u: its version map "
                "names more entries than the %u its header declares",
                (unsigned long)db_guid, hdr->header.rank, hdr->trailer_count);
   }
+#endif
 
   /* A first touch may reach its first grant with the size still unlearned,
    * having sized its landing from the name's bound; the response's data_size
@@ -108,8 +157,18 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
   if (hdr->rdzv_txid != 0) {
     /* Payload travels one-sided: pair this packet with the write completion
      * (either order) and install+commit when both are in. */
+#ifdef OWNER_TRAILER_WORDS
+    struct owner_response_landed_ctx_s *ctx =
+        (struct owner_response_landed_ctx_s *)arts_malloc(
+            sizeof(*ctx) + (size_t)hdr->trailer_count * sizeof(uint64_t));
+    ctx->ntrailer = hdr->trailer_count;
+    for (unsigned int i = 0; i < hdr->trailer_count; i++) {
+      ctx->trailer[i] = words[i].bits;
+    }
+#else
     struct owner_response_landed_ctx_s *ctx =
         (struct owner_response_landed_ctx_s *)arts_malloc(sizeof(*ctx));
+#endif
     ctx->db = db;
     ctx->landing = (struct arts_db_buffer_s *)(uintptr_t)hdr->rdzv_cookie;
     ctx->version = hdr->version;
@@ -141,7 +200,17 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
         atomic_load_explicit(&cache->db_size, memory_order_relaxed));
   }
   uint8_t census = arts_db_census_serving_from(hdr->header.rank);
+#ifdef OWNER_TRAILER_WORDS
+  {
+    uint64_t trailer[INV_ROUND_MAX_WORDS];
+    for (unsigned int i = 0; i < hdr->trailer_count; i++) {
+      trailer[i] = words[i].bits;
+    }
+    owner_response_commit(db, hdr->home_token, trailer, hdr->trailer_count);
+  }
+#else
   owner_response_commit(db, hdr->home_token);
+#endif
   arts_db_census_served(census);
 }
 
@@ -149,8 +218,15 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
  * run only once the transferred bytes are in place.  It runs under the write
  * request's count and closes nothing: the CONFIRM_ACK this CONFIRM asks for
  * does, inline in the send on the home rank, so the send is its last access.
- * home_token is the transfer's, which the CONFIRM answers. */
+ * home_token is the transfer's, which the CONFIRM answers; under INV the
+ * trailer is the old owner's list with the old owner, ntrailer words. */
+#ifdef OWNER_TRAILER_WORDS
+static void owner_response_commit(struct arts_db_s *db, uint64_t home_token,
+                                  const uint64_t *trailer,
+                                  unsigned int ntrailer) {
+#else
 static void owner_response_commit(struct arts_db_s *db, uint64_t home_token) {
+#endif
   struct arts_db_cache_s *cache = &db->cache;
 
   /* Install the grant and gate it in ONE atomic publication:
@@ -159,8 +235,10 @@ static void owner_response_commit(struct arts_db_s *db, uint64_t home_token) {
    *   ARTS_GRANT_UNCONFIRMED — the home has not flipped rw_holder to us yet,
    *       so this rank holds the data and the sentinel for accounting but no
    *       RW EDT may run: its stores would be observable while the directory
-   *       still names the previous owner, and a reader registered in that
-   *       window is redirected to that rank's retained, now stale copy.
+   *       still names the previous owner, and under VAL a reader registered in
+   *       that window is redirected to that rank's retained, now stale copy
+   *       (under INV that rank bounces it, and the home redirects the reads it
+   *       held for this transfer here only at the CONFIRM).
    *
    * One RMW rather than a flag store plus a count bump is what makes the
    * acquire fast path's CAS a COMPLETE test — there is no instant at which the
@@ -181,12 +259,26 @@ static void owner_response_commit(struct arts_db_s *db, uint64_t home_token) {
 #endif
 
   /* The readers parked on this rank's read request, served from the copy
-   * just installed where the arm covers them (VAL, whose readers may read an
-   * install the home has not confirmed; INV's still wait for their fetch's
-   * answer).  Before the CONFIRM: its answer wakes the first writer, and
+   * just installed (readers here may read an install the home has not
+   * confirmed).  Before the CONFIRM: its answer wakes the first writer, and
    * until then the install's hold keeps the right on this rank, so no reader
    * the cover takes is ordered after a write these bytes lack. */
   arts_db_grant_cover(cache);
+#ifdef OWNER_TRAILER_WORDS
+  /* The old owner's list joins this rank's, by a fetch_or of each word: a
+   * reader this rank served under an earlier tenure, whose bit a later
+   * round has not taken, keeps it.  Then this rank's own bit, which the
+   * trailer carries when this rank held the grant before, goes: no round of
+   * this rank names it.  Both before the CONFIRM, whose answer wakes the
+   * first writer, and so the first release, whose round reads the list. */
+  for (unsigned int i = 0; i < ntrailer; i++) {
+    (void)atomic_fetch_or_explicit(&cache->served.words[i], trailer[i],
+                                   memory_order_acq_rel);
+  }
+  (void)atomic_fetch_and_explicit(
+      &cache->served.words[arts_global_rank_id / 64u],
+      ~((uint64_t)1 << (arts_global_rank_id % 64u)), memory_order_acq_rel);
+#endif
 
   /* RW drain is DEFERRED to the CONFIRM_ACK handler (home has not flipped
    * rw_holder to us yet). */
@@ -219,10 +311,17 @@ static void owner_response_landed_cb(void *arg) {
   arts_db_buf_install_landed(&db->cache, ctx->version, ctx->landing,
                              ctx->data_size);
   uint64_t home_token = ctx->home_token;
+#ifdef OWNER_TRAILER_WORDS
+  /* A one-sided payload comes from another rank. */
+  uint8_t census = arts_db_census_serving(true);
+  owner_response_commit(db, home_token, ctx->trailer, ctx->ntrailer);
+  arts_free(ctx);
+#else
   arts_free(ctx);
   /* A one-sided payload comes from another rank. */
   uint8_t census = arts_db_census_serving(true);
   owner_response_commit(db, home_token);
+#endif
   arts_db_census_served(census);
 }
 
@@ -254,16 +353,20 @@ void arts_handler_db_grant_confirm(
   }
   struct arts_db_cache_s *cache = &db->cache;
 
-  /* Publish the new rw_holder (visible to the read redirect path). */
+  /* Publish the new rw_holder (visible to the read redirect path), its
+   * number advanced where the word carries one, in one store. */
   unsigned int new_owner =
       atomic_load_explicit(&db->pending_install_owner, memory_order_relaxed);
-  unsigned int prev_holder = arts_db_holder_rank(
-      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
-  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(new_owner),
-                        memory_order_release);
-  /* Protocol seam: the ex-holder keeps the bytes it wrote.  Whether that
-   * retained copy needs registering is the protocol's question, not the
-   * read source's. */
+  unsigned int was = atomic_load_explicit(&db->rw_holder, memory_order_acquire);
+  unsigned int prev_holder = arts_db_holder_rank(was);
+  atomic_store_explicit(
+      &db->rw_holder,
+      arts_db_holder_word(new_owner, arts_db_holder_number(was) + 1u),
+      memory_order_release);
+  /* Protocol seam: the ex-holder's tenure ended.  What that means for its
+   * retained copy and for the reads held for this CONFIRM is the protocol's
+   * question, not the read source's; it runs before the CONFIRM_ACK and the
+   * baton's step below, this frame's last accesses. */
   arts_db_grant_holder_left(db, prev_holder);
 
   /* The directory now names the new owner: tell it to run its gated RW EDTs.

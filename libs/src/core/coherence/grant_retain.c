@@ -122,7 +122,7 @@ bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
   return false;
 }
 
-#if ARTS_PUB_CUT
+#ifdef ARTS_READ_SOURCE_HOME
 /* A queued release record's acknowledged phase: the ordinary count-dropping
  * edge, with the ship its zero edge owes; nothing is ever handed back, so the
  * record has no further phase. */

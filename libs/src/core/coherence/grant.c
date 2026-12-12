@@ -79,10 +79,12 @@
  *
  * `(int)wc <= 0` therefore rejects two distinct states: 0 (no grant — never
  * held, or invalidated) and negative (held but unconfirmed, where a write
- * would be observable while the directory still names the previous owner and
- * a reader is redirected to that rank's retained, now stale copy).  Returns
- * whether the CAS took a hold (+1, the caller's from then on); on false
- * *refused is the word it refused. */
+ * would be observable while the directory still names the previous holder:
+ * under VAL a reader would be redirected to that rank's retained copy, now
+ * stale; under INV the first writer must also follow the merge of the
+ * grant's trailer and the home's redirect of the reads it held, inv/owner.c's
+ * RW branch).  Returns whether the CAS took a hold (+1, the caller's from then
+ * on); on false *refused is the word it refused. */
 static bool arts_db_grant_take_hold(struct arts_db_cache_s *cache,
                                     unsigned int *refused) {
   while (1) {
@@ -345,12 +347,19 @@ void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *cache) {
   }
 }
 
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER) &&          \
+    defined(ARTS_DEBUG_INJECTION)
+void (*arts_db_inv_list_step_hook)(arts_guid_t db, unsigned int step) = NULL;
+#endif
+
 /* ===== Shared owner→owner transfer ship (HOME + OWNER) =============
  * Ship the current buffer to new_owner, another rank, in a GRANT_RESPONSE.
- * VAL·OWNER serializes its owner-side dedup map; HOME and INV keep none
- * (cached_version == NULL) and emit an empty map (count=0): the receiver
- * requires exactly 8 + 16 * count bytes after the header and refuses anything
- * else.
+ * Its trailer: VAL·OWNER serializes its owner-side dedup map; HOME and
+ * INV·HOME keep none (cached_version == NULL) and emit an empty map
+ * (count=0), the receiver requiring exactly 8 + 16 * count bytes after the
+ * header and refusing anything else; INV·OWNER sends its list of the ranks
+ * it served, each word taken by an exchange that writes 0, with its own rank
+ * added, one rank word per word of the list.
  *
  * The target is an argument, not a field read: where it comes from is the
  * retention's, not the ship's.  A revocation round publishes it on the
@@ -390,6 +399,27 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
   assert(new_owner != arts_global_rank_id &&
          "a rank never grants itself the write right");
 
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  /* The list rides INLINE in the response packet.  Every word is taken by an
+   * acq_rel exchange, none skipped on a zero load: the ship's zero edge came
+   * before, so of a holder's serve that sets a bit (its fetch_or, then its
+   * load of writer_count) and this exchange, the later reads the other, and
+   * either the trailer names the reader or the serve's load reads the count
+   * no older than that edge and bounces the read.  This rank's own bit is
+   * added: its copy is a sharer's from here on, and the next owner's first
+   * round retires it. */
+  unsigned int nwords = cache->served.nwords;
+  size_t map_size = (size_t)nwords * sizeof(struct arts_msg_rank_word_s);
+  struct arts_msg_rank_word_s *map_buf =
+      (struct arts_msg_rank_word_s *)arts_malloc(map_size);
+  for (unsigned int i = 0; i < nwords; i++) {
+    map_buf[i].bits = atomic_exchange_explicit(&cache->served.words[i], 0u,
+                                               memory_order_acq_rel);
+  }
+  map_buf[arts_global_rank_id / 64u].bits |=
+      (uint64_t)1 << (arts_global_rank_id % 64u);
+  ARTS_DB_INV_LIST_STEP(cache->db_guid, SHIPPED);
+#else
   /* Serialize the owner-side dedup map — small, and it rides INLINE in the
    * response packet (the control plane); only the buffer payload moves
    * one-sided.  An empty count-header is emitted when there is no map: the
@@ -408,6 +438,7 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
     mp[1] = 0u;
     map_size = sizeof(uint32_t) * 2;
   }
+#endif
 
   /* data_size carries the DB's size ALWAYS (descriptor state — known even
    * when no buffer exists yet): a first-touch requester sized its landing
@@ -421,9 +452,13 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
   hdr.header.rank = arts_global_rank_id;
   hdr.db_guid = cache->db_guid;
   hdr.version = version;
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  hdr.trailer_count = nwords;
+#else
   hdr.trailer_count = (map_size >= sizeof(uint32_t) * 2)
                           ? ((const uint32_t *)map_buf)[0]
                           : 0u;
+#endif
   hdr.pad = 0;
   hdr.token = token;
   hdr.home_token = home_token;

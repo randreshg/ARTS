@@ -10,34 +10,35 @@
  * The writer plane is the migrating write grant every grant-bearing arm
  * shares (writer_count and the grant fields below; coherence/grant.c).
  *
- * The home adds the invalidation round, which is what makes this arm INV:
- * its three words (struct arts_db_inv_round_s) — one word (round_queue) that
- * is both the hold admitting one round at a time and the queue of releases
- * awaiting the next round, the armed round's outstanding acks (round_acks)
- * and the armed round's batch (round_entries) — and the copy roster a round
- * snapshots.  A release completes only once the round that covers it has an
- * ack from every copy it retired: under HOME the call returns, and its EDT's
- * later synchronizing operations and its later operations on the block wait
- * behind its record in the EDT's queue until then; under OWNER the call
- * returns only then.
+ * The invalidation round is what makes this arm INV: its three words (struct
+ * arts_db_inv_round_s) — one word (round_queue) that is both the hold
+ * admitting one round at a time and the queue of releases awaiting the next
+ * round, the armed round's outstanding acks (round_acks) and the armed
+ * round's batch (round_entries) — and the list of copies a round retires.  A
+ * release completes only once the round that covers it has an ack from
+ * every copy it retired: the call returns, and its EDT's later synchronizing
+ * operations and its later operations on the block wait behind its record
+ * in the EDT's queue until then.
  *
- * The read source decides only where the canonical bytes live.  Under HOME a
- * release's publish carries its payload into the home's stable buffer and
- * the home serves reads from it, stamped with the home's publication axis;
- * under OWNER the bytes stay with the grant's holder, the publish carries
- * control only, and the home redirects reads to the holder.  The round is
- * the same under both, but for HOME's stamp.
+ * The read source decides where the canonical bytes live, and with them
+ * where the round runs.  Under HOME a release's publish carries its payload
+ * into the home's stable buffer, the home serves reads from it, stamped with
+ * the home's publication axis, and the home runs the round over its copy
+ * roster.  Under OWNER the bytes stay with the grant's holder, the home
+ * redirects reads to the holder, which records each reader it serves in its
+ * own cache (served), and the holder's releases run the round on its own
+ * cache over that list, with nothing sent to the home; the list travels with
+ * the grant.
  *
  * Invariants of the reader word (the arbiters keep them):
  *   - a fetch is open (inflight) exactly while ro is REQ or REQ_KILL, so at
  *     most one read reply is in flight per rank;
  *   - a chain is parked only while a fetch is open: the reader that opens a
  *     fetch parks in the same CAS, and the chain is taken by the fetch's
- *     reply or, under the HOME read source, by the cover of a write
- *     permission installed on this rank (arts_db_grant_cover), which leaves
- *     the fetch open with nobody parked on it until that reply or GONE
- *     closes it; so a VALID copy has an empty chain and a covering acquire
- *     is a pure load;
+ *     reply or by the cover of a write permission installed on this rank
+ *     (arts_db_grant_cover), which leaves the fetch open with nobody parked
+ *     on it until that reply or GONE closes it; so a VALID copy has an empty
+ *     chain and a covering acquire is a pure load;
  *   - a second INVALIDATE on a kill-marked fetch is unreachable: the ack it
  *     owes keeps the round that marked it open, and rounds serialize.
  */
@@ -173,8 +174,8 @@ extern "C" {
  * with every other migrating-grant arm.
  */
 #define INV_ROUND_OPEN ((uintptr_t)1)
-/* Roster words of the whole rank space: a round keeps one target mask per
- * word on its stack. */
+/* List words of the whole rank space: a round keeps one target mask per word
+ * on its stack. */
 #define INV_ROUND_MAX_WORDS ((unsigned int)((ARTS_RANK_LIMIT + 63u) / 64u))
 
 static_assert(INV_CACHE_RO_SHIFT + INV_CACHE_ST_BITS == 64,
@@ -209,18 +210,27 @@ static_assert(INV_CACHE_RO(INV_CACHE_PIN_) == INV_RO_REQ_KILL &&
 #undef INV_CACHE_SPARE_
 static_assert(INV_ROUND_OPEN == 1u, "the hold is bit 0 of round_queue");
 
+struct arts_cut_s;
+
 /* ── round entry ─────────────────────────────────────────────────────────── */
-/* One per RW release awaiting its invalidation round at the home.  A batch is
- * every entry a round's holder took at once; it is order-insensitive (at most
- * one entry carries data).  Every field is written by the producer before
- * the round_queue CAS that publishes the entry (or before the claim, when the
- * producer runs the entry itself) and read by the holder that took it: plain.
+/* One per write half awaiting its invalidation round on the rank that runs
+ * it.  A batch is every entry a round's holder took at once; it is
+ * order-insensitive (at most one entry carries data).  Every field is written
+ * by the producer before the round_queue CAS that publishes the entry (or
+ * before the claim, when the producer runs the entry itself) and read by the
+ * holder that took it: plain.
  */
 struct arts_db_inv_entry_s {
   /* The next entry of the batch: written by the producer before the
    * round_queue CAS that publishes the entry, read by the holder after the
    * RMW that took it. */
   struct arts_db_inv_entry_s *next;
+#ifdef ARTS_READ_SOURCE_OWNER
+  /* The write half's record in its EDT's queue, charged with this entry's
+   * unit before the CAS that publishes the entry; the round's finish takes
+   * that unit. */
+  struct arts_cut_s *cut;
+#else
   uint64_t vnew;
   unsigned int releaser_rank;
   uint64_t token; /* the releaser's flight's answer token */
@@ -228,7 +238,6 @@ struct arts_db_inv_entry_s {
    * finish accepts it, after the batch's acks: not before, because the home
    * may not hand the block on while a stale copy of it still stands. */
   unsigned int returns_grant;
-#ifdef ARTS_READ_SOURCE_HOME
   /* The payload has landed in place in the stable buffer (the commit leg
    * submits the entry only once its PUT has completed); the round bumps the
    * buffer's version.  A same-rank release moves no bytes. */
@@ -239,9 +248,10 @@ struct arts_db_inv_entry_s {
 /* ── the invalidation round's three words ─────────────────────────────── */
 /* The engine's run, finish and submit take them with the descriptor of the
  * rank that runs the round, which holds what a round reads beside them (the
- * roster, the count of an armed round and, under HOME, the publication axis)
- * and which the round's INVALIDATEs name as its token.  That rank is the
- * block's home. */
+ * list of copies, the count of an armed round and, under HOME, the
+ * publication axis) and which the round's INVALIDATEs name as its token.
+ * That rank is the block's home under HOME, in the home's descriptor, and
+ * the rank that holds the write grant under OWNER, in every rank's cache. */
 struct arts_db_inv_round_s {
   /* [releases awaiting the next round | INV_ROUND_OPEN]: 0 = no round, OPEN =
    * a round is held with nothing waiting, and entries imply OPEN.  The hold
@@ -368,38 +378,55 @@ struct arts_db_cache_s {
    * VAL layout). */
   _Atomic(uint8_t) payload_pending;
 
+#ifdef ARTS_READ_SOURCE_HOME
   /* Publish write-combining — the write-side twin of VAL's RO combining
    * window.  The flight word, its waiter stack, the parked uncovered
-   * waiters and, under HOME, the publish credit follow VAL·HOME's layout
-   * protocol exactly (see coherence/val/types.h).  A release under OWNER
-   * carries no payload, so its home mints no credit. */
+   * waiters and the publish credit follow VAL·HOME's layout protocol exactly
+   * (see coherence/val/types.h). */
   _Atomic(unsigned int) pub_flight;
   arts_lf_stack_t pub_waiters;
   _Atomic(arts_lf_link_t *) pub_parked;
-#ifdef ARTS_READ_SOURCE_HOME
   _Atomic(uint64_t) home_pub_addr;
   _Atomic(uint64_t) home_pub_rkey;
   _Atomic(uint64_t) home_pub_txid;
+#else
+  /* The ranks this rank served a read while it held the write grant, or
+   * that the grant's trailer brought: the copies its next round retires.
+   * Words sized and zeroed with the cache, freed with it.  A serve's
+   * fetch_or (inv_holder_serve in inv/owner.c, reached by the redirect's
+   * handler and, when the holder word names the home, by the home's request
+   * handler and the drains of the held reads), a round's exchange of each word
+   * (writing 0), the ship's exchange of each word into the trailer, and an
+   * install's fetch_or of the trailer and fetch_and of its own bit are every
+   * write after init, each acq_rel, and every exchange takes every word, none
+   * skipped on a zero load: of a serve's fetch_or and a round's or the
+   * ship's exchange of its word, the later reads the other, so either that
+   * round or the trailer names the reader, or the serve's following load of
+   * writer_count is ordered after the exchange.  No rank's bit is set in its
+   * own list but between an install's merge and its clear, when no round of
+   * that rank runs. */
+  struct arts_rank_bitset_s served;
+  /* The round this rank runs while it holds the write grant. */
+  struct arts_db_inv_round_s round;
 #endif
 };
 
 /** Internal DataBlock descriptor (INV protocol).
  *
  *  The per-rank coherence cache is embedded by value as the FIRST member.
- *  Non-home ranks allocate a cache-only footprint
- *  (arts_db_cache_stub_size() = offsetof(round)) that includes
+ *  Non-home ranks allocate a cache-only footprint (arts_db_cache_stub_size()
+ *  = offsetof(round) under HOME, offsetof(bounced) under OWNER) that includes
  *  home_initialized, notice_home_token and the grant plane's home fields but
- *  omits the invalidation round's.
+ *  omits the read plane's.
  *
  *  The home directory is two independent planes that share no word:
  *    - the migrating write grant (pending_rw / grant_baton, plus
  *      rw_holder / pending_install_owner where the home revokes and the return
  *      latch where it does not), identical to every other grant-bearing arm
  *      and driven by coherence/grant.c;
- *    - the invalidation round (round / roster), which is what makes this
- *      arm INV.
- *  Both read sources carry these fields; HOME adds the publication axis its
- *  serves stamp (hver). */
+ *    - the read plane: under HOME the invalidation round and its copy roster
+ *      (round / roster) and the publication axis its serves stamp (hver);
+ *      under OWNER the reads held for a migration's CONFIRM (bounced). */
 struct arts_db_s {
   struct arts_db_cache_s cache; /**< FIRST — coherence state. */
   arts_db_types_t db_type;
@@ -429,7 +456,8 @@ struct arts_db_s {
   /* The holder a revocation targets; a home whose grants come back unasked
    * revokes no one, and its own possession is its whole directory.  Stored
    * release and loaded acquire under the baton; under OWNER the read
-   * serve's load is outside it (directory.h). */
+   * requests' loads are outside it (directory.h), and the word also carries
+   * the holder's number (below). */
   _Atomic(unsigned int) rw_holder;
   /* The requester the round in flight transfers the grant to: relaxed,
    * ordered by the baton (directory.h). */
@@ -458,9 +486,9 @@ struct arts_db_s {
   uint8_t pending_return_credit;
 #endif
 
+#ifdef ARTS_READ_SOURCE_HOME
   /* ---- invalidation round (home side; INV's own) ---- */
   struct arts_db_inv_round_s round;
-#ifdef ARTS_READ_SOURCE_HOME
   /* The home's canonical publication axis, advanced to each round's highest
    * published version.  It is NOT the installed buffer's version, and must not
    * be: a home-resident owner writes THROUGH the home buffer in place, so its
@@ -474,7 +502,6 @@ struct arts_db_s {
    * batch's bytes are in place; a serve loads it with acquire at any time, so
    * the bytes it then sends are at least the ones the stamp names. */
   _Atomic(uint64_t) hver;
-#endif
   /* Copy roster (the round's targets).  A read serve's fetch_or and the
    * round's snapshot exchange pair on the word itself: the later of the two
    * reads the other, so either the round names the reader or the serve is
@@ -482,6 +509,19 @@ struct arts_db_s {
    * writes the batch's releasers back in: they are sharers from their
    * release on. */
   struct arts_rank_bitset_s roster;
+#else
+  /* Reads a holder returned after it shipped the grant, held until the
+   * CONFIRM of the tenure their redirect named (struct
+   * arts_db_inv_bounced_s, one node each).  Pushed by the bounce's frame
+   * (arts_handler_db_inv_request), which then loads rw_holder again and
+   * drains the list when the word changed; drained also by the CONFIRM
+   * after its flip (arts_db_grant_holder_left).  The push and every drain
+   * are acq_rel RMWs of the head and every drain is unconditional, so of a
+   * push and the flip's drain the later reads the other: either the drain
+   * takes the read, or the push's re-load reads the flip and its frame
+   * drains it.  Empty when the destroy round ends. */
+  arts_lf_stack_t bounced;
+#endif
   /* destroy fan-out roster; the first holder's bit is set at home init (it
    * names a rank to tell only for a creator on another rank that holds the
    * block), every other by arts_rank_bitset_note */
@@ -504,15 +544,68 @@ struct arts_db_s {
 
 #ifndef ARTS_RETENTION_PURGE
 /* ── the holder word's encoding (rw_holder) ─────────────────────────────── */
-/* The holder's rank is the whole word.  A load of the word passes the value
- * it read through arts_db_holder_rank, and a store writes a word made by
- * arts_db_holder_word; each access states its own order (directory.h). */
+/* A load of the word passes the value it read through arts_db_holder_rank
+ * and arts_db_holder_number, and a store writes a word made by
+ * arts_db_holder_word; each access states its own order (directory.h).
+ * Under HOME the holder's rank is the whole word and the number reads 0.
+ * Under OWNER the word is [number:15 | rank:16]: the number starts at 0 with
+ * the descriptor and the CONFIRM's flip advances it, modulo 2^15; the home
+ * sends it on a redirect and compares the whole word with the holder and the
+ * number a bounce echoes, so a bounce sent in an earlier tenure of the same
+ * holder is told apart.  It decides no copy's validity. */
+#ifdef ARTS_READ_SOURCE_OWNER
+#define ARTS_DB_HOLDER_RANK_BITS 16u
+#define ARTS_DB_HOLDER_NUMBER_MASK 0x7FFFu
+static_assert(ARTS_RANK_LIMIT < (1u << ARTS_DB_HOLDER_RANK_BITS),
+              "a rank fits the holder word's rank field");
+static inline unsigned int arts_db_holder_rank(unsigned int word) {
+  return word & ((1u << ARTS_DB_HOLDER_RANK_BITS) - 1u);
+}
+static inline unsigned int arts_db_holder_number(unsigned int word) {
+  return (word >> ARTS_DB_HOLDER_RANK_BITS) & ARTS_DB_HOLDER_NUMBER_MASK;
+}
+static inline unsigned int arts_db_holder_word(unsigned int rank,
+                                               unsigned int number) {
+  return ((number & ARTS_DB_HOLDER_NUMBER_MASK) << ARTS_DB_HOLDER_RANK_BITS) |
+         rank;
+}
+#else
 static inline unsigned int arts_db_holder_rank(unsigned int word) {
   return word;
 }
-static inline unsigned int arts_db_holder_word(unsigned int rank) {
+static inline unsigned int arts_db_holder_number(unsigned int word) {
+  (void)word;
+  return 0u;
+}
+static inline unsigned int arts_db_holder_word(unsigned int rank,
+                                               unsigned int number) {
+  (void)number;
   return rank;
 }
+#endif
+#endif
+
+#ifdef ARTS_READ_SOURCE_OWNER
+/* A read held on the home's bounced list: who asked, where its answer lands
+ * and the token it echoes.  Written by the bounce's frame before its push,
+ * read by the drain that takes it, which frees it. */
+struct arts_db_inv_bounced_s {
+  arts_lf_link_t link; /* FIRST — Treiber membership */
+  unsigned int requester;
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+  /* The teardown's quiescence walk's alone: the holder word the read is
+   * held at (the one its bounce matched), written with the node's other
+   * fields and read by the walk after every other thread stopped. */
+  unsigned int held_at;
+#endif
+  struct arts_rdzv_landing_s rdzv;
+  uint64_t token;
+};
+static_assert(offsetof(struct arts_db_inv_bounced_s, rdzv) ==
+                  offsetof(struct arts_db_inv_bounced_s, requester) +
+                      2u * sizeof(unsigned int),
+              "the walk's field fills the hole after requester, so the "
+              "node's layout is one with it or without it");
 #endif
 
 /* ── pure arbiters (see arbiters.c) ─────────────────────────────────────── */

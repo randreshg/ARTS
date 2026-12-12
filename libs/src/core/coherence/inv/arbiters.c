@@ -13,7 +13,9 @@
  * before the exchange that writes it and its targets from the value that
  * exchange returned.
  *
- * All are identical under either read source.  None knows about ownership:
+ * All are identical under either read source; under OWNER the round takes
+ * its list's words whole, with no keep and no exemption, and does not call
+ * the snapshot helpers.  None knows about ownership:
  * write ownership is the migrating sentinel grant (coherence/grant.c), which
  * lives in its own counter rather than in either word, so no decider carries
  * the write right or a writer count (the reader word's rw is the axis of
@@ -132,9 +134,10 @@ static ARTS_ALWAYS_INLINE uint64_t inv_cache_compute_next(
       act = INV_CACHE_ACT_KILL_MARKED;
       break;
     }
-    /* IDLE or already REQ_KILL: idempotent.  The roster over-approximates, and
-     * a second invalidate on a kill-marked fetch is unreachable — the ack it
-     * owes keeps that round open, and rounds serialize. */
+    /* IDLE or already REQ_KILL: idempotent.  The list of copies a round
+     * retires over-approximates, and a second invalidate on a kill-marked
+     * fetch is unreachable — the ack it owes keeps that round open, and
+     * rounds serialize. */
     act = INV_CACHE_ACT_NOOP_ACK;
     break;
 
@@ -241,10 +244,12 @@ static ARTS_ALWAYS_INLINE uintptr_t inv_round_submit_next(uintptr_t h,
 
 /* ===== inv_round_keep_word / inv_round_targets_word =======================
  *
- * One word of the round's roster snapshot (rank `base` at bit 0), decided
- * purely.  Every rank the snapshot found is a target of the round except two
- * kinds: `exempt` (the home under HOME, whose buffer is the canonical
- * copy) and the batch's releasers, whose bytes are what the round publishes.
+ * One word of the home's roster snapshot under HOME (rank `base` at bit 0),
+ * decided purely; under OWNER the keep is 0 and nothing is exempt, so the
+ * holder's round takes each word of its list whole and targets every rank
+ * it finds.  Every rank the snapshot found is a target of the round except
+ * two kinds: `exempt` (the home, whose buffer is the canonical copy) and the
+ * batch's releasers, whose bytes are what the round publishes.
  * A releaser is a sharer from its release on — its copy is durable and
  * nothing but a later round's INVALIDATE retires it — so the keep, which the
  * snapshot's exchange writes into the word, holds every releaser of this

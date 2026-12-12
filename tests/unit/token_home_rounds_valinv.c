@@ -1,17 +1,19 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * A round the home starts for answers it waits on owns one count on the
- * home's descriptor, and its answers reach that descriptor through the token
+ * A round a rank starts for answers it waits on owns one count on that
+ * rank's descriptor, and its answers reach that descriptor through the token
  * its messages carry (coherence.h): the INV invalidation round, whose
  * INVALIDATEs carry the round's token (its count taken just before its ack
  * count is armed, dropped by the ack that ends the round, after the finish),
  * and, where the home revokes the write right, the baton's tenure, whose
  * messages carry the home token (its count taken by the claim that lifts the
  * baton off zero, carried across every pop of the tenure, dropped by the
- * put-down that ends it).  An answer that finds the home retired takes the
- * round's counting step and nothing else, and the step that ends the round
- * drops the count.  Every ack of an INVALIDATE goes to the rank that sent
- * the INVALIDATE.
+ * put-down that ends it).  The invalidation round is the home's under the
+ * HOME read source and, under OWNER, the round of whichever rank holds the
+ * write grant, on that rank's cache.  An answer that finds the round's
+ * descriptor retired takes the round's counting step and nothing else, and
+ * the step that ends the round drops the count.  Every ack of an INVALIDATE
+ * goes to the rank that sent the INVALIDATE.
  *
  * Pairing oracle.  Each scenario builds a descriptor whose control block
  * carries the test's one reference and a counting deleter, drives the round
@@ -23,16 +25,30 @@
  * built from it, so every answer echoes the token its message carried.
  *
  * Scenarios.
- *   INV (every cell): a round ended by its last ack; acks on a retired home,
- *     which decrement without a finish, the last dropping the count; a round
- *     re-armed inside the finish, which takes its own count; the sweep's row
- *     for an armed round; under OWNER, the home's own copy retired
- *     inline, its ack counted inline through the round's token; a sharer's
+ *   INV (every cell): a round ended by its last ack; acks on a retired
+ *     descriptor, which decrement without a finish, the last dropping the
+ *     count; a round re-armed inside the finish, which takes its own count;
+ *     the sweep's row for an armed round; a sharer's
  *     ack, sent to the INVALIDATE's sender (a rank other than the block's
  *     home here) with the round's token, at once when the sharer holds no
  *     copy or purges a valid one, or, owed to a kill-marked fetch, kept with
  *     the sender's rank until the doomed reply sends it there, a later
  *     round's mark keeping its own sender's rank.
+ *   INV under the OWNER read source: those rounds run on a rank that is not
+ *     the block's home and holds the write grant, started by a writer's
+ *     release, whose record in its EDT's queue the round's finish closes:
+ *     the INVALIDATEs go to the ranks of that rank's list, which its grant
+ *     brought, and carry its token, the home's among them over the wire;
+ *     the release's hold is dropped by its record's continuation, at the
+ *     last ack; on a retired descriptor the last ack leaves the round held
+ *     and the record open, whose pin the queue's sweep releases; a release
+ *     of another EDT pushed on the armed round is covered by the round the
+ *     finish runs next, which serves the rank that read meanwhile; the
+ *     sweep's row counts an armed round on a rank that is not the home.  The
+ *     home's copy is a target like any other: the home, the block's creator,
+ *     ships the grant with its own rank in the trailer, and the owner's
+ *     INVALIDATE then purges the copy its create seeded and is acked over
+ *     the wire to the owner.
  *   VAL and INV where the home revokes: a tenure that pops nothing; a tenure
  *     ended by its CONFIRM; a tenure carried across a second pop (HOME:
  *     the next INVALIDATE; OWNER: the CONFIRM_ACK's piggyback); a CONFIRM
@@ -40,7 +56,12 @@
  *     the tenure; the sweep's row for a held baton; the home token riding
  *     the holder's GRANT_RESPONSE, given by the INVALIDATE or, under OWNER,
  *     the CONFIRM_ACK's piggyback, and the new owner's CONFIRM (the
- *     one-sided pairing included).
+ *     one-sided pairing included).  The holder word: each CONFIRM's flip
+ *     names the new owner and, under INV with the OWNER read source,
+ *     advances the word's number by one, which the home then sends on a
+ *     read's redirect; a tenure that pops nothing and a CONFIRM on a retired
+ *     home leave the word as it was; on every other cell the word is the
+ *     holder's rank and its number reads 0.
  *
  * PURE test: no arts_rt, no ports, no threads.
  */
@@ -81,6 +102,16 @@
 #endif
 #endif
 #include "utils/shared.c"
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* The rank that holds the write grant runs the invalidation round, and a
+ * release is a record in its EDT's queue, which is compiled in; the rank's
+ * end never begins here. */
+#define OWNER_ROUNDS 1
+#define ARTS_EDT_QUEUE_RANK_END() false
+#include "edt_queue.c"
+#else
+#define OWNER_ROUNDS 0
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,9 +216,7 @@ UNREACHED(arts_shared_ptr_t arts_route_table_install_or_get(
     arts_route_item_t *s, arts_shared_ptr_t cb, arts_guid_t k))
 UNREACHED(arts_shared_ptr_t arts_route_table_make_handle(void *o, arts_guid_t k,
                                                          arts_guid_kind_t kind))
-#if !defined(ARTS_VALIDITY_INV) || !defined(ARTS_READ_SOURCE_OWNER)
 UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t k))
-#endif
 UNREACHED(void arts_route_table_iterator_reset(arts_route_table_iterator_t *i,
                                                arts_route_table_t *t))
 UNREACHED(
@@ -199,11 +228,13 @@ UNREACHED(struct arts_db_buffer_s *arts_db_buf_install(
 UNREACHED(void arts_db_buf_bump_inplace(struct arts_db_cache_s *c, uint64_t v))
 UNREACHED(void arts_db_acquire_resolved(struct arts_edt_s *edt,
                                         unsigned int slot))
+#if !OWNER_ROUNDS
 UNREACHED(struct arts_cut_s *arts_edt_queue_open_frame_cut(
     arts_guid_t obj, enum arts_cut_site_e site))
 UNREACHED(bool arts_edt_queue_unit(struct arts_cut_s *cut))
 UNREACHED(void arts_edt_queue_continue(struct arts_cut_s *cut,
                                        arts_edt_queue_cont_t cont))
+#endif
 
 /* ---- the buffer plane: the slot is real, a landing is a heap stand-in ---- */
 
@@ -303,30 +334,33 @@ static struct {
 } g_sent[MAXSENT];
 static int g_nsent;
 
-static void capture(int rank, const char *message, unsigned int length) {
-  if (g_nsent == MAXSENT || length > sizeof(g_sent[0].buf)) {
+static void capture(int rank, const char *message, unsigned int length,
+                    const char *trailer, uint64_t size) {
+  if (g_nsent == MAXSENT || length + size > sizeof(g_sent[0].buf)) {
     fail("too many messages");
   }
   g_sent[g_nsent].rank = rank;
   g_sent[g_nsent].type =
       ((const struct arts_msg_header_s *)message)->message_type;
   memcpy(g_sent[g_nsent].buf, message, length);
+  if (size != 0u) {
+    memcpy(g_sent[g_nsent].buf + length, trailer, (size_t)size);
+  }
   g_nsent++;
 }
 
 void arts_transport_send_async(int rank, char *message, unsigned int length) {
-  capture(rank, message, length);
+  capture(rank, message, length, NULL, 0u);
 }
 
-/* GRANT_RESPONSE: its header is what the scenarios read; the trailing map is
- * the sender's to free. */
+/* GRANT_RESPONSE: its header, and behind it the trailer, which is the
+ * sender's to free. */
 void arts_transport_send_payload_async_free(int rank, char *message,
                                             unsigned int length, char *payload,
                                             unsigned int offset, uint64_t size,
                                             void (*free_fn)(void *)) {
   (void)offset;
-  (void)size;
-  capture(rank, message, length);
+  capture(rank, message, length, payload, size);
   free_fn(payload);
 }
 
@@ -415,18 +449,22 @@ static void db_deleter(void *p) {
   free(g_db);
 }
 
-/* home: the block's home descriptor of a block REQ made; otherwise REQ's
- * cache of it, a dependence's first touch.  The control block holds the
- * test's reference, which stands for the install's. */
-static void begin(const char *name, bool home) {
+/* home: the block's home descriptor of a block `creator` made (REQ, or the
+ * home itself, which then holds the write grant and its create's hold);
+ * otherwise REQ's cache of it, a dependence's first touch.  The control block
+ * holds the test's reference, which stands for the install's. */
+static void begin_as(const char *name, bool home, unsigned int creator) {
   g_scenario = name;
   arts_global_rank_id = home ? HOME : REQ;
   size_t sz = (sizeof(struct arts_db_s) + 63u) & ~(size_t)63u;
   g_db = (struct arts_db_s *)aligned_alloc(64, sz);
   memset(g_db, 0, sz);
   g_db->db_type = ARTS_DB;
-  arts_db_cache_init(&g_db->cache, GUID_SIZED, home ? SIZE : 0u,
-                     home ? ARTS_DB_INIT_HOME_RECV : ARTS_DB_INIT_STUB, REQ);
+  arts_db_init_kind_t kind = ARTS_DB_INIT_STUB;
+  if (home) {
+    kind = creator == HOME ? ARTS_DB_INIT_CREATOR_HOME : ARTS_DB_INIT_HOME_RECV;
+  }
+  arts_db_cache_init(&g_db->cache, GUID_SIZED, home ? SIZE : 0u, kind, creator);
   g_db->self_cb = arts_shared_make(g_db, db_deleter);
   arts_shared_set_tag(g_db->self_cb, (uint64_t)GUID_SIZED);
   g_deleted = 0;
@@ -435,6 +473,8 @@ static void begin(const char *name, bool home) {
   g_nedts = 0;
   g_expect_arg = NULL;
 }
+
+static void begin(const char *name, bool home) { begin_as(name, home, REQ); }
 
 /* The block's retire, as the route table's: its control block's tag goes. */
 static void retire(void) { arts_shared_set_tag(g_db->self_cb, 0u); }
@@ -480,32 +520,48 @@ static void acquire(arts_db_access_mode_t mode) {
   arts_handler_db_acquire(g_db, &a);
 }
 
+/* A GRANT_RESPONSE as its shipper sends it: the header, then the cell's
+ * trailer and nothing after it: a version map with no entry (its count field
+ * alone), or under INV with the OWNER read source one rank word per word of
+ * a rank list of the run, which the header counts, holding the shipper's
+ * list with the shipper. */
+struct grant_msg {
+  struct arts_msg_grant_response_packet_s hdr;
+#if OWNER_ROUNDS
+  struct arts_msg_rank_word_s words[1];
+#else
+  uint32_t map[2];
+#endif
+};
+/* The trailer of a grant `shipper` ships after serving the ranks of `served`,
+ * and the message's size. */
+static size_t grant_msg_trailer(struct grant_msg *m, unsigned int shipper,
+                                uint64_t served) {
+#if OWNER_ROUNDS
+  if ((arts_global_rank_count + 63u) / 64u != 1u) {
+    fail("the unit's grant carries one rank word");
+  }
+  m->hdr.trailer_count = 1u;
+  m->words[0].bits = served | ((uint64_t)1 << shipper);
+#else
+  (void)shipper;
+  (void)served;
+  m->hdr.trailer_count = 0u;
+#endif
+  return sizeof(*m);
+}
+
 #ifdef ARTS_VALIDITY_INV
 /* ===== the invalidation round ========================================== */
 
-#ifdef ARTS_READ_SOURCE_OWNER
-/* The home's own INVALIDATE checks that its descriptor is live, which it is
- * while its tag names the block. */
-bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t g) {
-  return h != NULL && arts_shared_tag(h) == (uint64_t)g;
-}
+/* The round of the rank the scenario plays: the home's under the HOME read
+ * source, the cache's under OWNER. */
+static struct arts_db_inv_round_s *the_round(void) {
+#ifdef ARTS_READ_SOURCE_HOME
+  return &g_db->round;
+#else
+  return &g_db->cache.round;
 #endif
-
-/* A data-less release of `releaser` reaching the home: the publish body
- * submits its entry to the round. */
-static void release_at_home(unsigned int releaser, uint64_t version) {
-  struct arts_db_publish_args_s a = {
-      .releaser = releaser,
-      .db_guid = GUID_SIZED,
-      .version = version,
-      .cut = 0u,
-      .data_size = 0u,
-      .rdzv_txid = 0u,
-      .rdzv_cookie = 0u,
-      .returns_grant = 0u,
-      .token = 0x7000u + releaser,
-  };
-  arts_handler_db_publish(g_db, &a);
 }
 
 /* The sharer's ack to the nth INVALIDATE, echoing its round token. */
@@ -526,11 +582,29 @@ static void ack(int nth) {
 }
 
 static uint32_t acks_out(void) {
-  return atomic_load_explicit(&g_db->round.round_acks, memory_order_relaxed);
+  return atomic_load_explicit(&the_round()->round_acks, memory_order_relaxed);
 }
 
 static uintptr_t round_word(void) {
-  return atomic_load_explicit(&g_db->round.round_queue, memory_order_relaxed);
+  return atomic_load_explicit(&the_round()->round_queue, memory_order_relaxed);
+}
+
+#ifdef ARTS_READ_SOURCE_HOME
+/* A data-less release of `releaser` reaching the home: the publish body
+ * submits its entry to the round. */
+static void release_at_home(unsigned int releaser, uint64_t version) {
+  struct arts_db_publish_args_s a = {
+      .releaser = releaser,
+      .db_guid = GUID_SIZED,
+      .version = version,
+      .cut = 0u,
+      .data_size = 0u,
+      .rdzv_txid = 0u,
+      .rdzv_cookie = 0u,
+      .returns_grant = 0u,
+      .token = 0x7000u + releaser,
+  };
+  arts_handler_db_publish(g_db, &a);
 }
 
 static void round_last_ack(void) {
@@ -607,27 +681,353 @@ static void round_swept(void) {
   end(0);
 }
 
-#ifdef ARTS_READ_SOURCE_OWNER
-/* Under OWNER the home's own copy is retired like any other: its
- * INVALIDATE runs inline on the home's descriptor, and so does its ack, which
- * reaches the round through the round's token the INVALIDATE was given. */
-static void round_home_sharer(void) {
-  begin("the home's own ack counts inline through the round's token", true);
-  arts_rank_bitset_set(&g_db->roster, HOME);
-  arts_rank_bitset_set(&g_db->roster, 1u);
-  release_at_home(3u, 1u);
-  if (count_sent(MSG_DB_INV_INVALIDATE) != 1 ||
-      count_sent(MSG_DB_INV_INVALIDATE_ACK) != 0 || acks_out() != 1u) {
-    fail("the home's own ack did not count inline");
+#endif /* ARTS_READ_SOURCE_HOME */
+
+#if OWNER_ROUNDS
+/* ---- the round of the rank that holds the write grant ---- */
+
+#define RANK_BIT(r) ((uint64_t)1 << (r))
+
+/* The EDTs whose queues hold the scenarios' release records, each with its
+ * install's count and its runnable phase's; an EDT and its queue block go at
+ * its last count. */
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt = NULL;
+#define QEDTS 2
+static struct arts_edt_s *g_qedt[QEDTS];
+static int g_qedt_freed[QEDTS];
+static void qedt_deleter(void *p) {
+  for (int i = 0; i < QEDTS; i++) {
+    if (p == g_qedt[i]) {
+      g_qedt_freed[i]++;
+      arts_edt_queue_free(g_qedt[i]->q);
+      free(p);
+      return;
+    }
+  }
+  fail("an EDT's deleter ran on another object");
+}
+static void qedt_begin(int i) {
+  g_qedt[i] = (struct arts_edt_s *)calloc(1, sizeof(*g_qedt[i]));
+  g_qedt[i]->edt_type = ARTS_EDT_CPU;
+  g_qedt[i]->self_cb = arts_shared_make(g_qedt[i], qedt_deleter);
+  (void)arts_shared_copy(g_qedt[i]->self_cb);
+  g_qedt_freed[i] = 0;
+}
+/* The EDT's last two counts go, the install's last. */
+static void qedt_counts_go(int i, bool phase) {
+  if (phase) {
+    arts_shared_ptr_t r = g_qedt[i]->self_cb;
+    arts_shared_release(&r);
+  }
+  if (g_qedt_freed[i] != 0) {
+    fail("an EDT went before its install's count");
+  }
+  arts_shared_ptr_t h = g_qedt[i]->self_cb;
+  arts_shared_release(&h);
+  if (g_qedt_freed[i] != 1) {
+    fail("an EDT's queue kept a count on it");
+  }
+}
+/* The EDT ends, every record of its queue closed: its END claim puts the
+ * runnable phase's count down. */
+static void qedt_end(int i) {
+  arts_current_edt = g_qedt[i];
+  bool never_cut = arts_edt_queue_end(g_qedt[i]->q);
+  arts_current_edt = NULL;
+  qedt_counts_go(i, never_cut);
+}
+/* The EDT as the run's end leaves it, a record still open: the queue's sweep
+ * releases what that record holds, its pin on the descriptor and its count on
+ * the EDT. */
+static void qedt_swept(int i) {
+  arts_edt_queue_sweep(g_qedt[i]->q);
+  qedt_counts_go(i, true);
+}
+
+/* The record the EDT's release left in its queue. */
+static struct arts_edt_queue_entry_s *release_record(int i) {
+  struct arts_edt_queue_entry_s *e =
+      g_qedt[i]->q == NULL
+          ? NULL
+          : atomic_load_explicit(&g_qedt[i]->q->first, memory_order_relaxed);
+  if (e == NULL || e->obj != GUID_SIZED ||
+      e->u.cut.site != ARTS_CUT_INV_ROUND) {
+    fail("a release left no round record on its block in its EDT's queue");
+  }
+  return e;
+}
+static bool release_open(int i) {
+  struct arts_edt_queue_entry_s *e = release_record(i);
+  return atomic_load_explicit(&e->u.cut.done, memory_order_relaxed) == 0u &&
+         atomic_load_explicit(&e->u.cut.due, memory_order_relaxed) == 1u &&
+         e->u.cut.q.held.pin != NULL;
+}
+static bool release_closed(int i) {
+  struct arts_edt_queue_entry_s *e = release_record(i);
+  return atomic_load_explicit(&e->stage, memory_order_relaxed) ==
+             ARTS_EDT_QUEUE_RETIRED &&
+         atomic_load_explicit(&e->u.cut.done, memory_order_relaxed) == 1u &&
+         e->u.cut.q.held.pin == NULL;
+}
+
+static uint64_t list(void) {
+  return atomic_load_explicit(&g_db->cache.served.words[0],
+                              memory_order_acquire);
+}
+static unsigned int holds(void) {
+  return atomic_load_explicit(&g_db->cache.writer_count, memory_order_acquire);
+}
+
+/* `writers` writers of REQ ask, once, and the grant arrives from the home,
+ * which served the ranks of `served`; the home's CONFIRM_ACK wakes them.
+ * REQ then holds the grant with their holds, its list the home and those
+ * ranks, without its own. */
+static void owner_takes_grant(uint64_t served, int writers) {
+  for (int w = 0; w < writers; w++) {
+    acquire(DB_MODE_RW);
+  }
+  if (count_sent(MSG_DB_GRANT_REQUEST) != 1) {
+    fail("the rank's writers did not ask once");
+  }
+  const struct arts_msg_grant_request_packet_s *w =
+      (const struct arts_msg_grant_request_packet_s *)sent(MSG_DB_GRANT_REQUEST,
+                                                           0);
+  struct grant_msg m;
+  memset(&m, 0, sizeof(m));
+  m.hdr.header.rank = HOME;
+  m.hdr.db_guid = w->db_guid;
+  m.hdr.data_size = SIZE;
+  m.hdr.rdzv_cookie = w->rdzv.cookie;
+  m.hdr.token = w->token;
+  m.hdr.home_token = FOREIGN_HOME_TOKEN;
+  size_t size = grant_msg_trailer(&m, HOME, served | RANK_BIT(REQ));
+  arts_handler_db_grant_response(&m, size);
+  const struct arts_msg_grant_confirm_packet_s *c =
+      (const struct arts_msg_grant_confirm_packet_s *)sent(MSG_DB_GRANT_CONFIRM,
+                                                           0);
+  struct arts_msg_grant_confirm_ack_packet_s ca;
+  memset(&ca, 0, sizeof(ca));
+  ca.db_guid = c->db_guid;
+  ca.token = c->token;
+  ca.new_owner_rank = ARTS_NO_PENDING_OWNER;
+  ca.new_owner_have = ARTS_GRANT_VERSION_NONE;
+  arts_handler_db_grant_confirm_ack(&ca);
+  if (g_wakes != writers || holds() != 1u + (unsigned int)writers ||
+      list() != (served | RANK_BIT(HOME))) {
+    fail("the rank does not hold the grant with its writers' holds and the "
+         "list its grant brought, without its own rank");
+  }
+}
+
+/* A writer's release of its hold, through the arm, as its EDT's. */
+static void owner_releases(int i) {
+  arts_current_edt = g_qedt[i];
+  arts_db_release_rw(&g_db->cache, NULL);
+  arts_current_edt = NULL;
+}
+
+/* The round's INVALIDATEs so far went to exactly the ranks of `targets`, one
+ * each, from this rank, and nothing was published to the home. */
+static void round_targeted(uint64_t targets) {
+  uint64_t seen = 0u;
+  for (int i = 0; i < g_nsent; i++) {
+    if (g_sent[i].type != MSG_DB_INV_INVALIDATE) {
+      continue;
+    }
+    const struct arts_msg_inv_invalidate_packet_s *inv =
+        (const struct arts_msg_inv_invalidate_packet_s *)g_sent[i].buf;
+    if ((seen & RANK_BIT(g_sent[i].rank)) != 0u || inv->header.rank != REQ ||
+        inv->db_guid != GUID_SIZED) {
+      fail("a rank was sent two INVALIDATEs, or one not this rank's");
+    }
+    seen |= RANK_BIT(g_sent[i].rank);
+  }
+  if (seen != targets) {
+    fail("the round's INVALIDATEs did not go to the ranks its list named");
+  }
+  if (count_sent(MSG_DB_PUBLISH) != 0 || count_sent(MSG_DB_PUBLISH_ACK) != 0) {
+    fail("a release published to the home");
+  }
+}
+
+/* The grant brought REQ a list of two ranks, the home among them.  Its
+ * writer's release runs REQ's round: an INVALIDATE to each, over the wire,
+ * with REQ's token, the list left empty, the record open and the hold still
+ * counted.  The first ack ends nothing; the last closes the record, whose
+ * continuation drops the hold, ends the round and drops its count. */
+static void owner_round_last_ack(void) {
+  begin("an owner's round ended by its last ack closes its release and "
+        "drops its count once",
+        false);
+  owner_takes_grant(RANK_BIT(2u), 1);
+  qedt_begin(0);
+  owner_releases(0);
+  round_targeted(RANK_BIT(HOME) | RANK_BIT(2u));
+  if (acks_out() != 2u || list() != 0u ||
+      count_sent(MSG_DB_INV_INVALIDATE_ACK)) {
+    fail("the round did not take its list and arm for its two acks, none "
+         "counted before it arrives");
+  }
+  if (!release_open(0) || holds() != 2u) {
+    fail("the release's record closed, or its hold went, before the round's "
+         "acks");
   }
   ack(0);
-  if (acks_out() != 0u || round_word() != 0u ||
-      count_sent(MSG_DB_PUBLISH_ACK) != 1) {
-    fail("the last ack did not finish the round");
+  if (round_word() == 0u || !release_open(0) || holds() != 2u) {
+    fail("the round ended before its last ack");
   }
+  ack(1);
+  if (acks_out() != 0u || round_word() != 0u || !release_closed(0) ||
+      holds() != 1u) {
+    fail("the last ack did not finish the round and close the release, "
+         "dropping its hold");
+  }
+  qedt_end(0);
+  end(1);
+}
+
+/* Acks on a retired descriptor take the counting step alone: the last drops
+ * the round's count and finishes nothing, so the round is left held and the
+ * release's record open, its hold still counted.  The record's pin is the
+ * queue's, which the end's sweep of the queue releases. */
+static void owner_round_retired(void) {
+  begin("acks on a retired owner decrement without a finish", false);
+  owner_takes_grant(RANK_BIT(2u), 1);
+  qedt_begin(0);
+  owner_releases(0);
+  retire();
+  ack(0);
+  if (acks_out() != 1u) {
+    fail("an ack on a retired owner took no step");
+  }
+  ack(1);
+  if (acks_out() != 0u || round_word() == 0u || !release_open(0) ||
+      holds() != 2u) {
+    fail("a retired owner's round was finished");
+  }
+  qedt_swept(0);
+  end(1);
+}
+
+/* Rank 3's read, redirected by the home to REQ, the holder: REQ records the
+ * reader in its list and serves it. */
+static void owner_serves(unsigned int reader) {
+  struct arts_db_inv_redirect_args_s a = {
+      .requester = reader,
+      .number = 1u,
+      .db_guid = GUID_SIZED,
+      .rdzv = {.addr = 0x2000u, .key = 2u, .txid = 0x77u, .cookie = 0x3000u},
+      .token = 0x9900u + reader,
+  };
+  int delivers = count_sent(MSG_DB_INV_DELIVER);
+  arts_handler_db_inv_redirect(g_db, &a);
+  if (count_sent(MSG_DB_INV_DELIVER) != delivers + 1 ||
+      (list() & RANK_BIT(reader)) == 0u) {
+    fail("the holder did not serve the redirected read and record its "
+         "reader");
+  }
+}
+
+/* A second writer's release reaches the round while it is armed: it is pushed
+ * and sends nothing.  The last ack's finish closes the first release, takes
+ * the second and runs its round, over the rank that read meanwhile, which
+ * arms again and takes a count of its own; the first round's count goes with
+ * its ack's frame.  The second round's ack closes the second release. */
+static void owner_round_rearmed(void) {
+  begin("an owner's round re-armed inside the finish takes its own count",
+        false);
+  owner_takes_grant(0u, 2);
+  qedt_begin(0);
+  qedt_begin(1);
+  owner_releases(0);
+  round_targeted(RANK_BIT(HOME));
+  owner_serves(3u);
+  owner_releases(1);
+  if (count_sent(MSG_DB_INV_INVALIDATE) != 1 || !release_open(0) ||
+      !release_open(1) || holds() != 3u) {
+    fail("a release behind the armed round ran a round of its own, or closed "
+         "before one covered it");
+  }
+  ack(0);
+  round_targeted(RANK_BIT(HOME) | RANK_BIT(3u));
+  if (!release_closed(0) || !release_open(1) || acks_out() != 1u ||
+      holds() != 2u || list() != 0u) {
+    fail("the finish did not close the first release and run the queued "
+         "release's round over the rank served since");
+  }
+  ack(1);
+  if (!release_closed(1) || round_word() != 0u || holds() != 1u) {
+    fail("the second round did not finish");
+  }
+  qedt_end(0);
+  qedt_end(1);
+  end(2);
+}
+
+/* The sweep's row for an armed round, on the cache of a rank that is not the
+ * block's home; the record's pin is the queue's sweep's. */
+static void owner_round_swept(void) {
+  begin("the sweep drops an armed round's count on a rank that is not the "
+        "home",
+        false);
+  owner_takes_grant(0u, 1);
+  qedt_begin(0);
+  owner_releases(0);
+  if (acks_out() != 1u || g_db->home_initialized) {
+    fail("the round did not arm on a cache that is no home");
+  }
+  arts_db_sweep_open_items(g_db, g_db->self_cb);
+  qedt_swept(0);
+  end(1);
+}
+
+/* The home's copy is a target of the owner's round like any other.  The
+ * home, the block's creator, holds the grant and the copy its create seeded;
+ * its writer releases and a revocation names REQ, so it ships, its own rank
+ * in the trailer and no other.  REQ's round then sends the home an INVALIDATE
+ * over the wire: the copy is purged and the ack leaves, over the wire, for
+ * REQ, the INVALIDATE's sender, with the round's token. */
+static uint32_t read_axis(void);
+static void sharer_acked(int nth, unsigned int to, uint64_t token);
+static void round_home_sharer(void) {
+  begin_as("the home's copy is retired by the owner's INVALIDATE over the "
+           "wire, acked to the owner",
+           true, HOME);
+  if (holds() != ARTS_GRANT_SEED_HOLDING || read_axis() != INV_RO_VALID) {
+    fail("the creator's home does not hold the grant and a valid copy");
+  }
+  arts_db_grant_release_commit(&g_db->cache);
+  struct arts_db_grant_invalidate_args_s inv = {
+      .db_guid = GUID_SIZED,
+      .new_owner_rank = REQ,
+      .new_owner_rdzv = {0, 0, 0, 0},
+      .new_owner_have = ARTS_GRANT_VERSION_NONE,
+      .new_owner_token = 0x9000u + REQ,
+      .home_token = arts_db_token(g_db),
+  };
+  arts_handler_db_grant_invalidate(g_db, &inv);
+  int i = sent_index(MSG_DB_GRANT_RESPONSE, 0);
+  const struct grant_msg *ship = (const struct grant_msg *)g_sent[i].buf;
+  if (g_sent[i].rank != (int)REQ || ship->hdr.trailer_count != 1u ||
+      ship->words[0].bits != RANK_BIT(HOME) || holds() != 0u) {
+    fail("the home did not ship the grant with its own rank, alone, in the "
+         "trailer");
+  }
+  if (read_axis() != INV_RO_VALID) {
+    fail("the ship retired the shipper's copy");
+  }
+  int before = g_nsent;
+  arts_handler_db_inv_invalidate(g_db, REQ, FOREIGN_ROUND_TOKEN);
+  if (read_axis() != INV_RO_IDLE) {
+    fail("the owner's INVALIDATE did not purge the home's copy");
+  }
+  if (g_nsent != before + 1) {
+    fail("the home's ack did not leave as one message");
+  }
+  sharer_acked(0, REQ, FOREIGN_ROUND_TOKEN);
   end(0);
 }
-#endif
+#endif /* OWNER_ROUNDS */
 
 /* ---- the sharer's ack ---- */
 
@@ -762,6 +1162,50 @@ static unsigned int holder(void) {
       atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed));
 }
 
+/* The holder word names `rank` after `flips` CONFIRMs of this home: where the
+ * word carries a number (INV under the OWNER read source) each flip advanced
+ * it by one from the 0 the descriptor starts with; elsewhere the word is the
+ * rank alone and its number reads 0. */
+static bool holder_is(unsigned int rank, unsigned int flips) {
+  unsigned int word =
+      atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed);
+#if OWNER_ROUNDS
+  return word == arts_db_holder_word(rank, flips) &&
+         arts_db_holder_rank(word) == rank &&
+         arts_db_holder_number(word) == flips;
+#else
+  (void)flips;
+  return word == rank && arts_db_holder_rank(word) == rank &&
+         arts_db_holder_number(word) == 0u;
+#endif
+}
+
+#if OWNER_ROUNDS
+/* A read request of `reader` at the home is sent on to the rank the word
+ * names, with the word's number. */
+static void redirected_with_number(unsigned int reader, unsigned int to,
+                                   unsigned int number) {
+  struct arts_db_inv_request_args_s a = {
+      .requester = reader,
+      .db_guid = GUID_SIZED,
+      .mode = DB_MODE_RO,
+      .rdzv = {.addr = 0x2000u, .key = 2u, .txid = 0x77u, .cookie = 0x3000u},
+      .token = 0x9900u + reader,
+  };
+  int before = g_nsent;
+  arts_handler_db_inv_request(g_db, &a);
+  const struct arts_msg_inv_redirect_packet_s *r =
+      (const struct arts_msg_inv_redirect_packet_s *)g_sent[g_nsent - 1].buf;
+  if (g_nsent != before + 1 ||
+      g_sent[g_nsent - 1].type != MSG_DB_INV_REDIRECT ||
+      g_sent[g_nsent - 1].rank != (int)to || r->requester != reader ||
+      r->number != number || r->token != 0x9900u + reader) {
+    fail("the home did not send the read on to the holder its word names, "
+         "with the word's number");
+  }
+}
+#endif
+
 static const struct arts_msg_grant_invalidate_packet_s *invalidate(int nth) {
   return (const struct arts_msg_grant_invalidate_packet_s *)sent(
       MSG_DB_GRANT_INVALIDATE, nth);
@@ -794,9 +1238,15 @@ static void tenure_pops_nothing(void) {
   /* The claim of a request an earlier tenure already served: it lifts the
    * baton off zero and finds the FIFO empty. */
   begin("a tenure that pops nothing drops its count at once", true);
+  if (!holder_is(REQ, 0u)) {
+    fail("the home does not start naming the block's creator, at number 0");
+  }
   arts_db_grant_request_arrived(&g_db->cache, g_db, 2u);
   if (baton() != 0u || g_nsent != 0) {
     fail("the empty tenure did not put the baton down at once");
+  }
+  if (!holder_is(REQ, 0u)) {
+    fail("a tenure that popped nothing changed the holder word");
   }
   end(0);
 }
@@ -807,9 +1257,16 @@ static void tenure_confirmed(void) {
   if (baton() != 1u || count_sent(MSG_DB_GRANT_INVALIDATE) != 1) {
     fail("the claim did not start the transfer");
   }
+#if OWNER_ROUNDS
+  redirected_with_number(3u, REQ, 0u);
+#endif
   confirm_round(0);
   if (baton() != 0u || holder() != 2u) {
     fail("the CONFIRM did not end the tenure");
+  }
+  if (!holder_is(2u, 1u)) {
+    fail("the CONFIRM's flip did not name the new owner, its number one "
+         "above the word's");
   }
 #ifdef ARTS_READ_SOURCE_OWNER
   const struct arts_msg_grant_confirm_ack_packet_s *ca =
@@ -819,6 +1276,9 @@ static void tenure_confirmed(void) {
       ca->token != requester_token(2u)) {
     fail("the plain CONFIRM_ACK is not the new owner's answer alone");
   }
+#endif
+#if OWNER_ROUNDS
+  redirected_with_number(3u, 2u, 1u);
 #endif
   end(0);
 }
@@ -854,6 +1314,13 @@ static void tenure_carried(void) {
   if (baton() != 0u || holder() != 3u) {
     fail("the last CONFIRM did not end the tenure");
   }
+  if (!holder_is(3u, 2u)) {
+    fail("the tenure's two flips did not leave the word naming its last "
+         "owner, its number advanced twice");
+  }
+#if OWNER_ROUNDS
+  redirected_with_number(2u, 3u, 2u);
+#endif
   end(0);
 }
 
@@ -865,6 +1332,9 @@ static void tenure_confirm_retired(void) {
   confirm_round(0);
   if (baton() != 0u || holder() != REQ || g_nsent != before) {
     fail("the CONFIRM on a retired home did more than put the baton down");
+  }
+  if (!holder_is(REQ, 0u)) {
+    fail("the CONFIRM on a retired home changed the holder word");
   }
   end(0);
 }
@@ -915,10 +1385,7 @@ static void new_owner_confirms(bool payload) {
   const struct arts_msg_grant_request_packet_s *w =
       (const struct arts_msg_grant_request_packet_s *)sent(MSG_DB_GRANT_REQUEST,
                                                            0);
-  struct {
-    struct arts_msg_grant_response_packet_s hdr;
-    uint32_t map[2];
-  } m;
+  struct grant_msg m;
   memset(&m, 0, sizeof(m));
   m.hdr.header.rank = HOME;
   m.hdr.db_guid = w->db_guid;
@@ -928,7 +1395,8 @@ static void new_owner_confirms(bool payload) {
   m.hdr.rdzv_cookie = w->rdzv.cookie;
   m.hdr.token = w->token;
   m.hdr.home_token = FOREIGN_HOME_TOKEN;
-  arts_handler_db_grant_response(&m, sizeof(m));
+  size_t size = grant_msg_trailer(&m, HOME, 0u);
+  arts_handler_db_grant_response(&m, size);
   if (payload) {
     pairing_fire();
   }
@@ -960,10 +1428,7 @@ static void piggyback_ships_home_token(void) {
   const struct arts_msg_grant_request_packet_s *w =
       (const struct arts_msg_grant_request_packet_s *)sent(MSG_DB_GRANT_REQUEST,
                                                            0);
-  struct {
-    struct arts_msg_grant_response_packet_s hdr;
-    uint32_t map[2];
-  } m;
+  struct grant_msg m;
   memset(&m, 0, sizeof(m));
   m.hdr.header.rank = HOME;
   m.hdr.db_guid = w->db_guid;
@@ -971,7 +1436,8 @@ static void piggyback_ships_home_token(void) {
   m.hdr.rdzv_cookie = w->rdzv.cookie;
   m.hdr.token = w->token;
   m.hdr.home_token = FOREIGN_HOME_TOKEN;
-  arts_handler_db_grant_response(&m, sizeof(m));
+  size_t size = grant_msg_trailer(&m, HOME, 0u);
+  arts_handler_db_grant_response(&m, size);
   const struct arts_msg_grant_confirm_packet_s *c =
       (const struct arts_msg_grant_confirm_packet_s *)sent(MSG_DB_GRANT_CONFIRM,
                                                            0);
@@ -1006,11 +1472,16 @@ static void piggyback_ships_home_token(void) {
 
 int main(void) {
 #ifdef ARTS_VALIDITY_INV
+#ifdef ARTS_READ_SOURCE_HOME
   round_last_ack();
   round_retired();
   round_rearmed();
   round_swept();
-#ifdef ARTS_READ_SOURCE_OWNER
+#else
+  owner_round_last_ack();
+  owner_round_retired();
+  owner_round_rearmed();
+  owner_round_swept();
   round_home_sharer();
 #endif
   sharer_acks_at_once();

@@ -105,15 +105,15 @@ Its skeleton:
 A release whose protocol awaits another node's answer (FLUSH's write-back,
 the ``HOME`` publish of VAL and INV, INV's invalidation round, a ``PURGE``
 hand-back of the grant) completes when the last of its answers has been
-handled.  Under ``FLUSH`` and under ``VAL`` or ``INV`` with ``HOME``, whichever
-the retention, the call does not wait for them, so it may return before the
+handled.  On no cell does the call wait for them, so it may return before the
 release has completed: the releasing EDT's later synchronizing operations and
 its later operations on the block (those listed in :ref:`the FLUSH section
 <flush_protocol>`) take effect only after it has, and an event the EDT
-satisfies therefore never exposes bytes the home has not acknowledged
-(rule (3)); under ``INV`` the home acknowledges only once the round has retired
-every copy the release made stale.  The one cell whose release awaits an answer
-and returns only after the release has completed is INV·RETAIN·OWNER.
+satisfies therefore never exposes bytes whose release has not completed
+(rule (3)); under ``INV`` a release completes only once its round has retired
+every copy the release made stale, which under ``HOME`` the home acknowledges
+and under ``OWNER`` the rank that holds the write grant sees for itself, the
+home being told nothing.
 Under ``EXCL`` with ``PURGE`` the call returns at once and nothing acknowledges
 the release: the home counts the releasing node's turn until the release's
 commit has arrived and its payload has landed, and admits no other access to
@@ -342,24 +342,36 @@ serves of the other's waiters differs per arm (the grant's bullet below).
 - A reader that arrives while its node can serve it, by its arm's test
   below, is served there and sends nothing.
 - Write permission that reaches the node, a grant, serves the writers parked
-  there.  On VAL, and on INV under the ``HOME`` read source, it also serves
+  there.  On VAL and on INV it also serves
   the readers parked on the node's read request at the moment it arrives (on
   VAL the request's own and those waiting for the one after it, on INV the
   fetch's), from the copy the grant brought (the node's own copy when it
   brought none because that was already current), before the writers parked
-  on the write request run.  It closes no request: the read request stays
+  on the write request run (under ``OWNER`` the grant installs before the
+  home confirms it, and its writers run once the home has answered the
+  confirmation).  It closes no request: the read request stays
   out, with nobody parked on it, until its own answer closes it, and that
-  answer serves none of the readers the grant served.  On INV under
-  ``OWNER`` and on EXCL a grant serves no reader: the readers parked on the
-  node's read request stay parked until that request's answer.
+  answer serves none of the readers the grant served.  On EXCL a grant serves
+  no reader: the readers parked on the node's read request stay parked until
+  that request's answer.
 - A node opens a write request only on finding that it holds no write grant
   (on EXCL, no write turn).  A writer that reaches a node holding the grant
   takes its turn there, and so does a writer that parked as the grant arrived,
   after the grant took the writers parked until then: the grant's own service,
   which looks for such writers again before it ends, or the writer itself,
   finding the grant held, serves it on the node, and no second request leaves.
-- The home answers a read request as a read request, with no step that
-  depends on the requesting node's write request.
+- On VAL and INV the home answers a read request as a read request and waits
+  for no EDT of any node to do it, whether an acquire, a start or a release,
+  nor for the answer to the requesting node's write request, with one
+  exception: under INV with the ``OWNER`` read source it holds a read that an
+  owner returned after it shipped the write right until the confirmation of
+  that shipment, a message the new owner sends once it has installed the right.
+  That shipment can be the one that answers the requesting node's own write
+  request, and it is no cycle: the node sends the confirmation as part of
+  installing the right, after serving the readers parked on its read request at
+  that moment and with no wait for an EDT, and the confirmation releases the
+  held read.  On EXCL the home answers a read request only in a read phase
+  (below).
 
 The arms differ in what serves a reader at its node and in what answers its
 read request:
@@ -371,10 +383,13 @@ read request:
   the request to; it brings no payload when the node's copy is already
   current.
 - **INV**: the node holds a valid copy or the write right (under ``OWNER``
-  once the home confirmed it) or, under ``HOME``, is the DB's home.  The
+  from its install, whether or not the home has confirmed it) or, under
+  ``HOME``, is the DB's home.  The
   answer is a copy from the home or, under ``OWNER``, from the holder the
   home redirects the request to, which sends the request back to the home
-  when it no longer has the bytes.  Under ``HOME`` a reader already parked on
+  when it has shipped the write right since, and the home redirects it again
+  (as soon as its holder word has moved on, else when the shipment's
+  confirmation flips it).  A reader already parked on
   the node's read request when the write right arrives is served by that
   arrival (see INV below).
 - **EXCL**: the node holds a write turn, a read grant or, under ``RETAIN``,
@@ -385,8 +400,10 @@ read request:
 
 On VAL and INV a parked reader therefore waits only for messages in flight
 and for the answer of the home, or of the node the home redirects the request
-to, neither of which waits for an EDT that can itself be waiting for an
-acquire.  Under ``HOME`` the home answers a read from its copy at once,
+to (under INV with ``OWNER``, when that node has shipped the write right
+meanwhile, for the home to redirect the request again, which is a message and
+its handler too), none of which waits for an EDT that can itself be waiting
+for an acquire.  Under ``HOME`` the home answers a read from its copy at once,
 whether or not the creating EDT has published, and a reader on the home node
 reads that copy with no request.  What such an early read returns is
 unspecified: a hand-off with no release or publication before it is outside
@@ -433,13 +450,16 @@ this rule means for each retention of EXCL:
 
 No write request can trail a legal destroy: its writers are still parked
 until its grant, and a destroy issued while an acquire is pending is a
-program error.  Nor can a read request on EXCL or on INV under the ``OWNER``
-read source, whose readers are still parked until its answer, or a fetch on
-FLUSH, whose one acquirer is.  On VAL, and on INV under the ``HOME`` read
-source, one can: a read request whose readers the arrival of the node's write
+program error.  Nor can a read request on EXCL, whose readers are still parked
+until its answer, or a fetch on FLUSH, whose one acquirer is.  On VAL and on
+INV one can: a read request whose readers the arrival of the node's write
 permission served is still out, with nobody parked on it, and stays out until
 its own answer closes it; the node's answer to the destroy waits for that
-close.
+close.  Under INV with ``OWNER`` a read request can also be one the home holds,
+when a holder returned it after it shipped the write right: it waits at the
+home for the confirmation of the shipment under way.  The node's answer to the
+destroy waits for it as for any such request, so the destroy's round ends only
+after the read was answered, and none is held when the round ends.
 On VAL and INV a read request that reaches the home after the retire (the
 home node's own request included), or a hop of one the home took in (under
 ``OWNER`` a redirect or, on INV, a holder's bounce) that finds the DB torn
@@ -447,7 +467,7 @@ down is answered with a message that names the block, and the requester
 judges it.  A request that readers are
 parked on, which only a program outside the destroy contract produces, ends
 the run there, with an error naming the block.  A request that nobody is
-parked on, which a legal destroy leaves on VAL and on INV under ``HOME`` as
+parked on, which a legal destroy leaves on VAL and on INV as
 above, is closed with no error, and the node's answer to the destroy follows.
 Every other request or hop of the three arms that finds no block ends the run
 at the rank that meets it, with an error naming the block, as a write request
@@ -608,16 +628,18 @@ copy is the permission to read it, so a repeated read on that node is a pure
 local load with no message, no atomic update, and no version comparison; a
 copy dies exactly one way, when an invalidation arrives. In exchange, every RW
 release, and every ``arts_db_publish``, completes only after an *invalidation
-round* covering it has closed: the home snapshots its sharer roster (one bit
-per node, set before a copy is served, so it safely over-approximates who
-might hold one), multicasts an invalidation, and collects an acknowledgment
-from every target; concurrent releases may be covered by one round. On a run
+round* covering it has closed: the rank that runs the rounds snapshots its
+list of the nodes that may hold a copy (one bit per node, set before a copy is
+served, so it safely over-approximates who might hold one), multicasts an
+invalidation, and collects an acknowledgment from every target; concurrent
+releases may be covered by one round. On a run
 of one rank no other node can hold a copy, so neither runs a round. Write
 ownership is the same migrating grant VAL uses, and the sharer plane is
 deliberately **version-free** — a versioned sharer plane would already be
-halfway to VAL. Under ``HOME`` each of them additionally sends the payload to
-the home from any other node, which then serves reads, and the call does not
-wait for the round: the home acknowledges the release once the round has
+halfway to VAL. Under ``HOME`` the home keeps that list, its sharer roster, and
+runs the rounds; each release or publish additionally sends the payload to the
+home from any other node, which then serves reads, and the call does not wait
+for the round: the home acknowledges the release once the round has
 retired every copy the release made stale, and the releasing EDT's later
 synchronizing operations and its later operations on the block take effect
 only after that acknowledgement has been handled and, under ``PURGE``, when
@@ -636,37 +658,99 @@ operations held behind each of them, those of other EDTs on the rank
 included.  A release or publish of a block with no bytes sends nothing under
 ``HOME`` and no round covers it: it has completed when its call returns or,
 under ``PURGE`` when the release hands the write right back, when the answer
-to the hand-back has been handled.  Under ``OWNER`` the round request is
-control-only and the home is a pure directory that registers readers and
-redirects them to the owner; the call returns only after the round has
-retired every copy the release made stale.
+to the hand-back has been handled.
+
+Under ``OWNER`` the list and the rounds belong to the rank that holds the
+write grant, the owner.  The home is a pure directory: it names the owner,
+with a number that each migration of the grant advances, redirects reads to
+it and holds the ones an owner returns, and it keeps no list of copies (it
+notes the nodes that ask for the block only so that a destroy reaches every
+cache).  The owner records every node it serves a copy to before it serves it,
+so its list over-approximates who may hold one.  A release or a publish bumps
+the version of the owner's buffer and joins the round of the owner's own rank,
+which snapshots that list, sends an invalidation to each node on it and
+collects their acknowledgments, and the home is told nothing: the call
+returns, and the releasing EDT's later synchronizing operations and its later
+operations on the block (those listed in :ref:`the FLUSH section
+<flush_protocol>`) take effect only after the round covering the release has
+retired every copy the list named.  The hand-on of the write right that a
+revocation asks of a release follows the round too, so the right never leaves
+ahead of it.  A target acknowledges to the owner when it has retired its copy
+(or holds none) or, when its own read of the block is still on its way, after
+that read's answer has served the readers parked on it.  A round that finds no copy on the list
+is finished by the thread that ran it; any other is finished by the progress
+thread that handles its last acknowledgment, and the thread that finishes a
+round runs the operations held behind each release the round covers, those of
+other EDTs on the rank included.
+
+A migration of the write right takes it from the owner to the node that asked,
+owner to owner without passing through the home, with the payload unless the
+new owner's copy is the current one or the block has no bytes to send, and
+with the owner's list as a trailer on the grant's answer: one word for each 64
+ranks of the run, the old owner's own rank added, since its copy is a sharer's
+from then on.  The new owner installs the grant, serves the readers parked on
+its fetch, merges the trailer into its own list (a node it already lists stays
+listed), takes its own rank out of the list and confirms the migration to the
+home.  The home advances the holder word's number, redirects the reads it
+holds to the new owner and answers the confirmation, and the new owner's
+writers run once that answer has arrived; the new owner's first round retires
+every copy on the merged list.
+
+A read that the node cannot serve takes three messages, the node's request to
+the home, the home's redirect to the owner its holder word names (with the
+word's number) and the owner's answer, fewer when two of the three ranks are
+one; the owner records the node on its list and answers from its bytes as they
+are, while it holds the write right, whether or not the home has confirmed
+it.  An owner that has shipped the right since the redirect was sent returns
+the read to the home, with the number the redirect carried, which is up to two
+messages more.  The home redirects a returned read again, to the owner its
+holder word then names, when that word differs from the owner and number the
+read came back with; otherwise the shipment the owner began is still to be
+confirmed, and the home holds the read until the confirmation flips the holder
+word, then redirects it to the new owner (in the confirmation's handler, or in
+the handler that held the read when the flip came in between).  What the home
+waits for is that confirmation, a message and its handler, and the shipment it
+confirms may be the one that brings the grant to the reading node itself.  The
+number is 15 bits wide: the design assumes that a returned read does not stay
+in flight across 32,768 migrations of its block.
+
+A reader on this cell is served by its node's own copy (a valid copy, or the
+write right held), by the arrival of the node's write permission while the
+reader is parked, or by the answer to the node's fetch, which the owner the
+home last redirected the request to sends, whether the home redirected it on
+the request, again when a return found the word moved on, or when a
+confirmation released the read it held.  A read the program has not ordered
+after a release of the block takes whatever copy it meets, the node's or the
+owner's live buffer, which the owner's writers may be writing, and its value
+is unspecified.  A release sends two messages for each node on the owner's
+list, an invalidation and its acknowledgment, and none when the list is empty.
 
 Request combining on INV is one fetch per DB and rank.  A read acquire that
 the node cannot serve (by the test above) parks on the fetch that is out, or
 opens one, whether or not the node's write request is out; the answer to the
 fetch serves the readers parked on it and closes it, leaving the copy valid
 until an invalidation retires it (a fetch that an invalidation round met while
-it was out serves its readers once and leaves no copy).  Under ``HOME`` the
+it was out serves its readers once and leaves no copy).  The
 write permission that answers the write request also serves the readers parked
 on the fetch at the moment it arrives, in one step and from the copy it
 brought (the node's own copy when it brought none because that was already
-current): before the writers parked on the write request are woken.  No
+current): before the writers parked on the write request are woken (under
+``OWNER`` the permission installs before the home confirms it, and the
+writers wake at the answer to the confirmation).  No
 release that a parked reader is ordered after is newer than that copy, so a
 reader the permission serves misses no release it is ordered after.  It reads
 the node's live buffer, as a reader that arrives while the node holds the
 permission does.  The fetch stays out and is closed by its own answer, which
 serves none of the readers the permission served: it serves those that parked
 after the permission served, installs its bytes only where they are newer than
-the node's own copy, and closes the fetch.  Under ``OWNER`` the write
-permission serves no reader: the readers parked on the fetch wait for its
-answer.
+the node's own copy, and closes the fetch.
 
-A reader that arrives while the node holds the write right or a valid copy
+A reader that arrives while the node holds the write right (under ``OWNER``
+from its install, whether or not the home has confirmed it) or a valid copy
 (or, under ``HOME``, is the block's home) is served from the node's copy and
-sends nothing.  Any other reader parks on the fetch, or opens it.  Under
-``OWNER`` the answer to the fetch serves it.  Under ``HOME`` it is served by
-whichever comes first, the answer to the fetch or a write permission that
-reaches the node while it is still parked: a reader the permission found
+sends nothing.  Any other reader parks on the fetch, or opens it, and is
+served by whichever comes first, the answer to the fetch or a write permission
+that reaches the node while it is still parked: a reader the permission found
 parked is served by the permission, one that the fetch's answer took before is
 served by that answer, and one that parks after the permission served, because
 its test for the right ran before the permission was installed or because it
@@ -681,8 +765,8 @@ newer, over which an answer stamped no later installs nothing (a block with
 no bytes has no buffer, and no bytes to miss), and another
 node's release completes only after the answer to a fetch its invalidation
 round found out has served that fetch's readers.  A program can observe what
-the permission leaving the node means for each retention of INV under
-``HOME``:
+the permission leaving the node means for each retention of INV (the ``OWNER``
+read source has ``RETAIN`` alone):
 
 - Under ``PURGE`` the right goes back to the home when the node's last write
   hold is released, so a reader that arrives once it has gone back, while the
@@ -985,12 +1069,17 @@ Where does coherence bookkeeping live?
 * **Fixed home** (all current arms) — each DB has a designated home rank
   (set at creation; encoded in the GUID rank field). The home holds the
   authoritative directory entry (VAL: grant directory; INV: grant
-  directory + sharer roster; EXCL: ``lock_state``; FLUSH: the canonical
+  directory, plus the sharer roster under ``HOME`` and, under ``OWNER``, the
+  holder word — the owner's rank and a number that each migration advances,
+  sent on a redirect and compared with the number a returned read echoes,
+  never deciding whether a copy is valid — and the reads held for a
+  confirmation; EXCL: ``lock_state``; FLUSH: the canonical
   payload itself — the home line). Simple and
   predictable; the home can become a hot-spot for highly shared DBs.
 * **Migratory owner** (the current ``OWNER`` read source:
   {VAL,INV}·RETAIN·OWNER and EXCL·RETAIN·OWNER) — the
-  payload (and, under VAL, the per-rank serving ledger) migrates with the
+  payload (and, under VAL, the per-rank serving ledger; under INV, the list of
+  the ranks the owner served, which its rounds retire) migrates with the
   write grant; the home keeps only directory state and forwards requesters.
   Full pointer-forwarding migration (home consulted only on miss) remains
   roadmap.

@@ -227,6 +227,19 @@ uint64_t arts_db_destroy_charge(struct arts_db_s *db) {
   return arts_db_token(db);
 }
 
+/* The arm's step at the round's end, before the drop.  Under INV·OWNER the
+ * home holds no read then: a held read waits for the CONFIRM of a shipment
+ * under way, which a legal destroy follows, and the drain that redirects it
+ * comes before the answer of its request, which the requester's destroy
+ * answer waits for, and so before the unit this end read. */
+static inline void destroy_end_arm_step(struct arts_db_s *db) {
+  (void)db;
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  assert(arts_lf_stack_empty(&db->bounced) &&
+         "a destroy round ends with a read held at the home");
+#endif
+}
+
 void arts_db_destroy_finish(struct arts_db_s *db) {
   uint32_t was = atomic_fetch_sub_explicit(&db->destroy_round.due, 1u,
                                            memory_order_acq_rel);
@@ -247,6 +260,7 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
    * destroy_round_ended, the release that publishes the round's end where
    * ARTS_DEBUG_LANDING_BALANCE counts the rounds. */
   assert(db->db_type == ARTS_DB && "a destroy round is a coherent block's");
+  destroy_end_arm_step(db);
   arts_guid_t name = db->cache.db_guid;
   arts_db_axis_drop(db, 1u);
   arts_db_name_give(name);

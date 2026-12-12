@@ -203,7 +203,7 @@ void arts_db_cache_destructor(struct arts_db_cache_s *cache) {
 
 void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
                        unsigned int nranks) {
-  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder),
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder, 0u),
                         memory_order_relaxed);
   arts_home_grantreq_queue_init(&db->pending_rw);
   atomic_store_explicit(&db->grant_baton, 0u, memory_order_relaxed);

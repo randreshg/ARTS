@@ -44,7 +44,11 @@
  * GRANT_RESPONSE sender (arts_db_send_grant_response) all live in
  * coherence/grant.c, shared by HOME and OWNER. */
 
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+/* Every cell that publishes at a release: VAL and INV under the HOME read
+ * source.  Under OWNER a release publishes nothing; the dispatcher refuses
+ * the publish messages there. */
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
+    defined(ARTS_READ_SOURCE_HOME)
 void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
                           uint64_t data_size, uint64_t rdzv_txid,
                           uint64_t rdzv_cookie, bool return_grant) {
@@ -61,9 +65,6 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
   p.rdzv_cookie = rdzv_cookie;
   p.flags = return_grant ? ARTS_PUBLISH_FLAG_GRANT_RETURN : 0ULL;
   p.token = arts_db_token(db);
-/* The publish body exists only in arms that publish at a release; VAL under
- * OWNER publishes nothing, so its local-hit branch is compiled out with it. */
-#if !defined(ARTS_READ_SOURCE_OWNER) || defined(ARTS_VALIDITY_INV)
   /* Local hit: the home is this rank, whose one descriptor of the block is
    * the releaser's own, so the publish body runs on it. */
   if (home_rank == arts_global_rank_id) {
@@ -86,7 +87,6 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
     arts_db_on_self(db, "MSG_DB_PUBLISH", arts_handler_db_publish, &args);
     return;
   }
-#endif
   /* Remote: the packet is control-only in every phase — announce
    * (data_size>0, txid 0), commit (txid set), or a data-less ordering round
    * (data_size 0).  The dirty payload itself travels one-sided (the publish
@@ -94,7 +94,7 @@ void arts_send_db_publish(struct arts_db_s *db, uint64_t version, uint64_t cut,
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 
-#endif /* arms that publish at a release */
+#endif /* cells that publish at a release */
 
 /* PUBLISH_CTS — home → releaser: the home's stable buffer, advertised in
  * place, as the landing for an announced dirty publish (a HOME payload publish
@@ -121,12 +121,12 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
 #endif /* a HOME payload publish */
 
 /* PUBLISH_ACK answers a publish flight — the HOME read source's payload
- * publish, and INV·OWNER's control-only request for its invalidation round —
- * and, under PURGE, a grant return sent on its own.  VAL·OWNER publishes
- * nothing at a release (ownership moves owner→owner), so it never sends or
- * receives PUBLISH_ACK and its dispatcher refuses the wire message. */
+ * publish — and, under PURGE, a grant return sent on its own.  Under OWNER a
+ * release publishes nothing (ownership moves owner to owner, and INV's round
+ * runs at the owner), so its cells never send or receive PUBLISH_ACK and
+ * their dispatchers refuse the wire message. */
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
-    (!defined(ARTS_READ_SOURCE_OWNER) || defined(ARTS_VALIDITY_INV))
+    defined(ARTS_READ_SOURCE_HOME)
 void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
                               uint64_t cut, uint64_t version, bool credit,
                               uint64_t token) {

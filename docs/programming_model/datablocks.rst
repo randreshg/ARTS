@@ -219,6 +219,11 @@ destroyer other than through its own completion releases first:
 
    arts_db_release(db_guid);
 
+The call returns without waiting for another rank, whichever coherence
+protocol the build runs.  Where a release awaits an answer, the EDT's later
+synchronizing operations and its later operations on the block take effect only
+once the release has completed (:ref:`the OCR contract <ocr_contract>`).
+
 An EDT that holds a block for writing (an ``RW`` dependence or its create's
 hold) and only reads it from some point on can publish its writes there and
 keep reading: :c:func:`arts_db_downgrade_release` runs the hold's write release
@@ -235,8 +240,8 @@ races, and its value is unspecified.  The read hold ends as any hold does,
 by :c:func:`arts_db_release`, by the EDT's own :c:func:`arts_db_destroy`, or
 at the EDT's end.  The call acts on the holds of the EDT running on the
 calling thread (from functions its body calls on that thread too), and,
-being a release, may block the worker as a release may (on which protocols:
-:ref:`the OCR contract <ocr_contract>`):
+being a release, returns without waiting for another rank, as a release does
+(what its later operations wait for: :ref:`the OCR contract <ocr_contract>`):
 
 .. code-block:: c
 
@@ -263,8 +268,8 @@ program that depends on what such a reader reads has the EDT write, after the
 call, only locations that reader does not read.  The three entries differ in
 what the EDT keeps: a release keeps nothing, a downgrade keeps the read half,
 a publish keeps both.  The call acts on the holds of the EDT running on the
-calling thread (from functions its body calls on that thread too) and may
-block the worker as a release may:
+calling thread (from functions its body calls on that thread too) and returns
+without waiting for another rank, as a release does:
 
 .. code-block:: c
 
@@ -326,10 +331,10 @@ its home, and its name, to the process exit.  A release message sent before the
 destroy may still reach the home after it, since nothing orders the delivery
 of the two messages; the runtime absorbs it.
 No write request can follow a legal destroy, under any coherence protocol,
-and no read request but one of VAL's and of INV's under the HOME read source:
+and no read request but one of VAL's and of INV's:
 a write request's writers wait for its grant and a read request's readers for
 its own answer, so either is out only while an acquisition is pending.  Under
-VAL, and under INV with the HOME read source, the arrival of a node's write
+VAL and under INV, the arrival of a node's write
 permission serves the readers parked on the node's read request, which then
 stays out with nobody waiting on it until its own answer closes it, so a
 legal destroy can meet it.  The runtime closes such a request with no error,

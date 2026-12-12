@@ -131,14 +131,14 @@ Execution Guarantees
 - An EDT runs **exactly once** (or not at all if destroyed before firing).
 - The runtime does **not** preempt a running EDT.
 - A CPU EDT's body **runs to completion on the worker thread that starts it**:
-  the runtime never switches its stack or moves it to another thread. A call
-  the body makes may wait on that thread (on the protocols whose release
-  awaits an answer inside the call, which :ref:`the OCR contract
-  <ocr_contract>` names, a data-block release, downgrade or publish waits
-  until the home has answered, and a data-block create whose home is another
-  rank waits for its home on every protocol; a shutdown ends the process
-  around the wait);
-  none runs another body or leaves the thread. A GPU EDT's
+  the runtime never switches its stack or moves it to another thread. The one
+  call the body makes that waits on that thread is a data-block create whose
+  home is another rank, which waits for its home on every protocol (a
+  shutdown ends the process around the wait); a data-block release, downgrade
+  or publish returns without waiting for another rank, and the EDT's later
+  synchronizing operations and its later operations on the block take effect
+  once the release has completed (:ref:`the OCR contract <ocr_contract>`).
+  No call runs another body or leaves the thread. A GPU EDT's
   releases of its dependences, after its kernel, run on the CUDA callback
   thread.
 - No runtime call runs another EDT's body inline: a call that makes an EDT

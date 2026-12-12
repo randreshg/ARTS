@@ -7,7 +7,9 @@
  * on the request as it came and sends no GONE.  GONE itself reaches its
  * handler as it came.  On INV an INVALIDATE runs its handler on the block it
  * names with the packet's sender, the rank every ack of the INVALIDATE goes
- * to, and the round's token.
+ * to, and the round's token; it resolves its block as a message that is no
+ * read request does, by the resolve that ends the run on a miss, under its
+ * own name, and is never answered GONE.
  *
  * Each read request and hop the cell dispatches is driven through the
  * dispatcher's one entry point with a whole packet whose token and cookie
@@ -15,10 +17,17 @@
  * the owner's SNAPSHOT_REDIRECT, which the home sent on (VAL·OWNER),
  * INV_REQUEST (INV) and, under INV·OWNER, a holder's bounce of one, whose
  * requester is the subject it names and not its sender, and the holder's
- * INV_REDIRECT.  For each: a miss and a hit, and but for the bounce a miss of
- * a request that advertised no landing.  A holder bounces only a request for
- * a block with bytes, which advertises a landing on a run of several ranks,
- * and the bounce forwards it verbatim, so no bounce carries cookie 0.
+ * INV_REDIRECT.  For each: a miss and a hit, and a miss of a request that
+ * advertised no landing, a bounce's included: a holder that shipped the write
+ * grant returns every redirect it then meets, a zero-size block's too, whose
+ * request advertised none, and the bounce forwards what the redirect carried.
+ *
+ * Under INV·OWNER the home tells a bounce from a first request and compares
+ * the holder and the holder number it carries, so the bodies receive those
+ * as the packets carry them: a first request reaches its body as no bounce; a
+ * bounce as one, with its sender as the holder that returned it and with the
+ * number its flags echo above the bounce flag, all fifteen bits of it; a
+ * redirect with the number its packet names.
  *
  * PURE test: the dispatcher compiled in; the route table's lookup, the
  * block's resolve, the GONE sender and every handler stubbed.  No arts_rt, no
@@ -110,6 +119,13 @@ static int g_bodies;
 static void *g_body_item;
 static unsigned int g_body_requester;
 static uint64_t g_body_token, g_body_cookie;
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* What the request's and the redirect's bodies received of the holder's
+ * return: whether the request is a bounce, the rank that returned it and the
+ * holder number. */
+static bool g_body_bounce;
+static unsigned int g_body_bouncer, g_body_number;
+#endif
 static void body_ran(void *item, unsigned int requester, uint64_t token,
                      uint64_t cookie) {
   g_bodies++;
@@ -136,12 +152,18 @@ void arts_handler_db_inv_request(void *item_v, void *args_v) {
   const struct arts_db_inv_request_args_s *a =
       (const struct arts_db_inv_request_args_s *)args_v;
   body_ran(item_v, a->requester, a->token, a->rdzv.cookie);
+#ifdef ARTS_READ_SOURCE_OWNER
+  g_body_bounce = a->bounce;
+  g_body_bouncer = a->bouncer;
+  g_body_number = a->number;
+#endif
 }
 #ifdef ARTS_READ_SOURCE_OWNER
 void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
   const struct arts_db_inv_redirect_args_s *a =
       (const struct arts_db_inv_redirect_args_s *)args_v;
   body_ran(item_v, a->requester, a->token, a->rdzv.cookie);
+  g_body_number = a->number;
 }
 #endif
 
@@ -150,16 +172,17 @@ void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
 static bool g_invalidating;
 static int g_resolves, g_invalidates;
 static arts_guid_t g_resolved;
+static bool g_resolved_as_invalidate;
 static void *g_inv_db;
 static unsigned int g_inv_rank;
 static uint64_t g_inv_token;
 arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what) {
-  (void)what;
   if (!g_invalidating) {
     fail("a message other than an INVALIDATE resolved its block");
   }
   g_resolves++;
   g_resolved = guid;
+  g_resolved_as_invalidate = strcmp(what, "MSG_DB_INV_INVALIDATE") == 0;
   return HANDLE;
 }
 void arts_handler_db_inv_invalidate(struct arts_db_s *db,
@@ -213,12 +236,10 @@ UNREACHED(void arts_handler_db_grant_invalidate(void *i, void *a))
 UNREACHED(void arts_handler_db_grant_confirm_ack(
     struct arts_msg_grant_confirm_ack_packet_s *p))
 #endif
-#if defined(ARTS_VALIDITY_INV) || defined(ARTS_READ_SOURCE_HOME)
+#ifdef ARTS_READ_SOURCE_HOME
 UNREACHED(void arts_handler_db_publish(void *i, void *a))
 UNREACHED(void arts_handler_db_publish_ack(
     const struct arts_db_publish_ack_args_s *a))
-#endif
-#ifdef ARTS_READ_SOURCE_HOME
 UNREACHED(void arts_db_publish_cleared(struct arts_cut_s *c))
 UNREACHED(bool arts_edt_queue_cts_unit(struct arts_cut_s *c))
 #endif
@@ -239,6 +260,10 @@ UNREACHED(void arts_handler_db_inv_invalidate_ack(
 #define GUID ((arts_guid_t)0x4507997673883584ull)
 #define TOKEN ((uint64_t)0x7e57001100ull)
 #define COOKIE ((uint64_t)0xc00c1e2200ull)
+/* Holder numbers: the bounce's, every bit of the fifteen set, and the
+ * redirect's, its top and bottom bits set. */
+#define BOUNCE_NUMBER 0x7FFFu
+#define REDIRECT_NUMBER 0x4001u
 
 /* A landing as a requester advertises it; none when `landing` is false. */
 static struct arts_msg_rdzv_landing_s advertised(bool landing) {
@@ -354,12 +379,25 @@ static void inv_request(const char *name, bool found, bool landing,
   p.header.rank = bounce ? OTHER : REQ;
   p.db_guid = GUID;
   p.mode = (uint16_t)DB_MODE_RO;
-  p.flags = bounce ? ARTS_INV_REQ_BOUNCE : 0u;
+  p.flags = bounce ? (uint16_t)(ARTS_INV_REQ_BOUNCE |
+                                (BOUNCE_NUMBER << ARTS_INV_REQ_NUMBER_SHIFT))
+                   : 0u;
   p.requester = REQ;
   p.rdzv = advertised(landing);
   p.token = TOKEN;
   arts_transport_dispatch_packet(&p.header);
   if (found) {
+#ifdef ARTS_READ_SOURCE_OWNER
+    if (g_bodies == 1 && g_body_bounce != bounce) {
+      fail(bounce ? "a holder's bounce reached its body as a first request"
+                  : "a first request reached its body as a holder's bounce");
+    }
+    if (g_bodies == 1 && bounce &&
+        (g_body_bouncer != OTHER || g_body_number != BOUNCE_NUMBER)) {
+      fail("the body did not receive the bounce's sender as the holder that "
+           "returned it, with the number its flags echo");
+    }
+#endif
     body_served(REQ);
   } else {
     answered_gone(REQ, landing ? COOKIE : 0u);
@@ -387,6 +425,10 @@ static void inv_invalidate(void) {
       g_inv_db != &g_object || g_releases != 1) {
     fail("the INVALIDATE did not run its handler once on the block it names");
   }
+  if (!g_resolved_as_invalidate || g_lookups != 0) {
+    fail("the INVALIDATE did not resolve its block under its own name, by "
+         "the resolve whose miss ends the run");
+  }
   if (g_inv_rank != OTHER || g_inv_token != TOKEN) {
     fail("the handler was not handed the INVALIDATE's sender and token");
   }
@@ -407,10 +449,14 @@ static void inv_redirect(const char *name, bool found, bool landing) {
   p.header.rank = HOME;
   p.db_guid = GUID;
   p.requester = REQ;
+  p.number = REDIRECT_NUMBER;
   p.rdzv = advertised(landing);
   p.token = TOKEN;
   arts_transport_dispatch_packet(&p.header);
   if (found) {
+    if (g_bodies == 1 && g_body_number != REDIRECT_NUMBER) {
+      fail("the body did not receive the holder number the redirect names");
+    }
     body_served(REQ);
   } else {
     answered_gone(REQ, landing ? COOKIE : 0u);
@@ -472,6 +518,9 @@ int main(void) {
   inv_request("a holder's bounce that finds no block is answered GONE to its "
               "subject",
               false, true, true);
+  inv_request("a holder's bounce with no landing that finds no block is "
+              "answered GONE with cookie 0",
+              false, false, true);
   inv_request("a holder's bounce that finds its block runs its body", true,
               true, true);
   inv_redirect("a redirect that finds no block is answered GONE to its reader",

@@ -20,20 +20,18 @@
  *      drain, after the walk.
  *
  *   3. Release path and the PUBLISH_ACK.  Wait/wake mechanism: a releaser
- *      opens a cut record, in its own frame or in its EDT's queue, and
- *      registers a {version, record} waiter node on the cache (and, when it
- *      claims the flight, a gate node at the flight's stamp), each node one
- *      unit of the record; at most one
- *      publish flight is in the air per (DB, rank), and its final PUBLISH_ACK
- *      takes the unit of every node whose version that flight covers.  The
- *      announce leg's CTS is matched by pointer identity instead: the
- *      record's address rides the packet and is echoed back, and the CTS
- *      takes the unit of the record's CTS counter — no per-cache seq state,
- *      no busy-wait.  The releaser sleeps (arts_db_await_ack) until the unit
- *      that takes a counter to zero posts or, where the cell's records lie in
- *      the releasing EDT's queue, returns and leaves the counter's
- *      continuation to that unit; no answer touches a node or the record
- *      after its own unit, so the record outlives every write into it.
+ *      opens a cut record in its EDT's queue and registers a {version,
+ *      record} waiter node on the cache (and, when it claims the flight, a
+ *      gate node at the flight's stamp), each node one unit of the record;
+ *      at most one publish flight is in the air per (DB, rank), and its final
+ *      PUBLISH_ACK takes the unit of every node whose version that flight
+ *      covers.  The announce leg's CTS is matched by pointer identity
+ *      instead: the record's address rides the packet and is echoed back,
+ *      and the CTS takes the unit of the record's CTS counter — no per-cache
+ *      seq state, no busy-wait.  The releaser returns and leaves the
+ *      counter's continuation to the unit that takes it to zero; no answer
+ *      touches a node or the record after its own unit, so the record
+ *      outlives every write into it.
  *
  *   4. Destroy lifecycle (the cache destructor).  Final teardown
  *      is driven by the cb (shared-ptr) deferred-free model: the slot's
@@ -333,8 +331,7 @@ void *arts_db_acquire_local(struct arts_db_cache_s *cache) {
 /* ===== Case 7: remote-RO / remote-snapshot path =================== */
 
 #if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3 &&                     \
-    (defined(ARTS_VALIDITY_VAL) ||                                             \
-     (defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME)))
+    (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV))
 /* The destroy answers this rank deferred to a read request and has not sent,
  * for the teardown walk, which reads it after every other thread stopped: the
  * descriptors that owe them are retired, so the walk cannot find them. */
@@ -564,11 +561,11 @@ void arts_db_grant_cover(struct arts_db_cache_s *cache) {
 
 /* ===== reply wait (shared coherence service) =======================
  *
- * A release that must not return before the home has answered, and a create
- * whose home is another rank until the home's answer brings the block's name,
- * sleep on their cut record's semaphore, which the unit that takes one of its
- * counters to zero posts.  Compiled for every arm; declared in
- * coherence/coherence.h so the arm TUs and the create can invoke it. */
+ * A create whose home is another rank sleeps on its cut record's semaphore
+ * until the home's answer brings the block's name: the answer's unit, which
+ * takes the record's counter to zero, posts it.  No release sleeps: its
+ * records lie in its EDT's queue.  Compiled for every arm; declared in
+ * coherence/coherence.h so the create can invoke it. */
 void arts_db_await_ack(struct arts_cut_s *cut) {
   assert(!cut->queued && "a queued record has no semaphore to sleep on");
   while (sem_wait(&cut->sem) != 0) {
@@ -633,19 +630,18 @@ void arts_db_gone_parked(arts_guid_t db_guid) {
 /* arts_db_release_rw and arts_db_publish_rw are protocol-specific (the
  * version bump is shared, but a release's buffer-ref drop before its
  * decrement and its transfer/publish decision after it differ per protocol),
- * so their whole bodies live in each arm's own TU.  The write half of
- * VAL·HOME and of INV under either read source publishes through the flight
- * below (INV's publish doubles as its invalidation-round request): by
- * arts_db_publish_sync, whose frame sleeps for the acknowledgement, or, where
- * the cell's publish records lie in the releasing EDT's queue, by
- * arts_db_publish_cut, which returns. */
+ * so their whole bodies live in each arm's own TU.  The write half of VAL and
+ * INV under the HOME read source publishes through the flight below (INV's
+ * publish doubles as its invalidation-round request), by
+ * arts_db_publish_cut, which opens a record in the releasing EDT's queue and
+ * returns. */
 
 /* ===== publish flight machine (write-combining publish) ============
  *
- * Compiled by every arm that publishes at a release's write half, which a
- * release and an arts_db_publish_rw both run.  Under HOME that is the payload
- * write-through; under OWNER only INV publishes at all, and its publish is
- * control-only — the round request.
+ * Compiled by every cell that publishes at a release's write half, which a
+ * release and an arts_db_publish_rw both run: VAL and INV under the HOME read
+ * source, whose publish is the payload write-through (under INV also the
+ * round request).  Under OWNER a release publishes nothing.
  *
  * At most ONE publish is in flight per (DB, rank).  Every releaser (the
  * caller of a write half) registers as a version-covered waiter, then either
@@ -659,19 +655,10 @@ void arts_db_gone_parked(arts_guid_t db_guid) {
  * so the steady state is one PUT + one commit + one awaited acknowledgement,
  * announce-free. */
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
-    (!defined(ARTS_READ_SOURCE_OWNER) || defined(ARTS_VALIDITY_INV))
+    defined(ARTS_READ_SOURCE_HOME)
 
 #define ARTS_PUB_FLYING 1u
 #define ARTS_PUB_DIRTY 2u
-
-/* INV·OWNER publishes control only: none of its
- * flights carries payload, so none consumes a credit or leaves a payload leg
- * that could carry a hand-back. */
-#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-#define ARTS_PUB_CONTROL_ONLY 1
-#else
-#define ARTS_PUB_CONTROL_ONLY 0
-#endif
 
 #ifdef ARTS_DEBUG_INJECTION
 void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
@@ -687,19 +674,13 @@ void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
 #define PUB_STEP(db, step, version, last) ((void)0)
 #endif
 
-/* Does this rank's publish carry payload?  Owners under HOME ship bytes; a
+/* Does this rank's publish carry payload?  Owners off the home ship bytes; a
  * home-resident releaser's buffer IS the canonical copy (its publish is the
- * ordering round alone), and INV·OWNER publishes control only. */
+ * ordering round alone). */
 static bool pub_flight_carries_payload(struct arts_db_cache_s *cache) {
-#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-  (void)cache;
-  return false;
-#else
   return arts_guid_get_rank(cache->db_guid) != arts_global_rank_id;
-#endif
 }
 
-#if ARTS_PUB_CUT
 /* Drive ONE publish flight from the cache's current buffer state.  The caller
  * holds the FLYING claim: the claiming releaser's frame, whose record's gate
  * node is `gate`, or a completing ACK's relaunch (gate NULL).  A claimer's
@@ -715,43 +696,22 @@ static void pub_flight_drive(struct arts_db_cache_s *cache,
                              struct arts_db_pub_waiter_s *gate) {
   const bool returns_grant =
       gate != NULL && gate->cut->hand_back == ARTS_CUT_HAND_BACK_CARRIED;
-#else
-/* Drive ONE publish flight from the cache's current buffer state, on a cell
- * whose flight carries control only (its write halves' records sleep).  The
- * caller holds the FLYING claim.  may_block separates the two calling
- * contexts: a claiming releaser (its worker sleeps on its record) vs a
- * completing ACK's relaunch.  `gate` is the claiming releaser's storage for
- * this flight's gate node (below), naming the releaser's record, in a frame
- * that outlives the gate's unit; NULL exactly when may_block is false.
- * `returns_grant`: the commit leg carries the hand-back, which only the
- * claimer that owes it passes, and only a payload leg carries. */
-static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
-                             uint64_t fallback_version,
-                             struct arts_db_pub_waiter_s *gate,
-                             bool returns_grant) {
-  assert(may_block == (gate != NULL));
-#endif
   assert((!returns_grant || gate != NULL) &&
          "a hand-back rides only its own releaser's claimed flight");
-#if ARTS_PUB_CONTROL_ONLY
-  (void)returns_grant; /* no flight of this arm carries payload */
-#endif
   INCREMENT_NUM_PUB_FLIGHT_BY(1);
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
   /* The stamp is the buffer's CURRENT version (covers every registered
-   * waiter); a buffer-less cache (a data-less DB, or a control-only release
-   * before any payload existed) flies under the caller's version instead —
-   * its waiters all registered at that same version source. */
+   * waiter); a buffer-less cache (a data-less DB) flies under the caller's
+   * version instead — its waiters all registered at that same version
+   * source. */
   uint64_t version =
       (buf != NULL) ? atomic_load_explicit(&buf->version, memory_order_acquire)
                     : fallback_version;
-#if !ARTS_PUB_CONTROL_ONLY
   uint64_t db_size =
       atomic_load_explicit(&cache->db_size, memory_order_relaxed);
   unsigned int home_rank = arts_guid_get_rank(cache->db_guid);
-#endif
   /* A claiming releaser gates on ITS OWN flight, not merely on a covering
    * ACK: a claim won after the claimer's registered waiter was already
    * covered would otherwise launch a flight nobody waits for.  Under RETAIN
@@ -761,8 +721,8 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
    * answer the home sends once it has accepted it.  The gate node is a waiter
    * at the flight's own stamp, so exactly this flight's ACK releases it.  A
    * trailing relaunch needs no gate: it carries no hand-back, and its
-   * uncovered waiters are releases whose records are still open (asleep, or
-   * in their EDTs' queues), so no 0-edge can fire until its ACK lands. */
+   * uncovered waiters are releases whose records are still open in their
+   * EDTs' queues, so no 0-edge can fire until its ACK lands. */
   if (gate != NULL) {
     gate->version = version;
     arts_cut_charge(gate->cut, 1u); /* the gate's, before its push */
@@ -774,7 +734,6 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
        * and a hold on a sized block implies its storage. */
       ARTS_ERROR("coherence: payload publish flight with no local buffer");
     }
-#if !ARTS_PUB_CONTROL_ONLY
     if (returns_grant) {
       /* Unreachable: only a release off the home claims the hand-back, and
        * only one whose block has bytes to publish. */
@@ -782,14 +741,12 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                  "payload",
                  (unsigned long)cache->db_guid);
     }
-#endif
     arts_db_buf_release(&buf_h);
     arts_send_db_publish(arts_db_of_cache(cache), version, /*cut=*/0,
                          /*data_size=*/0, /*rdzv_txid=*/0, /*rdzv_cookie=*/0,
                          /*return_grant=*/false);
     return;
   }
-#if !ARTS_PUB_CONTROL_ONLY
   /* Payload flight: consume the credit.  The acquire exchange pairs with the
    * refill's release-store; addr/rkey are stable across refills (one DB has
    * one stable buffer), so reading them after the exchange is safe.  The
@@ -807,8 +764,7 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
                          txid, /*rdzv_cookie=*/0, returns_grant);
     return;
   }
-  /* A flight that carries payload is a cell whose write halves are queued
-   * records (cut.h), so a claimer's gate names a queued record. */
+  /* A claimer's gate names its queued record (cut.h). */
   if (gate == NULL) {
     /* The ACK this relaunch runs in refilled the credit, and only the
      * flight's owner takes one. */
@@ -830,10 +786,8 @@ static void pub_flight_drive(struct arts_db_cache_s *cache, bool may_block,
   if (arts_cut_cts_frame_drop(cut)) {
     arts_db_publish_cleared(cut);
   }
-#endif /* !ARTS_PUB_CONTROL_ONLY */
 }
 
-#if ARTS_PUB_CUT
 /* The CTS counter's zero on a publish record: the PUT of the flight's bytes,
  * from the buffer the record holds, into the landing the CTS wrote, under the
  * PUT's own reference, which its local completion releases; then the commit
@@ -963,107 +917,41 @@ void arts_db_publish_cut(struct arts_db_cache_s *cache, uint64_t version,
     arts_edt_queue_continue(cut, pub_record_acked);
   }
 }
-#else
-bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
-                          bool hand_back) {
-  /* The record, the waiter node and the gate live in this frame: a drain
-   * pops a node before it takes the node's unit and touches it no more, and
-   * the wait below returns only after the record's last unit. */
-  struct arts_cut_s cut;
-  struct arts_db_pub_waiter_s w;
-  struct arts_db_pub_waiter_s gate;
-  bool gated = false;
-  arts_cut_open(&cut, ARTS_CUT_PUBLISH, false);
-  w.version = version;
-  w.cut = &cut;
-  gate.cut = &cut;
-  arts_cut_charge(&cut, 1u); /* the waiter's, before its push */
-  arts_lf_stack_push(&cache->pub_waiters, &w.link);
-  PUB_STEP(cache->db_guid, PUSHED, version, hand_back);
-  arts_sched_fuzz_point(); /* widen the push<->flight-claim window */
-  for (;;) {
-    unsigned int f =
-        atomic_load_explicit(&cache->pub_flight, memory_order_relaxed);
-    if (f == 0u) {
-      unsigned int expected = 0u;
-      if (atomic_compare_exchange_strong_explicit(
-              &cache->pub_flight, &expected, ARTS_PUB_FLYING,
-              memory_order_acq_rel, memory_order_relaxed)) {
-        /* The flight's count, released by the completion that lands it.
-         * Nothing else is in the air, so this flight's leg is the last of
-         * the tenure when the caller owes the hand-back. */
-        arts_db_axis_take(arts_db_of_cache(cache));
-        if (hand_back) {
-          /* Counted before the leg leaves, so no capture sees the home's
-           * accept of a hand-back that is not yet counted as sent. */
-          INCREMENT_NUM_GRANT_PURGE_FLAG_BY(1);
-          INCREMENT_NUM_PURGE_RETURN_BY(1);
-        }
-        pub_flight_drive(cache, /*may_block=*/true, version, &gate, hand_back);
-        gated = true;
-        break;
-      }
-    } else if (atomic_compare_exchange_strong_explicit(
-                   &cache->pub_flight, &f, f | ARTS_PUB_DIRTY,
-                   memory_order_acq_rel, memory_order_relaxed)) {
-      INCREMENT_NUM_PUB_FLIGHT_JOIN_BY(1);
-      break;
-    }
-  }
-  /* The waiter's unit, and the gate's when this frame claimed, may come from
-   * different ACKs; the frame goes on only after both. */
-  if (!arts_cut_frame_drop(&cut)) {
-    arts_db_await_ack(&cut);
-  }
-  arts_cut_close(&cut);
-  return gated && hand_back;
-}
-#endif /* ARTS_PUB_CUT */
 
-/* The PUBLISH_ACK answer, shared by every publishing arm (the wire and the
+/* The PUBLISH_ACK answer, shared by every publishing cell (the wire and the
  * home's own releaser).  cut != 0 is the pointer-identity unit of a grant
  * return sent on its own (PURGE): it names no descriptor and resolves
- * nothing; where the cell's records are queued (ARTS_PUB_CUT), the unit that
- * takes the record's due to zero ends the record and runs the operations
- * parked behind it.  cut == 0 is the completion of a publish flight,
- * control-only ones included, on the descriptor its token names: record the
- * refilled credit, take the unit of every waiter the ACKed version covers,
- * and either relaunch (uncovered waiters remain — their releases landed after
- * the flight's version stamp) or land the flight.  A DIRTY bit set after the
+ * nothing; the unit that takes the record's due to zero ends the record and
+ * runs the operations parked behind it.  cut == 0 is the completion of a
+ * publish flight, on the descriptor its token names: record the refilled
+ * credit, take the unit of every waiter the ACKed version covers, and either
+ * relaunch (uncovered waiters remain — their releases landed after the
+ * flight's version stamp) or land the flight.  A DIRTY bit set after the
  * drain forces a re-examination before landing, so a waiter registered
- * mid-completion is never stranded.  Where the write halves' records are
- * queued (ARTS_PUB_CUT), the covered waiters' units are taken only after the
- * landing CAS succeeded or the relaunch left, so a continuation they run, and
- * the operations it runs, find the flight word past this completion. */
+ * mid-completion is never stranded.  The covered waiters' units are taken
+ * only after the landing CAS succeeded or the relaunch left, so a
+ * continuation they run, and the operations it runs, find the flight word
+ * past this completion. */
 void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
   if (a->cut != 0) {
-#if ARTS_PUB_CUT
     struct arts_cut_s *cut = (struct arts_cut_s *)(uintptr_t)a->cut;
     if (arts_edt_queue_unit(cut)) {
       arts_edt_queue_continue(cut, pub_record_returned);
     }
-#else
-    (void)arts_cut_unit((struct arts_cut_s *)(uintptr_t)a->cut);
-#endif
     return;
   }
   struct arts_db_s *db = arts_db_from_token(a->token, a->db_guid);
   if (arts_db_token_retired(db, a->db_guid)) {
     /* The block was destroyed with this flight in the air, by a program that
      * destroyed it before the release completed, which the destroy contract
-     * forbids.  No record's unit is taken (a releaser still waiting stays
-     * blocked, a queued record stays open); the flight's count goes. */
+     * forbids.  No record's unit is taken (a queued record stays open); the
+     * flight's count goes. */
     arts_db_axis_drop(db, 1u);
     return;
   }
   struct arts_db_cache_s *cache = &db->cache;
   PUB_STEP(a->db_guid, ACK, a->version, false);
   if (a->credit_txid != 0) {
-#if ARTS_PUB_CONTROL_ONLY
-    ARTS_ERROR("coherence: guid %lu got a publish credit — this arm's homes "
-               "mint none; binary mode mismatch?",
-               (unsigned long)cache->db_guid);
-#else
     /* Relaxed stores: every teacher (this ACK refill, the create's answer
      * written before the creator's install) writes the same {addr, rkey} —
      * one DB has ONE stable buffer — so the only ordering that matters is the
@@ -1074,14 +962,11 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
                           memory_order_relaxed);
     atomic_store_explicit(&cache->home_pub_txid, a->credit_txid,
                           memory_order_release);
-#endif
   }
-#if ARTS_PUB_CUT
   /* The covered waiters of every drain of this completion, linked through
    * their own links: theirs alone once a drain took them, so the units taken
    * after the transition find them as collected. */
   arts_lf_link_t *covered = NULL;
-#endif
   for (;;) {
     /* Waiters parked by the previous completion first, then everything that
      * queued since.  An acquire load and a release store of NULL, not an
@@ -1109,14 +994,10 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
                                                  memory_order_relaxed);
       struct arts_db_pub_waiter_s *w = (struct arts_db_pub_waiter_s *)chain;
       if (w->version <= a->version) {
-#if ARTS_PUB_CUT
         /* A queued record's continuation may run a parked publish of this
          * block, so its unit waits for this completion's own transition. */
         atomic_store_explicit(&chain->next, covered, memory_order_relaxed);
         covered = chain;
-#else
-        (void)arts_cut_unit(w->cut);
-#endif
       } else {
         atomic_store_explicit(&chain->next, uncovered, memory_order_relaxed);
         uncovered = chain;
@@ -1137,15 +1018,9 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
       (void)atomic_exchange_explicit(&cache->pub_flight, ARTS_PUB_FLYING,
                                      memory_order_acq_rel);
       INCREMENT_NUM_PUB_FLIGHT_TRAILING_BY(1);
-#if ARTS_PUB_CUT
       pub_flight_drive(cache, a->version, NULL);
       PUB_STEP(a->db_guid, RELAUNCHED, a->version, false);
       pub_units(covered);
-#else
-      pub_flight_drive(cache, /*may_block=*/false, a->version, NULL,
-                       /*returns_grant=*/false);
-      PUB_STEP(a->db_guid, RELAUNCHED, a->version, false);
-#endif
       return;
     }
     unsigned int expected = ARTS_PUB_FLYING;
@@ -1156,9 +1031,7 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
        * descriptor. */
       arts_db_axis_drop(db, 1u);
       PUB_STEP(a->db_guid, LANDED, a->version, false);
-#if ARTS_PUB_CUT
       pub_units(covered);
-#endif
       return;
     }
     /* DIRTY raced in after the drain: consume it and re-examine.  The word
@@ -1460,10 +1333,8 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
         struct arts_db_cache_s *c = &db->cache;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
         /* What each rule can see.  A parked waiter belongs to an EDT that has
-         * not finished, which makes the shutdown non-quiescent; a releaser
-         * asleep for its answer keeps its thread from stopping, so the walk
-         * does not run and the skip line reports it, and a release's record
-         * still open in its EDT's queue makes the shutdown non-quiescent too.
+         * not finished, which makes the shutdown non-quiescent, and so does a
+         * release's record still open in its EDT's queue.
          * So the rules gated on a quiescent
          * shutdown catch what completed work left behind: a node no drain
          * removed, a hold whose EDT finished without releasing it.  The
@@ -1471,7 +1342,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
          * flight can leave, and they hold after any shutdown. */
 #endif
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
-    (!defined(ARTS_READ_SOURCE_OWNER) || defined(ARTS_VALIDITY_INV))
+    defined(ARTS_READ_SOURCE_HOME)
         if (quiescent && (!arts_lf_stack_empty(&c->pub_waiters) ||
                           atomic_load_explicit(&c->pub_parked,
                                                memory_order_relaxed) != NULL)) {
@@ -1528,18 +1399,11 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
           /* A parked reader after a quiescent shutdown is an unfinished
            * acquire.  A writer thread lost between claim and commit and
            * readers parked with no fetch out are words no transition makes:
-           * always reported.  So is a fetch out with nobody parked on it
-           * where no cover runs (the OWNER read source); under HOME it is a
+           * always reported.  A fetch out with nobody parked on it is a
            * covered one, whose reply may still have been in flight when the
            * network stopped. */
           if (INV_CACHE_RW(cs) == INV_RW_OPEN ||
-#ifdef ARTS_READ_SOURCE_HOME
-              (INV_CACHE_HEAD_RO(cs) != 0u && INV_CACHE_INFLIGHT(cs) == 0u)
-#else
-              (INV_CACHE_HEAD_RO(cs) != 0u) !=
-                  (INV_CACHE_INFLIGHT(cs) != 0u)
-#endif
-          ) {
+              (INV_CACHE_HEAD_RO(cs) != 0u && INV_CACHE_INFLIGHT(cs) == 0u)) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu reader word rests where "
                        "nothing serves it (word=%llx)",
                        (unsigned long)c->db_guid, (unsigned long long)cs);
@@ -1581,14 +1445,46 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
           }
         }
 #ifdef ARTS_VALIDITY_INV
+#ifdef ARTS_READ_SOURCE_OWNER
+        /* A read the home holds waits for the CONFIRM of the shipment it
+         * was held for, which is under way exactly while the holder word
+         * still reads the word the read was held at: the bounce's own test
+         * to hold or to redirect.  A shutdown can cut a shipment between
+         * two other ranks and leave this rank quiescent, so such a read is
+         * explained; one whose word has moved on was missed by that
+         * CONFIRM's drain and never completes. */
+        if (quiescent && db->home_initialized) {
+          unsigned int word =
+              atomic_load_explicit(&db->rw_holder, memory_order_relaxed);
+          for (arts_lf_link_t *n = atomic_load_explicit(&db->bounced.head,
+                                                        memory_order_relaxed);
+               n != NULL;
+               n = atomic_load_explicit(&n->next, memory_order_relaxed)) {
+            const struct arts_db_inv_bounced_s *b =
+                (const struct arts_db_inv_bounced_s *)n;
+            if (b->held_at != word) {
+              ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu home holds a returned "
+                         "read after a quiescent shutdown, held at holder "
+                         "word %x, which reads %x: no shipment under way",
+                         (unsigned long)c->db_guid, b->held_at, word);
+              viol++;
+            }
+          }
+        }
+        /* The round of the rank that holds the write grant, on every rank's
+         * cache: the grant can have been on any rank. */
+        {
+          struct arts_db_inv_round_s *round = &c->round;
+#else
         if (db->home_initialized) {
+          struct arts_db_inv_round_s *round = &db->round;
+#endif
           /* The invalidation round.  Unarmed, it is held only by a thread
            * running or finishing it, so once every thread has stopped a held
            * round or a batch left with no ack to finish it has lost its
            * holder, and every later release queues behind it for ever.  An
            * armed round is not reported by itself: its acks may still be in
            * flight when the network stopped. */
-          struct arts_db_inv_round_s *round = &db->round;
           uintptr_t rq =
               atomic_load_explicit(&round->round_queue, memory_order_relaxed);
           uint32_t ra =
@@ -1859,8 +1755,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
       }
     }
   }
-#if defined(ARTS_VALIDITY_VAL) ||                                              \
-    (defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   /* Information, never a verdict: a covered read request can still be out
    * when its block's destroy reaches the rank, and the shutdown can cut its
    * answer, so the destroy's answer deferred to it is never sent. */
@@ -1896,13 +1791,21 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
 
 #if !defined(ARTS_VALIDITY_FLUSH)
 /* After every other thread stopped, the words read relaxed.  The home's rows
- * read home fields, which a cache-only stub does not carry. */
+ * read home fields, which a cache-only stub does not carry; an armed round of
+ * the rank that held the write grant (INV under OWNER) is read from the
+ * cache, which every rank's descriptor carries, home or not. */
 unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
   unsigned int open = 0u;
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  open += atomic_load_explicit(&db->cache.round.round_acks,
+                               memory_order_relaxed) != 0u
+              ? 1u
+              : 0u;
+#endif
   if (!db->home_initialized) {
-    return 0u;
+    return open;
   }
-#if defined(ARTS_VALIDITY_INV)
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME)
   /* An armed invalidation round. */
   open +=
       atomic_load_explicit(&db->round.round_acks, memory_order_relaxed) != 0u
@@ -1938,7 +1841,8 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 #endif
 
 /* After every other thread stopped, the words read relaxed.  Each item below
- * is an open request axis, an open round of the home (coherence.h) or, on
+ * is an open request axis, an open round (coherence.h: the home's, or on
+ * INV·OWNER the one of the rank that held the write grant) or, on
  * EXCL·PURGE in rank memory, a landing-less release's continuation: its count
  * is the one its cut answer would have dropped.  A queued record's counts (a
  * write-back's pin and source, a publish record's pin and flight buffer) are
@@ -1964,10 +1868,12 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
    * readers. */
   open += INV_CACHE_INFLIGHT(s);
   open += (INV_CACHE_RW(s) == INV_RW_SENT) ? 1u : 0u;
+#ifdef ARTS_READ_SOURCE_HOME
   open +=
       atomic_load_explicit(&db->cache.pub_flight, memory_order_relaxed) != 0u
           ? 1u
           : 0u;
+#endif
 #elif defined(ARTS_VALIDITY_EXCL)
   uint64_t s =
       atomic_load_explicit(&db->cache.cache_state, memory_order_relaxed);

@@ -125,10 +125,13 @@ static inline void arts_db_cache_learn_size(struct arts_db_cache_s *c,
  * full sizeof(struct arts_db_s) instead.
  * The stub ends at the first home-directory field after home_initialized
  * (protocol-dependent: for VAL, rw_holder where the home revokes and
- * pending_rw where it names no holder). */
+ * pending_rw where it names no holder; for INV, the read plane's first field,
+ * the round under HOME and the held reads under OWNER). */
 static inline uint64_t arts_db_cache_stub_size(void) {
 #if defined(ARTS_VALIDITY_EXCL)
   return offsetof(struct arts_db_s, lock_state);
+#elif defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+  return offsetof(struct arts_db_s, bounced);
 #elif defined(ARTS_VALIDITY_INV)
   return offsetof(struct arts_db_s, round);
 #elif defined(ARTS_VALIDITY_FLUSH)

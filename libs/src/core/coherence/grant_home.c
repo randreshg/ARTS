@@ -243,7 +243,7 @@ void arts_handler_db_grant_confirm(
 
   unsigned int new_owner =
       atomic_load_explicit(&db->pending_install_owner, memory_order_relaxed);
-  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(new_owner),
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(new_owner, 0u),
                         memory_order_release);
 
   /* Advance the queue by revoking the new owner again, or put the baton

@@ -90,8 +90,9 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * threads have stopped); a descriptor retired with an axis open keeps that
  * count to the process exit.
  * The count belongs to the axis, never to a message: a hop (a redirect,
- * INV·OWNER's bounce of a holder that has no bytes, which carries the
- * request's own landing and token, EXCL·RETAIN's forward) or a flight's
+ * INV·OWNER's bounce of a holder that shipped the write grant and the home's
+ * hold of it until a CONFIRM, which carry the request's own landing and
+ * token, EXCL·RETAIN's forward) or a flight's
  * relaunch leaves it where it is, and on VAL the answer that closes a window
  * and opens the next cohort's request keeps it for that request.
  *
@@ -117,11 +118,13 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * landed, or its discard drops it through the descriptor, whose memory that
  * count keeps.
  *
- * A round the home starts for answers it waits on is an axis of the home's
+ * A round a rank starts for answers it waits on is an axis of that rank's
  * descriptor under the same rule, its messages carrying a token of that
- * descriptor (the INV round's round token, the others' home token):
- * the INV invalidation round (taken just before its ack count is armed,
- * dropped by the ack that ends the round, after the round's finish), and,
+ * descriptor (the INV round's round token, the others' home token): the INV
+ * invalidation round, run by the home under HOME and by the rank that holds
+ * the write grant under OWNER (taken just before its ack count is armed,
+ * dropped by the ack that ends the round, after the round's finish), and, at
+ * the home,
  * where the home revokes the write right, the transfer baton's tenure (taken
  * by the claim that lifts the baton off zero, carried across every pop of
  * the tenure, dropped by the put-down that ends it); on EXCL·RETAIN, the
@@ -247,13 +250,12 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  *
  * The bodies that drop no count their caller runs under borrow the caller's
  * descriptor once it was found live: a snapshot redirect (whose sender
- * answers GONE instead when it is not), and, through arts_db_self_live, an
- * INV invalidate and the home's GRANT_INVALIDATE to its own rank, whose
- * holder body's last access is the send of the ship its zero edge may make,
- * to another rank: that ship's CONFIRM may end the tenure the caller runs
- * under, on another thread, after the body is done with the descriptor.  The
- * INV invalidate's ack to its own rank is an answer through the round token,
- * whose body runs under the round's count and drops it last.
+ * answers GONE instead when it is not), and, through arts_db_self_live, the
+ * home's GRANT_INVALIDATE to its own rank, whose holder body's last access is
+ * the send of the ship its zero edge may make, to another rank: that ship's
+ * CONFIRM may end the tenure the caller runs under, on another thread, after
+ * the body is done with the descriptor.  An INV round's INVALIDATE and its
+ * ack always go to another rank.
  * A DESTROY runs on the destroyer's own reference, checked the same way, and
  * resolves the name only when the destroyer held nothing
  * (arts_send_db_destroy).  EXCL·RETAIN's RECALL keeps a miss of its own: it
@@ -440,14 +442,15 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
 /*--- Release path --------------------------------------------------------
  *
  * Each arm defines its own RW release.  Under VAL and INV it is two steps in
- * sequence.  The write half bumps the buffer's version and publishes where
- * the arm does, and what follows awaits that publish's ACK (the frame sleeps
- * for it, or the release's record lies in its EDT's queue and the ACK's unit
- * runs what follows) — VAL·HOME ships the payload to
- * the home from any other rank; INV, on a run of several ranks, asks the home
- * for the release's invalidation round, carrying the payload under HOME from
- * a rank other than the home (on a run of one rank no round has a target, so
- * none is asked for).  Then the retention's count-dropping edge: the last
+ * sequence.  The write half bumps the buffer's version and, where the arm has
+ * an answer to await, opens a record in the releasing EDT's queue, whose
+ * answer's unit runs what follows — VAL·HOME publishes the payload to the
+ * home from any other rank; INV, on a run of several ranks, runs the
+ * release's invalidation round: under HOME the publish asks the home for it,
+ * carrying the payload from a rank other than the home, and under OWNER the
+ * rank that holds the write grant runs it on its own cache, its finish
+ * taking the record's unit (on a run of one rank no round has a target, so
+ * none is run).  Then the retention's count-dropping edge: the last
  * writer of a revoked grant ships it to the target the round named, and a
  * voluntarily returned grant goes back to the home, riding the publish where
  * there is one.  arts_db_publish_rw and arts_db_publish_created run the write
@@ -470,8 +473,8 @@ void arts_db_release_created(struct arts_db_cache_s *cache);
  * caller holds the block for writing on this rank through a dependence;
  * payload is its pointer into the hold, as for arts_db_release_rw.  Takes no
  * hand-back claim and reaches no count edge, so the write right stays where
- * it is and the caller's bytes and pointer stay valid.  May block as the
- * release's write half may. */
+ * it is and the caller's bytes and pointer stay valid.  Returns without
+ * waiting for another rank, as the release's write half does. */
 void arts_db_publish_rw(struct arts_db_cache_s *cache, void *payload);
 
 /* The same for the hold a create took.  An arm that would hand a creator's
@@ -498,33 +501,21 @@ void arts_db_join_read(struct arts_db_cache_s *cache);
  * helpers.  These are the genuinely shared coherence internals the per-model
  * handler bodies reuse; they carry no model #ifdef. */
 
-/* Synchronous publish to the DB's home, on a cell whose write halves'
- * records sleep (cut.h, ARTS_PUB_CUT 0): INV·OWNER's release, whose publish
- * is control-only (the invalidation-round request).  Registers the caller as a
- * version-covered waiter on the cache's publish flight: at most one publish is
- * in flight per (DB, rank), a payload flight ships the cache buffer's CURRENT
- * bytes under its current version, and releases that land mid-flight coalesce
- * into at most one trailing flight.  Returns once a publish covering `version`
- * is ACKed (the source-lifetime pin is the flight's own buffer ref, released at
- * the PUT's local completion).  Blocks the calling worker until then, whatever
- * the shutdown does.  `hand_back` is a release's won hand-back claim
- * (arts_db_grant_release_claim): it rides only a flight this call claims, and
- * the return says whether it did; a call that joined another flight returns
- * false and its caller still owes the hand-back. */
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
-bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
-                          bool hand_back);
-/* The same publish where a cell's write halves are records in the releasing
- * EDT's queue (cut.h, ARTS_PUB_CUT 1), in place of arts_db_publish_sync: the
+/* The publish to the DB's home of a write half, on a cell of the HOME read
+ * source, whose write halves are records in the releasing EDT's queue: the
  * frame opens its record in the calling EDT's queue (edt_queue.h), pins the
- * block's descriptor for it, registers its waiter, claims or joins the
- * flight, drops its own unit and returns.  The EDT's later synchronizing
- * operations and its later operations on the block wait behind the record
- * until an acknowledged publish covers `version` and, for a claimer, its own
- * flight is acknowledged; the thread whose unit closes that phase then runs,
- * when `edge`, the release's count-dropping edge with whatever ship or
- * hand-back it owes (arts_db_grant_release_acked), and, once the record's
- * last phase has ended, the operations parked behind the record.
+ * block's descriptor for it, registers its waiter on the cache's publish
+ * flight, claims or joins the flight, drops its own unit and returns.  At
+ * most one publish is in flight per (DB, rank), a payload flight ships the
+ * cache buffer's CURRENT bytes under its current version, and releases that
+ * land mid-flight coalesce into at most one trailing flight.  The EDT's later
+ * synchronizing operations and its later operations on the block wait behind
+ * the record until an acknowledged publish covers `version` and, for a
+ * claimer, its own flight is acknowledged; the thread whose unit closes that
+ * phase then runs, when `edge`, the release's count-dropping edge with
+ * whatever ship or hand-back it owes (arts_db_grant_release_acked), and, once
+ * the record's last phase has ended, the operations parked behind the record.
  * `hand_back` is a release's won hand-back claim
  * (arts_db_grant_release_claim): it rides the flight this call claims, or,
  * when the call joined another flight, leaves on its own once that phase
@@ -534,10 +525,13 @@ bool arts_db_publish_sync(struct arts_db_cache_s *cache, uint64_t version,
  * arts_db_publish_cleared: the PUT and the commit leg.  The caller holds the
  * block's descriptor across the call and calls from an EDT's body or end, or
  * from its queued operation at its turn. */
+#ifdef ARTS_READ_SOURCE_HOME
 void arts_db_publish_cut(struct arts_db_cache_s *cache, uint64_t version,
                          bool edge, bool hand_back);
 void arts_db_publish_cleared(struct arts_cut_s *cut);
+#endif
 #ifdef ARTS_DEBUG_INJECTION
+#ifdef ARTS_READ_SOURCE_HOME
 /* The steps of a block's publish flight, each reported by the thread that
  * takes it:
  *   PUSHED      a write half pushed its waiter and has not looked at the
@@ -545,15 +539,13 @@ void arts_db_publish_cleared(struct arts_cut_s *cut);
  *   ACK         a flight's acknowledgement entered its handler, before its
  *               drain
  *   LOOKED      that handler sorted the waiters a drain took into covered
- *               and parked, before its landing CAS or its relaunch, and took
- *               each covered waiter's unit where the write halves' records
- *               sleep (ARTS_PUB_CUT 0)
+ *               and parked, before its landing CAS or its relaunch
  *   LANDED      that handler landed the flight
  *   RELAUNCHED  that handler's relaunch left
- * Where the records are queued (ARTS_PUB_CUT 1) the handler takes the covered
- * waiters' units after LANDED or RELAUNCHED, and PUSHED is reported by
- * whichever thread runs the write half: the EDT's worker at the call, or the
- * thread advancing its queue, a progress thread included, at its turn.
+ * The handler takes the covered waiters' units after LANDED or RELAUNCHED,
+ * and PUSHED is reported by whichever thread runs the write half: the EDT's
+ * worker at the call, or the thread advancing its queue, a progress thread
+ * included, at its turn.
  * `version` is the pushed waiter's (PUSHED) or the acknowledged flight's. */
 enum arts_db_publish_step_e {
   ARTS_DB_PUBLISH_STEP_PUSHED,
@@ -573,14 +565,65 @@ enum arts_db_publish_step_e {
  * entry; a progress thread that held the round for another rank's publish,
  * or for an earlier round's last ack, and took it), whose finish closes
  * other EDTs' records; else the progress thread that handles the round's
- * last ack.  Where the records are queued a release that meets the held
- * round pushes its entry and returns, so a hold there delays only the
- * round's later entries and, on a progress thread, the messages behind it in
- * that thread's batch; where they sleep (ARTS_PUB_CUT 0) the releasers whose
- * entries it holds sleep behind it, and the hook returns at once there.  It
- * never calls the runtime for that block. */
+ * last ack.  A release that meets the held round pushes its entry and
+ * returns, so a hold there delays only the round's later entries and, on a
+ * progress thread, the messages behind it in that thread's batch.  It never
+ * calls the runtime for that block. */
 extern void (*arts_db_publish_step_hook)(arts_guid_t db, unsigned int step,
                                          uint64_t version, bool last);
+#endif
+#if defined(ARTS_VALIDITY_INV)
+/* Called by an INVALIDATE's handler with the block's GUID before the
+ * handler's transition of the reader word, holding no lock and no
+ * completion-queue token.  NULL unless a test sets it, before the runtime
+ * starts.  It may hold its thread, which delays only the messages behind the
+ * INVALIDATE in that progress thread's batch, and it never calls the
+ * runtime. */
+extern void (*arts_db_inv_invalidate_hook)(arts_guid_t db);
+#endif
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* The steps of a block's reader list and round under OWNER, each reported by
+ * the thread that takes it:
+ *   REDIRECT_IN    a holder's redirect handler entered, the reader's bit not
+ *                  yet set
+ *   REDIRECT       that handler set the reader's bit and has not loaded its
+ *                  writer count
+ *   BOUNCED        that load read 0, and the bounce has not left
+ *   HELD           the home pushed a bounce on its held list
+ *   DRAINED        a drain of the held list (the CONFIRM's, or the re-check
+ *                  of the frame that pushed it) took a read and has not
+ *                  redirected it
+ *   STALE          the home redirected at once a bounce of an earlier tenure
+ *   ROUND_CLAIMED  a write half claimed its rank's round, before the run
+ *   ROUND_PUSHED   a write half pushed its entry on its rank's held round
+ *   SHIPPED        a ship exchanged its rank's list into the trailer, before
+ *                  its GRANT_RESPONSE leaves
+ * Called holding no lock and no completion-queue token.  NULL unless a test
+ * sets it, before the runtime starts; it never calls the runtime.  It may
+ * hold its thread at REDIRECT_IN, REDIRECT, BOUNCED and ROUND_CLAIMED alone:
+ * a held progress thread delays the messages behind the held one in its
+ * batch, and a held write half the round's later entries. */
+enum arts_db_inv_list_step_e {
+  ARTS_DB_INV_LIST_STEP_REDIRECT_IN,
+  ARTS_DB_INV_LIST_STEP_REDIRECT,
+  ARTS_DB_INV_LIST_STEP_BOUNCED,
+  ARTS_DB_INV_LIST_STEP_HELD,
+  ARTS_DB_INV_LIST_STEP_DRAINED,
+  ARTS_DB_INV_LIST_STEP_STALE,
+  ARTS_DB_INV_LIST_STEP_ROUND_CLAIMED,
+  ARTS_DB_INV_LIST_STEP_ROUND_PUSHED,
+  ARTS_DB_INV_LIST_STEP_SHIPPED,
+};
+extern void (*arts_db_inv_list_step_hook)(arts_guid_t db, unsigned int step);
+#define ARTS_DB_INV_LIST_STEP(db, step)                                        \
+  do {                                                                         \
+    if (arts_db_inv_list_step_hook != NULL) {                                  \
+      arts_db_inv_list_step_hook((db), ARTS_DB_INV_LIST_STEP_##step);          \
+    }                                                                          \
+  } while (0)
+#else
+#define ARTS_DB_INV_LIST_STEP(db, step) ((void)0)
+#endif
 /* The steps of a block's write axis on this rank, each reported by the
  * thread that takes it:
  *   REFUSED   the write acquire found no positive count and its waiter is
@@ -629,15 +672,15 @@ extern void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
   } while (0)
 #else
 #define ARTS_DB_GRANT_STEP(db, step, value) ((void)0)
+#define ARTS_DB_INV_LIST_STEP(db, step) ((void)0)
 #endif
 #endif
 
 /* Sleep on the record's semaphore until the unit that takes one of its
  * counters to zero posts it; returns only then, whatever the shutdown does.
  * Called by the record's frame after its own drop on that counter left an
- * answer owed (cut.h).  The one blocking wait of a release, in every arm
- * that has one, and of a create whose home is another rank, for the home's
- * answer. */
+ * answer owed (cut.h): the one blocking wait left, that of a create whose
+ * home is another rank, for the home's answer. */
 void arts_db_await_ack(struct arts_cut_s *cut);
 
 #ifdef ARTS_DEBUG_TEARDOWN
@@ -676,16 +719,19 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
  * dropped it with that answer; the rows drop it, one release per such item,
  * and a continuation's buffer reference with it.  An arm whose open
  * items own none has no row.  A descriptor retired before the sweep is not
- * among them: its request axes keep their counts to the process exit, and a
- * home's rounds are the retired-home sweep's (below). */
+ * among them: its request axes keep their counts to the process exit, and so
+ * does a non-home rank's armed round under INV·OWNER, while a home's rounds,
+ * its own armed round included, are the retired-home sweep's (below). */
 void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb);
 
 #if !defined(ARTS_VALIDITY_FLUSH)
 /* The home's rows of the sweep: how many rounds the home started and has not
  * ended (an armed INV round, a held {VAL,INV}·RETAIN baton, EXCL·RETAIN's
  * w != 0 and its torn word with r != 0), each owning one count of the home's
- * descriptor.  0 on a cache-only stub.  Read relaxed, after every other
- * thread stopped. */
+ * descriptor; under INV·OWNER, whose round runs at the rank that holds the
+ * write grant, an armed round of this rank, home or not, owning one count of
+ * this rank's descriptor.  On a cache-only stub only that round is counted.
+ * Read relaxed, after every other thread stopped. */
 unsigned int arts_db_home_open_rows(struct arts_db_s *db);
 #endif
 
@@ -877,8 +923,8 @@ _Noreturn
 void arts_db_gone_parked(arts_guid_t db_guid);
 #endif
 
-#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_HOME) &&           \
-    defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_DEBUG_TEARDOWN) &&             \
+    ARTS_LOG_LEVEL >= 3
 /* Adds n to the teardown's count of the destroy answers this rank deferred
  * to a read request and has not sent (coherence.c, the walk's information
  * line): +1 by the deferring step, -1 by the closer that sends the answer.
@@ -1150,14 +1196,15 @@ void arts_db_grant_install(struct arts_db_cache_s *cache);
  * here, or GONE closes it; a word with nobody on its chains is left
  * untouched, and a reader that read the permission before the install and
  * parks after this step is served by its own request, as it was before the
- * install, or by a later install's cover.  INV under the HOME read source:
- * one CAS of the reader word takes the chain parked on the fetch out and
- * serves it; the fetch stays out, covered, until its reply, which then serves
- * only the readers parked since, or GONE closes it; a word with nobody parked
- * is left untouched, and a reader that read the permission before the install
- * and parks after this step joins or opens a fetch, and is served by its
- * reply or by a later install's cover.  INV under the OWNER read source:
- * nothing; its readers wait for their fetch's answer. */
+ * install, or by a later install's cover.  INV: one CAS of the reader word
+ * takes the chain parked on the fetch out and serves it; the fetch stays out,
+ * covered, until its reply, which then serves only the readers parked since,
+ * or GONE closes it; a word with nobody parked is left untouched, and a
+ * reader that read the permission before the install and parks after this
+ * step joins or opens a fetch, and is served by its reply or by a later
+ * install's cover.  Under the OWNER read source the cover comes before the
+ * merge of the trailer that the grant brought, and a reader that reads the
+ * install, confirmed or not, is a local hit. */
 void arts_db_grant_cover(struct arts_db_cache_s *cache);
 #endif /* shared grant plane */
 

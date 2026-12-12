@@ -241,7 +241,7 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
   /* A revoking home names the holder it will revoke; a home whose grants
    * come back unasked names none — its own possession is its directory. */
 #ifndef ARTS_RETENTION_PURGE
-  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder),
+  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(rw_holder, 0u),
                         memory_order_relaxed);
 #endif
   arts_home_grantreq_queue_init(&db->pending_rw);

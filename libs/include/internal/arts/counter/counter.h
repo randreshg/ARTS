@@ -138,13 +138,12 @@ extern "C" {
   X(NUM_SNAPSHOT_HEADER_ONLY)                                                  \
   X(NUM_RO_COMBINE_WINDOW)                                                     \
   X(NUM_RO_COMBINE_JOINED)                                                     \
-  /* Num/Time: invalidation arm — rounds that retired at least one release     \
-   * (a round batches every release queued when it starts), the copies they    \
-   * targeted, and the time a release blocks on its round under the OWNER      \
-   * read source (under HOME no call waits for its round). */                  \
+  /* Num: invalidation arm — the rounds this rank ran (the home under HOME,    \
+   * the write grant's holder under OWNER), each covering at least one         \
+   * release (a round batches every release queued when it starts), and the    \
+   * copies they targeted, one ack each. */                                    \
   X(NUM_INVALIDATE_ROUND)                                                      \
   X(NUM_INVALIDATE_ACK)                                                        \
-  X(TIME_INVALIDATE_ROUND)                                                     \
   /* Num: migrating write permission — a write request a rank committed        \
    * versus a write turn a later local writer took on a grant it still held    \
    * (the sticky grant).  Live in the arms whose ownership migrates. */        \

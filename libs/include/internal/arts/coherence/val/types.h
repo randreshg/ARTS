@@ -413,13 +413,20 @@ struct arts_db_s {
 
 #if defined(ARTS_READ_SOURCE_OWNER) || !defined(ARTS_RETENTION_PURGE)
 /* ── the holder word's encoding (rw_holder) ─────────────────────────────── */
-/* The holder's rank is the whole word.  A load of the word passes the value
- * it read through arts_db_holder_rank, and a store writes a word made by
- * arts_db_holder_word; each access states its own order (directory.h). */
+/* The holder's rank is the whole word, and the number reads 0.  A load of
+ * the word passes the value it read through arts_db_holder_rank, and a store
+ * writes a word made by arts_db_holder_word; each access states its own order
+ * (directory.h). */
 static inline unsigned int arts_db_holder_rank(unsigned int word) {
   return word;
 }
-static inline unsigned int arts_db_holder_word(unsigned int rank) {
+static inline unsigned int arts_db_holder_number(unsigned int word) {
+  (void)word;
+  return 0u;
+}
+static inline unsigned int arts_db_holder_word(unsigned int rank,
+                                               unsigned int number) {
+  (void)number;
   return rank;
 }
 #endif

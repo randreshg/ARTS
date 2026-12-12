@@ -1211,6 +1211,13 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
  * released) is a no-op, whether or not a block of that start exists; so is a
  * word whose start is @c NULL_GUID.
  *
+ * The call returns without waiting for another rank, whichever coherence
+ * protocol the build runs.  Where a release awaits an answer (a write-back's
+ * or a publish's acknowledgement, an invalidation round, the answer to a
+ * hand-back of the write right), the EDT's later synchronizing operations and
+ * its later operations on the block take effect only once the release has
+ * completed.
+ *
  * The call releases the calling EDT's hold on the block, whatever mode the
  * hold was acquired in; a hold arts_db_downgrade_release() turned into a read
  * hold is released like any other.  It acts on the holds of the EDT running on
@@ -1245,9 +1252,9 @@ void arts_db_release(arts_guid_t guid);
  *
  * The call acts on the holds of the EDT running on the calling thread,
  * including from functions its body calls on that thread, and does nothing
- * on a thread that runs no EDT.  It is a release: it may block the worker as
- * arts_db_release() may.  On a block held only for reading, no longer held,
- * or not held, it does nothing.
+ * on a thread that runs no EDT.  It is a release: it returns without waiting
+ * for another rank, as arts_db_release() does.  On a block held only for
+ * reading, no longer held, or not held, it does nothing.
  *
  * @param guid Any word of the DataBlock: the call acts on the block its start
  *             (arts_db_start) names, as arts_db_release() does.
@@ -1288,9 +1295,9 @@ void arts_db_downgrade_release(arts_guid_t guid);
  *
  * The call acts on the holds of the EDT running on the calling thread,
  * including from functions its body calls on that thread, and does nothing
- * on a thread that runs no EDT.  It is the write half of a release: it may
- * block the worker as arts_db_release() may.  On a block held only for
- * reading, no longer held, or not held, it does nothing.
+ * on a thread that runs no EDT.  It is the write half of a release: it
+ * returns without waiting for another rank, as arts_db_release() does.  On a
+ * block held only for reading, no longer held, or not held, it does nothing.
  *
  * @param guid Any word of the DataBlock: the call acts on the block its start
  *             (arts_db_start) names, as arts_db_release() does.

@@ -24,7 +24,11 @@
  *
  * Checks: every request is popped once and each producer's in order; one
  * round at a time, each under a held baton; the round's target reaches the
- * CONFIRM through pending_install_owner; each tenure of the baton takes one
+ * CONFIRM through pending_install_owner; each revocation the holder's step
+ * sends goes to the rank the home's holder word names, the creator at first
+ * and then the owner the last CONFIRM named, whatever number the word
+ * carries beside it (the OWNER handler advances it at every flip, through
+ * its wrap); each tenure of the baton takes one
  * count on the home's descriptor at its winning claim and drops it at its
  * put-down, never more (the count never goes below zero, and none is left);
  * at the end the baton is down and the FIFO empty; nothing waits for ever (a
@@ -57,7 +61,12 @@ static _Atomic(uint64_t) g_reclaims;
 #include <unistd.h>
 
 #define NPROD 4
-#define PER_PROD 20000u
+#define PER_PROD 16000u
+/* A request's value stands for its requester's rank, and the first value
+ * above them all for the creator's: each is stored in the holder word and
+ * read back from it, so each fits the word's rank field. */
+_Static_assert((NPROD * PER_PROD) < (1u << ARTS_DB_HOLDER_RANK_BITS),
+               "every stand-in rank fits the holder word's rank field");
 #define STALL_EVERY 8u /* the stalling producer's stride */
 #define WATCHDOG_S 100 /* below the test's TIMEOUT */
 
@@ -189,6 +198,10 @@ static void popped(unsigned int v) {
 static _Atomic(int) g_round_out;    /* a round has left a holder */
 static _Atomic(int) g_round_posted; /* and reached the CONFIRM thread */
 static unsigned int g_round_target; /* published by g_round_posted */
+/* The rank the home's holder word names: the creator, then the owner each
+ * CONFIRM's flip names.  Stored by the CONFIRM thread before the flip, under
+ * the round's held baton, so no revocation leaves between the two. */
+static _Atomic(unsigned int) g_named;
 
 static void post_round(unsigned int target) {
   int none = 0;
@@ -208,10 +221,12 @@ void arts_send_db_grant_invalidate(struct arts_db_s *db, unsigned int current,
                                    const struct arts_rdzv_landing_s *rdzv,
                                    uint64_t have, uint64_t token) {
   (void)db;
-  (void)current;
   (void)rdzv;
   (void)have;
   (void)token;
+  if (current != atomic_load_explicit(&g_named, memory_order_acquire)) {
+    fail("a revocation went to another rank than the holder word names");
+  }
   popped(new_owner);
   post_round(new_owner);
 }
@@ -250,6 +265,7 @@ static void *confirm(void *arg) {
     }
     unsigned int target = g_round_target;
     atomic_store_explicit(&g_round_out, 0, memory_order_release);
+    atomic_store_explicit(&g_named, target, memory_order_release);
     if (g_owner_shape) {
       struct arts_msg_grant_confirm_packet_s cp;
       memset(&cp, 0, sizeof(cp));
@@ -265,7 +281,7 @@ static void *confirm(void *arg) {
     if (new_owner != target) {
       fail("the CONFIRM reads another round's target");
     }
-    atomic_store_explicit(&g_db->rw_holder, arts_db_holder_word(new_owner),
+    atomic_store_explicit(&g_db->rw_holder, arts_db_holder_word(new_owner, 0u),
                           memory_order_release);
     arts_db_grant_advance(
         cache, g_db, false,
@@ -349,7 +365,8 @@ static int run(int owner_shape) {
   arts_home_grantreq_queue_init(&g_db->pending_rw);
   atomic_init(&g_db->grant_baton, 0u);
   /* The block's creator, which holds the right and so asks for none. */
-  atomic_init(&g_db->rw_holder, arts_db_holder_word(NPROD * PER_PROD));
+  atomic_init(&g_db->rw_holder, arts_db_holder_word(NPROD * PER_PROD, 0u));
+  atomic_store_explicit(&g_named, NPROD * PER_PROD, memory_order_relaxed);
   atomic_init(&g_db->pending_install_owner, 0u);
   for (unsigned int p = 0; p < NPROD; p++) {
     atomic_store_explicit(&g_next_seq[p], 0u, memory_order_relaxed);

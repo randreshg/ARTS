@@ -122,17 +122,23 @@ enum arts_msg_type {
    * ARTS_VALIDITY=INV builds; the dispatcher's INV cases are
    * #ifdef-guarded.  Sequential append, no gaps. */
   MSG_DB_INV_REQUEST, /* requester → home: RO fetch (write acquires use the
-                         shared GRANT_REQUEST) */
+                         shared GRANT_REQUEST); under OWNER also a holder →
+                         home, bouncing it on the reader's behalf */
   MSG_DB_INV_DELIVER, /* server → requester: RO copy (payload by PUT).  The
                          version it carries arbitrates the two asynchronous
                          install lanes and nothing else — the sharer plane is
                          versionless: only an INVALIDATE retires a copy. */
-  MSG_DB_INV_INVALIDATE,     /* home → sharer: retire the copy (the guid and
-                                the round's token, no data) */
-  MSG_DB_INV_INVALIDATE_ACK, /* sharer → home: round ack (the same two) */
+  MSG_DB_INV_INVALIDATE,     /* the round's rank → sharer, another rank:
+                                retire the copy (the guid and the round's
+                                token, no data) */
+  MSG_DB_INV_INVALIDATE_ACK, /* sharer → the round's rank: round ack (the
+                                same two) */
   MSG_DB_INV_REDIRECT, /* home → current grant holder (OWNER read source only):
-                          serve this reader from your bytes, or bounce the
-                          request back if you no longer have them */
+                          serve this reader from your bytes while a writer
+                          count is held, or, for another rank's read, bounce
+                          the request back once it reads 0 (the grant shipped;
+                          the bytes stay); the holder's own read is answered
+                          from its bytes */
 
   MSG_DB_CREATE_RETURN, /* home -> creator, after the home's install: the
                          * create's answer, to the cut record its request
@@ -288,8 +294,9 @@ struct ARTS_PACKED arts_msg_rdzv_landing_s {
  * where the home revokes, and on every arm the destroy round its teardown
  * starts) names the home's descriptor the same way, as a `home_token` the
  * round's messages carry to the answer, which only the home dereferences;
- * the INV invalidation round names the descriptor of the rank that runs it,
- * the home's, as its `round_token`. */
+ * the INV invalidation round names the descriptor of the rank that runs it
+ * (the home's under HOME, the write grant's holder's under OWNER) as its
+ * `round_token`. */
 
 struct ARTS_PACKED arts_msg_grant_request_packet_s {
   struct arts_msg_header_s header;
@@ -312,14 +319,16 @@ struct ARTS_PACKED arts_msg_grant_request_packet_s {
 /* No copy, or one whose contents were never published. */
 #define ARTS_GRANT_VERSION_NONE ((uint64_t)0)
 
-/* GRANT_RESPONSE — the single ownership-transfer wire message, ONE layout
- * for both read sources: a serialized cached_version map (trailer_count
- * pairs) rides INLINE after the header; the buffer payload does NOT ride the
- * wire — it travels one-sided (the old owner PUTs it into the landing the
- * requester advertised in its GRANT_REQUEST) and this packet pairs with that
- * write completion by rdzv_txid.  VAL·OWNER serializes its owner-side map; HOME
- * (which dedups RO via the home's cached_version) and INV (which keeps no
- * ledger) send trailer_count=0.
+/* GRANT_RESPONSE — the single ownership-transfer wire message, ONE header
+ * for both read sources, with a trailer INLINE after it; the buffer payload
+ * does NOT ride the wire — it travels one-sided (the old owner PUTs it into
+ * the landing the requester advertised in its GRANT_REQUEST) and this packet
+ * pairs with that write completion by rdzv_txid.  The trailer is a
+ * serialized cached_version map (trailer_count pairs) on every cell but
+ * INV·OWNER: VAL·OWNER serializes its owner-side map, and HOME (which dedups
+ * RO via the home's cached_version) and INV·HOME send trailer_count=0.  On
+ * INV·OWNER it is the old owner's list of the ranks it served with the old
+ * owner itself, trailer_count arts_msg_rank_word_s words.
  *
  *   rdzv_txid != 0 : `data_size` payload bytes were PUT into the requester's
  *                    landing (named by rdzv_cookie, the requester's own
@@ -335,8 +344,8 @@ struct ARTS_PACKED arts_msg_grant_response_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t version;
-  uint32_t trailer_count; /* arts_msg_rank_version_pair_s entries that
-                             follow the header */
+  uint32_t trailer_count; /* the trailer's elements that follow the
+                             header */
   uint32_t pad;
   uint64_t data_size;   /* the DB's size (descriptor state, always set);
                            payload presence = rdzv_txid */
@@ -347,8 +356,8 @@ struct ARTS_PACKED arts_msg_grant_response_packet_s {
   uint64_t home_token; /* the transfer's, for the CONFIRM; 0 where the home
                           serves the grant itself and asks for none */
 #endif
-  /* followed by arts_msg_rank_version_pair_s pairs[trailer_count], and
-   * nothing after them. */
+  /* followed by the trailer's trailer_count elements, and nothing after
+   * them. */
 };
 
 /* PUBLISH — the dirty payload does NOT ride the wire; it travels one-sided
@@ -613,13 +622,22 @@ struct ARTS_PACKED arts_msg_snapshot_redirect_packet_s {
 
 /* One entry of GRANT_RESPONSE's dedup-map trailer: trailer_count of them
  * follow the GRANT_RESPONSE header.  Only VAL·OWNER sends any; every other
- * grant-bearing arm, INV·OWNER included, sends trailer_count = 0.  Nothing
- * trails the map: the payload travels one-sided. */
+ * grant-bearing arm but INV·OWNER sends trailer_count = 0.  Nothing trails
+ * the map: the payload travels one-sided. */
 struct ARTS_PACKED arts_msg_rank_version_pair_s {
   uint32_t rank;
   uint32_t pad;
   uint64_t version;
 };
+
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* One word of INV·OWNER's GRANT_RESPONSE trailer: word i holds ranks 64·i to
+ * 64·i + 63, rank r at bit r % 64.  trailer_count words, one per word of a
+ * rank list, follow the header, and nothing trails them. */
+struct ARTS_PACKED arts_msg_rank_word_s {
+  uint64_t bits;
+};
+#endif
 
 /* GRANT_CONFIRM — VAL and INV, both read sources, where the home revokes:
  * new owner C confirms installation of the transferred DB to home A.  It
@@ -873,14 +891,21 @@ struct ARTS_PACKED arts_msg_flush_cts_packet_s {
  * Members unconditional; structs guarded so they can share host-side types. */
 #ifdef ARTS_VALIDITY_INV
 /* A read request names its subject explicitly rather than relying on the
- * header's sender: under the OWNER read source a holder that cannot serve
- * re-sends the request on the reader's behalf, so the two differ. */
+ * header's sender: under the OWNER read source a holder that shipped the
+ * write grant re-sends the request on the reader's behalf, so the two differ.
+ * Such a bounce echoes, in bits 15..1 of its flags, the holder number of the
+ * redirect it answers (inv/types.h, the holder word). */
 #define ARTS_INV_REQ_BOUNCE 0x1u
+#define ARTS_INV_REQ_NUMBER_SHIFT 1u
+#define ARTS_INV_REQ_NUMBER(flags)                                             \
+  ((unsigned int)(((unsigned int)(flags) >> ARTS_INV_REQ_NUMBER_SHIFT) &       \
+                  0x7FFFu))
 struct ARTS_PACKED arts_msg_inv_request_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint16_t mode;  /* arts_db_access_mode_t — RO; writes use GRANT_REQUEST */
-  uint16_t flags; /* ARTS_INV_REQ_BOUNCE: a holder's re-send for the reader */
+  uint16_t flags; /* ARTS_INV_REQ_BOUNCE: a holder's re-send for the reader,
+                     with the echoed number above it */
   uint32_t requester;
   /* Requester's landing for the deliver payload, sized from the block's
    * name.  txid==0 = no payload moves here: a zero-size block or a one-rank
@@ -903,7 +928,7 @@ struct ARTS_PACKED arts_msg_inv_deliver_packet_s {
 
 /* The round's INVALIDATE and its ACK: the ACK answers the round, on the
  * descriptor `round_token` names, that of the rank that runs the round (the
- * home's). */
+ * home's under HOME, the write grant's holder's under OWNER). */
 struct ARTS_PACKED arts_msg_inv_invalidate_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
@@ -921,7 +946,7 @@ struct ARTS_PACKED arts_msg_inv_redirect_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint32_t requester;
-  uint32_t pad; /* keeps the fields below 8-aligned; written 0 */
+  uint32_t number; /* the holder word's number, which a bounce echoes */
   struct arts_msg_rdzv_landing_s rdzv;
   uint64_t token; /* the requester's, forwarded for the answer */
 };

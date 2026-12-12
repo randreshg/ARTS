@@ -3,18 +3,17 @@
  * The INV engine — everything both read sources run identically.
  *
  * The reader plane (fetch install and the transitions that take its chain)
- * and the invalidation round (the hold and its queue, roster snapshot,
- * multicast, ack accounting, finish) live here, along with the cache
- * lifecycle and the wire senders.  What is left to the read-source TUs is
- * exactly three decisions, because those are the only three that "where do
- * the canonical bytes live" actually changes:
+ * and the invalidation round (the hold and its queue, the snapshot of the
+ * list of copies, multicast, ack accounting, finish) live here, along with
+ * the cache lifecycle and the wire senders.  What is left to the read-source
+ * TUs is what "where do the canonical bytes live" actually changes:
  *
  *   - an RO acquire: served locally (HOME, at the home rank) or redirected to
  *     the current grant holder (OWNER);
- *   - a release: publishes the payload to the home (HOME) or publishes control
- *     only (OWNER) — the round itself is identical either way;
+ *   - a release: publishes the payload to the home, whose round it asks for
+ *     (HOME), or joins the round of its own rank, the grant's holder (OWNER);
  *   - a read request at the home: answered from the home's buffer (HOME) or
- *     forwarded to the holder (OWNER).
+ *     forwarded to the holder (OWNER), which records the reader in its list.
  *
  * Write ownership is not here at all: it is the migrating sentinel grant
  * (coherence/grant.c plus its read-source half), shared with VAL.
@@ -38,6 +37,7 @@
 #include "arts/coherence/handlers.h"
 #include "arts/db.h"
 #include "arts/edt.h"
+#include "arts/edt_queue.h"
 #include "arts/gas/guid.h"
 #include "arts/memory/regpool.h"
 #include "arts/runtime_state.h"
@@ -53,9 +53,8 @@
 #include "arbiters.c"
 
 /* The teardown's count of the destroy answers deferred to a fetch and not yet
- * sent, kept where a covered fetch can leave one in a legal run. */
-#if defined(ARTS_READ_SOURCE_HOME) && defined(ARTS_DEBUG_TEARDOWN) &&          \
-    ARTS_LOG_LEVEL >= 3
+ * sent: a covered fetch can leave one in a legal run. */
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
 #define INV_NOTICE_OWED_COUNT(n) arts_db_notice_answers_owed_add(n)
 #else
 #define INV_NOTICE_OWED_COUNT(n) ((void)0)
@@ -181,8 +180,45 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   /* INV's sharer plane carries no version ledger by construction; NULL selects
    * the shared transfer helper's empty-map branch. */
   c->cached_version = NULL;
+#ifdef ARTS_READ_SOURCE_OWNER
+  /* No reader served and no round held: every rank's cache can hold the
+   * write grant. */
+  arts_rank_bitset_init(&c->served, arts_global_rank_count);
+  assert(c->served.nwords <= INV_ROUND_MAX_WORDS &&
+         "a round keeps one target mask per list word on its stack");
+  atomic_store_explicit(&c->round.round_queue, (uintptr_t)0,
+                        memory_order_relaxed);
+  atomic_store_explicit(&c->round.round_acks, 0u, memory_order_relaxed);
+  c->round.round_entries = NULL;
+#endif
   arts_db_cache_common_init(c, db_guid, db_size, kind, creator_rank);
 }
+
+#ifdef ARTS_READ_SOURCE_OWNER
+/* Frees the entries still queued on a round and the batch of a round that
+ * never finished; their records are their EDTs' (edt_queue.h).  Under the
+ * destroy contract both are empty.  Relaxed: the last-reference decrement
+ * that runs this orders it after every pusher, each of which pushed under a
+ * reference it released after. */
+static void inv_round_free(struct arts_db_inv_round_s *round) {
+  struct arts_db_inv_entry_s *e =
+      (struct arts_db_inv_entry_s *)(atomic_exchange_explicit(
+                                         &round->round_queue, (uintptr_t)0,
+                                         memory_order_relaxed) &
+                                     ~INV_ROUND_OPEN);
+  while (e != NULL) {
+    struct arts_db_inv_entry_s *nx = e->next;
+    arts_free(e);
+    e = nx;
+  }
+  for (e = round->round_entries; e != NULL;) {
+    struct arts_db_inv_entry_s *nx = e->next;
+    arts_free(e);
+    e = nx;
+  }
+  round->round_entries = NULL;
+}
+#endif
 
 void arts_db_cache_destructor(struct arts_db_cache_s *cache) {
   if (cache == NULL) {
@@ -190,6 +226,10 @@ void arts_db_cache_destructor(struct arts_db_cache_s *cache) {
   }
   arts_db_cache_common_destroy_pre(cache); /* buffer-NULL FIRST */
   arts_pending_rw_queue_destroy(&cache->pending_rw);
+#ifdef ARTS_READ_SOURCE_OWNER
+  inv_round_free(&cache->round);
+  arts_rank_bitset_destroy(&cache->served);
+#endif
   arts_db_cache_common_destroy_post(cache);
 }
 
@@ -256,14 +296,14 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * read requester and every write requester) has a bit, so each is told.  No
  * pending_rw drain: the grant request queue is single-consumer (the transfer
  * baton's holder), and a legitimately destroyed DB has no outstanding
- * acquires.  No release is waited for: every release
- * that sends the home anything (a round, a hand-back) keeps its EDT's destroy
- * of the block, and the events that order another EDT's destroy after it,
- * behind the home's ACK — under HOME by its record in the EDT's queue, under
- * OWNER by its worker's sleep — so under the destroy contract none arrives
- * after the destroy; a transfer's CONFIRM that does (where the home revokes
- * and nothing gates on it) reaches the retired descriptor through its home
- * token, which the baton tenure's count keeps, and only ends the tenure.
+ * acquires.  No release is waited for: every release that awaits an answer
+ * (a round, at the home or at the grant's holder, a hand-back) keeps its
+ * EDT's destroy of the block, and the events that order another EDT's
+ * destroy after it, behind that answer by its record in the EDT's queue, so
+ * under the destroy contract none arrives after the destroy; a transfer's
+ * CONFIRM that does (where the home revokes and nothing gates on it) reaches
+ * the retired descriptor through its home token, which the baton tenure's
+ * count keeps, and only ends the tenure.
  * Under OWNER the home rank's own fetch can be out, and the home sends its
  * own rank no notice: before the first notice leaves, the frame charges one
  * more unit and defers it to that fetch's closer, or gives it back at once
@@ -296,34 +336,39 @@ void arts_db_home_destroy_now(struct arts_db_s *db) {
  * INV's whole identity, and the only thing this arm adds to the shared grant.
  *
  * A release completes only once every copy of the data block it just wrote
- * is dead: under HOME the call returns, and its EDT's later synchronizing
- * operations and its later operations on the block wait behind its record in
- * the EDT's queue until then; under OWNER the release does not return until
- * then.  The home runs one round at a time, held through round_queue (its
- * declaration states the protocol): a release that finds the word idle claims
- * it and runs its own entry, one that finds it held pushes its entry and
- * leaves it to the holder.  A round stamps the
- * version of the payload that landed in place (HOME), snapshots the roster
- * and, only when the snapshot names a copy to retire, arms the ack count and
+ * is dead: the call returns, and its EDT's later synchronizing operations
+ * and its later operations on the block wait behind its record in the EDT's
+ * queue until then.  The rank that runs the round — the home under HOME,
+ * the write grant's holder under OWNER — runs one round at a time, held
+ * through round_queue (its declaration states the protocol): a release that
+ * finds the word idle claims it and runs its own entry, one that finds it
+ * held pushes its entry and leaves it to the holder.  A round stamps the
+ * version of the payload that landed in place (HOME), snapshots the list of
+ * copies (HOME: the home's roster; OWNER: the holder's served list) and,
+ * only when the snapshot names a copy to retire, arms the ack count and
  * multicasts INVALIDATE.  It is finished by the thread that ran it when it
  * retired nothing (the release that claimed the round, or a finisher that
  * took the batch), or by the ack whose decrement reaches zero.  The finisher
- * acknowledges the batch's releasers, then ends the hold or takes what
- * arrived meanwhile and runs it, in a loop.  An acknowledgement to a
- * releaser on the home rank runs inline, on the finisher: under HOME its
- * handler closes the records it covers there and runs what their EDTs parked
- * behind them, other EDTs' included, before the finisher goes on, so a
- * parked publish of this block pushes its entry on the round the finisher
- * still holds; under OWNER it wakes the releasers, which go on on their own
- * workers.
+ * answers the batch's releases, then ends the hold or takes what arrived
+ * meanwhile and runs it, in a loop.  Under HOME it acknowledges each
+ * releaser; an acknowledgement to a releaser on the home rank runs inline,
+ * on the finisher, and its handler closes the records it covers there.
+ * Under OWNER every releaser is the holder's rank, and the finisher takes
+ * each entry's unit on its record.  Either way the closed records' EDTs run
+ * what they parked behind them, other EDTs' included, on the finisher,
+ * before it goes on, so a parked write half of this block pushes its entry
+ * on the round the finisher still holds.
  *
  * A batch is order-insensitive: at most one version stamp (the entry that
- * carries data) and a set of commuting acknowledgements.  The roster snapshot
- * is a per-word exchange, so a rank registered during the round lands in the
- * NEXT one — which is correct, because it will be served the bytes this round
- * published — and the exchange writes the batch's releasers back in, because
- * a releaser's copy is a sharer's copy from then on and only a later round
- * may retire it.
+ * carries data) and a set of commuting answers.  The snapshot is a per-word
+ * exchange of every word, none skipped on a zero load, so a rank registered
+ * during the round lands in the NEXT one — which is correct, because it will
+ * be served the bytes this round published.  Under HOME the exchange writes
+ * the batch's releasers back in, because a releaser's copy is a sharer's
+ * copy from then on and only a later round may retire it; under OWNER it
+ * writes 0, since the holder's own copy is the newest and the holder's bit
+ * is never in its own list while it runs a round, and a holder that ships
+ * passes its own rank on in the trailer.
  */
 
 /* Under the hold.  Returns the batch when no copy needs retiring (the caller
@@ -358,14 +403,9 @@ inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
   if (maxv > atomic_load_explicit(&runner->hver, memory_order_relaxed)) {
     atomic_store_explicit(&runner->hver, maxv, memory_order_release);
   }
-  /* The home rank is exempt outright ONLY where the home's own buffer is the
-   * canonical copy: under HOME it is, and this round just stamped it; under
-   * OWNER the home holds no canonical bytes, so a reader copy that happens to
-   * live on the home rank is as stale as any other and is retired like one. */
+  /* The home rank is exempt: its own buffer is the canonical copy, and this
+   * round just stamped it. */
   const unsigned int exempt = arts_global_rank_id;
-#else
-  const unsigned int exempt = (unsigned int)-1; /* no rank is exempt */
-#endif
   /* Self-exclusion names the ranks that actually WROTE this round — the
    * batch's releasers — not whatever the directory currently points at.
    * The justification for skipping a rank is "its copy is the newest by
@@ -420,6 +460,24 @@ inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
     tmask[wi] = inv_round_targets_word(snap, keep, wi * 64u, exempt);
     ntargets += (uint32_t)__builtin_popcountll(tmask[wi]);
   }
+#else
+  (void)batch;
+  /* The holder's list: every copy in it is a target, the exchange writes 0,
+   * and the holder's own bit is not in it while it holds a round.  Same-word
+   * pairing with a serve's fetch_or of each word (inv_holder_serve, in
+   * inv/owner.c): the later of the two reads the other, so
+   * either the round names the reader, or the serve follows this exchange
+   * and the release's version bump before it, and is served those bytes. */
+  struct arts_rank_bitset_s *bs = &cache->served;
+  const unsigned int nwords = bs->nwords; /* <= INV_ROUND_MAX_WORDS (init) */
+  uint64_t tmask[INV_ROUND_MAX_WORDS];
+  uint32_t ntargets = 0;
+  for (unsigned int wi = 0; wi < nwords; wi++) {
+    tmask[wi] =
+        atomic_exchange_explicit(&bs->words[wi], 0u, memory_order_acq_rel);
+    ntargets += (uint32_t)__builtin_popcountll(tmask[wi]);
+  }
+#endif
   if (ntargets == 0u) {
     return batch;
   }
@@ -431,8 +489,7 @@ inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
   /* ARM, before the first INVALIDATE leaves.  From here on nothing of the
    * round's state is read, only locals and the descriptor's fixed GUID and
    * self_cb: the last ack can finish this round, and start the next, before
-   * this loop returns (under OWNER the home's own ack runs inline inside
-   * it). */
+   * this loop returns. */
   atomic_store_explicit(&round->round_acks, ntargets, memory_order_release);
   for (unsigned int wi = 0; wi < nwords; wi++) {
     for (uint64_t m = tmask[wi]; m != 0u; m &= m - 1u) {
@@ -443,12 +500,41 @@ inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
   return NULL;
 }
 
-/* The batch's round is over.  Acknowledge its releasers, accept a hand-back,
- * then end the hold — or keep it for what arrived meanwhile and run that. */
+#ifdef ARTS_READ_SOURCE_OWNER
+/* The continuation of a write half's round record, run by the thread whose
+ * unit closed it: a release's count-dropping edge, at whose zero edge a
+ * revocation's ship leaves with this rank's list, then the record's pin. */
+static bool inv_round_record_done(struct arts_cut_s *cut) {
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cut->q.held.pin);
+  if (cut->edge) {
+    arts_db_grant_release_commit(&db->cache);
+  }
+  arts_shared_release(&cut->q.held.pin);
+  return false;
+}
+#endif
+
+/* The batch's round is over.  Answer its releases (under HOME acknowledge
+ * them and accept a hand-back; under OWNER take each entry's unit, one entry
+ * at a time in the batch's order, a unit that closes its record running that
+ * record's continuation here, the round still held, before the next), then
+ * end the hold — or keep it for what arrived meanwhile and run that. */
 static void inv_round_finish(struct arts_db_inv_round_s *round,
                              struct arts_db_s *runner,
                              struct arts_db_inv_entry_s *batch) {
   for (;;) {
+#ifdef ARTS_READ_SOURCE_OWNER
+    (void)runner;
+    while (batch != NULL) {
+      struct arts_db_inv_entry_s *e = batch;
+      batch = e->next;
+      struct arts_cut_s *cut = e->cut;
+      arts_free(e);
+      if (arts_edt_queue_unit(cut)) {
+        arts_edt_queue_continue(cut, inv_round_record_done);
+      }
+    }
+#else
     /* At most one entry in a batch can hand the write right back: only its
      * holder can, and there is exactly one. */
     struct arts_db_inv_entry_s *returning = NULL;
@@ -461,16 +547,10 @@ static void inv_round_finish(struct arts_db_inv_round_s *round,
         returning = e;
         continue;
       }
-#ifdef ARTS_READ_SOURCE_HOME
-      /* Under HOME a commit lands in the stable buffer, so the ACK refills
-       * the releaser's in-place credit. */
+      /* A commit lands in the stable buffer, so the ACK refills the
+       * releaser's in-place credit. */
       arts_send_db_publish_ack(e->releaser_rank, runner, 0u, e->vnew,
                                /*credit=*/true, e->token);
-#else
-      /* Under OWNER a release carries no payload — nothing to credit. */
-      arts_send_db_publish_ack(e->releaser_rank, runner, 0u, e->vnew,
-                               /*credit=*/false, e->token);
-#endif
       arts_free(e);
     }
     if (returning != NULL) {
@@ -486,16 +566,13 @@ static void inv_round_finish(struct arts_db_inv_round_s *round,
           .token = returning->token,
           .version = returning->vnew,
           .ack = true,
-#ifdef ARTS_READ_SOURCE_HOME
           .credit = true,
-#else
-          .credit = false,
-#endif
       };
       unsigned int returner = returning->releaser_rank;
       arts_free(returning);
       arts_db_grant_return_arrived(runner, returner, &reply);
     }
+#endif
     arts_sched_fuzz_point(); /* widen the window for a release to reach the
                                 held round */
     /* Same-word pairing with inv_round_submit's push: of the push and this
@@ -522,9 +599,9 @@ static void inv_round_finish(struct arts_db_inv_round_s *round,
   }
 }
 
-/* Every release's entry point (the publish handler, the commit leg's pairing
- * continuation): claim an idle round and run it, or queue behind the held
- * one for its holder to take. */
+/* Every release's entry point (HOME: the publish handler, the commit leg's
+ * pairing continuation; OWNER: the write half): claim an idle round and run
+ * it, or queue behind the held one for its holder to take. */
 static void inv_round_submit(struct arts_db_inv_round_s *round,
                              struct arts_db_s *runner,
                              struct arts_db_inv_entry_s *e) {
@@ -551,15 +628,43 @@ static void inv_round_submit(struct arts_db_inv_round_s *round,
     }
   }
   if (!claim) {
+    ARTS_DB_INV_LIST_STEP(runner->cache.db_guid, ROUND_PUSHED);
     return; /* the holder takes it */
   }
+  ARTS_DB_INV_LIST_STEP(runner->cache.db_guid, ROUND_CLAIMED);
   struct arts_db_inv_entry_s *b = inv_round_run(round, runner, e);
   if (b != NULL) {
     inv_round_finish(round, runner, b); /* nothing to retire: finish it here */
   }
 }
 
-/* ===== the home's wire handler bodies ================================== */
+#ifdef ARTS_READ_SOURCE_OWNER
+void arts_db_inv_round_write_half(struct arts_db_cache_s *cache, bool edge) {
+  /* The record lies in the calling EDT's queue: at its turn, in the entry
+   * the holder runs; at the call, appended.  Its pin and its edge are
+   * written, and the round's unit charged, before the submit's CAS exposes
+   * the entry; the frame's own unit keeps it open, so the frame touches it
+   * until its drop, and no more after a drop that leaves a unit owed.  A
+   * round with no copy to retire, run by this frame, has taken the round's
+   * unit before the drop, which then reads 1. */
+  struct arts_db_s *db = arts_db_of_cache(cache);
+  struct arts_cut_s *cut =
+      arts_edt_queue_open_frame_cut(cache->db_guid, ARTS_CUT_INV_ROUND);
+  assert(db->self_cb != NULL && "a held block's descriptor has its handle");
+  cut->q.held.pin = arts_shared_copy(db->self_cb);
+  cut->edge = edge;
+  struct arts_db_inv_entry_s *e =
+      (struct arts_db_inv_entry_s *)arts_malloc(sizeof(*e));
+  e->cut = cut;
+  arts_cut_charge(cut, 1u); /* the round's, before the submit exposes it */
+  inv_round_submit(&cache->round, db, e);
+  if (arts_cut_frame_drop(cut)) {
+    arts_edt_queue_continue(cut, inv_round_record_done);
+  }
+}
+#endif
+
+/* ===== the home's wire handler bodies (HOME: only its releases publish) == */
 
 #ifdef ARTS_READ_SOURCE_HOME
 /* Commit-leg pairing continuation: the dirty bytes are in the home landing;
@@ -588,14 +693,12 @@ static void inv_pub_landed_discard(void *arg) {
   arts_shared_release(&ctx->db_h);
   arts_free(ctx);
 }
-#endif
 
 void arts_handler_db_publish(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   struct arts_db_publish_args_s *a = (struct arts_db_publish_args_s *)args_v;
   assert((a->returns_grant == 0u || a->rdzv_txid != 0u) &&
          "only a payload commit leg carries a hand-back");
-#ifdef ARTS_READ_SOURCE_HOME
   struct arts_db_cache_s *cache = &db->cache;
   if (a->data_size != 0 && a->rdzv_txid == 0) {
     /* Announce leg: advertise the STABLE buffer as the landing (the PUT
@@ -631,20 +734,12 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
     arts_send_db_publish_cts(a->releaser, a->db_guid, &landing, a->cut);
     return;
   }
-#else
-  if (a->data_size != 0 || a->rdzv_txid != 0) {
-    ARTS_ERROR("inv: DB[Guid:%lu] got a payload publish from rank %u — a "
-               "release under OWNER publishes control only",
-               (unsigned long)a->db_guid, a->releaser);
-  }
-#endif
   struct arts_db_inv_entry_s *e =
       (struct arts_db_inv_entry_s *)arts_malloc(sizeof(*e));
   e->vnew = a->version;
   e->releaser_rank = a->releaser;
   e->token = a->token;
   e->returns_grant = a->returns_grant;
-#ifdef ARTS_READ_SOURCE_HOME
   e->landed = false;
   if (a->rdzv_txid != 0) {
     /* Commit leg: the entry may only queue once the one-sided payload has
@@ -661,9 +756,9 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
                          inv_pub_landed_discard, ctx);
     return;
   }
-#endif
   inv_round_submit(&db->round, db, e);
 }
+#endif /* ARTS_READ_SOURCE_HOME */
 
 /* ===== Answers on tokens: DELIVER, INVALIDATE_ACK ======================= */
 
@@ -855,22 +950,34 @@ void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
   arts_db_axis_drop(db, 1u);
 }
 
+#ifdef ARTS_DEBUG_INJECTION
+void (*arts_db_inv_invalidate_hook)(arts_guid_t db) = NULL;
+#endif
+
 /* Every ack of an INVALIDATE goes to round_rank, the rank that sent it (the
- * one that runs the round, the block's home), with the round's token: at
- * once, or, when the INVALIDATE kill-marks a fetch, by that fetch's DELIVER
- * through owed_ack_rank. */
+ * one that runs the round: the block's home under HOME, the write grant's
+ * holder under OWNER), with the round's token: at once, or, when the
+ * INVALIDATE kill-marks a fetch, by that fetch's DELIVER through
+ * owed_ack_rank. */
 void arts_handler_db_inv_invalidate(struct arts_db_s *db,
                                     unsigned int round_rank,
                                     uint64_t round_token) {
   struct arts_db_cache_s *cache = &db->cache;
+#ifdef ARTS_DEBUG_INJECTION
+  if (arts_db_inv_invalidate_hook != NULL) {
+    arts_db_inv_invalidate_hook(cache->db_guid);
+  }
+#endif
   uint32_t act;
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    /* An invalidate can never hit the grant holder: the round snapshot
-     * self-excludes it and rounds serialize.  Tested against the whole word,
-     * so a hold still carrying ARTS_GRANT_UNCONFIRMED (negative, not zero)
-     * counts as a holder here too. */
+    /* An invalidate can never hit the grant holder: a round never targets
+     * the rank that holds the grant (under HOME the snapshot keeps the
+     * releasers out, under OWNER that rank runs the round and its bit is not
+     * in its own list), and rounds serialize.  Tested against the whole
+     * word, so a hold still carrying ARTS_GRANT_UNCONFIRMED (negative, not
+     * zero) counts as a holder here too. */
     if (atomic_load_explicit(&cache->writer_count, memory_order_acquire) !=
         0u) {
       ARTS_ERROR("inv: invalidate hit the grant holder");
@@ -891,16 +998,20 @@ void arts_handler_db_inv_invalidate(struct arts_db_s *db,
    * serve-once, keeping every pre-ack serve legally racy. */
 }
 
-/* An answer to the home's round: the round token names the descriptor that
- * armed it, and the round's count keeps it.  The decrement is the round's
- * counting step, taken whether or not the home was retired since; the one
- * that ends the round finishes it on a live home, and on a retired one
+/* An answer to a round: the round token names the descriptor that armed it,
+ * and the round's count keeps it.  The decrement is the round's counting
+ * step, taken whether or not that descriptor was retired since; the one that
+ * ends the round finishes it on a live descriptor, and on a retired one
  * finishes nothing (a teardown resumes no releaser; the batch goes with the
  * descriptor), then drops the round's count, the frame's last access. */
 void arts_handler_db_inv_invalidate_ack(
     const struct arts_msg_inv_invalidate_ack_packet_s *p) {
   struct arts_db_s *db = arts_db_from_token(p->round_token, p->db_guid);
+#ifdef ARTS_READ_SOURCE_OWNER
+  struct arts_db_inv_round_s *round = &db->cache.round;
+#else
   struct arts_db_inv_round_s *round = &db->round;
+#endif
   INCREMENT_NUM_INVALIDATE_ACK_BY(1);
   uint32_t prev =
       atomic_fetch_sub_explicit(&round->round_acks, 1u, memory_order_acq_rel);
@@ -926,25 +1037,17 @@ void arts_handler_db_inv_invalidate_ack(
 /* Control-only senders are plain packet fills; the payload-carrying trio
  * (deliver/publish) lands with the data-plane implementation. */
 
-/* One message per sharer in the roster snapshot: the multicast whose width is
+/* One message per copy in the round's snapshot: the multicast whose width is
  * what the round costs.  db is the descriptor of the rank that runs the
- * round (the home's), which the caller holds; it is the round's token. */
+ * round, which the caller holds; it is the round's token.  The snapshot
+ * never names that rank (under HOME the home is exempt, under OWNER the
+ * holder's bit is not in its own list), so the sharer is another rank. */
 void arts_send_db_inv_invalidate(struct arts_db_s *db,
                                  unsigned int sharer_rank) {
   arts_guid_t db_guid = db->cache.db_guid;
   uint64_t round_token = arts_db_token(db);
-  if (sharer_rank == arts_global_rank_id) {
-    /* Local hit: run the retirement inline, on the home's descriptor, which
-     * is this sharer's cache.  Reachable under OWNER, where the home holds no
-     * canonical copy and is therefore an ordinary sharer — its own copy has
-     * to be retired like everyone else's.  The round runs inside a release
-     * that blocks for its acknowledgement, so no destroy inside the contract
-     * retires the home meanwhile; one no longer live ends the run.  No count
-     * of its own: the body drops no count its caller runs under. */
-    arts_db_self_live(db, "MSG_DB_INV_INVALIDATE");
-    arts_handler_db_inv_invalidate(db, arts_global_rank_id, round_token);
-    return;
-  }
+  assert(sharer_rank != arts_global_rank_id &&
+         "a round never targets the rank that runs it");
   struct arts_msg_inv_invalidate_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_INV_INVALIDATE);
   p.header.rank = arts_global_rank_id;
@@ -961,13 +1064,9 @@ void arts_send_db_inv_invalidate_ack(unsigned int round_rank,
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.round_token = round_token;
-  if (round_rank == arts_global_rank_id) {
-    /* The answer, as on the wire, on the descriptor the token names, under
-     * the round's count, which the body drops last.  No count of its own:
-     * the body drops no count its caller runs under. */
-    arts_handler_db_inv_invalidate_ack(&p);
-    return;
-  }
+  /* The INVALIDATE this answers came from another rank. */
+  assert(round_rank != arts_global_rank_id &&
+         "an INVALIDATE's ack goes to another rank");
   arts_transport_send_async((int)round_rank, (char *)&p, sizeof(p));
 }
 
@@ -1116,23 +1215,19 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
 
 
 
+#ifdef ARTS_READ_SOURCE_HOME
 /* A rank whose tenure of the write right ended keeps the bytes it wrote, so
  * from then on it is a sharer: the next owner's first release must
- * invalidate it like any other.
- *
- * Under HOME the home rank is exempt — its buffer IS the canonical copy, kept
- * current by every release's publish, so it is never stale and never a target.
- * Under OWNER nothing is exempt: the home holds no canonical bytes, so a copy
- * that happens to sit on the home rank goes stale exactly like any other and
- * must be registered. */
+ * invalidate it like any other.  The home rank is exempt — its buffer IS the
+ * canonical copy, kept current by every release's publish, so it is never
+ * stale and never a target. */
 void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank) {
-#ifdef ARTS_READ_SOURCE_HOME
   if (rank == arts_global_rank_id) {
     return;
   }
-#endif
   (void)arts_rank_bitset_set(&db->roster, rank);
 }
+#endif
 
 /* A create's hold is this arm's ordinary write hold, taken when the block was
  * made; the bytes under it are the cache's own, so the release needs no

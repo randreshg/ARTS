@@ -135,4 +135,6 @@ models:
         variant: cdag_flush
         note: >-
           fetch the whole payload at every remote acquire, write it back at
-          every remote RW release, block for the home's acknowledgement
+          every remote RW release, which returns at once: the EDT's later
+          synchronizing operations wait in its queue for the home's
+          acknowledgement

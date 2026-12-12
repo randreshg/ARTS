@@ -42,11 +42,12 @@
  *     nothing, ends the landing and drops that count (coherence.h; on EXCL,
  *     whose landing is the descriptor's own stable buffer, once any bytes in
  *     flight have landed).  The answers
- *     to a round the home started (an INV round's acks, a transfer's
- *     CONFIRM, the EXCL_CONFIRM that ends a migration) take the home's
- *     descriptor from the token the round's messages carried (the INV
- *     round's round token, the others' home token) the same way, under the
- *     round's count.
+ *     to a round a rank started (an INV round's acks, which reach the
+ *     home under HOME and the write grant's holder under OWNER, a
+ *     transfer's CONFIRM, the EXCL_CONFIRM that ends a migration) take that
+ *     rank's descriptor from the token the round's messages carried (the
+ *     INV round's round token, the others' home token) the same way, under
+ *     the round's count.
  *     So does EXCL·RETAIN's RORET, a read grant's return, under that grant's
  *     unit in r: the install's count until the home's retire, the teardown
  *     frame's until its torn CAS, and the count for the debts after it.  A
@@ -116,12 +117,13 @@
 /* arts_handler_db_publish is protocol-specific — VAL·HOME stamps the version
  * of the bytes PUT in place into the stable buffer and ACKs (ownership moves on
  * the grant plane: under RETAIN the owner-to-owner ship, under PURGE a commit
- * may carry the hand-back, accepted once the stamp is in place), INV runs the
- * release's invalidation round under either read source — so its whole body
- * lives in the arm's own TU.  VAL·OWNER publishes nothing to the home at a
- * release, and EXCL and FLUSH have release messages of their own
- * (EXCL_RELEASE, RETAIN's owner-to-owner EXCL_DELIVER, FLUSH_COMMIT); none
- * of them sends MSG_DB_PUBLISH, so none defines this body. */
+ * may carry the hand-back, accepted once the stamp is in place), INV·HOME runs
+ * the release's invalidation round — so its whole body lives in the arm's own
+ * TU.  Under OWNER a release publishes nothing to the home (VAL's ownership
+ * moves owner to owner, INV's owner runs its round itself), and EXCL and
+ * FLUSH have release messages of their own (EXCL_RELEASE, RETAIN's
+ * owner-to-owner EXCL_DELIVER, FLUSH_COMMIT); none of them sends
+ * MSG_DB_PUBLISH, so none defines this body. */
 
 /* The DESTROY body: a block's destroy at its home, on the descriptor the
  * dispatcher resolved or the destroyer holds, either way under a count that

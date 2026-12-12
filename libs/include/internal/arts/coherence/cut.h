@@ -37,18 +37,6 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Whether a cell's write halves that publish to the block's home, and the
- * hand-backs its releases send on their own, are records in the releasing
- * EDT's queue (1), whose continuations run what follows their answers, or
- * records their frames sleep on (0).  Every cell whose flight carries
- * payload is a queued one. */
-#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
-    defined(ARTS_READ_SOURCE_HOME)
-#define ARTS_PUB_CUT 1
-#else
-#define ARTS_PUB_CUT 0
-#endif
-
 /* The wait a record is. */
 enum arts_cut_site_e {
   /* A write half's publish: its waiter, its flight's gate when the frame
@@ -59,6 +47,9 @@ enum arts_cut_site_e {
   ARTS_CUT_GRANT_RETURN, /* a hand-back sent on its own */
   ARTS_CUT_WRITE_BACK,   /* a write-back: its CTS, then its ACK */
   ARTS_CUT_CREATE,       /* a create whose home is another rank */
+  /* A write half's entry on the invalidation round of the rank that holds
+   * the write grant (INV under OWNER): the round's finish takes its unit. */
+  ARTS_CUT_INV_ROUND,
 };
 
 /* What a queued publish record of a release owes the home of the write
@@ -132,10 +123,11 @@ struct arts_cut_s {
    * before it takes itself, while it still keeps its counter above zero, and
    * by the close.  It names the live member of the union below. */
   uint8_t queued;
-  /* On a queued publish record (ARTS_CUT_PUBLISH): true on a release's
-   * record, whose continuation at the acknowledgement runs the release's
-   * count-dropping edge, false on a publish's, which has none.  Written by
-   * the frame before its first push; false on every other record. */
+  /* On a queued publish record (ARTS_CUT_PUBLISH) and a round record
+   * (ARTS_CUT_INV_ROUND): true on a release's record, whose continuation at
+   * the answer runs the release's count-dropping edge, false on a publish's,
+   * which has none.  Written by the frame before its first push or submit;
+   * false on every other record. */
   bool edge;
   /* On a queued publish record of a release: enum arts_cut_hand_back_e,
    * written by the frame, OWED or NONE before its first push and CARRIED

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * await_ack_never_escapes — a release's wait for its answer returns only once
- * the answer's unit has taken the record's count to zero, whatever the rank's
- * end does.
+ * await_ack_never_escapes — a remote create's wait for its answer, the one
+ * wait of a worker that remains, returns only once the answer's unit has taken
+ * the record's count to zero, whatever the rank's end does.
  *
  * The main thread takes the rank's shutdown point (steps 1-2 of the end, with
  * nothing else of it run), then a thread blocks in arts_db_await_ack on a

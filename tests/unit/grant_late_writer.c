@@ -115,6 +115,16 @@
  * ends, the queue drained at the scenario's end.  With arguments, only the
  * scenarios they name run.
  *
+ * Under INV with the OWNER read source a grant carries its shipper's list of
+ * the ranks it served, with the shipper, as rank words, and every scenario
+ * runs through the install that takes it: each grant here names every rank
+ * of the run, so after each install this rank's list holds every other rank
+ * and not its own, whatever the late writer's order (the install's cover,
+ * merge and clear precede its CONFIRM, and the CONFIRM_ACK's drain, which
+ * serves the writers and merges the late ones under its guard, follows);
+ * every ship of this rank leaves with the list it holds then and its own
+ * rank, one word, the list empty from the ship's exchange on.
+ *
  * PURE test: no arts_rt, no ports, no threads.
  */
 
@@ -187,7 +197,7 @@ static void self_leave(void);
 #endif
 #endif
 #include "utils/shared.c"
-#if ARTS_PUB_CUT
+#if defined(ARTS_READ_SOURCE_HOME) || defined(ARTS_VALIDITY_INV)
 /* Where the cell's write halves and its hand-backs sent on their own are
  * records in the releasing EDT's queue, the queue is compiled in, its steps
  * are not the scenarios' windows, and the rank's end never begins here. */
@@ -195,10 +205,16 @@ static void self_leave(void);
 #define ARTS_EDT_QUEUE_RANK_END() false
 #include "edt_queue.c"
 #endif
-#if ARTS_PUB_CUT && defined(ARTS_RETENTION_PURGE)
+#if defined(ARTS_READ_SOURCE_HOME) && defined(ARTS_RETENTION_PURGE)
 #define RETURN_RECORDS 1
 #else
 #define RETURN_RECORDS 0
+#endif
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* The grant carries the shipper's list of the ranks it served. */
+#define GRANT_LISTS 1
+#else
+#define GRANT_LISTS 0
 #endif
 
 #include <signal.h>
@@ -225,7 +241,7 @@ unsigned int arts_global_rank_count = 3u;
 uint64_t arts_guid_table_count;
 struct arts_runtime_shared_s arts_node_info;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
-#if ARTS_PUB_CUT
+#if defined(ARTS_READ_SOURCE_HOME) || defined(ARTS_VALIDITY_INV)
 ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt = NULL;
 #endif
 
@@ -327,7 +343,7 @@ UNREACHED(void arts_db_name_give(arts_guid_t start))
 UNREACHED(void arts_net_rdzv_expect(uint64_t txid, uint64_t len,
                                     void (*on_data)(void *),
                                     void (*on_discard)(void *), void *arg))
-#if !ARTS_PUB_CUT
+#if !defined(ARTS_READ_SOURCE_HOME) && !defined(ARTS_VALIDITY_INV)
 UNREACHED(struct arts_cut_s *arts_edt_queue_open_frame_cut(
     arts_guid_t obj, enum arts_cut_site_e site))
 UNREACHED(bool arts_edt_queue_unit(struct arts_cut_s *cut))
@@ -410,15 +426,38 @@ static int g_nsent;
 static void (*g_send_hook)(void);
 static unsigned int g_send_hook_type;
 
-static void capture(int rank, const char *message, unsigned int length) {
-  if (g_nsent == MAXSENT || length > sizeof(g_sent[0].buf)) {
+#if GRANT_LISTS
+/* This rank's list as its last install leaves it: read at that install's
+ * CONFIRM, where one leaves this rank, and carried with this rank by its next
+ * ship; both checked at the send, before whatever the send causes. */
+static uint64_t g_list;
+static void confirm_follows_list(void);
+static void ship_carries_list(const char *message, unsigned int length,
+                              const char *trailer, uint64_t size);
+#endif
+
+/* A message leaves: its header, and behind it the trailer a ship sends. */
+static void capture(int rank, const char *message, unsigned int length,
+                    const char *trailer, uint64_t size) {
+  if (g_nsent == MAXSENT || length + size > sizeof(g_sent[0].buf)) {
     fail("too many messages");
   }
   g_sent[g_nsent].rank = rank;
   g_sent[g_nsent].type =
       ((const struct arts_msg_header_s *)message)->message_type;
   memcpy(g_sent[g_nsent].buf, message, length);
+  if (size != 0u) {
+    memcpy(g_sent[g_nsent].buf + length, trailer, (size_t)size);
+  }
   g_nsent++;
+#if GRANT_LISTS
+  if (g_sent[g_nsent - 1].type == MSG_DB_GRANT_CONFIRM) {
+    confirm_follows_list();
+  }
+  if (g_sent[g_nsent - 1].type == MSG_DB_GRANT_RESPONSE) {
+    ship_carries_list(message, length, trailer, size);
+  }
+#endif
   void (*h)(void) = g_send_hook;
   if (h != NULL && g_sent[g_nsent - 1].type == g_send_hook_type) {
     g_send_hook = NULL;
@@ -427,18 +466,17 @@ static void capture(int rank, const char *message, unsigned int length) {
 }
 
 void arts_transport_send_async(int rank, char *message, unsigned int length) {
-  capture(rank, message, length);
+  capture(rank, message, length, NULL, 0u);
 }
 
-/* The ship of a revoked grant: the header and its version map, which the
- * sender gives up. */
+/* The ship of a revoked grant: the header and its trailer, which the sender
+ * gives up. */
 void arts_transport_send_payload_async_free(int rank, char *message,
                                             unsigned int length, char *payload,
                                             unsigned int offset, uint64_t size,
                                             void (*free_payload)(void *)) {
   (void)offset;
-  (void)size;
-  capture(rank, message, length);
+  capture(rank, message, length, payload, size);
   if (free_payload != NULL) {
     free_payload(payload);
   }
@@ -789,6 +827,9 @@ static void begin(const char *name, bool home) {
   arts_shared_set_tag(g_db->self_cb, (uint64_t)GUID_SIZED);
   g_deleted = 0;
   g_nsent = 0;
+#if GRANT_LISTS
+  g_list = 0u;
+#endif
   g_nwakes = 0;
   g_nedts = 0;
   g_self_requests = 0;
@@ -1006,16 +1047,80 @@ static void end_dropped(int n) {
 
 /* ---- answers, built from the requests ---- */
 
+/* A GRANT_RESPONSE as its shipper sends it: the header, then the cell's
+ * trailer and nothing after it: a version map with no entry (its count field
+ * alone), or under INV with the OWNER read source one rank word per word of
+ * a rank list of the run, which the header counts, holding the shipper's
+ * list with the shipper. */
+struct grant_msg {
+  struct arts_msg_grant_response_packet_s hdr;
+#if GRANT_LISTS
+  struct arts_msg_rank_word_s words[1];
+#else
+  uint32_t map[2];
+#endif
+};
+#if GRANT_LISTS
+/* Every rank of the run: what each shipper here served, with itself. */
+#define ALL_RANKS                                                              \
+  (((uint64_t)1 << HOME) | ((uint64_t)1 << REQ) | ((uint64_t)1 << OTHER))
+static uint64_t list_word(void) {
+  return atomic_load_explicit(&g_db->cache.served.words[0],
+                              memory_order_acquire);
+}
+/* An install's CONFIRM leaves once the grant's list joined this rank's and
+ * this rank's own bit was cleared. */
+static void confirm_follows_list(void) {
+  expect(list_word() == g_list,
+         "the CONFIRM left before the install merged the grant's list into "
+         "its rank's and cleared its own bit");
+}
+/* A ship of this rank: one rank word, this rank's list with its own rank,
+ * and the list empty from the ship's exchange on. */
+static void ship_carries_list(const char *message, unsigned int length,
+                              const char *trailer, uint64_t size) {
+  const struct arts_msg_grant_response_packet_s *h =
+      (const struct arts_msg_grant_response_packet_s *)message;
+  struct arts_msg_rank_word_s w;
+  expect(length == sizeof(*h) && h->trailer_count == 1u && size == sizeof(w),
+         "the ship does not carry one rank word, counted by its header");
+  memcpy(&w, trailer, sizeof(w));
+  expect(w.bits == (g_list | ((uint64_t)1 << arts_global_rank_id)),
+         "the ship's trailer is not the list its rank held with its own "
+         "rank");
+  expect(list_word() == 0u, "the ship left ranks in the list it shipped");
+  g_list = 0u;
+}
+#endif
+/* The trailer of a grant `shipper` ships, and the message's size. */
+static size_t grant_msg_trailer(struct grant_msg *m, unsigned int shipper) {
+#if GRANT_LISTS
+  expect((arts_global_rank_count + 63u) / 64u == 1u,
+         "the unit's grant carries one rank word");
+  m->hdr.trailer_count = 1u;
+  m->words[0].bits = ALL_RANKS | ((uint64_t)1 << shipper);
+#else
+  (void)shipper;
+  m->hdr.trailer_count = 0u;
+#endif
+  return sizeof(*m);
+}
+/* A grant is about to be installed: under INV with the OWNER read source
+ * this rank's list then holds what it held with every rank the grant names,
+ * and not this rank. */
+static void grant_expected(void) {
+#if GRANT_LISTS
+  g_list = (g_list | ALL_RANKS) & ~((uint64_t)1 << arts_global_rank_id);
+#endif
+}
+
 /* The grant of the nth write request, from the home, moving no payload;
  * under OWNER it installs unconfirmed and asks for the CONFIRM_ACK. */
 static void write_answer(int nth) {
   const struct arts_msg_grant_request_packet_s *r =
       (const struct arts_msg_grant_request_packet_s *)sent(MSG_DB_GRANT_REQUEST,
                                                            nth);
-  struct {
-    struct arts_msg_grant_response_packet_s hdr;
-    uint32_t map[2];
-  } m;
+  struct grant_msg m;
   memset(&m, 0, sizeof(m));
   m.hdr.header.message_type = MSG_DB_GRANT_RESPONSE;
   m.hdr.header.rank = HOME;
@@ -1024,7 +1129,16 @@ static void write_answer(int nth) {
   m.hdr.rdzv_txid = 0u;
   m.hdr.rdzv_cookie = r->rdzv.cookie;
   m.hdr.token = r->token;
-  arts_handler_db_grant_response(&m, sizeof(m));
+  size_t size = grant_msg_trailer(&m, HOME);
+#ifdef ARTS_READ_SOURCE_OWNER
+  int confirms = count_sent(MSG_DB_GRANT_CONFIRM);
+#endif
+  grant_expected();
+  arts_handler_db_grant_response(&m, size);
+#ifdef ARTS_READ_SOURCE_OWNER
+  expect(count_sent(MSG_DB_GRANT_CONFIRM) == confirms + 1,
+         "the install did not ask for its confirmation");
+#endif
 }
 
 /* The CONFIRM_ACK answering the nth CONFIRM (OWNER), with no next owner. */
@@ -1767,10 +1881,7 @@ static void holder_ships(int nth) {
   const struct arts_msg_grant_invalidate_packet_s *iv =
       (const struct arts_msg_grant_invalidate_packet_s *)sent(
           MSG_DB_GRANT_INVALIDATE, nth);
-  struct {
-    struct arts_msg_grant_response_packet_s hdr;
-    uint32_t map[2];
-  } m;
+  struct grant_msg m;
   memset(&m, 0, sizeof(m));
   m.hdr.header.message_type = MSG_DB_GRANT_RESPONSE;
   m.hdr.header.rank = REQ;
@@ -1779,7 +1890,9 @@ static void holder_ships(int nth) {
   m.hdr.rdzv_cookie = iv->new_owner_rdzv.cookie;
   m.hdr.token = iv->new_owner_token;
   m.hdr.home_token = iv->home_token;
-  arts_handler_db_grant_response(&m, sizeof(m));
+  size_t size = grant_msg_trailer(&m, REQ);
+  grant_expected();
+  arts_handler_db_grant_response(&m, size);
 }
 
 /* The descriptor's deleter ran inside the ship's send. */

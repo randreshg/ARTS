@@ -397,9 +397,15 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
 endforeach()
 endif()
 
-# A GRANT_RESPONSE shorter than its header, or declaring a version map other
-# than the bytes that follow the header, is fatal on the receiving rank.  The
+# A GRANT_RESPONSE shorter than its header, or declaring a trailer other than
+# the bytes that follow the header, is fatal on the receiving rank.  The
 # migrating grant exists on VAL and INV, with one handler per read source.
+# The trailer is a version map but on INV under the OWNER read source, where
+# it is the rank words of the shipper's list: there the refusal names the
+# trailer with the bytes the header's count declares (four words against the
+# one that follows; one word against nine bytes), and a trailer whose bytes
+# agree with its header and whose words are not the run's list's is refused
+# by the count.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
 add_arts_test(grant_response_bounds)
 arts_test_cfg(_cfg 1n_20w)
@@ -411,13 +417,30 @@ arts_add_test(grant_response_bounds_trail STATUS 1
               COMMAND grant_response_bounds trail)
 set_tests_properties(grant_response_bounds_short PROPERTIES
     PASS_REGULAR_EXPRESSION "GRANT_RESPONSE of [0-9]+ bytes is shorter than")
-set_tests_properties(grant_response_bounds_map grant_response_bounds_trail
-    PROPERTIES PASS_REGULAR_EXPRESSION
-    "declares a [0-9]+-byte version map, but [0-9]+ bytes follow it")
-set_tests_properties(grant_response_bounds_short grant_response_bounds_map
-    grant_response_bounds_trail
+set(_grb_tests grant_response_bounds_short grant_response_bounds_map
+    grant_response_bounds_trail)
+if(ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "OWNER")
+    set_tests_properties(grant_response_bounds_map PROPERTIES
+        PASS_REGULAR_EXPRESSION
+        "declares a 32-byte trailer of rank words, but 8 bytes follow it")
+    set_tests_properties(grant_response_bounds_trail PROPERTIES
+        PASS_REGULAR_EXPRESSION
+        "declares a 8-byte trailer of rank words, but 9 bytes follow it")
+    arts_add_test(grant_response_bounds_words STATUS 1
+                  COMMAND grant_response_bounds words)
+    set_tests_properties(grant_response_bounds_words PROPERTIES
+        PASS_REGULAR_EXPRESSION
+        "its trailer names 2 rank words, this rank's list has 1")
+    list(APPEND _grb_tests grant_response_bounds_words)
+else()
+    set_tests_properties(grant_response_bounds_map grant_response_bounds_trail
+        PROPERTIES PASS_REGULAR_EXPRESSION
+        "declares a [0-9]+-byte version map, but [0-9]+ bytes follow it")
+endif()
+set_tests_properties(${_grb_tests}
     PROPERTIES LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
     ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+unset(_grb_tests)
 endif()
 
 # --- EXCL protocol-specific ---
@@ -520,34 +543,35 @@ foreach(_v "" _2n_9w_1p _4n_4w_1p _2n_8w_2p)
 endforeach()
 endif()
 
-# A release whose publish or write-back awaits the home's acknowledgement, or
-# the landing it asks the home for, never gets it when the shutdown overtakes
-# the answer: where the release puts its worker to sleep, that worker stays
-# blocked until the process ends, where it opens a cut in its EDT's queue
-# instead (FLUSH's write-back; the publish of VAL and INV under the HOME read
-# source, and under PURGE its hand-back of the write right), the operations
-# held behind the cut never run, and where it leaves its PUT and commit on its
-# descriptor (EXCL·PURGE·HOME in rank memory), they are never sent and the
-# teardown releases what they hold.  Nothing on the way out waits for any of
-# them, so every rank still ends with status 0.  A release under HOME, the
-# invalidation arm's release round and FLUSH's write-back await an
-# acknowledgement; a release whose bytes travel with it, from a rank that
-# holds no landing in the home's copy (a rank writing the block for the first
-# time, among others), asks for one first, and so does EXCL·PURGE's, which
-# returns at once and leaves the PUT and the commit to the clear-to-send's
-# handler, except in the store-backed trees, which write the store instead
-# and ask for nothing.
+# A release that awaits an answer -- the home's acknowledgement of its
+# publish or write-back, the landing it asks the home for, or, under INV with
+# the OWNER read source, the acknowledgements of the copies its rank's round
+# retires -- never gets it when the shutdown overtakes the answer.  No release
+# puts its worker to sleep: where it opens a cut in its EDT's queue (FLUSH's
+# write-back; the publish of VAL and INV under the HOME read source, and under
+# PURGE its hand-back of the write right; INV·RETAIN·OWNER's round of the rank
+# that holds the write grant) the operations held behind the cut never run,
+# and where it leaves its PUT and commit on its descriptor (EXCL·PURGE·HOME in
+# rank memory), they are never sent and the teardown releases what they hold.
+# Nothing on the way out waits for any of them, so every rank still ends with
+# status 0.  A release under HOME, the invalidation arm's release round and
+# FLUSH's write-back await an acknowledgement; a release whose bytes travel
+# with it, from a rank that holds no landing in the home's copy (a rank
+# writing the block for the first time, among others), asks for one first,
+# and so does EXCL·PURGE's, which returns at once and leaves the PUT and the
+# commit to the clear-to-send's handler, except in the store-backed trees,
+# which write the store instead and ask for nothing.
 # One rank answers itself without waiting.  Ranks 0 and 1 carry every turn;
 # the two progress threads let the shutdown overtake an answer in flight.
 # Its writes of each block are ordered, so FLUSH runs it too.  The contended
 # form (every writer of one block at once, so that a release joins its rank's
-# publish already in flight) has unordered writers and runs where a release
-# publishes: {VAL,INV}·HOME and INV.  The teardown oracle
-# sees a worker still blocked -- a releaser asleep for its answer, or a
-# creator asleep in its create homed on rank 0 -- as a thread that did not
-# stop and skips with the running-threads line; the other skip lines name a
-# defect and fail the test.  The shutdown leaves work undone by design, so the
-# walk's markers do not judge it.
+# publish or round already in flight) has unordered writers and runs where a
+# release publishes or runs a round: {VAL,INV}·HOME and INV.  The teardown
+# oracle sees a worker still blocked -- a creator asleep in its create homed on
+# rank 0, the one runtime call a worker still sleeps in -- as a thread that did
+# not stop and skips with the running-threads line; the other skip lines name
+# a defect and fail the test.  The shutdown leaves work undone by design, so
+# the walk's markers do not judge it.
 set(_blocked_publishes OFF)
 if(ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
    (ARTS_READ_SOURCE STREQUAL "HOME" OR ARTS_VALIDITY STREQUAL "INV"))
@@ -569,22 +593,23 @@ foreach(_v 2n_9w_1p 2n_8w_2p)
 endforeach()
 endif()
 # The form without the away creators, on the cells whose releases open a cut in
-# their EDT's queue instead of putting their worker to sleep for the home's
-# answer (FLUSH's write-back; the publish of VAL and INV under the HOME read
-# source, and under PURGE its hand-back of the write right, sent on its own or
-# on the publish's commit leg): its end leaves no create homed on another rank
-# pending either, so no thread of any rank is still in a runtime call when the
-# end stops it, and every rank's teardown runs its walk.  A skip of any form, a
-# thread still running included, fails it, and so does a walk's violation; the
-# walk's count line is legal, the shutdown leaving work undone by design.  The
-# form judges a release only in a run whose end overtakes its answer, which the
-# burst makes likely and nothing forces; that the release returns with its
-# answer outstanding is forced, on one thread, by flush_write_back_chain,
-# publish_flight_chain, purge_handback_chain and inv_home_round_chain.  The skip
-# lines exist only with the teardown at log level 3.
-if((ARTS_VALIDITY STREQUAL "FLUSH" OR
-    (ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
-     ARTS_READ_SOURCE STREQUAL "HOME")) AND
+# their EDT's queue instead of putting their worker to sleep for an answer
+# (FLUSH's write-back; the publish of VAL and INV under the HOME read source,
+# and under PURGE its hand-back of the write right, sent on its own or on the
+# publish's commit leg; under INV with the OWNER read source the round of the
+# rank that holds the write grant): its end leaves no create homed on another
+# rank pending either, so no thread of any rank is still in a runtime call when
+# the end stops it, and every rank's teardown runs its walk.  A skip of any
+# form, a thread still running included, fails it, and so does a walk's
+# violation; the walk's count line is legal, the shutdown leaving work undone
+# by design.  The form judges a release only in a run whose end overtakes its
+# answer, which the burst makes likely and nothing forces; that the release
+# returns with its answer outstanding is forced, on one thread, by
+# flush_write_back_chain, publish_flight_chain, purge_handback_chain and
+# inv_home_round_chain.  The skip lines exist only with the teardown at log
+# level 3.
+if((ARTS_VALIDITY STREQUAL "FLUSH" OR ARTS_VALIDITY STREQUAL "INV" OR
+    (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_READ_SOURCE STREQUAL "HOME")) AND
    ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
 foreach(_v 2n_9w_1p 2n_8w_2p)
     arts_test_cfg(_cfg ${_v})
@@ -647,9 +672,13 @@ endif()
 # off the home publishes the bytes through a cut, its first flight of each
 # block asking the home for a landing, under INV acknowledged once the home's
 # round retired every other copy; under PURGE the same flight carries the
-# hand-back).
-if(ARTS_VALIDITY STREQUAL "FLUSH" OR
-   (ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND ARTS_READ_SOURCE STREQUAL "HOME"))
+# hand-back), and INV under the OWNER read source (each release off the home
+# joins the round of its rank, which holds the write grant and whose list
+# names the rank it took the grant from, and cuts until that round's acks;
+# the writer's rank keeps the grant, so its own successors hit locally and the
+# home's fetch the large block from it).
+if(ARTS_VALIDITY STREQUAL "FLUSH" OR ARTS_VALIDITY STREQUAL "INV" OR
+   (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_READ_SOURCE STREQUAL "HOME"))
 add_arts_test(edt_parked_run_long)
 register_multinode_test(edt_parked_run_long TIMEOUT 120
                         VARIANTS 2n_9w_1p 2n_8w_2p)
@@ -2007,6 +2036,23 @@ if(_c)
         list(APPEND _join 1:NUM_RO_COMBINE_WINDOW=3 1:NUM_RO_COMBINE_JOINED=2)
     endif()
 
+    # The invalidation rounds each rank ran, under INV·RETAIN·OWNER: a release
+    # of a write hold publishes nothing to the home, and its round runs on the
+    # releasing rank, which holds the write grant.  Every write hold of these
+    # programs is released while no other release of its block is under way,
+    # so each is a round of its own.  two: rank 0 releases the holds of its
+    # two creates, rank 1 its writer's.  home: rank 0 releases its create's
+    # hold and, by the destroy in its writer's body, that writer's; rank 1 its
+    # writer's.  recall: rank 0's create and its writer's destroy.  join: rank
+    # 0's create.
+    arts_counters_captured(_c NUM_INVALIDATE_ROUND)
+    if(_c AND _cell STREQUAL "INV_RETAIN_OWNER")
+        list(APPEND _two 0:NUM_INVALIDATE_ROUND=2 1:NUM_INVALIDATE_ROUND=1)
+        list(APPEND _home 0:NUM_INVALIDATE_ROUND=2 1:NUM_INVALIDATE_ROUND=1)
+        list(APPEND _recall 0:NUM_INVALIDATE_ROUND=2 1:NUM_INVALIDATE_ROUND=0)
+        list(APPEND _join 0:NUM_INVALIDATE_ROUND=1 1:NUM_INVALIDATE_ROUND=0)
+    endif()
+
     # join holds every read request until the EDT bodies runnable at its
     # hold have returned: the one that sent it, after the next reader parked
     # on it, and on VAL the first reader's, after the third parked on the
@@ -2385,12 +2431,13 @@ arts_route_budget_test(create 64 3 0 REFERENCE_ONLY)
 # release does in between is the cell's, and resolves nothing on any cell:
 # VAL's home publishes nothing (its buffer is the canonical copy under HOME, the
 # bytes stay with the owner under OWNER, and under PURGE the home keeps the
-# right it holds); INV's release sends its PUBLISH to this rank, which runs on
-# the releaser's own descriptor, and the round, with no copy to retire, acks it
-# on the same descriptor; EXCL·PURGE commits the home's release in place (the
-# CXL residencies after the purge into the block's store); EXCL·RETAIN's
-# creator stays the sticky owner and sends nothing; FLUSH's home writes nothing
-# back.  1 probe, 0 pins, every cell.
+# right it holds); INV's release under HOME sends its PUBLISH to this rank,
+# which runs on the releaser's own descriptor, and the round, with no copy to
+# retire, acks it on the same descriptor, and under OWNER it joins this rank's
+# round, which has no copy to retire and finishes in the call; EXCL·PURGE
+# commits the home's release in place (the CXL residencies after the purge
+# into the block's store); EXCL·RETAIN's creator stays the sticky owner and
+# sends nothing; FLUSH's home writes nothing back.  1 probe, 0 pins, every cell.
 arts_route_budget_test(rw 64 1 0)
 # firsttouch and rwremote, judged on rank 1, per unit: the EDT create's
 # reservation of its GUID (1 probe), the satisfy's dispatch onto the
@@ -2408,9 +2455,10 @@ arts_route_budget_test(rw 64 1 0)
 #     PUBLISH_ACK, which under PURGE also acknowledges the hand-back riding
 #     the commit.  VAL·OWNER's release sends nothing.
 #   INV, read: INV_DELIVER; write: GRANT_RESPONSE, CONFIRM_ACK under OWNER, and
-#     the release's round, acknowledged by PUBLISH_ACK (after PUBLISH_CTS
-#     under HOME).  No round targets rank 1: it is the round's releaser, and no
-#     other rank writes the block.
+#     the release's round: under HOME the home's, acknowledged by PUBLISH_ACK
+#     (after PUBLISH_CTS), under OWNER rank 1's own, whose INVALIDATE_ACKs act
+#     on the descriptor their round token names.  No round targets rank 1: it
+#     is the round's releaser, and no other rank writes the block.
 #   EXCL·PURGE, both modes: EXCL_GRANT from the home (one-sided bytes in
 #     rank memory; on the CXL stores a grant naming the block's slot, which
 #     the grantee reads itself).  The release is an EXCL_RELEASE to the home,
