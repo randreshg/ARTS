@@ -1814,9 +1814,11 @@ endif()
 # awaits its CONFIRM (w above zero), and, from its teardown on, while a read
 # grant it counted is still owed.  Under RETAIN a read grant's return goes to
 # the home by the home's token, which the grant keeps.  The two residencies
-# differ only in the fetch and purge bodies, which the test never enters (its
-# requesters' blocks are zero-size, and its block with bytes is driven at the
-# home alone), so one CXL tree carries it: the EXCL trees but the DIRECT one.
+# differ only in the fetch and purge bodies, which the test enters in its
+# store scenarios alone, on a working copy of its own: STAGED's bodies copy
+# into and out of it, while DIRECT's flush a working copy the ensure adopts
+# from the store, which the test's stub does not model; so one CXL tree, the
+# STAGED one, carries it: the EXCL trees but the DIRECT one.
 # The home's teardown runs here too, at each retention's own point (RETAIN's
 # destroy; PURGE's destroy or last counted release, whichever reaches the
 # marked word with nothing counted): the retire first, then the roster's
@@ -1824,7 +1826,9 @@ endif()
 # answer; under RETAIN the notice's cancel of a read grant, the torn word,
 # which refuses requests and takes the counting steps of trailing returns,
 # CONFIRMs and cancelled answers, and the per-home step of the retired-home
-# sweep beside w and the count for the debts.
+# sweep beside w and the count for the debts.  Under PURGE the notice defers
+# its answer to a covered read request, whose GONE sends it, and a read
+# request at the torn-down word is answered GONE.
 if(ARTS_VALIDITY STREQUAL "EXCL" AND
    NOT ARTS_CXL_TREE_RESIDENCY STREQUAL "DIRECT")
     arts_grant_home_unit(token_pairing_excl 30)
@@ -4527,15 +4531,15 @@ endif()
 # db_message_after_destroy: a message for a block already destroyed, which a
 # program outside the destroy contract makes, ends the run on the rank that
 # finds no block, with status 1 and an error naming the message, in every
-# build.  A read request is the exception on VAL and INV: the home answers one
-# that finds no block GONE, and the run ends at the requester, rank 1, whose
-# reader is parked on the request, with the error naming the block; the
-# home's miss of the request fails it.  The miss is one shared entry per
-# message, so a shape registers once per message, in a tree whose first touch
-# sends it: the reference tree and its twins (the home's destroy and acquire,
-# the destroys of rank 1, an INV request), and one tree per other request.
-# The end is the miss's or the requester's, not a shutdown that left work
-# undone, so the fail list holds no teardown skip.
+# build.  A read request is the exception on VAL, INV and EXCL·PURGE: the home
+# answers one that finds no block GONE, and the run ends at the requester,
+# rank 1, whose reader is parked on the request, with the error naming the
+# block; the home's miss of the request fails it.  The miss is one shared
+# entry per message, so a shape registers once per message, in a tree whose
+# first touch sends it: the reference tree and its twins (the home's destroy and
+# acquire, the destroys of rank 1, an INV request), and one tree per other
+# request.  The end is the miss's or the requester's, not a shutdown that left
+# work undone, so the fail list holds no teardown skip.
 function(register_db_message_after_destroy shape message)
     set(_name db_message_after_destroy_${shape})
     set(_fail "FAIL:")
@@ -5072,24 +5076,29 @@ endif()
 # landing ends and the home's round ends.  `answer` destroys nothing: the
 # request leaves and the home's answer, finding it covered, serves nobody and
 # closes it.  `rejoin` destroys nothing: once the write right left rank 1
-# (under PURGE its writer's release hands it back, under RETAIN a writer on
-# rank 0 takes it) a second reader on rank 1 joins the covered request and is
-# served by the request's answer; `recover` then has the right come back to
-# rank 1 while the request is still held, and the install covers that reader:
-# it registers where the right comes back with no round that kill-marks the
-# covered request, every VAL cell and INV under PURGE (under RETAIN the rank-0
-# writer's round kill-marks it, and that writer's ship waits for the
-# request's answer).  Those four ends follow
-# every EDT's completion.  `end` ends the run with the request still held, so
+# (under PURGE its writer's release hands it back, on EXCL·PURGE with the
+# covered reader's, under RETAIN a writer on rank 0 takes it) a second reader
+# on rank 1 joins the covered request and is served by the request's answer;
+# `recover` then has the right come back to rank 1 while the request is still
+# held, and the install covers that reader: it registers where the right
+# comes back with no round that kill-marks the covered request, every VAL
+# cell and INV and EXCL under PURGE (under RETAIN the rank-0 writer's round
+# kill-marks it, and that writer's ship waits for the request's answer).
+# Those four ends follow every EDT's completion.  `end` ends the run with the
+# request still held, so
 # its teardown reports the answer still deferred, information that is its
 # pass line; `live` destroys nothing and ends the run with the covered request
 # out on a live descriptor, which the teardown's walk accepts.  Those two ends
 # follow neither the end callers' completion nor every release's, so the
 # walk's count line is legal there and a violation or a skipped walk is not.
-# The cells whose write permission covers: every VAL and INV cell; the
-# program reads the word that holds the cell's read axis, the hold needs the
-# injection hooks, and the two information modes need the teardown's lines.
-if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
+# The cells whose write permission covers: every VAL and INV cell and
+# EXCL·PURGE, rank memory and both CXL residencies (its write grant serves the
+# readers parked on the read request as holders of the turn, and the request's
+# later read grant, finding nobody, goes back at once); the program reads the
+# word that holds the cell's read axis, the hold needs the injection hooks,
+# and the two information modes need the teardown's lines.
+if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
+    (ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE")) AND
    ARTS_DEBUG_INJECTION)
     add_arts_test(db_read_covered_then_destroyed)
     set(_cd_bound 20000)
@@ -5160,21 +5169,24 @@ if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
     unset(_cd_pass_live)
 endif()
 
-# db_read_parked_under_write_turn: a rank's read request held at its home
-# behind that rank's own write turn, with the home on that rank, so both of
-# its requests run at the home in program order.  The rank's write permission
-# serves its writer alone.  Under PURGE the read request is granted after the
-# turn, and after the turn of the other rank's writer whose request the home
-# counted behind it (the turn's writer waits for that count, read from the
-# home's lock word): the verdict is the reader's check that it reads that
-# writer's bytes, which a reader served under its own rank's turn cannot,
-# since the turn ends only once such a reader returned.  Under RETAIN the rank
-# answers the request itself as the new owner; the census record tells that
-# answer from a serve by the migration.  Where the tree captures the
-# acquisition census, each rank's record is checked: the home rank's
-# acquisitions are local hits under PURGE, and under RETAIN all but the
-# writer's, whose bytes come from the other rank; a read served by the
-# migration would count remote.  Registered on both cells of the exclusion
+# db_read_parked_under_write_turn: a rank's read request out when its own
+# write permission arrives.  Under PURGE the reader's rank is not the home: the
+# home holds that rank's read request behind its own write turn, with the
+# rank's write request queued behind it, and grants the rank the next write
+# turn; that grant serves the parked reader with the rank's writer, both
+# holders of the turn (the writer waits in its body until the reader ran),
+# the turn ends only with the reader, a writer of the home queued behind the
+# turn waits for it, and the request's read grant, after that writer's turn,
+# finds nobody and goes back at once.  Under RETAIN the rank answers its own
+# forwarded request, the home being its rank, as the new owner; the census
+# record tells that answer from a serve by the migration.  Where the tree
+# captures the acquisition census, each rank's record is checked: under PURGE
+# the reader's rank serves its writer and its covered reader by what came from
+# the home (remote) and the home rank's acquisitions are local hits; under
+# RETAIN the home rank's are local hits but the writer's, whose bytes come
+# from the other rank, and a read served by the migration would count remote.
+# Where the count of write permissions that served parked readers is captured,
+# PURGE's reader's rank counts one.  Registered on both cells of the exclusion
 # arm, the CXL stores included; two ranks.
 if(ARTS_VALIDITY STREQUAL "EXCL")
     add_arts_test(db_read_parked_under_write_turn)
@@ -5183,24 +5195,27 @@ if(ARTS_VALIDITY STREQUAL "EXCL")
     arts_counters_captured(_c NUM_DB_ACQUIRE_READ NUM_DB_ACQUIRE_WRITE
                            NUM_DB_ACQUIRE_LOCAL_HIT NUM_DB_ACQUIRE_REMOTE)
     if(_c)
-        set(_vals 1:NUM_DB_ACQUIRE_READ=0 1:NUM_DB_ACQUIRE_LOCAL_HIT=1
-                  0:NUM_DB_ACQUIRE_WRITE=2)
         if(ARTS_RETENTION STREQUAL "RETAIN")
-            list(APPEND _vals 1:NUM_DB_ACQUIRE_WRITE=2
-                              1:NUM_DB_ACQUIRE_REMOTE=1
-                              0:NUM_DB_ACQUIRE_READ=2
-                              0:NUM_DB_ACQUIRE_LOCAL_HIT=3
-                              0:NUM_DB_ACQUIRE_REMOTE=1)
+            set(_vals 1:NUM_DB_ACQUIRE_READ=0 1:NUM_DB_ACQUIRE_LOCAL_HIT=1
+                      0:NUM_DB_ACQUIRE_WRITE=2
+                      1:NUM_DB_ACQUIRE_WRITE=2
+                      1:NUM_DB_ACQUIRE_REMOTE=1
+                      0:NUM_DB_ACQUIRE_READ=2
+                      0:NUM_DB_ACQUIRE_LOCAL_HIT=3
+                      0:NUM_DB_ACQUIRE_REMOTE=1)
         else()
-            list(APPEND _vals 1:NUM_DB_ACQUIRE_WRITE=3
-                              1:NUM_DB_ACQUIRE_REMOTE=2
-                              0:NUM_DB_ACQUIRE_READ=2
-                              0:NUM_DB_ACQUIRE_LOCAL_HIT=4
-                              0:NUM_DB_ACQUIRE_REMOTE=0)
+            set(_vals 1:NUM_DB_ACQUIRE_READ=1 1:NUM_DB_ACQUIRE_WRITE=1
+                      1:NUM_DB_ACQUIRE_REMOTE=2 1:NUM_DB_ACQUIRE_LOCAL_HIT=0
+                      0:NUM_DB_ACQUIRE_READ=1 0:NUM_DB_ACQUIRE_WRITE=3
+                      0:NUM_DB_ACQUIRE_LOCAL_HIT=4 0:NUM_DB_ACQUIRE_REMOTE=0)
         endif()
         arts_counters_captured(_c NUM_PURGE_RETURN)
         if(_c AND ARTS_RETENTION STREQUAL "PURGE")
             list(APPEND _vals 0:NUM_PURGE_RETURN=0 1:NUM_PURGE_RETURN=2)
+        endif()
+        arts_counters_captured(_c NUM_DB_READ_COVERED)
+        if(_c AND ARTS_RETENTION STREQUAL "PURGE")
+            list(APPEND _vals 0:NUM_DB_READ_COVERED=0 1:NUM_DB_READ_COVERED=1)
         endif()
         set(_rec RECORDS 2 RECORD_CHECK record_values.cmake ${_vals})
     endif()

@@ -53,12 +53,13 @@ static ARTS_ALWAYS_INLINE uint64_t excl_compute_next(uint64_t cur, int op,
   uint32_t r = EXCL_STATE_R(cur);
   uint64_t next = cur;
   uint32_t grant = LOCK_GRANT_NONE;
-  /* Torn down (marked, nothing counted): an acquire arriving
-   * now was still pending at the destroy, which the contract leaves
-   * unserved; a grant would hand out a block whose teardown has run.  It is
-   * neither counted nor granted, and the caller answers nothing: a refused
-   * write request's queued node goes with the descriptor, a refused read
-   * request's is freed by its handler. */
+  /* Torn down (marked, nothing counted): a grant would hand out a block whose
+   * teardown has run, so a request arriving now is neither counted nor
+   * granted.  A read request may legally arrive here (its rank's write
+   * permission covered its readers, who released before the destroy): the
+   * caller frees its node and answers it GONE.  A write request was still
+   * pending at the destroy, which the contract leaves unserved: the caller
+   * answers nothing, and its queued node goes with the descriptor. */
   if ((op == EXCL_OP_RW_ACQ || op == EXCL_OP_RO_ACQ) && excl_torn_down(cur)) {
     *out_grant = LOCK_GRANT_NONE;
     return cur;
@@ -161,9 +162,7 @@ static ARTS_ALWAYS_INLINE uint64_t excl_compute_next(uint64_t cur, int op,
 /* ===== cache_compute_next ==============================================
  * Cache-side analogue of excl_compute_next: pure function of the current
  * cache_state word, run inside a CAS-retry loop.  Returns the next word and
- * (via out_action) what the caller must do AFTER the CAS commits.  `taken`
- * is read by CACHE_OP_GRANT_RO alone: the count its committer took from the
- * cache's ro_aside before the CAS.
+ * (via out_action) what the caller must do AFTER the CAS commits.
  *
  * The ACQ_* ops carry the count++ INSIDE the CAS, together with the
  * request/join decision.  That single-atom shape is load-bearing twice over:
@@ -175,24 +174,32 @@ static ARTS_ALWAYS_INLINE uint64_t excl_compute_next(uint64_t cur, int op,
  *     whose grant no release edge would ever return.)
  *   - Exact grant populations: an arrival under a held grant joins WITHOUT
  *     parking (SELF_SERVE), and a waiter parks only on its own axis's
- *     request, which nothing but that request's grant answers.  So the
- *     writers a GRANT_RW transition counts are exactly the parked writers its
- *     committer must serve, and the readers a GRANT_RO transition counts,
- *     with the ones earlier write permission set aside (ro_aside), are
- *     exactly the parked readers: each committer is the sole drainer of its
- *     axis.
- * The read count means one thing at a time: the readers parked on the read
- * request while ro_state is REQ and no write grant is held, holders
- * otherwise.  Write permission that arrives while the read request is out
- * therefore takes the parked readers out of the count (the committer moves
- * them to ro_aside), so the write turn's zero edge reads holders alone and
- * ends without them; their request stays out and its grant returns them.
+ *     request.  So the writers a GRANT_RW transition counts are exactly the
+ *     parked writers, and the readers it counts on the read request are
+ *     exactly the readers parked there, all of whom its committer serves;
+ *     the readers a GRANT_RO transition counts are exactly the readers
+ *     parked on the request since it opened or since the last write turn
+ *     ended.  The home grants this rank's two axes one at a time, and a
+ *     turn's zero edge waits for every reader its write grant serves, so no
+ *     two committers drain one stack at once.
+ * This rank holds the write turn while the write grant is held, and serves
+ * every local acquire under it, readers and writers.  The read count means
+ * one thing at a time: the readers parked on the read request while
+ * ro_state is REQ and no write grant is held, holders otherwise.  Write
+ * permission that arrives while the read request is out keeps the parked
+ * readers in the count: they become holders under the turn, whose zero edge
+ * waits for them.  Their request stays out, covered, and its own answer
+ * closes it: a read grant, which serves the readers that parked on it since
+ * the turn ended, or, with none, is returned in the CAS that closes the
+ * request; or GONE, after the block's teardown.
  * The REL_* ops carry the count-- inside the CAS, since the decrement and
  * the 0-edge state change must be atomic together; a release finds its count
  * above zero (its caller checks), so the count moves by subtracting its unit.
- * A refused transition (LATE) leaves the word as it is. */
+ * owed (the destroy's answer deferred to the read request) is set by NOTICE
+ * alone and cleared by the read request's closer alone; every other op
+ * carries it as it is.  A refused transition (LATE) leaves the word as it
+ * is. */
 static ARTS_ALWAYS_INLINE uint64_t cache_compute_next(uint64_t cur, int op,
-                                                      uint32_t taken,
                                                       uint32_t *out_action) {
   uint32_t rws = CACHE_RW_ST(cur);
   uint32_t ros = CACHE_RO_ST(cur);
@@ -240,34 +247,41 @@ static ARTS_ALWAYS_INLINE uint64_t cache_compute_next(uint64_t cur, int op,
      * counted.  The home grants a write turn only once every read grant came
      * back, so no read grant is held, and readers are counted only on a read
      * request that is out.  Anything else is a grant for no request.  The
-     * readers parked on the read request leave the count for the caller. */
+     * readers counted on the read request stay in the count, holders under
+     * the turn from this CAS on, and the request stays out. */
     if (rws != CACHE_ST_REQ || wc == 0u || ros == CACHE_ST_GRANT ||
         (ros == CACHE_ST_IDLE && rc != 0u)) {
       act = CACHE_ACT_LATE;
       break;
     }
-    next = (cur & ~(CACHE_RW_ST_FIELD | CACHE_RO_CNT_FIELD)) |
-           CACHE_RW_ST_AT(CACHE_ST_GRANT);
+    next = (cur & ~CACHE_RW_ST_FIELD) | CACHE_RW_ST_AT(CACHE_ST_GRANT);
     act = CACHE_ACT_DRAIN_RW;
     break;
-  case CACHE_OP_GRANT_RO: {
-    /* The read request stays out until this grant, so the axis is at REQ.
-     * The home opens no read phase while a write turn is out, this rank's
-     * included, so a write grant is not held here.  The request's readers
-     * are all parked: the ones counted in the word and the ones write
-     * permission set aside, which `taken` returns to the count.  A read
-     * grant always finds some. */
-    uint64_t sum = (uint64_t)rc + taken;
-    if (ros != CACHE_ST_REQ || rws == CACHE_ST_GRANT || sum == 0u ||
-        sum > CACHE_CNT_MASK) {
+  case CACHE_OP_GRANT_RO:
+    /* The read request stays out until its own answer, so the axis is at
+     * REQ.  The home opens no read phase while a write turn is out, this
+     * rank's included, so the write grant is not held here; and the
+     * destroy's notice follows the home's zero counts, which wait for this
+     * grant's return, so no answer is owed.  The readers counted are the
+     * ones parked on the request.  With some, the grant serves them; with
+     * none (write permission served every reader the request had, and none
+     * parked since), this CAS closes the request and the caller returns the
+     * grant: decided in the one CAS, so a reader that arrives after it opens
+     * a request of its own rather than joining a grant nothing brought it
+     * bytes for. */
+    if (ros != CACHE_ST_REQ || rws == CACHE_ST_GRANT ||
+        (cur & CACHE_OWED_BIT) != 0u) {
       act = CACHE_ACT_LATE;
       break;
     }
-    next = ((cur + taken) & ~CACHE_RO_ST_FIELD) |
-           CACHE_RO_ST_AT(CACHE_ST_GRANT);
-    act = CACHE_ACT_DRAIN_RO;
+    if (rc != 0u) {
+      next = (cur & ~CACHE_RO_ST_FIELD) | CACHE_RO_ST_AT(CACHE_ST_GRANT);
+      act = CACHE_ACT_DRAIN_RO;
+    } else {
+      next = cur & ~CACHE_RO_ST_FIELD;
+      act = CACHE_ACT_REL_RO;
+    }
     break;
-  }
   case CACHE_OP_REL_RW: /* precond: rws==GRANT */
     next = cur - CACHE_RW_CNT_ONE;
     if ((next & (CACHE_RW_CNT_FIELD | CACHE_RO_CNT_FIELD)) == 0u) {
@@ -280,24 +294,43 @@ static ARTS_ALWAYS_INLINE uint64_t cache_compute_next(uint64_t cur, int op,
     if (rws == CACHE_ST_GRANT &&
         (next & (CACHE_RW_CNT_FIELD | CACHE_RO_CNT_FIELD)) == 0u) {
       next &= ~CACHE_RW_ST_FIELD;
-      act = CACHE_ACT_REL_RW; /* last RO joiner under an RW grant → publish */
+      act = CACHE_ACT_REL_RW; /* last reader under an RW grant → publish */
     } else if (ros == CACHE_ST_GRANT && (next & CACHE_RO_CNT_FIELD) == 0u) {
       next &= ~CACHE_RO_ST_FIELD;
       act = CACHE_ACT_REL_RO; /* last holder of the RO grant → notify */
     }
+    break;
+  case CACHE_OP_NOTICE:
+    /* The destroy's notice, after the cache's retire.  A descriptor is told
+     * of its destroy once.  With the read request out the answer waits for
+     * its closer; otherwise the word is left as it is and the caller answers
+     * now.  A write request out is an acquire pending at the destroy, outside
+     * the contract, and owes nothing here. */
+    if ((cur & CACHE_OWED_BIT) != 0u) {
+      act = CACHE_ACT_LATE;
+      break;
+    }
+    if (ros == CACHE_ST_REQ) {
+      next |= CACHE_OWED_BIT;
+      act = CACHE_ACT_DEFER;
+    }
+    break;
+  case CACHE_OP_GONE:
+    /* The read request's answer when it found no block: it closes the
+     * request, owed with it.  The caller judges the pre-image's parked
+     * readers. */
+    if (ros != CACHE_ST_REQ) {
+      act = CACHE_ACT_LATE;
+      break;
+    }
+    next = cur & ~(CACHE_RO_ST_FIELD | CACHE_OWED_BIT);
+    act = (cur & CACHE_OWED_BIT) != 0u ? CACHE_ACT_RETIRED : CACHE_ACT_GONE;
     break;
   default:
     break;
   }
   *out_action = act;
   return next;
-}
-
-/* The readers a write-permission transition (CACHE_ACT_DRAIN_RW) took out of
- * the word's read count, read from its pre-image: its committer adds them to
- * the cache's ro_aside. */
-static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
-  return CACHE_RO_ST(pre) == CACHE_ST_REQ ? CACHE_RO_CNT(pre) : 0u;
 }
 #endif /* ARTS_RETENTION_PURGE */
 
@@ -352,13 +385,17 @@ static ARTS_ALWAYS_INLINE uint32_t cache_owner_parked_ro(uint64_t s) {
  *                during the home's read phase the bytes are still here while
  *                the permission has been given up.
  *
- * That is also the whole difference between the two retentions.  The
- * state machine is the same as PURGE's; PURGE relinquishes VOLUNTARILY at the
- * count zero edge, RETAIN holds until another node asks — a recall, or a grant
- * the home issued pre-marked (ro_st==GRANT_PURGE) because a writer was already
- * queued.  A read acquire still keys off the owner-bit alone: reading one's own
- * resident bytes is safe, since rw_st==GRANT implies the owner-bit and
- * ownership is unique, so no other rank can be writing.
+ * That is also the difference in when the right goes back, though not the
+ * only one: the cache word's rows differ in how write permission treats the
+ * readers parked on a read request still out (PURGE keeps them counted as
+ * holders of the turn, RETAIN sets them aside until the request's answer)
+ * and PURGE's word carries the destroy's `owed` (rows NOTICE and GONE).
+ * PURGE relinquishes VOLUNTARILY at the count zero edge, RETAIN holds until
+ * another node asks — a recall, or a grant the home issued pre-marked
+ * (ro_st==GRANT_PURGE) because a writer was already queued.  A read acquire
+ * still keys off the owner-bit alone: reading one's own resident bytes is safe,
+ * since rw_st==GRANT implies the owner-bit and ownership is unique, so no other
+ * rank can be writing.
  *
  * The forwards that serve another rank or migrate the block do NOT pass
  * through this arbiter — their target rank is not derivable from the word, so

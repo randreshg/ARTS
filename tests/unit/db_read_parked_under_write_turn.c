@@ -3,65 +3,78 @@
 ** Licensed under the Apache License, Version 2.0 (the "License").           **
 ******************************************************************************/
 
-/* db_read_parked_under_write_turn — on EXCL a rank's read request that its
- * home holds behind that rank's own write turn is closed by its own answer,
- * and the rank's write permission serves its writers alone.
+/* db_read_parked_under_write_turn — on EXCL a rank that holds the write
+ * permission serves all its local EDTs, readers and writers, while every
+ * other rank waits: a reader parked on its rank's read request when that
+ * rank's write permission arrives is served by it.  The read request itself
+ * is closed by its own answer.
  *
- * One block, B, homed on rank H (0).  On rank H, main creates B, fills it and
- * releases it, then starts W0 {B: RW} on rank A (1).  W0 holds B's write turn
+ * One block, B, homed on rank H (0).  What follows is the retention's:
+ *
+ * PURGE: the reader's rank is rank A (1), so the census tells a serve by the
+ * write permission, which came from the home, from a local hit.  On rank H,
+ * main creates B, fills it and releases it, then starts W0 {B: RW} on rank H,
+ * which holds rank H's write turn.  W0 starts T on rank A, which makes WC
+ * {B: RW} ready and then RC {B: RO}: each acquire runs inside the call that
+ * readies its EDT, so rank A's write request and its read request leave, and
+ * RC parks on the read request.  W0 waits until the home's lock word, on its
+ * own rank, counts both behind its turn (w = 2, r = 1), writes its range and
+ * returns: its release ends rank H's turn, and the home grants the next
+ * write turn to rank A, its read request still held behind it.  That grant
+ * finds RC parked on rank A's read request and serves it with WC, both
+ * holders of rank A's turn.  WC waits until RC ran, which proves RC was
+ * served while WC held the turn: a runtime that left RC for the read request's
+ * grant would hold it until the turn ended, after WC.  P on rank H, ready
+ * once W0 completed, waits until the home shows rank A's turn granted with
+ * the read request held (w = 1, r = 1), makes WD {B: RW} ready on rank H, whose
+ * write request, run at the home inside that call, queues behind rank A's turn,
+ * and tells rank A so through Y.  RC waits until WC's release has run and Y's
+ * word is set, and requires rank A's cache word to show the write grant still
+ * held, by RC alone, with the read request still out: the turn's end waits for
+ * the covered reader, and so does the next queued writer, WD.  RC's release
+ * ends the turn; WD's turn follows; the read request's grant, in the read phase
+ * after WD, finds nobody on it and goes back at once, which a checker C on
+ * rank A, ready once WD completed, finds as rank A's idle cache word (and,
+ * on the CXL store, as the one fetch of rank A's write grant: a read grant
+ * that finds nobody brings nothing).  RC reads the bytes the turn started
+ * with: the creator's and W0's ranges.
+ *
+ * RETAIN: rank A's turn comes first.  On rank H, main creates B, fills it
+ * and releases it, then starts W0 {B: RW} on rank A.  W0 holds B's write turn
  * and, while it holds it, makes WA {B: RW} ready: WA's write of B joins the
  * turn W0 holds, and WA's body then waits, holding the turn, for a flag that
- * X on rank A sets once T completed.  So rank A holds B's write turn, and
- * holds it, before anything below starts.  W0 then starts T on rank H.  T
- * makes WC {B: RW} ready and then RC {B: RO}.  Each acquire runs inside the
- * call that readies its EDT, and rank H is B's home, so rank H's write
+ * X on rank A sets once T completed.  W0 then starts T on rank H.  T makes WC
+ * {B: RW} ready and then RC {B: RO}; rank H is B's home, so rank H's write
  * request and then its read request run at the home inside T's body, in that
  * order and behind rank A's turn, whatever the timing.  T's completion
- * readies X; WA writes a range of B and returns, and rank A's turn ends once
- * both W0 and WA have released.  What follows is the retention's:
+ * readies X; WA writes a range of B and returns, and rank A's release
+ * migrates B to rank H.  The migration's DELIVER sets RC aside and serves WC,
+ * and rank H's EXCL_CONFIRM, inline at the home, opens the read phase with
+ * rank H as the owner and forwards RC's held read request to rank H itself:
+ * that forward is the request's answer, and RC resumes under the owner bit.
+ * RC reads only ranges WC does not write.  What judges it: the census, in
+ * which RC is a local hit (its own rank's answer) where a serve by the
+ * migration would count it remote; the runtime's fatal checks of an answer
+ * that finds no reader set aside; and the latch, which counts RC, so a held
+ * read request that is never answered leaves the run without an end.
+ * Whether the answer comes before WC's release is not judged here: no
+ * program's end depends on it.
  *
- * PURGE: rank A's release ends its turn and the home grants the next write
- * turn to rank H, inline.  That grant finds RC parked on rank H's read
- * request: it serves WC alone and sets RC aside.  WC, holding the turn,
- * starts WD {B: RW} on rank A and waits until the home, its own rank, counts
- * WD's write request behind the turn: the home's lock word is the one place
- * that shows a request from another rank has arrived.  WC then writes its
- * range and returns.  Its release ends rank H's turn with a write request
- * queued, so the home grants rank A's turn first, WD writes its range, and
- * only WD's release opens the read phase in which the home grants rank H's
- * read request, whose answer returns RC: RC reads WD's range as WD wrote it.
- * The verdict rests on that range.  A reader served under rank H's write turn
- * holds B under that turn, so the turn ends, and WD writes, only after the
- * reader returned: such a reader cannot find WD's bytes, whatever the timing.
- * No captured counter tells the two serves apart: every acquisition on a
- * block's home rank is a local hit, and the home's own requests and grants
- * are no messages.
+ * A latch counts every EDT but main and the final EDT {B: RO} on rank H,
+ * which it readies: the final EDT checks B, destroys it and ends the run, so
+ * the end follows every EDT's completion.
  *
- * RETAIN: rank A's release migrates B to rank H.  The migration's DELIVER sets
- * RC aside and serves WC, and rank H's EXCL_CONFIRM, inline at the home,
- * opens the read phase with rank H as the owner and forwards RC's held read
- * request to rank H itself: that forward is the request's answer, and RC
- * resumes under the owner bit.  RC reads only ranges WC does not write.  What
- * judges it: the census, in which RC is a local hit (its own rank's answer)
- * where a serve by the migration would count it remote; the runtime's fatal
- * checks of an answer that finds no reader set aside; and the latch, which
- * counts RC, so a held read request that is never answered leaves the run
- * without an end.  Whether the answer comes before WC's release is not judged
- * here: no program's end depends on it.
- *
- * A latch counts WA, WC, X and RC (and WD under PURGE); it readies the final
- * EDT {B: RO} on rank H, which checks B, destroys it and ends the run.
- *
- * The program is legal on both retentions: WA waits, in its body, only for
- * X, which follows T, which holds nothing; under PURGE WC waits, in its body,
- * only for a message of rank A, which waits for no EDT.  WA's wait orders the
- * set-up only: T and X depend on no contested acquisition, so the flag is set
- * on every runtime, and the wait's bound is not the verdict.
+ * The program is legal on both retentions: every wait in a body is for an
+ * EDT that holds nothing it needs, or for a message, never for an
+ * acquisition the waiter blocks, and each wait is bounded, its bound never
+ * the verdict.
  *
  * The shape is the tree's retention's.  Needs two ranks.  The verdict: exit
  * status, PASS line, no FAIL line and no QUIESCENCE-DEBUG marker; where the
  * tree captures the acquisition census, the registration checks each rank's
- * record.
+ * record (under PURGE rank A's two acquisitions served by what came from the
+ * home, and, where it is captured, one write permission that served a
+ * parked reader).
  */
 
 #include <stdint.h>
@@ -98,10 +111,6 @@
 #else
 #define RETENTION "purge"
 #endif
-
-/* Set once by X (release) after T completed; read by WA (acquire), which
- * runs on X's rank. */
-static _Atomic(int) g_t_done;
 
 static arts_guid_t latch_on(unsigned int rank, int32_t n) {
   arts_event_hint_t h = ARTS_EVENT_HINT_LATCH(n);
@@ -154,8 +163,81 @@ static long now_ms(void) {
   return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
 
+static void nap(void) {
+  const struct timespec t = {.tv_sec = 0, .tv_nsec = 1000000L};
+  (void)nanosleep(&t, NULL);
+}
+
 #ifdef ARTS_RETENTION_PURGE
-/* runs on rank A. depv: B (RW) */
+/* Rank A: set by RC once it ran and by Y once rank H's writer WD queued
+ * behind rank A's turn (release); read by WC and RC (acquire). */
+static _Atomic(int) g_rc_ran;
+static _Atomic(int) g_wd_queued;
+
+/* This rank's descriptor of B: the home's on rank H, the cache-only stub on
+ * rank A.  NULL (and the run failed) when there is none. */
+static struct arts_db_s *pin_db(arts_guid_t b, arts_shared_ptr_t *h,
+                                const char *who) {
+  *h = arts_route_table_lookup_db(b);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(*h);
+  if (db == NULL) {
+    arts_printf("FAIL: db_read_parked_under_write_turn %s found no descriptor "
+                "of B on rank %u\n",
+                who, arts_get_current_rank());
+    arts_test_fail();
+  }
+  return db;
+}
+
+/* Waits, bounded, until the home's lock word, on this rank, counts w write
+ * requests and r read requests; false (and the run failed) at the bound. */
+static bool await_home_counts(arts_guid_t b, uint32_t w, uint32_t r,
+                              const char *who, const char *what) {
+  arts_shared_ptr_t h;
+  struct arts_db_s *db = pin_db(b, &h, who);
+  if (db == NULL) {
+    return false;
+  }
+  long start = now_ms();
+  for (;;) {
+    uint64_t s = atomic_load_explicit(&db->lock_state, memory_order_acquire);
+    if (EXCL_STATE_W(s) == w && EXCL_STATE_R(s) == r) {
+      break;
+    }
+    if (now_ms() - start > WAIT_MS) {
+      arts_shared_release(&h);
+      arts_printf("FAIL: db_read_parked_under_write_turn %s: the home never "
+                  "showed %s within %ld ms (word=%llx)\n",
+                  who, what, WAIT_MS, (unsigned long long)s);
+      arts_test_fail();
+      arts_shutdown();
+      return false;
+    }
+    nap();
+  }
+  arts_shared_release(&h);
+  return true;
+}
+
+/* Waits, bounded, for a flag of this rank; false (and the run failed) at the
+ * bound. */
+static bool await_flag(_Atomic(int) *flag, const char *who, const char *what) {
+  long start = now_ms();
+  while (atomic_load_explicit(flag, memory_order_acquire) == 0) {
+    if (now_ms() - start > WAIT_MS) {
+      arts_printf("FAIL: db_read_parked_under_write_turn %s: %s within %ld "
+                  "ms\n",
+                  who, what, WAIT_MS);
+      arts_test_fail();
+      arts_shutdown();
+      return false;
+    }
+    nap();
+  }
+  return true;
+}
+
+/* runs on rank H. depv: B (RW) */
 static void wd(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -167,56 +249,110 @@ static void wd(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* Returns once the home of `b`, this rank, counts a second write request:
- * the caller holds this rank's write turn, which is the first. */
-static void await_queued_writer(arts_guid_t b) {
-  arts_shared_ptr_t h = arts_route_table_lookup_db(b);
-  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
+/* runs on rank A, once WD's request queued behind rank A's turn */
+static void y_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                  arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  atomic_store_explicit(&g_wd_queued, 1, memory_order_release);
+}
+
+/* runs on rank A once WD completed: the read request's grant, after WD's
+ * turn, found nobody on it and went back, leaving rank A's word idle; on the
+ * CXL store rank A fetched once, for its write grant.  paramv: B */
+static void c_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                  arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_shared_ptr_t h;
+  struct arts_db_s *db = pin_db((arts_guid_t)paramv[0], &h, "C");
   if (db == NULL) {
-    arts_printf("FAIL: db_read_parked_under_write_turn WC found no home "
-                "descriptor of B\n");
-    arts_test_fail();
     return;
   }
-  const struct timespec nap = {.tv_sec = 0, .tv_nsec = 1000000L};
   long start = now_ms();
-  while (EXCL_STATE_W(atomic_load_explicit(&db->lock_state,
-                                           memory_order_acquire)) != 2u) {
+  uint64_t s;
+  while ((s = atomic_load_explicit(&db->cache.cache_state,
+                                   memory_order_acquire)) != 0u) {
     if (now_ms() - start > WAIT_MS) {
-      arts_shared_release(&h);
-      arts_printf("FAIL: db_read_parked_under_write_turn the home never "
-                  "counted rank %u's write request behind rank %u's turn "
-                  "within %ld ms\n",
-                  RANK_A, RANK_H, WAIT_MS);
+      arts_printf("FAIL: db_read_parked_under_write_turn C: rank %u's read "
+                  "request was not closed by its grant, which found nobody, "
+                  "within %ld ms (word=%llx)\n",
+                  RANK_A, WAIT_MS, (unsigned long long)s);
       arts_test_fail();
-      arts_shutdown();
-      return;
+      break;
     }
-    (void)nanosleep(&nap, NULL);
+    nap();
   }
   arts_shared_release(&h);
+#ifdef ARTS_USE_CXL
+  uint64_t fetches =
+      atomic_load_explicit(&arts_cxl_fetches, memory_order_relaxed);
+  if (fetches != 1u) {
+    arts_printf("FAIL: db_read_parked_under_write_turn C: rank %u fetched B "
+                "%llu times, expected once (its write grant; the read grant "
+                "that found nobody brings nothing)\n",
+                RANK_A, (unsigned long long)fetches);
+    arts_test_fail();
+  }
+#endif
+}
+
+/* runs on rank H once W0 completed.  depv: W0's completion.  paramv: B,
+ * latch */
+static void p_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                  arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_guid_t b = (arts_guid_t)paramv[0];
+  arts_guid_t latch = (arts_guid_t)paramv[1];
+  /* Rank H's turn came back and rank A's was granted, its read request held
+   * behind it. */
+  if (!await_home_counts(b, 1u, 1u, "P",
+                         "rank A's turn granted with its read request "
+                         "held")) {
+    return;
+  }
+  /* WD's acquire runs inside this call: its write request, at the home on
+   * this rank, queues behind rank A's turn.  WD's completion readies C. */
+  arts_guid_t wd_done = latch_on(RANK_H, 1);
+  arts_guid_t w = edt_on(wd, RANK_H, 0, NULL, 1, wd_done);
+  arts_add_dependence(b, w, 0, DB_MODE_RW);
+  if (!await_home_counts(b, 2u, 1u, "P", "WD's request behind rank A's turn")) {
+    return;
+  }
+  (void)edt_on(y_edt, RANK_A, 0, NULL, 0, latch);
+  uint64_t cpv[1] = {(uint64_t)b};
+  arts_guid_t c = edt_on(c_edt, RANK_A, 1, cpv, 1, latch);
+  arts_add_dependence(wd_done, c, 0, DB_MODE_NULL);
 }
 #endif
 
-/* depv: B (RW). paramv under PURGE: latch */
+/* depv: B (RW) */
 static void wc(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                arts_edt_dep_t depv[]) {
   (void)paramc;
+  (void)paramv;
   (void)depc;
   uint64_t *b = storage(&depv[0], "WC");
 #ifdef ARTS_RETENTION_PURGE
-  arts_guid_t w = edt_on(wd, RANK_A, 0, NULL, 1, (arts_guid_t)paramv[0]);
-  arts_add_dependence(depv[0].guid, w, 0, DB_MODE_RW);
-  await_queued_writer(depv[0].guid);
-#else
-  (void)paramv;
+  /* RC, parked on this rank's read request when the write grant came, was
+   * served by it: it runs while this EDT holds the turn. */
+  if (!await_flag(&g_rc_ran, "WC",
+                  "RC, parked on rank A's read request, did not run while "
+                  "rank A's writer held the write turn")) {
+    return;
+  }
 #endif
   if (b != NULL) {
     fill(b, WC_FIRST, SPAN, WC_MARK);
   }
 }
 
-/* depv: B (RO) */
+/* depv: B (RO).  PURGE: paramv: B */
 static void rc(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -229,17 +365,46 @@ static void rc(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   check_range(b, RC_FIRST, SPAN, S_MARK, "RC", "B");
   check_range(b, WA_FIRST, SPAN, WA_MARK, "RC", "B");
 #ifdef ARTS_RETENTION_PURGE
-  if (b[WD_FIRST] != WD_MARK + WD_FIRST) {
-    arts_printf("FAIL: db_read_parked_under_write_turn RC ran before rank "
-                "%u's writer WD, whose turn follows rank %u's: its read was "
-                "served under rank %u's write turn\n",
-                RANK_A, arts_get_current_rank(), arts_get_current_rank());
+  atomic_store_explicit(&g_rc_ran, 1, memory_order_release);
+  arts_guid_t g = (arts_guid_t)paramv[0];
+  arts_shared_ptr_t h;
+  struct arts_db_s *db = pin_db(g, &h, "RC");
+  if (db == NULL) {
+    return;
+  }
+  /* WC's release has run, and WD is queued behind this rank's turn. */
+  long start = now_ms();
+  uint64_t s;
+  while (CACHE_RW_CNT(s = atomic_load_explicit(&db->cache.cache_state,
+                                               memory_order_acquire)) != 0u ||
+         atomic_load_explicit(&g_wd_queued, memory_order_acquire) == 0) {
+    if (now_ms() - start > WAIT_MS) {
+      arts_shared_release(&h);
+      arts_printf("FAIL: db_read_parked_under_write_turn RC: WC's release or "
+                  "WD's queueing did not come within %ld ms (word=%llx)\n",
+                  WAIT_MS, (unsigned long long)s);
+      arts_test_fail();
+      arts_shutdown();
+      return;
+    }
+    nap();
+  }
+  if (CACHE_RW_ST(s) != CACHE_ST_GRANT || CACHE_RO_ST(s) != CACHE_ST_REQ ||
+      CACHE_RO_CNT(s) != 1u || CACHE_OWED(s) != 0u) {
+    arts_printf("FAIL: db_read_parked_under_write_turn RC: once rank %u's "
+                "writer released, the write turn is not held by RC alone "
+                "with the read request still out (word=%llx)\n",
+                RANK_A, (unsigned long long)s);
     arts_test_fail();
   }
-  check_range(b, WC_FIRST, SPAN, WC_MARK, "RC", "B");
-  check_range(b, WD_FIRST, SPAN, WD_MARK, "RC", "B");
+  arts_shared_release(&h);
 #endif
 }
+
+#ifdef ARTS_RETENTION_RETAIN
+/* Set once by X (release) after T completed; read by WA (acquire), which
+ * runs on X's rank. */
+static _Atomic(int) g_t_done;
 
 /* runs on rank A once T completed */
 static void x_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -263,12 +428,7 @@ static void t_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Each acquire runs inside the call that readies its EDT, and this rank is
    * B's home: rank H's write request reaches the home before its read
    * request, both behind rank A's write turn. */
-#ifdef ARTS_RETENTION_RETAIN
   arts_guid_t w = edt_on(wc, here, 0, NULL, 1, latch);
-#else
-  uint64_t wpv[1] = {(uint64_t)latch};
-  arts_guid_t w = edt_on(wc, here, 1, wpv, 1, latch);
-#endif
   arts_add_dependence(b, w, 0, DB_MODE_RW);
   arts_guid_t r = edt_on(rc, here, 0, NULL, 1, latch);
   arts_add_dependence(b, r, 0, DB_MODE_RO);
@@ -281,7 +441,7 @@ static void wa(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   uint64_t *b = storage(&depv[0], "WA");
-  const struct timespec nap = {.tv_sec = 0, .tv_nsec = 1000000L};
+  const struct timespec nap1 = {.tv_sec = 0, .tv_nsec = 1000000L};
   long start = now_ms();
   while (atomic_load_explicit(&g_t_done, memory_order_acquire) == 0) {
     if (now_ms() - start > WAIT_MS) {
@@ -292,7 +452,7 @@ static void wa(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_shutdown();
       return;
     }
-    (void)nanosleep(&nap, NULL);
+    (void)nanosleep(&nap1, NULL);
   }
   if (b != NULL) {
     fill(b, WA_FIRST, SPAN, WA_MARK);
@@ -318,6 +478,46 @@ static void w0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t tpv[2] = {(uint64_t)b, (uint64_t)latch};
   (void)edt_on(t_edt, RANK_H, 2, tpv, 0, tdone);
 }
+#else
+/* runs on rank A. paramv: B, latch */
+static void t_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                  arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_guid_t b = (arts_guid_t)paramv[0];
+  arts_guid_t latch = (arts_guid_t)paramv[1];
+  /* Each acquire runs inside the call that readies its EDT: rank A's write
+   * request leaves, then its read request, on which RC parks. */
+  arts_guid_t w = edt_on(wc, RANK_A, 0, NULL, 1, latch);
+  arts_add_dependence(b, w, 0, DB_MODE_RW);
+  uint64_t rpv[1] = {(uint64_t)b};
+  arts_guid_t r = edt_on(rc, RANK_A, 1, rpv, 1, latch);
+  arts_add_dependence(b, r, 0, DB_MODE_RO);
+}
+
+/* runs on rank H, the home, holding its write turn. depv: B (RW).
+ * paramv: B, latch */
+static void w0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+               arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  arts_guid_t b = (arts_guid_t)paramv[0];
+  arts_guid_t latch = (arts_guid_t)paramv[1];
+  uint64_t *p = storage(&depv[0], "W0");
+  uint64_t tpv[2] = {(uint64_t)b, (uint64_t)latch};
+  (void)edt_on(t_edt, RANK_A, 2, tpv, 0, latch);
+  /* Rank A's write request and its read request, both behind this turn. */
+  if (!await_home_counts(b, 2u, 1u, "W0",
+                         "rank A's write and read requests behind rank H's "
+                         "turn")) {
+    return;
+  }
+  if (p != NULL) {
+    fill(p, WA_FIRST, SPAN, WA_MARK);
+  }
+}
+#endif
 
 /* depv: latch, B (RO). paramv: B */
 static void final_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -356,11 +556,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
-  /* WA, WC, X and RC; WD too under PURGE. */
 #ifdef ARTS_RETENTION_RETAIN
+  /* WA, WC, X and RC. */
   arts_guid_t latch = latch_on(RANK_H, 4);
 #else
-  arts_guid_t latch = latch_on(RANK_H, 5);
+  /* T, WC, RC, P (after W0), Y and C (after WD). */
+  arts_guid_t latch = latch_on(RANK_H, 6);
 #endif
   arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
   void *p = NULL;
@@ -380,7 +581,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(latch, fin, 0, DB_MODE_NULL);
   arts_add_dependence(b, fin, 1, DB_MODE_RO);
   uint64_t wpv[2] = {(uint64_t)b, (uint64_t)latch};
+#ifdef ARTS_RETENTION_RETAIN
   arts_guid_t w = edt_on(w0, RANK_A, 2, wpv, 1, NULL_GUID);
+#else
+  /* P starts once W0 completed, so after rank H's turn came back. */
+  arts_guid_t w0_done = latch_on(RANK_H, 1);
+  arts_guid_t w = edt_on(w0, RANK_H, 2, wpv, 1, w0_done);
+  arts_guid_t pe = edt_on(p_edt, RANK_H, 2, wpv, 1, latch);
+  arts_add_dependence(w0_done, pe, 0, DB_MODE_NULL);
+#endif
   arts_add_dependence(b, w, 0, DB_MODE_RW);
 }
 

@@ -31,25 +31,29 @@ extern "C" {
 
 /* ── PURGE cache_state ────────────────────────────────────────────────────
  * Per-rank single 64-bit coherence word (PURGE retention only).
- * Layout: [ rw_state:2 (63..62) | ro_state:2 (61..60) | spare:2 (59..58) |
- *           rw_count:28 (57..30) | ro_count:30 (29..0) ]
+ * Layout: [ rw_state:2 (63..62) | ro_state:2 (61..60) | owed:1 (59) |
+ *           spare:1 (58) | rw_count:28 (57..30) | ro_count:30 (29..0) ]
  *
  *   rw_state/ro_state ∈ {IDLE, REQ (request sent to home), GRANT (grant held)}
+ *   owed      = the destroy's notice reached this rank, after the cache's
+ *               retire, with the read request out: the request's closer (its
+ *               read grant or GONE) takes the bit off in its own CAS and sends
+ *               the answer the notice deferred, with notice_home_token.
  *   rw_count  = #RW EDTs on this rank acquired-not-released: parked on the
  *               write request while rw_state is REQ, holders under GRANT.
  *   ro_count  = #RO EDTs on this rank counted in the word: the readers
  *               parked on the read request while ro_state is REQ and no
- *               write grant is held, holders otherwise.  The readers parked
- *               on the read request when write permission arrives leave this
- *               count for the cache's ro_aside until the read request's
- *               grant, so under a held grant the count is holders alone.
+ *               write grant is held, holders otherwise.  Write permission
+ *               that arrives while the read request is out makes the readers
+ *               parked on it holders under the write turn, with the writers;
+ *               the request stays out, covered, until its own answer.
  *
  * Every transition — including the acquire's count++ — happens inside ONE
  * cache_compute_next CAS (see arbiters.c for why that atomicity is
  * load-bearing).  The two axes are independent: each request is opened by
- * its own axis's first unserved acquire and closed by its own grant.
- * (GRANT,GRANT) is unreachable: home never grants both to the same rank in
- * PURGE. */
+ * its own axis's first unserved acquire and closed by its own answer, its
+ * grant or, for the read request, GONE.  (GRANT,GRANT) is unreachable: home
+ * never grants both to the same rank in PURGE. */
 #ifdef ARTS_RETENTION_PURGE
 #define CACHE_ST_IDLE 0u
 #define CACHE_ST_REQ 1u
@@ -62,6 +66,9 @@ extern "C" {
   ((uint32_t)(((s) >> CACHE_CNT_BITS) & CACHE_RW_CNT_MASK))
 #define CACHE_RO_ST(s) ((uint32_t)(((s) >> 60) & 0x3ULL))
 #define CACHE_RW_ST(s) ((uint32_t)(((s) >> 62) & 0x3ULL))
+#define CACHE_OWED_SHIFT 59
+#define CACHE_OWED_BIT ((uint64_t)1ULL << CACHE_OWED_SHIFT)
+#define CACHE_OWED(s) ((uint32_t)(((s) >> CACHE_OWED_SHIFT) & 0x1ULL))
 #define CACHE_MAKE(rws, ros, wc, rc)                                           \
   (((uint64_t)((rws) & 0x3ULL) << 62) | ((uint64_t)((ros) & 0x3ULL) << 60) |   \
    (((uint64_t)(wc) & CACHE_RW_CNT_MASK) << CACHE_CNT_BITS) |                  \
@@ -75,6 +82,10 @@ extern "C" {
 #define CACHE_RW_CNT_FIELD (CACHE_RW_CNT_MASK << CACHE_CNT_BITS)
 #define CACHE_RO_CNT_ONE ((uint64_t)1ULL)
 #define CACHE_RO_CNT_FIELD CACHE_CNT_MASK
+static_assert((CACHE_OWED_BIT & (CACHE_RW_ST_FIELD | CACHE_RO_ST_FIELD |
+                                 CACHE_RW_CNT_FIELD | CACHE_RO_CNT_FIELD)) ==
+                  0u,
+              "owed takes a spare bit of the word");
 #endif /* ARTS_RETENTION_PURGE */
 
 /* ── RETAIN cache_state ─────────────────────────────────────────────────────
@@ -424,14 +435,14 @@ static_assert(EXCL_STATE_R_MASK >= ARTS_RANK_LIMIT &&
 #endif /* ARTS_RETENTION_RETAIN */
 
 /* ── cache_state transition ops + actions (PURGE) ────────────────────────
- * cache_compute_next(cur, op, taken, &action) (arbiters.c) is the cache-side
+ * cache_compute_next(cur, op, &action) (arbiters.c) is the cache-side
  * analogue of the home's excl_compute_next: a pure function of the current
- * word (and, for a read grant, of the count its committer took from
- * ro_aside), run inside a CAS-retry loop.  The ACQ_* ops carry the count++
- * AND the request/join decision inside the one CAS; the REL_* ops carry the
- * count-- inside the CAS (the decrement and the 0-edge state change must be
- * atomic together).  See arbiters.c for the invariants this single-atom shape
- * upholds. */
+ * word, run inside a CAS-retry loop.  The ACQ_* ops carry the count++ AND the
+ * request/join decision inside the one CAS; the REL_* ops carry the count--
+ * inside the CAS (the decrement and the 0-edge state change must be atomic
+ * together); a read grant decides between serving and returning in the CAS
+ * that closes its request.  See arbiters.c for the invariants this
+ * single-atom shape upholds. */
 #ifdef ARTS_RETENTION_PURGE
 #define CACHE_OP_ACQ_RW 0
 #define CACHE_OP_ACQ_RO 1
@@ -439,23 +450,38 @@ static_assert(EXCL_STATE_R_MASK >= ARTS_RANK_LIMIT &&
 #define CACHE_OP_GRANT_RO 3
 #define CACHE_OP_REL_RW 4
 #define CACHE_OP_REL_RO 5
+/* The destroy's notice, after the cache's retire: records owed when the read
+ * request is out. */
+#define CACHE_OP_NOTICE 10
+/* GONE: the read request found no block; it closes the request. */
+#define CACHE_OP_GONE 11
 
 #define CACHE_ACT_NONE 0
 #define CACHE_ACT_SELF_SERVE 1 /* a grant is held: serve the dep directly */
 #define CACHE_ACT_SEND_RW 2    /* opened the RW request: park, then send */
 #define CACHE_ACT_SEND_RO 3    /* opened the RO request: park, then send */
 #define CACHE_ACT_PARK 4       /* its axis's request is out: park on it */
-/* Write permission arrived (a write grant): set the readers parked on the
- * read request aside, then serve rw_pending. */
+/* Write permission arrived (a write grant): serve rw_pending, then the
+ * readers parked on the read request, holders now under the write turn. */
 #define CACHE_ACT_DRAIN_RW 5
 #define CACHE_ACT_DRAIN_RO 6 /* RO grant: serve ro_pending */
 /* Send RW RELEASE (with the payload, unless it rests in the CXL store). */
 #define CACHE_ACT_REL_RW 7
-#define CACHE_ACT_REL_RO 8 /* send RO RELEASE (notify) */
-/* A grant that answers no request this rank has out, or a count that would
- * pass its field: the commit site raises it.  The arbiter leaves the word
- * unchanged. */
+/* Send RO RELEASE (notify): the read grant goes back, at its last holder's
+ * release or at once when it found no reader. */
+#define CACHE_ACT_REL_RO 8
+/* A grant that answers no request this rank has out, a read grant at a cache
+ * whose destroy's answer is owed, a GONE for no read request out, a second
+ * notice, or a count that would pass its field: the commit site raises it.
+ * The arbiter leaves the word unchanged. */
 #define CACHE_ACT_LATE 10
+/* The notice recorded owed: the read request's closer answers it. */
+#define CACHE_ACT_DEFER 12
+/* GONE closed the read request with owed in its pre-image: the closer sends
+ * the destroy's answer. */
+#define CACHE_ACT_RETIRED 13
+/* GONE closed the read request with no answer owed. */
+#define CACHE_ACT_GONE 14
 #endif /* ARTS_RETENTION_PURGE */
 
 /* ── cache_state transition ops + actions (RETAIN) ─────────────────────────
@@ -546,18 +572,19 @@ struct arts_lock_ro_node_s {
 
 /* Per-rank DB cache for the EXCL protocol.  PURGE and RETAIN share every
  * member but these: RETAIN adds ro_serve (the reader ranks the owner serves
- * during the RO phase), the migration landing and tokens and the read
- * grant's home token; PURGE adds, in rank memory, the home's publish landing
- * and the continuation of a release that found none, or, in a CXL build, the
- * block's store slot. */
+ * during the RO phase), ro_aside (the readers a migration sets aside), the
+ * migration landing and tokens and the read grant's home token; PURGE adds,
+ * in rank memory, the home's publish landing and the continuation of a
+ * release that found none, or, in a CXL build, the block's store slot. */
 struct arts_db_cache_s {
   /* This rank's coherence word (CACHE_* above).  After its init every write
    * is a CAS, and every RMW is acq_rel: it releases what its thread wrote
-   * before it (installed or fetched bytes, home_pub_rdzv, migrate_rdzv, a
-   * holder's accesses to the block) to the thread whose later RMW or acquire
-   * load of the word reads it.  An acquirer that serves itself on the word
-   * sees the bytes, and the zero-edge actor that ships, purges or returns
-   * them is ordered after every holder. */
+   * before it (installed or fetched bytes, home_pub_rdzv, migrate_rdzv, under
+   * PURGE the descriptor's notice_home_token, a holder's accesses to the
+   * block) to the thread whose later RMW or acquire load of the word reads
+   * it.  An acquirer that serves itself on the word sees the bytes, and the
+   * zero-edge actor that ships, purges or returns them is ordered after every
+   * holder. */
   _Atomic(uint64_t) cache_state;
 #if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
   /* The continuation of a write release on this rank that found no landing
@@ -627,26 +654,23 @@ struct arts_db_cache_s {
    * orders. */
   _Atomic(uint64_t) cxl_addr;
 #endif
+#ifdef ARTS_RETENTION_RETAIN
   /* The readers parked on this rank's read request whose count left
-   * cache_state when the rank began serving reads with that request still
-   * out: under PURGE a write grant, under RETAIN a migration that makes the
-   * rank the owner.  That transition's committer adds its CAS's pre-image
-   * read count after the CAS and before it resumes any writer or sends
-   * anything; the committer of the request's answer (a read grant, or under
-   * RETAIN the owner's answer to its own forwarded request) takes the whole
-   * count, an exchange with 0, before its CAS, which returns it to the word.
-   * Non-zero only while the request is out.  The add happens-before the take
-   * through the home, and an earlier answer's take happens-before the add:
-   * PURGE: the home grants the read request only after the release that
-   *   ended this rank's write turn, which a holder the transition resumed
-   *   sent after the add; an earlier read grant is returned before the home
-   *   grants this rank's write request.
-   * RETAIN: the home forwards the request, and starts a migration away from
-   *   this rank, only after the EXCL_CONFIRM this rank sends after the add;
-   *   an earlier answer's RO_RETURN reaches the home before it starts a
-   *   migration here.
-   * Each RMW is acq_rel and decides nothing against another word. */
+   * cache_state when a migration made the rank the owner with that request
+   * still out.  That transition's committer adds its CAS's pre-image read
+   * count after the CAS and before it resumes any writer or sends anything;
+   * the committer of the request's answer (a read DELIVER, or the owner's
+   * answer to its own forwarded request) takes the whole count, an exchange
+   * with 0, before its CAS, which returns it to the word.  Non-zero only
+   * while the request is out.  The add happens-before the take through the
+   * home, and an earlier answer's take happens-before the add: the home
+   * forwards the request, and starts a migration away from this rank, only
+   * after the EXCL_CONFIRM this rank sends after the add; an earlier answer's
+   * RO_RETURN reaches the home before it starts a migration here.  Each RMW
+   * is acq_rel and decides nothing against another word.  (PURGE has none:
+   * its write grant keeps the parked readers in the count.) */
   _Atomic(uint32_t) ro_aside;
+#endif
   /* 1 until a buffer has been installed, 0 after: stored 0 with release
    * after the slot's install and read with acquire at the fast exit (see the
    * VAL layout). */
@@ -669,11 +693,15 @@ extern _Atomic(uint64_t) arts_cxl_purges;
  *  as the FIRST member: the cb object the route_table wraps is the db_s, and
  *  cache-to-db_s recovery is a zero-cost cast.  Non-home ranks allocate a
  *  cache-only footprint (arts_db_cache_stub_size() = offsetof(lock_state))
- *  that includes home_initialized but omits the home-directory fields. */
+ *  that includes home_initialized (and, under PURGE, notice_home_token) but
+ *  omits the home-directory fields. */
 struct arts_db_s {
   struct arts_db_cache_s
       cache;               /**< FIRST — coherence state (embedded by value). */
   arts_db_types_t db_type; /**< Storage subtype; in bounds on cache stubs. */
+#ifdef ARTS_RETENTION_PURGE
+  bool home_initialized; /**< One-shot init sentinel (arts_db_home_init). */
+#endif
   /* Non-owning alias to the control block this descriptor is installed
    * with, armed right after the cb is made and before the install publishes
    * the descriptor; cleared on a lost install that abandons that cb.  Inside
@@ -684,10 +712,19 @@ struct arts_db_s {
    * arts_shared_copy or, once the descriptor is installed, retires the block
    * through it (arts_ooo_retire). */
   arts_shared_ptr_t self_cb;
+#ifdef ARTS_RETENTION_PURGE
+  /* The home token of the destroy round whose answer owed (cache_state)
+   * defers: written by the notice after the cache's retire and before its
+   * step on cache_state, read by the closer whose CAS finds owed.  Plain,
+   * ordered by cache_state: a descriptor is told of its destroy once.  Inside
+   * the cache-only stub, which is all a notified rank holds. */
+  uint64_t notice_home_token;
+#else
+  bool home_initialized; /**< One-shot init sentinel (arts_db_home_init). */
+#endif
   /* Home-directory fields — present only on the GUID home rank.  Cache-only
    * stubs (arts_db_cache_stub_size()) end at lock_state (the first home field),
-   * so they include home_initialized but omit every home-arm field. */
-  bool home_initialized; /**< One-shot init sentinel (arts_db_home_init). */
+   * so they include every member above but omit every home-arm field. */
   /* The home's arbitration word (layouts above).  After its init every
    * write is an acq_rel CAS of the arbiter, so each transition reads the one
    * before it: the committer of a transition that pops, peeks or drains a
@@ -754,12 +791,14 @@ uint32_t arts_excl_teardown_tear(struct arts_db_s *db);
 void arts_excl_answer_cancelled(struct arts_db_s *db);
 #endif
 
-/* Shared by both retentions, the two steps of ro_aside (above): the add of
- * the n readers a serving transition took out of the cache word, by its
- * committer before it resumes any writer, and the take by the committer of
- * the read request's answer before its CAS, which returns the count. */
+#ifdef ARTS_RETENTION_RETAIN
+/* The two steps of ro_aside (above): the add of the n readers a serving
+ * transition took out of the cache word, by its committer before it resumes
+ * any writer, and the take by the committer of the read request's answer
+ * before its CAS, which returns the count. */
 void arts_excl_set_readers_aside(struct arts_db_cache_s *cache, uint32_t n);
 uint32_t arts_excl_take_readers_aside(struct arts_db_cache_s *cache);
+#endif
 
 #ifdef __cplusplus
 }

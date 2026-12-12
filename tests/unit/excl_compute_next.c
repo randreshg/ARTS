@@ -22,9 +22,17 @@
  *     release tears down, and the torn-down word counts and grants no
  *     acquire;
  * and walks every word reachable within a small bound.  cache_compute_next,
- * the cache word's arbiter: every row, sequences driven as the commit sites
- * drive them (ro_aside beside the word), and every reachable (word,
- * ro_aside) with ghost counts of the parked and holding acquires.
+ * the cache word's arbiter, its expected words written out by hand from the
+ * cell's rows: every row (write permission keeps the readers parked on the
+ * read request as holders of the turn and leaves the request out; the read
+ * grant serves the readers parked on it or, with none, closes the request and
+ * goes back in one transition; the destroy's notice records owed while the
+ * read request is out; GONE closes it and, on owed, owes the answer);
+ * sequences driven as the commit sites drive them; and every word reachable
+ * from an idle cache through acquires, grants, releases, a legal destroy, its
+ * notice and GONE, with ghost counts of the parked and holding acquires: no
+ * reader parked with no request out, a request out with nobody on it only
+ * once write permission covered it, and no answer owed with no request out.
  *
  * RETAIN: cache_owner_compute_next, the cache word's arbiter: every row, the
  * parked populations a serving transition owes, sequences driven as
@@ -70,9 +78,7 @@
 
 /* Forward decls of the SUT (static in the arbiter TU #included below). */
 static uint64_t excl_compute_next(uint64_t cur, int op, uint32_t *out_grant);
-static uint64_t cache_compute_next(uint64_t cur, int op, uint32_t taken,
-                                   uint32_t *out_action);
-static inline uint32_t cache_set_aside(uint64_t pre);
+static uint64_t cache_compute_next(uint64_t cur, int op, uint32_t *out_action);
 
 static int g_rc = 0;
 static int g_checks = 0;
@@ -182,211 +188,313 @@ static void lock_walk(void) {
   }
 }
 
-/* Assert: applying `op` (with `taken` readers returned from ro_aside) to
- * CACHE_MAKE(in_rws,in_ros,in_wc,in_rc) yields
- * CACHE_MAKE(ex_rws,ex_ros,ex_wc,ex_rc), action == ex_act, and sets
- * ex_aside readers aside. */
-static void chk_cache(const char *name, uint32_t in_rws, uint32_t in_ros,
-                      uint32_t in_wc, uint32_t in_rc, int op, uint32_t taken,
-                      uint32_t ex_rws, uint32_t ex_ros, uint32_t ex_wc,
-                      uint32_t ex_rc, uint32_t ex_act, uint32_t ex_aside) {
-  uint64_t cur = CACHE_MAKE(in_rws, in_ros, in_wc, in_rc);
+/* The cache word, written out by hand: [rw_state:2 (63..62) | ro_state:2
+ * (61..60) | owed:1 (59) | spare:1 (58) | wc:28 (57..30) | rc:30 (29..0)].
+ * owed is the destroy's answer deferred to the read request; its bit is
+ * stated here, not taken from the header, so a header that moved it fails. */
+#define OWED_BIT ((uint64_t)1 << 59)
+#define SPARE_BIT ((uint64_t)1 << 58)
+static uint64_t cw(uint32_t rws, uint32_t ros, uint32_t owed, uint32_t wc,
+                   uint32_t rc) {
+  return CACHE_MAKE(rws, ros, wc, rc) | (owed != 0u ? OWED_BIT : 0u);
+}
+
+/* Assert: applying `op` to `in` yields `want` and the action `ex_act`. */
+static void chk_cache(const char *name, uint64_t in, int op, uint64_t want,
+                      uint32_t ex_act) {
   uint32_t act = 0xffffffff;
-  uint64_t next = cache_compute_next(cur, op, taken, &act);
-  uint64_t want = CACHE_MAKE(ex_rws, ex_ros, ex_wc, ex_rc);
-  uint32_t aside = act == CACHE_ACT_DRAIN_RW ? cache_set_aside(cur) : 0u;
+  uint64_t next = cache_compute_next(in, op, &act);
   g_checks++;
-  if (next != want || act != ex_act || aside != ex_aside) {
+  if (next != want || act != ex_act) {
     (void)fprintf(stderr,
-                  "FAIL [%s]: in(%u,%u,%u,%u) op=%d taken=%u => "
-                  "out(%u,%u,%u,%u act=%u aside=%u) "
-                  "expected(%u,%u,%u,%u act=%u aside=%u)\n",
-                  name, in_rws, in_ros, in_wc, in_rc, op, taken,
-                  CACHE_RW_ST(next), CACHE_RO_ST(next), CACHE_RW_CNT(next),
-                  CACHE_RO_CNT(next), act, aside, ex_rws, ex_ros, ex_wc, ex_rc,
-                  ex_act, ex_aside);
+                  "FAIL [%s]: in %llx op=%d => out(%llx act=%u) "
+                  "expected(%llx act=%u)\n",
+                  name, (unsigned long long)in, op, (unsigned long long)next,
+                  act, (unsigned long long)want, ex_act);
     g_rc = 1;
   }
 }
 
-/* A cache as its commit sites drive it: the word, and ro_aside, which the
- * committer of a write-permission transition adds to and the committer of a
- * read grant takes whole before its CAS. */
-struct cache_sim {
-  uint64_t word;
-  uint32_t aside;
-};
-
-/* One step of a SEQUENCE on a simulated cache: apply `op` as its commit site
- * does, check the whole word (the spare bits included), ro_aside and the
- * action, and carry the result into the next step.  A single-round table
- * cannot reach a state that takes several transitions to build, which is
- * where a reusable axis and an exactly-once drain are decided. */
-static void step_cache(const char *name, struct cache_sim *c, int op,
-                       uint64_t want, uint32_t ex_aside, uint32_t ex_act) {
+/* A transition the run ends at (its caller judges the pre-image): only the
+ * action, the read axis and owed of the produced word are the row's. */
+static void chk_cache_axis(const char *name, uint64_t in, int op,
+                           uint32_t ex_ros, uint32_t ex_owed, uint32_t ex_act) {
   uint32_t act = 0xffffffff;
-  uint32_t taken = op == CACHE_OP_GRANT_RO ? c->aside : 0u;
-  uint64_t next = cache_compute_next(c->word, op, taken, &act);
-  uint32_t aside = c->aside - taken;
-  if (act == CACHE_ACT_DRAIN_RW) {
-    aside += cache_set_aside(c->word);
-  }
+  uint64_t next = cache_compute_next(in, op, &act);
   g_checks++;
-  if (next != want || act != ex_act || aside != ex_aside) {
+  if (CACHE_RO_ST(next) != ex_ros || ((next & OWED_BIT) != 0u) != ex_owed ||
+      act != ex_act) {
     (void)fprintf(stderr,
-                  "FAIL [%s]: in %llx aside=%u op=%d => out(%llx aside=%u "
-                  "act=%u) expected(%llx aside=%u act=%u)\n",
-                  name, (unsigned long long)c->word, c->aside, op,
-                  (unsigned long long)next, aside, act,
-                  (unsigned long long)want, ex_aside, ex_act);
+                  "FAIL [%s]: in %llx op=%d => out(%llx act=%u) expected "
+                  "ro_state %u owed %u act %u\n",
+                  name, (unsigned long long)in, op, (unsigned long long)next,
+                  act, ex_ros, ex_owed, ex_act);
     g_rc = 1;
   }
-  c->word = next;
-  c->aside = aside;
 }
 
-/* Every (word, ro_aside) reachable from an idle cache, with at most CW_MAX
- * acquires per axis outstanding, driven as
- * the commit sites drive it.  Ghost counts follow each acquire: parked on
- * its axis's request, or holding.  Checked on every transition:
- *   - the read count is the parked readers while the read request is out
- *     and no write grant is held, the holders otherwise, and ro_aside is the
- *     parked readers that count leaves out; ro_aside is non-zero only while
- *     the read request is out;
+/* One step of a SEQUENCE: apply `op` as its commit site does, check the whole
+ * word and the action, and carry the word on.  A single-round table cannot
+ * reach a state that takes several transitions to build, which is where a
+ * covered request, a turn held by readers and an exactly-once drain are
+ * decided. */
+static void step_cache(const char *name, uint64_t *c, int op, uint64_t want,
+                       uint32_t ex_act) {
+  uint32_t act = 0xffffffff;
+  uint64_t next = cache_compute_next(*c, op, &act);
+  g_checks++;
+  if (next != want || act != ex_act) {
+    (void)fprintf(stderr,
+                  "FAIL [%s]: in %llx op=%d => out(%llx act=%u) "
+                  "expected(%llx act=%u)\n",
+                  name, (unsigned long long)*c, op, (unsigned long long)next,
+                  act, (unsigned long long)want, ex_act);
+    g_rc = 1;
+  }
+  *c = next;
+}
+
+/* Every word reachable from an idle cache, with at most CW_MAX acquires per
+ * axis outstanding, driven as the commit sites and the network drive it, and
+ * ghost state beside it: the acquires parked on each axis's request and the
+ * ones holding; whether write permission covered the read request that is out
+ * (`covered`); whether the block was destroyed (`destroyed`: the program
+ * released every hold and the home tore the block down) and whether this rank
+ * was told (`noticed`).  A grant or a release is applied only where the
+ * arbiter takes it (a refused one is a message the home never sends); the
+ * destroy is legal only with nothing held or parked; after it no acquire
+ * comes, no grant comes (the home tears down only once every read grant it
+ * counted came back), the notice comes once, and GONE answers a request still
+ * out.  Checked on every transition:
+ *   - the read count is the parked readers while the read request is out and
+ *     no write grant is held, the holders otherwise;
  *   - the write count is the parked writers at REQ, the holders at GRANT;
- *   - a request that is out has a waiter parked on it, so no word counts
- *     readers at IDLE without the write grant held;
- *   - each drain is owed exactly the waiters parked on its axis;
- *   - the two grants are never held together.
- * A grant or a release is applied only where the arbiter takes it: one it
- * refuses is a message the home never sends.  The walk
- * must reach a write turn's zero edge with readers still parked on the read
- * request (set aside), and a local hit under the write grant while the read
- * request is out. */
+ *   - a write grant serves exactly the writers and the readers parked, all
+ *     holders of the turn from its transition on, and leaves the read request
+ *     out; a read grant serves exactly the readers parked, or, with none,
+ *     closes the request in the same transition;
+ *   - no reader is parked with no request out, and a request out with nobody
+ *     parked on it was covered by write permission;
+ *   - no answer is owed with no request out, and owed only after the notice;
+ *   - the two grants are never held together, a held grant counts a holder,
+ *     and the spare bit stays clear.
+ * The walk must reach every shape the rows name (the flags below). */
 #define CW_MAX 3u
 struct cw_node {
   uint64_t word;
-  uint32_t aside;
   uint8_t parked_r, live_r, parked_w, live_w;
+  uint8_t covered, destroyed, noticed;
 };
+
+static bool cw_same(const struct cw_node *a, const struct cw_node *b) {
+  return a->word == b->word && a->parked_r == b->parked_r &&
+         a->live_r == b->live_r && a->parked_w == b->parked_w &&
+         a->live_w == b->live_w && a->covered == b->covered &&
+         a->destroyed == b->destroyed && a->noticed == b->noticed;
+}
 
 static bool cw_invariant(const struct cw_node *s) {
   uint32_t rws = CACHE_RW_ST(s->word), ros = CACHE_RO_ST(s->word);
   uint32_t wc = CACHE_RW_CNT(s->word), rc = CACHE_RO_CNT(s->word);
+  bool owed = (s->word & OWED_BIT) != 0u;
   bool rc_parked = ros == CACHE_ST_REQ && rws != CACHE_ST_GRANT;
-  return s->parked_r == (rc_parked ? rc : 0u) + s->aside &&
+  return s->parked_r == (rc_parked ? rc : 0u) &&
          s->live_r == (rc_parked ? 0u : rc) &&
          s->parked_w == (rws == CACHE_ST_REQ ? wc : 0u) &&
          s->live_w == (rws == CACHE_ST_GRANT ? wc : 0u) &&
-         (s->aside == 0u || ros == CACHE_ST_REQ) &&
-         (ros == CACHE_ST_REQ) == (s->parked_r != 0u) &&
+         (s->parked_r == 0u || ros == CACHE_ST_REQ) &&
+         (ros != CACHE_ST_REQ || s->parked_r != 0u || s->covered) &&
+         (s->covered == 0u || ros == CACHE_ST_REQ) &&
          (rws == CACHE_ST_REQ) == (s->parked_w != 0u) &&
          !(ros == CACHE_ST_IDLE && rc != 0u && rws != CACHE_ST_GRANT) &&
+         !(owed && ros != CACHE_ST_REQ) && (!owed || s->noticed) &&
          !(rws == CACHE_ST_GRANT && ros == CACHE_ST_GRANT) &&
          !(rws == CACHE_ST_GRANT && wc == 0u && rc == 0u) &&
          !(ros == CACHE_ST_GRANT && rc == 0u) && rws != 3u && ros != 3u &&
-         (s->word & ((uint64_t)3 << 58)) == 0u;
+         (s->word & SPARE_BIT) == 0u;
 }
 
+enum {
+  W_ACQ_RW,
+  W_ACQ_RO,
+  W_GRANT_RW,
+  W_GRANT_RO,
+  W_REL_RW,
+  W_REL_RO,
+  W_DESTROY, /* ghost: the program's destroy, the home's teardown */
+  W_NOTICE,
+  W_GONE,
+  W_STEPS
+};
+
 static void cache_walk(void) {
-  enum { CAP = 8192 };
+  enum { CAP = 16384 };
   static struct cw_node seen[CAP];
   int n = 0, head = 0;
-  bool turn_ended_with_readers_aside = false;
-  bool hit_under_write_grant_with_request_out = false;
+  /* The shapes the rows name, each of which the walk must reach. */
+  bool cover = false, cover_empty = false, second_cover = false;
+  bool turn_ended_by_reader = false, turn_ended_by_writer_covered = false;
+  bool hit_under_turn_covered = false, joined_covered = false;
+  bool read_grant_serves = false, read_grant_returns = false;
   bool read_grant_under_write_request = false;
+  bool deferred = false, answered_at_once = false;
+  bool gone_quiet = false, gone_owed = false;
   memset(seen, 0, sizeof(seen));
-  seen[n++].word = CACHE_MAKE(CACHE_ST_IDLE, CACHE_ST_IDLE, 0u, 0u);
+  seen[n++].word = cw(CACHE_ST_IDLE, CACHE_ST_IDLE, 0u, 0u, 0u);
   while (head < n) {
     const struct cw_node cur = seen[head++];
     uint32_t rws = CACHE_RW_ST(cur.word), ros = CACHE_RO_ST(cur.word);
-    static const int ops[] = {CACHE_OP_ACQ_RW,   CACHE_OP_ACQ_RO,
-                              CACHE_OP_GRANT_RW, CACHE_OP_GRANT_RO,
-                              CACHE_OP_REL_RW,   CACHE_OP_REL_RO};
-    for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); k++) {
-      int op = ops[k];
-      bool acquire = op == CACHE_OP_ACQ_RW || op == CACHE_OP_ACQ_RO;
-      bool release = op == CACHE_OP_REL_RW || op == CACHE_OP_REL_RO;
-      if ((op == CACHE_OP_ACQ_RW && cur.parked_w + cur.live_w == CW_MAX) ||
-          (op == CACHE_OP_ACQ_RO && cur.parked_r + cur.live_r == CW_MAX) ||
-          (op == CACHE_OP_REL_RW && cur.live_w == 0u) ||
-          (op == CACHE_OP_REL_RO && cur.live_r == 0u)) {
+    for (int st = 0; st < W_STEPS; st++) {
+      static const int ops[W_STEPS] = {CACHE_OP_ACQ_RW,
+                                       CACHE_OP_ACQ_RO,
+                                       CACHE_OP_GRANT_RW,
+                                       CACHE_OP_GRANT_RO,
+                                       CACHE_OP_REL_RW,
+                                       CACHE_OP_REL_RO,
+                                       -1,
+                                       CACHE_OP_NOTICE,
+                                       CACHE_OP_GONE};
+      int op = ops[st];
+      bool acquire = st == W_ACQ_RW || st == W_ACQ_RO;
+      bool release = st == W_REL_RW || st == W_REL_RO;
+      bool grant = st == W_GRANT_RW || st == W_GRANT_RO;
+      bool idle = cur.parked_r + cur.live_r + cur.parked_w + cur.live_w == 0u;
+      if ((acquire && cur.destroyed) || (grant && cur.destroyed) ||
+          (st == W_ACQ_RW && cur.parked_w + cur.live_w == CW_MAX) ||
+          (st == W_ACQ_RO && cur.parked_r + cur.live_r == CW_MAX) ||
+          (st == W_REL_RW && cur.live_w == 0u) ||
+          (st == W_REL_RO && cur.live_r == 0u) ||
+          (st == W_DESTROY && (cur.destroyed || !idle)) ||
+          (st == W_NOTICE && (!cur.destroyed || cur.noticed)) ||
+          (st == W_GONE && (!cur.destroyed || ros != CACHE_ST_REQ))) {
         continue;
       }
       struct cw_node nx = cur;
       uint32_t act = 0xffffffff;
       bool ok = true;
-      uint32_t taken = op == CACHE_OP_GRANT_RO ? cur.aside : 0u;
-      nx.word = cache_compute_next(cur.word, op, taken, &act);
+      if (st == W_DESTROY) {
+        nx.destroyed = 1u;
+        act = CACHE_ACT_NONE;
+      } else {
+        nx.word = cache_compute_next(cur.word, op, &act);
+      }
       g_checks++;
-      if (act == CACHE_ACT_LATE) {
-        /* Refused, the word unchanged: never an acquire inside the bound or
-         * a holder's release. */
-        ok = nx.word == cur.word && !acquire && !release;
+      if (st == W_DESTROY) {
+        /* the ghost step moves no word */
+      } else if (act == CACHE_ACT_LATE) {
+        /* Refused, the word unchanged: never an acquire inside the bound, a
+         * holder's release, the notice or GONE of a legal run. */
+        ok = nx.word == cur.word && grant;
       } else if (act == CACHE_ACT_SELF_SERVE) {
         ok = acquire;
-        if (op == CACHE_OP_ACQ_RW) {
+        if (st == W_ACQ_RW) {
           nx.live_w++;
         } else {
           nx.live_r++;
-          hit_under_write_grant_with_request_out |=
+          hit_under_turn_covered |=
               rws == CACHE_ST_GRANT && ros == CACHE_ST_REQ;
         }
       } else if (act == CACHE_ACT_SEND_RW || act == CACHE_ACT_SEND_RO ||
                  act == CACHE_ACT_PARK) {
-        /* The request opens exactly when its own axis is idle. */
-        if (op == CACHE_OP_ACQ_RW) {
+        /* The request opens exactly when its own axis is idle; a reader that
+         * finds the read request out joins it, covered or not. */
+        if (st == W_ACQ_RW) {
           ok = act ==
                (rws == CACHE_ST_IDLE ? CACHE_ACT_SEND_RW : CACHE_ACT_PARK);
           nx.parked_w++;
         } else {
-          ok = op == CACHE_OP_ACQ_RO &&
+          ok = st == W_ACQ_RO &&
                act ==
                    (ros == CACHE_ST_IDLE ? CACHE_ACT_SEND_RO : CACHE_ACT_PARK);
+          joined_covered |=
+              act == CACHE_ACT_PARK && cur.covered && cur.parked_r == 0u;
           nx.parked_r++;
         }
       } else if (act == CACHE_ACT_DRAIN_RW) {
-        ok = op == CACHE_OP_GRANT_RW &&
-             CACHE_RW_CNT(cur.word) == cur.parked_w &&
-             cache_set_aside(cur.word) == cur.parked_r - cur.aside;
-        nx.aside += cache_set_aside(cur.word);
+        /* The writers and the readers it found parked, every one a holder
+         * of the turn from this transition on; the read request stays out. */
+        ok = st == W_GRANT_RW && CACHE_RW_CNT(cur.word) == cur.parked_w &&
+             CACHE_RO_CNT(cur.word) == cur.parked_r &&
+             CACHE_RO_ST(nx.word) == ros &&
+             CACHE_RO_CNT(nx.word) == cur.parked_r;
+        if (ros == CACHE_ST_REQ) {
+          cover = true;
+          cover_empty |= cur.parked_r == 0u;
+          second_cover |= cur.covered != 0u;
+          nx.covered = 1u;
+        }
         nx.live_w += nx.parked_w;
         nx.parked_w = 0u;
-      } else if (act == CACHE_ACT_DRAIN_RO) {
-        ok = op == CACHE_OP_GRANT_RO && CACHE_RO_CNT(nx.word) == cur.parked_r;
-        nx.aside = 0u;
         nx.live_r += nx.parked_r;
         nx.parked_r = 0u;
+      } else if (act == CACHE_ACT_DRAIN_RO) {
+        ok = st == W_GRANT_RO && cur.parked_r != 0u &&
+             CACHE_RO_CNT(nx.word) == cur.parked_r;
+        nx.live_r += nx.parked_r;
+        nx.parked_r = 0u;
+        nx.covered = 0u;
+        read_grant_serves = true;
         read_grant_under_write_request |= rws == CACHE_ST_REQ;
+      } else if (st == W_GRANT_RO && act == CACHE_ACT_REL_RO) {
+        /* A read grant that finds nobody: only a covered request, closed in
+         * the same transition, and the grant goes back. */
+        ok = cur.parked_r == 0u && cur.covered &&
+             CACHE_RO_ST(nx.word) == CACHE_ST_IDLE;
+        nx.covered = 0u;
+        read_grant_returns = true;
       } else if (release) {
         ok = act == CACHE_ACT_NONE || act == CACHE_ACT_REL_RW ||
              act == CACHE_ACT_REL_RO;
-        if (op == CACHE_OP_REL_RW) {
+        if (st == W_REL_RW) {
           nx.live_w--;
         } else {
           nx.live_r--;
         }
         if (act != CACHE_ACT_NONE) {
-          /* A grant goes back when its last holder leaves. */
-          ok = ok && nx.live_w == 0u && nx.live_r == 0u;
-          turn_ended_with_readers_aside |=
-              act == CACHE_ACT_REL_RW && nx.aside != 0u;
+          /* A grant goes back when its last holder leaves: the write turn
+           * at the last writer or covered reader, whichever is last. */
+          ok = ok && nx.live_w == 0u && nx.live_r == 0u &&
+               (act == CACHE_ACT_REL_RW) == (rws == CACHE_ST_GRANT);
+          turn_ended_by_reader |=
+              act == CACHE_ACT_REL_RW && st == W_REL_RO && ros == CACHE_ST_REQ;
+          turn_ended_by_writer_covered |=
+              act == CACHE_ACT_REL_RW && st == W_REL_RW && ros == CACHE_ST_REQ;
         }
+      } else if (act == CACHE_ACT_DEFER) {
+        ok = st == W_NOTICE && ros == CACHE_ST_REQ;
+        nx.noticed = 1u;
+        deferred = true;
+      } else if (st == W_NOTICE && act == CACHE_ACT_NONE) {
+        ok = ros != CACHE_ST_REQ && nx.word == cur.word;
+        nx.noticed = 1u;
+        answered_at_once = true;
+      } else if (act == CACHE_ACT_GONE || act == CACHE_ACT_RETIRED) {
+        /* GONE closes the request, a covered one in a legal run, and with
+         * it the answer the notice deferred. */
+        ok = st == W_GONE && cur.parked_r == 0u &&
+             CACHE_RO_ST(nx.word) == CACHE_ST_IDLE &&
+             (nx.word & OWED_BIT) == 0u &&
+             (act == CACHE_ACT_RETIRED) == ((cur.word & OWED_BIT) != 0u);
+        nx.covered = 0u;
+        gone_quiet |= act == CACHE_ACT_GONE;
+        gone_owed |= act == CACHE_ACT_RETIRED;
       } else {
         ok = false; /* no other transition exists */
       }
       if (!ok || !cw_invariant(&nx)) {
         (void)fprintf(stderr,
-                      "FAIL [cache walk]: %llx aside=%u op=%d => %llx "
-                      "aside=%u act=%u (parked r=%u w=%u, live r=%u w=%u)\n",
-                      (unsigned long long)cur.word, cur.aside, op,
-                      (unsigned long long)nx.word, nx.aside, act, nx.parked_r,
-                      nx.parked_w, nx.live_r, nx.live_w);
+                      "FAIL [cache walk]: %llx step=%d => %llx act=%u "
+                      "(parked r=%u w=%u, live r=%u w=%u, covered %u, "
+                      "destroyed %u, noticed %u)\n",
+                      (unsigned long long)cur.word, st,
+                      (unsigned long long)nx.word, act, nx.parked_r,
+                      nx.parked_w, nx.live_r, nx.live_w, nx.covered,
+                      nx.destroyed, nx.noticed);
         g_rc = 1;
         return;
       }
       int i = 0;
-      while (i < n && !(seen[i].word == nx.word && seen[i].aside == nx.aside)) {
+      while (i < n && !cw_same(&seen[i], &nx)) {
         i++;
       }
       if (i == n) {
@@ -399,17 +507,26 @@ static void cache_walk(void) {
       }
     }
   }
-  if (!turn_ended_with_readers_aside ||
-      !hit_under_write_grant_with_request_out ||
-      !read_grant_under_write_request) {
+  if (!cover || !cover_empty || !second_cover || !turn_ended_by_reader ||
+      !turn_ended_by_writer_covered || !hit_under_turn_covered ||
+      !joined_covered || !read_grant_serves || !read_grant_returns ||
+      !read_grant_under_write_request || !deferred || !answered_at_once ||
+      !gone_quiet || !gone_owed) {
     (void)fprintf(stderr,
-                  "FAIL [cache walk]: not reached: a write turn ending with "
-                  "readers set aside (%d), a local hit under the write grant "
-                  "with the read request out (%d), a read grant with the "
-                  "write request out (%d)\n",
-                  (int)turn_ended_with_readers_aside,
-                  (int)hit_under_write_grant_with_request_out,
-                  (int)read_grant_under_write_request);
+                  "FAIL [cache walk]: not reached: cover %d, a cover with "
+                  "nobody parked %d, a second cover %d, a turn ended by a "
+                  "covered reader %d, by a writer with the request covered "
+                  "%d, a local hit under the turn with the request out %d, a "
+                  "reader joining a covered request %d, a read grant serving "
+                  "%d, returned at once %d, with the write request out %d, "
+                  "the notice deferred %d, answered at once %d, GONE quiet "
+                  "%d, GONE with the answer owed %d\n",
+                  (int)cover, (int)cover_empty, (int)second_cover,
+                  (int)turn_ended_by_reader, (int)turn_ended_by_writer_covered,
+                  (int)hit_under_turn_covered, (int)joined_covered,
+                  (int)read_grant_serves, (int)read_grant_returns,
+                  (int)read_grant_under_write_request, (int)deferred,
+                  (int)answered_at_once, (int)gone_quiet, (int)gone_owed);
     g_rc = 1;
   }
 }
@@ -429,7 +546,6 @@ int main(void) {
   /* w>0 with readers present: bit must stay whatever it was (not forced RO). */
   chk("rwacq w1 r2 bit RW unchanged", RW, 1, 2, T_RW_ACQ, RW, 2, 2, G_NONE);
   chk("rwacq w2 r2 bit RO unchanged", RO, 2, 2, T_RW_ACQ, RO, 3, 2, G_NONE);
-
   /* ===== RO_ACQ ===== */
   /* none -> ro : w0 r0 => grant ALL_RO; bit set RO but normalized to 0 since
    * w==0 after (one counter zero => bit 0). */
@@ -506,178 +622,295 @@ int main(void) {
 
   /* ===== the cache word =====
    * Each axis has its own request: an acquire opens or joins the request of
-   * its own axis whatever the other axis holds, and one grant answers one
-   * request.  Write permission serves writers and sets the readers parked on
-   * the read request aside; the read grant returns them. */
+   * its own axis whatever the other axis holds, and its own answer closes it.
+   * Write permission serves the writers and the readers parked on the read
+   * request, holders of the turn from its transition on; the read request
+   * stays out, covered, and its later grant serves the readers parked on it
+   * since or, with none, is returned in the transition that closes it.  The
+   * destroy's notice, after the retire, records owed while the read request
+   * is out; GONE closes the request and, on owed, owes the answer. */
   const uint32_t I = CACHE_ST_IDLE, Q = CACHE_ST_REQ, G = CACHE_ST_GRANT;
   const uint32_t RMAX = (uint32_t)CACHE_CNT_MASK;
   const uint32_t WMAX = (uint32_t)CACHE_RW_CNT_MASK;
 
-  chk_cache("roacq opens the read request", I, I, 0, 0, CACHE_OP_ACQ_RO, 0, I,
-            Q, 0, 1, CACHE_ACT_SEND_RO, 0);
-  chk_cache("roacq opens it with the write request out", Q, I, 1, 0,
-            CACHE_OP_ACQ_RO, 0, Q, Q, 1, 1, CACHE_ACT_SEND_RO, 0);
-  chk_cache("roacq joins the read request", I, Q, 0, 1, CACHE_OP_ACQ_RO, 0, I,
-            Q, 0, 2, CACHE_ACT_PARK, 0);
-  chk_cache("roacq joins it with the write request out", Q, Q, 1, 1,
-            CACHE_OP_ACQ_RO, 0, Q, Q, 1, 2, CACHE_ACT_PARK, 0);
-  chk_cache("roacq under the write grant is a local hit", G, I, 1, 0,
-            CACHE_OP_ACQ_RO, 0, G, I, 1, 1, CACHE_ACT_SELF_SERVE, 0);
-  chk_cache("roacq under the write grant, the read request out", G, Q, 1, 0,
-            CACHE_OP_ACQ_RO, 0, G, Q, 1, 1, CACHE_ACT_SELF_SERVE, 0);
-  chk_cache("roacq under the read grant is a local hit", I, G, 0, 1,
-            CACHE_OP_ACQ_RO, 0, I, G, 0, 2, CACHE_ACT_SELF_SERVE, 0);
-  chk_cache("roacq under the read grant, the write request out", Q, G, 1, 1,
-            CACHE_OP_ACQ_RO, 0, Q, G, 1, 2, CACHE_ACT_SELF_SERVE, 0);
-  chk_cache("roacq on a full count is late", I, G, 0, RMAX, CACHE_OP_ACQ_RO, 0,
-            I, G, 0, RMAX, CACHE_ACT_LATE, 0);
+  if (CACHE_OWED_BIT != OWED_BIT || CACHE_OWED(OWED_BIT) != 1u ||
+      (CACHE_MAKE(G, G, WMAX, RMAX) & (OWED_BIT | SPARE_BIT)) != 0u) {
+    (void)fprintf(stderr, "FAIL [layout]: owed is not bit 59 of the cache "
+                          "word, alone\n");
+    g_rc = 1;
+  }
 
-  chk_cache("rwacq opens the write request", I, I, 0, 0, CACHE_OP_ACQ_RW, 0, Q,
-            I, 1, 0, CACHE_ACT_SEND_RW, 0);
-  chk_cache("rwacq opens it with the read request out", I, Q, 0, 2,
-            CACHE_OP_ACQ_RW, 0, Q, Q, 1, 2, CACHE_ACT_SEND_RW, 0);
-  chk_cache("rwacq opens it under the read grant", I, G, 0, 2, CACHE_OP_ACQ_RW,
-            0, Q, G, 1, 2, CACHE_ACT_SEND_RW, 0);
-  chk_cache("rwacq joins the write request", Q, I, 1, 0, CACHE_OP_ACQ_RW, 0, Q,
-            I, 2, 0, CACHE_ACT_PARK, 0);
-  chk_cache("rwacq under the write grant is a local hit", G, I, 1, 0,
-            CACHE_OP_ACQ_RW, 0, G, I, 2, 0, CACHE_ACT_SELF_SERVE, 0);
-  chk_cache("rwacq on a full count is late", G, I, WMAX, 0, CACHE_OP_ACQ_RW, 0,
-            G, I, WMAX, 0, CACHE_ACT_LATE, 0);
+  /* ACQ_RO */
+  chk_cache("roacq opens the read request", cw(I, I, 0, 0, 0), CACHE_OP_ACQ_RO,
+            cw(I, Q, 0, 0, 1), CACHE_ACT_SEND_RO);
+  chk_cache("roacq opens it with the write request out", cw(Q, I, 0, 1, 0),
+            CACHE_OP_ACQ_RO, cw(Q, Q, 0, 1, 1), CACHE_ACT_SEND_RO);
+  chk_cache("roacq joins the read request", cw(I, Q, 0, 0, 1), CACHE_OP_ACQ_RO,
+            cw(I, Q, 0, 0, 2), CACHE_ACT_PARK);
+  chk_cache("roacq joins it with the write request out", cw(Q, Q, 0, 1, 1),
+            CACHE_OP_ACQ_RO, cw(Q, Q, 0, 1, 2), CACHE_ACT_PARK);
+  chk_cache("roacq joins a covered request, opening none", cw(I, Q, 0, 0, 0),
+            CACHE_OP_ACQ_RO, cw(I, Q, 0, 0, 1), CACHE_ACT_PARK);
+  chk_cache("roacq joins a covered request with the write request out",
+            cw(Q, Q, 0, 1, 0), CACHE_OP_ACQ_RO, cw(Q, Q, 0, 1, 1),
+            CACHE_ACT_PARK);
+  chk_cache("roacq under the write grant is a local hit", cw(G, I, 0, 1, 0),
+            CACHE_OP_ACQ_RO, cw(G, I, 0, 1, 1), CACHE_ACT_SELF_SERVE);
+  chk_cache("roacq under the write grant, the request covered, is a local hit",
+            cw(G, Q, 0, 1, 2), CACHE_OP_ACQ_RO, cw(G, Q, 0, 1, 3),
+            CACHE_ACT_SELF_SERVE);
+  chk_cache("roacq under the read grant is a local hit", cw(I, G, 0, 0, 1),
+            CACHE_OP_ACQ_RO, cw(I, G, 0, 0, 2), CACHE_ACT_SELF_SERVE);
+  chk_cache("roacq under the read grant, the write request out",
+            cw(Q, G, 0, 1, 1), CACHE_OP_ACQ_RO, cw(Q, G, 0, 1, 2),
+            CACHE_ACT_SELF_SERVE);
+  chk_cache("roacq on a full count is late", cw(I, G, 0, 0, RMAX),
+            CACHE_OP_ACQ_RO, cw(I, G, 0, 0, RMAX), CACHE_ACT_LATE);
 
-  chk_cache("rwgrant req wc1", Q, I, 1, 0, CACHE_OP_GRANT_RW, 0, G, I, 1, 0,
-            CACHE_ACT_DRAIN_RW, 0);
-  chk_cache("rwgrant sets the parked readers aside", Q, Q, 1, 2,
-            CACHE_OP_GRANT_RW, 0, G, Q, 1, 0, CACHE_ACT_DRAIN_RW, 2);
-  chk_cache("rwgrant with no writer counted is late", Q, Q, 0, 2,
-            CACHE_OP_GRANT_RW, 0, Q, Q, 0, 2, CACHE_ACT_LATE, 0);
-  chk_cache("rwgrant at idle is late", I, I, 0, 0, CACHE_OP_GRANT_RW, 0, I, I,
-            0, 0, CACHE_ACT_LATE, 0);
-  chk_cache("rwgrant at a live hold is late", G, I, 1, 0, CACHE_OP_GRANT_RW, 0,
-            G, I, 1, 0, CACHE_ACT_LATE, 0);
-  chk_cache("rwgrant under a held read grant is late", Q, G, 1, 1,
-            CACHE_OP_GRANT_RW, 0, Q, G, 1, 1, CACHE_ACT_LATE, 0);
-  chk_cache("rwgrant with readers counted on no request is late", Q, I, 1, 1,
-            CACHE_OP_GRANT_RW, 0, Q, I, 1, 1, CACHE_ACT_LATE, 0);
+  /* ACQ_RW */
+  chk_cache("rwacq opens the write request", cw(I, I, 0, 0, 0), CACHE_OP_ACQ_RW,
+            cw(Q, I, 0, 1, 0), CACHE_ACT_SEND_RW);
+  chk_cache("rwacq opens it with the read request out", cw(I, Q, 0, 0, 2),
+            CACHE_OP_ACQ_RW, cw(Q, Q, 0, 1, 2), CACHE_ACT_SEND_RW);
+  chk_cache("rwacq opens it with a covered request out", cw(I, Q, 0, 0, 0),
+            CACHE_OP_ACQ_RW, cw(Q, Q, 0, 1, 0), CACHE_ACT_SEND_RW);
+  chk_cache("rwacq opens it under the read grant", cw(I, G, 0, 0, 2),
+            CACHE_OP_ACQ_RW, cw(Q, G, 0, 1, 2), CACHE_ACT_SEND_RW);
+  chk_cache("rwacq joins the write request", cw(Q, I, 0, 1, 0), CACHE_OP_ACQ_RW,
+            cw(Q, I, 0, 2, 0), CACHE_ACT_PARK);
+  chk_cache("rwacq under the write grant is a local hit", cw(G, I, 0, 1, 0),
+            CACHE_OP_ACQ_RW, cw(G, I, 0, 2, 0), CACHE_ACT_SELF_SERVE);
+  chk_cache("rwacq under the turn its covered readers hold is a local hit",
+            cw(G, Q, 0, 0, 1), CACHE_OP_ACQ_RW, cw(G, Q, 0, 1, 1),
+            CACHE_ACT_SELF_SERVE);
+  chk_cache("rwacq on a full count is late", cw(G, I, 0, WMAX, 0),
+            CACHE_OP_ACQ_RW, cw(G, I, 0, WMAX, 0), CACHE_ACT_LATE);
 
-  chk_cache("rogrant req rc2", I, Q, 0, 2, CACHE_OP_GRANT_RO, 0, I, G, 0, 2,
-            CACHE_ACT_DRAIN_RO, 0);
-  chk_cache("rogrant with the write request out", Q, Q, 1, 2, CACHE_OP_GRANT_RO,
-            0, Q, G, 1, 2, CACHE_ACT_DRAIN_RO, 0);
-  chk_cache("rogrant returns the readers set aside", I, Q, 0, 0,
-            CACHE_OP_GRANT_RO, 2, I, G, 0, 2, CACHE_ACT_DRAIN_RO, 0);
-  chk_cache("rogrant adds them to the readers parked since", I, Q, 0, 1,
-            CACHE_OP_GRANT_RO, 2, I, G, 0, 3, CACHE_ACT_DRAIN_RO, 0);
-  chk_cache("rogrant with nobody parked is late", I, Q, 0, 0, CACHE_OP_GRANT_RO,
-            0, I, Q, 0, 0, CACHE_ACT_LATE, 0);
-  chk_cache("rogrant at idle is late", I, I, 0, 0, CACHE_OP_GRANT_RO, 0, I, I,
-            0, 0, CACHE_ACT_LATE, 0);
-  chk_cache("rogrant at a held read grant is late", I, G, 0, 1,
-            CACHE_OP_GRANT_RO, 0, I, G, 0, 1, CACHE_ACT_LATE, 0);
-  chk_cache("rogrant under a held write grant is late", G, Q, 1, 1,
-            CACHE_OP_GRANT_RO, 0, G, Q, 1, 1, CACHE_ACT_LATE, 0);
-  chk_cache("rogrant under a held write grant, readers aside, is late", G, Q, 1,
-            0, CACHE_OP_GRANT_RO, 1, G, Q, 1, 0, CACHE_ACT_LATE, 0);
-  chk_cache("rogrant past the count's limit is late", I, Q, 0, RMAX,
-            CACHE_OP_GRANT_RO, 1, I, Q, 0, RMAX, CACHE_ACT_LATE, 0);
+  /* GRANT_RW: the readers counted on the read request stay in the count,
+   * holders of the turn, and the request stays out. */
+  chk_cache("rwgrant serves its writers", cw(Q, I, 0, 1, 0), CACHE_OP_GRANT_RW,
+            cw(G, I, 0, 1, 0), CACHE_ACT_DRAIN_RW);
+  chk_cache("rwgrant keeps the parked readers, holders of the turn",
+            cw(Q, Q, 0, 1, 2), CACHE_OP_GRANT_RW, cw(G, Q, 0, 1, 2),
+            CACHE_ACT_DRAIN_RW);
+  chk_cache("rwgrant with a covered request out and nobody on it",
+            cw(Q, Q, 0, 2, 0), CACHE_OP_GRANT_RW, cw(G, Q, 0, 2, 0),
+            CACHE_ACT_DRAIN_RW);
+  chk_cache("rwgrant with no writer counted is late", cw(Q, Q, 0, 0, 2),
+            CACHE_OP_GRANT_RW, cw(Q, Q, 0, 0, 2), CACHE_ACT_LATE);
+  chk_cache("rwgrant at idle is late", cw(I, I, 0, 0, 0), CACHE_OP_GRANT_RW,
+            cw(I, I, 0, 0, 0), CACHE_ACT_LATE);
+  chk_cache("rwgrant at a live hold is late", cw(G, I, 0, 1, 0),
+            CACHE_OP_GRANT_RW, cw(G, I, 0, 1, 0), CACHE_ACT_LATE);
+  chk_cache("rwgrant under a held read grant is late", cw(Q, G, 0, 1, 1),
+            CACHE_OP_GRANT_RW, cw(Q, G, 0, 1, 1), CACHE_ACT_LATE);
+  chk_cache("rwgrant with readers counted on no request is late",
+            cw(Q, I, 0, 1, 1), CACHE_OP_GRANT_RW, cw(Q, I, 0, 1, 1),
+            CACHE_ACT_LATE);
 
-  chk_cache("rwrel with a writer left", G, I, 2, 0, CACHE_OP_REL_RW, 0, G, I, 1,
-            0, CACHE_ACT_NONE, 0);
-  chk_cache("rwrel with a reader left under the turn", G, I, 1, 1,
-            CACHE_OP_REL_RW, 0, G, I, 0, 1, CACHE_ACT_NONE, 0);
-  chk_cache("rwrel at the zero edge", G, I, 1, 0, CACHE_OP_REL_RW, 0, I, I, 0,
-            0, CACHE_ACT_REL_RW, 0);
-  chk_cache("rwrel at the zero edge, the read request out", G, Q, 1, 0,
-            CACHE_OP_REL_RW, 0, I, Q, 0, 0, CACHE_ACT_REL_RW, 0);
-  chk_cache("rorel of the last joiner ends the write turn", G, I, 0, 1,
-            CACHE_OP_REL_RO, 0, I, I, 0, 0, CACHE_ACT_REL_RW, 0);
-  chk_cache("rorel of the last joiner, the read request out", G, Q, 0, 1,
-            CACHE_OP_REL_RO, 0, I, Q, 0, 0, CACHE_ACT_REL_RW, 0);
-  chk_cache("rorel with a reader left", I, G, 0, 2, CACHE_OP_REL_RO, 0, I, G, 0,
-            1, CACHE_ACT_NONE, 0);
-  chk_cache("rorel at the zero edge", I, G, 0, 1, CACHE_OP_REL_RO, 0, I, I, 0,
-            0, CACHE_ACT_REL_RO, 0);
-  chk_cache("rorel at the zero edge, the write request out", Q, G, 1, 1,
-            CACHE_OP_REL_RO, 0, Q, I, 1, 0, CACHE_ACT_REL_RO, 0);
+  /* GRANT_RO: one transition decides between serving and returning. */
+  chk_cache("rogrant serves the readers parked on the request",
+            cw(I, Q, 0, 0, 2), CACHE_OP_GRANT_RO, cw(I, G, 0, 0, 2),
+            CACHE_ACT_DRAIN_RO);
+  chk_cache("rogrant with the write request out", cw(Q, Q, 0, 1, 2),
+            CACHE_OP_GRANT_RO, cw(Q, G, 0, 1, 2), CACHE_ACT_DRAIN_RO);
+  chk_cache("rogrant that finds no reader closes the request and goes back",
+            cw(I, Q, 0, 0, 0), CACHE_OP_GRANT_RO, cw(I, I, 0, 0, 0),
+            CACHE_ACT_REL_RO);
+  chk_cache("rogrant that finds no reader, the write request out",
+            cw(Q, Q, 0, 1, 0), CACHE_OP_GRANT_RO, cw(Q, I, 0, 1, 0),
+            CACHE_ACT_REL_RO);
+  chk_cache("rogrant at idle is late", cw(I, I, 0, 0, 0), CACHE_OP_GRANT_RO,
+            cw(I, I, 0, 0, 0), CACHE_ACT_LATE);
+  chk_cache("rogrant at a held read grant is late", cw(I, G, 0, 0, 1),
+            CACHE_OP_GRANT_RO, cw(I, G, 0, 0, 1), CACHE_ACT_LATE);
+  chk_cache("rogrant under a held write grant is late", cw(G, Q, 0, 1, 1),
+            CACHE_OP_GRANT_RO, cw(G, Q, 0, 1, 1), CACHE_ACT_LATE);
+  chk_cache("rogrant under a held write grant, nobody on the request, is late",
+            cw(G, Q, 0, 1, 0), CACHE_OP_GRANT_RO, cw(G, Q, 0, 1, 0),
+            CACHE_ACT_LATE);
+  chk_cache("rogrant on a request whose destroy answer is owed is late",
+            cw(I, Q, 1, 0, 0), CACHE_OP_GRANT_RO, cw(I, Q, 1, 0, 0),
+            CACHE_ACT_LATE);
+  chk_cache("rogrant on owed with readers parked is late", cw(I, Q, 1, 0, 1),
+            CACHE_OP_GRANT_RO, cw(I, Q, 1, 0, 1), CACHE_ACT_LATE);
+
+  /* REL_RW / REL_RO: the write turn's zero edge waits for every writer and
+   * every reader under it, covered or a local hit. */
+  chk_cache("rwrel with a writer left", cw(G, I, 0, 2, 0), CACHE_OP_REL_RW,
+            cw(G, I, 0, 1, 0), CACHE_ACT_NONE);
+  chk_cache("rwrel with a covered reader left: the turn holds",
+            cw(G, Q, 0, 1, 1), CACHE_OP_REL_RW, cw(G, Q, 0, 0, 1),
+            CACHE_ACT_NONE);
+  chk_cache("rwrel at the zero edge", cw(G, I, 0, 1, 0), CACHE_OP_REL_RW,
+            cw(I, I, 0, 0, 0), CACHE_ACT_REL_RW);
+  chk_cache("rwrel at the zero edge, the covered request stays out",
+            cw(G, Q, 0, 1, 0), CACHE_OP_REL_RW, cw(I, Q, 0, 0, 0),
+            CACHE_ACT_REL_RW);
+  chk_cache("rorel of a covered reader with the writer left", cw(G, Q, 0, 1, 1),
+            CACHE_OP_REL_RO, cw(G, Q, 0, 1, 0), CACHE_ACT_NONE);
+  chk_cache("rorel of the last covered reader ends the turn", cw(G, Q, 0, 0, 1),
+            CACHE_OP_REL_RO, cw(I, Q, 0, 0, 0), CACHE_ACT_REL_RW);
+  chk_cache("rorel of the last reader under the turn ends it",
+            cw(G, I, 0, 0, 1), CACHE_OP_REL_RO, cw(I, I, 0, 0, 0),
+            CACHE_ACT_REL_RW);
+  chk_cache("rorel with a reader left", cw(I, G, 0, 0, 2), CACHE_OP_REL_RO,
+            cw(I, G, 0, 0, 1), CACHE_ACT_NONE);
+  chk_cache("rorel at the zero edge", cw(I, G, 0, 0, 1), CACHE_OP_REL_RO,
+            cw(I, I, 0, 0, 0), CACHE_ACT_REL_RO);
+  chk_cache("rorel at the zero edge, the write request out", cw(Q, G, 0, 1, 1),
+            CACHE_OP_REL_RO, cw(Q, I, 0, 1, 0), CACHE_ACT_REL_RO);
+
+  /* NOTICE, after the retire: owed while the read request is out. */
+  chk_cache("notice with a covered request out defers its answer",
+            cw(I, Q, 0, 0, 0), CACHE_OP_NOTICE, cw(I, Q, 1, 0, 0),
+            CACHE_ACT_DEFER);
+  chk_cache("notice with readers parked on the request defers its answer",
+            cw(I, Q, 0, 0, 1), CACHE_OP_NOTICE, cw(I, Q, 1, 0, 1),
+            CACHE_ACT_DEFER);
+  chk_cache("notice with both requests out defers its answer to the read",
+            cw(Q, Q, 0, 1, 0), CACHE_OP_NOTICE, cw(Q, Q, 1, 1, 0),
+            CACHE_ACT_DEFER);
+  chk_cache("notice with no request out answers now", cw(I, I, 0, 0, 0),
+            CACHE_OP_NOTICE, cw(I, I, 0, 0, 0), CACHE_ACT_NONE);
+  chk_cache("notice with the write request alone out answers now",
+            cw(Q, I, 0, 1, 0), CACHE_OP_NOTICE, cw(Q, I, 0, 1, 0),
+            CACHE_ACT_NONE);
+  chk_cache("notice at a held read grant answers now", cw(I, G, 0, 0, 1),
+            CACHE_OP_NOTICE, cw(I, G, 0, 0, 1), CACHE_ACT_NONE);
+  chk_cache("a second notice is late", cw(I, Q, 1, 0, 0), CACHE_OP_NOTICE,
+            cw(I, Q, 1, 0, 0), CACHE_ACT_LATE);
+
+  /* GONE: the request's answer when it found no block. */
+  chk_cache("gone closes a covered request", cw(I, Q, 0, 0, 0), CACHE_OP_GONE,
+            cw(I, I, 0, 0, 0), CACHE_ACT_GONE);
+  chk_cache("gone closes the request the destroy's answer waits for",
+            cw(I, Q, 1, 0, 0), CACHE_OP_GONE, cw(I, I, 0, 0, 0),
+            CACHE_ACT_RETIRED);
+  chk_cache("gone closes the read request alone", cw(Q, Q, 0, 1, 0),
+            CACHE_OP_GONE, cw(Q, I, 0, 1, 0), CACHE_ACT_GONE);
+  chk_cache("gone on owed closes the read request alone", cw(Q, Q, 1, 1, 0),
+            CACHE_OP_GONE, cw(Q, I, 0, 1, 0), CACHE_ACT_RETIRED);
+  chk_cache_axis("gone with readers parked closes, its caller judges them",
+                 cw(I, Q, 0, 0, 2), CACHE_OP_GONE, I, 0u, CACHE_ACT_GONE);
+  chk_cache_axis("gone on owed with readers parked", cw(I, Q, 1, 0, 1),
+                 CACHE_OP_GONE, I, 0u, CACHE_ACT_RETIRED);
+  chk_cache("gone with no request out is late", cw(I, I, 0, 0, 0),
+            CACHE_OP_GONE, cw(I, I, 0, 0, 0), CACHE_ACT_LATE);
+  chk_cache("gone at a held read grant is late", cw(I, G, 0, 0, 1),
+            CACHE_OP_GONE, cw(I, G, 0, 0, 1), CACHE_ACT_LATE);
 
   {
-    /* The write turn arrives while the read request is out: the grant wakes
-     * the writers alone, the parked readers go aside, a reader that arrives
-     * under the grant is a local hit, and the turn ends without the readers
-     * set aside.  The read request stays out; its grant returns them, with
-     * the reader parked since. */
-    struct cache_sim c = {CACHE_MAKE(I, I, 0, 0), 0u};
-    step_cache("turn: a reader requests", &c, CACHE_OP_ACQ_RO,
-               CACHE_MAKE(I, Q, 0, 1), 0, CACHE_ACT_SEND_RO);
-    step_cache("turn: a second reader joins", &c, CACHE_OP_ACQ_RO,
-               CACHE_MAKE(I, Q, 0, 2), 0, CACHE_ACT_PARK);
-    step_cache("turn: a writer requests at once", &c, CACHE_OP_ACQ_RW,
-               CACHE_MAKE(Q, Q, 1, 2), 0, CACHE_ACT_SEND_RW);
-    step_cache("turn: the write grant sets the readers aside", &c,
-               CACHE_OP_GRANT_RW, CACHE_MAKE(G, Q, 1, 0), 2,
-               CACHE_ACT_DRAIN_RW);
-    step_cache("turn: a reader under the grant is a local hit", &c,
-               CACHE_OP_ACQ_RO, CACHE_MAKE(G, Q, 1, 1), 2,
-               CACHE_ACT_SELF_SERVE);
-    step_cache("turn: it releases", &c, CACHE_OP_REL_RO, CACHE_MAKE(G, Q, 1, 0),
-               2, CACHE_ACT_NONE);
-    step_cache("turn: the zero edge, two readers still parked", &c,
-               CACHE_OP_REL_RW, CACHE_MAKE(I, Q, 0, 0), 2, CACHE_ACT_REL_RW);
-    step_cache("turn: a reader after the turn joins the request", &c,
-               CACHE_OP_ACQ_RO, CACHE_MAKE(I, Q, 0, 1), 2, CACHE_ACT_PARK);
-    step_cache("turn: the read grant finds all three", &c, CACHE_OP_GRANT_RO,
-               CACHE_MAKE(I, G, 0, 3), 0, CACHE_ACT_DRAIN_RO);
-    step_cache("turn: a reader releases", &c, CACHE_OP_REL_RO,
-               CACHE_MAKE(I, G, 0, 2), 0, CACHE_ACT_NONE);
-    step_cache("turn: a reader releases", &c, CACHE_OP_REL_RO,
-               CACHE_MAKE(I, G, 0, 1), 0, CACHE_ACT_NONE);
-    step_cache("turn: the read grant goes back", &c, CACHE_OP_REL_RO,
-               CACHE_MAKE(I, I, 0, 0), 0, CACHE_ACT_REL_RO);
+    /* The write turn arrives while the read request is out: the grant serves
+     * the writer and both parked readers, all holders of the turn; a reader
+     * that arrives under it is a local hit; the turn ends with the last of
+     * them, a covered reader here, and the request stays out.  A reader
+     * after the turn joins it, opening none, and its grant serves that one. */
+    uint64_t c = cw(I, I, 0, 0, 0);
+    step_cache("cover: a reader requests", &c, CACHE_OP_ACQ_RO,
+               cw(I, Q, 0, 0, 1), CACHE_ACT_SEND_RO);
+    step_cache("cover: a second reader joins", &c, CACHE_OP_ACQ_RO,
+               cw(I, Q, 0, 0, 2), CACHE_ACT_PARK);
+    step_cache("cover: a writer requests at once", &c, CACHE_OP_ACQ_RW,
+               cw(Q, Q, 0, 1, 2), CACHE_ACT_SEND_RW);
+    step_cache("cover: the write grant serves all three", &c, CACHE_OP_GRANT_RW,
+               cw(G, Q, 0, 1, 2), CACHE_ACT_DRAIN_RW);
+    step_cache("cover: a reader under the grant is a local hit", &c,
+               CACHE_OP_ACQ_RO, cw(G, Q, 0, 1, 3), CACHE_ACT_SELF_SERVE);
+    step_cache("cover: it releases", &c, CACHE_OP_REL_RO, cw(G, Q, 0, 1, 2),
+               CACHE_ACT_NONE);
+    step_cache("cover: the writer releases, the readers hold the turn", &c,
+               CACHE_OP_REL_RW, cw(G, Q, 0, 0, 2), CACHE_ACT_NONE);
+    step_cache("cover: a covered reader releases", &c, CACHE_OP_REL_RO,
+               cw(G, Q, 0, 0, 1), CACHE_ACT_NONE);
+    step_cache("cover: the last covered reader ends the turn", &c,
+               CACHE_OP_REL_RO, cw(I, Q, 0, 0, 0), CACHE_ACT_REL_RW);
+    step_cache("cover: a reader after the turn joins the request", &c,
+               CACHE_OP_ACQ_RO, cw(I, Q, 0, 0, 1), CACHE_ACT_PARK);
+    step_cache("cover: the read grant serves it", &c, CACHE_OP_GRANT_RO,
+               cw(I, G, 0, 0, 1), CACHE_ACT_DRAIN_RO);
+    step_cache("cover: the read grant goes back", &c, CACHE_OP_REL_RO,
+               cw(I, I, 0, 0, 0), CACHE_ACT_REL_RO);
   }
   {
-    /* The read request waits through two write turns: ro_aside sums the
-     * readers each turn found parked. */
-    struct cache_sim c = {CACHE_MAKE(Q, Q, 1, 1), 0u};
-    step_cache("two turns: the first grant", &c, CACHE_OP_GRANT_RW,
-               CACHE_MAKE(G, Q, 1, 0), 1, CACHE_ACT_DRAIN_RW);
-    step_cache("two turns: the first turn ends", &c, CACHE_OP_REL_RW,
-               CACHE_MAKE(I, Q, 0, 0), 1, CACHE_ACT_REL_RW);
-    step_cache("two turns: a reader joins the request", &c, CACHE_OP_ACQ_RO,
-               CACHE_MAKE(I, Q, 0, 1), 1, CACHE_ACT_PARK);
-    step_cache("two turns: a writer requests", &c, CACHE_OP_ACQ_RW,
-               CACHE_MAKE(Q, Q, 1, 1), 1, CACHE_ACT_SEND_RW);
-    step_cache("two turns: the second grant", &c, CACHE_OP_GRANT_RW,
-               CACHE_MAKE(G, Q, 1, 0), 2, CACHE_ACT_DRAIN_RW);
-    step_cache("two turns: the second turn ends", &c, CACHE_OP_REL_RW,
-               CACHE_MAKE(I, Q, 0, 0), 2, CACHE_ACT_REL_RW);
-    step_cache("two turns: the read grant finds both", &c, CACHE_OP_GRANT_RO,
-               CACHE_MAKE(I, G, 0, 2), 0, CACHE_ACT_DRAIN_RO);
+    /* The writer releases last: it ends the turn; the read grant that follows
+     * finds nobody and is returned in the transition that closes it. */
+    uint64_t c = cw(Q, Q, 0, 1, 1);
+    step_cache("returned: the write grant", &c, CACHE_OP_GRANT_RW,
+               cw(G, Q, 0, 1, 1), CACHE_ACT_DRAIN_RW);
+    step_cache("returned: the covered reader releases", &c, CACHE_OP_REL_RO,
+               cw(G, Q, 0, 1, 0), CACHE_ACT_NONE);
+    step_cache("returned: the writer ends the turn", &c, CACHE_OP_REL_RW,
+               cw(I, Q, 0, 0, 0), CACHE_ACT_REL_RW);
+    step_cache("returned: the read grant finds nobody and goes back", &c,
+               CACHE_OP_GRANT_RO, cw(I, I, 0, 0, 0), CACHE_ACT_REL_RO);
+  }
+  {
+    /* Two write turns cover one read request: the second serves the reader
+     * that joined it after the first. */
+    uint64_t c = cw(Q, Q, 0, 1, 1);
+    step_cache("two covers: the first grant", &c, CACHE_OP_GRANT_RW,
+               cw(G, Q, 0, 1, 1), CACHE_ACT_DRAIN_RW);
+    step_cache("two covers: the writer releases", &c, CACHE_OP_REL_RW,
+               cw(G, Q, 0, 0, 1), CACHE_ACT_NONE);
+    step_cache("two covers: the covered reader ends the turn", &c,
+               CACHE_OP_REL_RO, cw(I, Q, 0, 0, 0), CACHE_ACT_REL_RW);
+    step_cache("two covers: a reader joins the request", &c, CACHE_OP_ACQ_RO,
+               cw(I, Q, 0, 0, 1), CACHE_ACT_PARK);
+    step_cache("two covers: a writer requests", &c, CACHE_OP_ACQ_RW,
+               cw(Q, Q, 0, 1, 1), CACHE_ACT_SEND_RW);
+    step_cache("two covers: the second grant serves the joiner", &c,
+               CACHE_OP_GRANT_RW, cw(G, Q, 0, 1, 1), CACHE_ACT_DRAIN_RW);
+    step_cache("two covers: the joiner releases", &c, CACHE_OP_REL_RO,
+               cw(G, Q, 0, 1, 0), CACHE_ACT_NONE);
+    step_cache("two covers: the writer ends the turn", &c, CACHE_OP_REL_RW,
+               cw(I, Q, 0, 0, 0), CACHE_ACT_REL_RW);
+    step_cache("two covers: the read grant goes back", &c, CACHE_OP_GRANT_RO,
+               cw(I, I, 0, 0, 0), CACHE_ACT_REL_RO);
   }
   {
     /* The read grant arrives first, the write request out: it serves the
      * readers and no writer; the write grant follows their release. */
-    struct cache_sim c = {CACHE_MAKE(Q, Q, 1, 2), 0u};
+    uint64_t c = cw(Q, Q, 0, 1, 2);
     step_cache("read first: the read grant", &c, CACHE_OP_GRANT_RO,
-               CACHE_MAKE(Q, G, 1, 2), 0, CACHE_ACT_DRAIN_RO);
+               cw(Q, G, 0, 1, 2), CACHE_ACT_DRAIN_RO);
     step_cache("read first: a reader releases", &c, CACHE_OP_REL_RO,
-               CACHE_MAKE(Q, G, 1, 1), 0, CACHE_ACT_NONE);
+               cw(Q, G, 0, 1, 1), CACHE_ACT_NONE);
     step_cache("read first: the read grant goes back", &c, CACHE_OP_REL_RO,
-               CACHE_MAKE(Q, I, 1, 0), 0, CACHE_ACT_REL_RO);
+               cw(Q, I, 0, 1, 0), CACHE_ACT_REL_RO);
     step_cache("read first: the write grant", &c, CACHE_OP_GRANT_RW,
-               CACHE_MAKE(G, I, 1, 0), 0, CACHE_ACT_DRAIN_RW);
+               cw(G, I, 0, 1, 0), CACHE_ACT_DRAIN_RW);
   }
   {
-    /* A holder of the write turn becomes a reader while the read request is
+    /* A holder of the write turn becomes a reader while a covered request is
      * out: it joins as a holder, and the turn ends at its read release. */
-    struct cache_sim c = {CACHE_MAKE(G, Q, 1, 0), 1u};
-    step_cache("downgrade: the join", &c, CACHE_OP_ACQ_RO,
-               CACHE_MAKE(G, Q, 1, 1), 1, CACHE_ACT_SELF_SERVE);
+    uint64_t c = cw(G, Q, 0, 1, 0);
+    step_cache("downgrade: the join", &c, CACHE_OP_ACQ_RO, cw(G, Q, 0, 1, 1),
+               CACHE_ACT_SELF_SERVE);
     step_cache("downgrade: the write release", &c, CACHE_OP_REL_RW,
-               CACHE_MAKE(G, Q, 0, 1), 1, CACHE_ACT_NONE);
+               cw(G, Q, 0, 0, 1), CACHE_ACT_NONE);
     step_cache("downgrade: the read release ends the turn", &c, CACHE_OP_REL_RO,
-               CACHE_MAKE(I, Q, 0, 0), 1, CACHE_ACT_REL_RW);
-    step_cache("downgrade: the read grant", &c, CACHE_OP_GRANT_RO,
-               CACHE_MAKE(I, G, 0, 1), 0, CACHE_ACT_DRAIN_RO);
+               cw(I, Q, 0, 0, 0), CACHE_ACT_REL_RW);
+    step_cache("downgrade: the read grant goes back", &c, CACHE_OP_GRANT_RO,
+               cw(I, I, 0, 0, 0), CACHE_ACT_REL_RO);
+  }
+  {
+    /* The block is destroyed with a covered request out.  GONE first: it
+     * closes the request quietly, and the notice then answers at once. */
+    uint64_t c = cw(I, Q, 0, 0, 0);
+    step_cache("destroyed, GONE first: GONE", &c, CACHE_OP_GONE,
+               cw(I, I, 0, 0, 0), CACHE_ACT_GONE);
+    step_cache("destroyed, GONE first: the notice answers now", &c,
+               CACHE_OP_NOTICE, cw(I, I, 0, 0, 0), CACHE_ACT_NONE);
+  }
+  {
+    /* The notice first: it defers its answer to the request, whose GONE then
+     * owes it. */
+    uint64_t c = cw(I, Q, 0, 0, 0);
+    step_cache("destroyed, notice first: the notice", &c, CACHE_OP_NOTICE,
+               cw(I, Q, 1, 0, 0), CACHE_ACT_DEFER);
+    step_cache("destroyed, notice first: GONE owes the answer", &c,
+               CACHE_OP_GONE, cw(I, I, 0, 0, 0), CACHE_ACT_RETIRED);
   }
   cache_walk();
 
@@ -687,10 +920,11 @@ int main(void) {
   printf("PASS excl_compute_next: %d transitions (the lock word: RW/RO "
          "ACQ/REL, D6 rw->rw chain, D7 new-RO-while-RW-waiting, state_bit "
          "normalization, the teardown mark and every reachable word; the "
-         "cache word: one request per axis, write "
-         "permission that sets the parked readers aside, the read grant that "
-         "returns them, and every reachable word with its parked and holding "
-         "populations) all correct\n",
+         "cache word: one request per axis, write permission that serves the "
+         "parked readers as holders of the turn and leaves their request out, "
+         "the read grant that serves the readers parked since or goes back in "
+         "its one transition, the notice's owed and GONE, and every reachable "
+         "word with its parked and holding populations) all correct\n",
          g_checks);
   return 0;
 }

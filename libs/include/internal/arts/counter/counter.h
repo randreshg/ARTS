@@ -208,20 +208,22 @@ extern "C" {
    * read and write turn a rank other than the home gives back. */             \
   X(NUM_PURGE_RETURN)                                                          \
   /* Num: a block's destroy that meets a read request, on the validation and   \
-   * invalidation arms.  GONE = GONE answers this rank sent, one per read      \
-   * request or hop of one that found no block here (one to this rank's own    \
+   * invalidation arms and on EXCL·PURGE.  GONE = GONE answers this rank sent, \
+   * one per read request or hop of one that found no block here or, on        \
+   * EXCL·PURGE, the block's lock word torn down (one to this rank's own       \
    * request included); NOTICE_DEFERRED = destroy answers this rank deferred   \
-   * to the close of its read request out at the time, the home rank's own     \
-   * request included (no notice reaches the home rank: its destroy frame      \
-   * defers the unit it charged for that request). */                          \
+   * to the close of its read request out at the time; under the OWNER read    \
+   * source the home rank's own request is included (no notice reaches the     \
+   * home rank: its destroy frame defers the unit it charged for that          \
+   * request). */                                                              \
   X(NUM_DB_GONE)                                                               \
   X(NUM_DB_NOTICE_DEFERRED)                                                    \
-  /* Num: write permission serving reads, on the validation arm and on the     \
-   * invalidation arm under the HOME read source.  The arrivals of this        \
-   * rank's write permission that served readers parked on its read request    \
-   * (VAL: the request's readers and those waiting for its next window; INV:   \
-   * the fetch's), one per arrival that found any; the request stays out and   \
-   * its own answer later serves no one it took. */                            \
+  /* Num: write permission serving reads, on the validation and invalidation   \
+   * arms and on EXCL·PURGE.  The arrivals of this rank's write permission     \
+   * that served readers parked on its read request (VAL: the request's        \
+   * readers and those waiting for its next window; INV: the fetch's; EXCL:    \
+   * the request's, holders then under the write turn), one per arrival that   \
+   * found any; the request stays out and its answer serves no one it took. */ \
   X(NUM_DB_READ_COVERED)
 /* End-to-end wall time is not a counter: it is the env-gated "[E2E] <ns>"
  * stderr marker (rank 0; see runtime.c / shutdown.c), identical

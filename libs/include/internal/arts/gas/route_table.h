@@ -111,9 +111,9 @@ struct arts_route_item_s {
    * while it is empty until the next install.  A data block's message never
    * enters the engine: its block is installed at its home before any rank
    * learns its name, so a message that finds the slot absent ends the run
-   * (arts_db_miss), the destroy notice (answered), a VAL or INV read request
-   * or a hop of one (answered GONE) and EXCL·RETAIN's recall (dropped)
-   * excepted.
+   * (arts_db_miss), the destroy notice (answered), a read request of VAL, INV
+   * or EXCL·PURGE, or on VAL and INV a hop of one (answered GONE), and
+   * EXCL·RETAIN's recall (dropped) excepted.
    *
    * key == 0 means the slot is FREE.  A destroy returns the slot by zeroing
    * the key, so occupancy tracks live objects rather than every object the

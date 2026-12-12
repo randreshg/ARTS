@@ -302,11 +302,13 @@ CXL store: the two flushes
 A CXL store is not coherent across hosts: a write reaches the store only
 when its writer flushes it, and a reader sees it only after reloading its
 own copy. The store changes only how a turn's bytes move, at the two
-ownership edges: when the right arrives at a node, a *consumer* flush of
-the block's slot, then the copy into the working copy (or, where a turn
-works in the slot itself, the first access); when the node hands the
-right back after a write turn, the copy back, then a *producer* flush of the
-slot. Each transfer is a plain flush and copy, done synchronously where
+ownership edges: when the right arrives at a node with someone to admit (a
+read grant that finds no reader parked is returned at once and flushes
+nothing), a *consumer* flush of the block's slot, then the copy into the
+working copy (or, where a turn works in the slot itself, the first access);
+when the node hands the right back after a write turn, the copy back, then a
+*producer* flush of the slot. Each transfer is a plain flush and copy, done
+synchronously where
 the transfer happens — by whichever thread applies the grant (a progress
 thread for a grant from another rank; for a home-local grant, the worker or
 progress thread whose request, release or install produced it), before the
@@ -349,11 +351,16 @@ serves of the other's waiters differs per arm (the grant's bullet below).
   brought none because that was already current), before the writers parked
   on the write request run (under ``OWNER`` the grant installs before the
   home confirms it, and its writers run once the home has answered the
-  confirmation).  It closes no request: the read request stays
-  out, with nobody parked on it, until its own answer closes it, and that
-  answer serves none of the readers the grant served.  On EXCL a grant serves
-  no reader: the readers parked on the node's read request stay parked until
-  that request's answer.
+  confirmation).  On EXCL·PURGE it serves the readers parked on the node's
+  read request at the moment it arrives too, as holders of the node's write
+  turn with its writers: they read the node's live buffer, as a reader that
+  arrives while the node holds the turn does, and the turn ends only with the
+  last of its writers and of these readers.  On VAL, on INV and on EXCL·PURGE
+  the grant closes no request: the read request stays out, with nobody parked
+  on it, until its own answer closes it, and that answer serves none of the
+  readers the grant served.  On EXCL·RETAIN a grant serves no reader: the
+  readers parked on the node's read request stay parked until that request's
+  answer.
 - A node opens a write request only on finding that it holds no write grant
   (on EXCL, no write turn).  A writer that reaches a node holding the grant
   takes its turn there, and so does a writer that parked as the grant arrived,
@@ -393,7 +400,9 @@ read request:
   the node's read request when the write right arrives is served by that
   arrival (see INV below).
 - **EXCL**: the node holds a write turn, a read grant or, under ``RETAIN``,
-  the DB's bytes as their owner.  The answer is a read grant, which the home
+  the DB's bytes as their owner; under ``PURGE`` a reader already parked on
+  the node's read request when the write turn arrives is served by that
+  arrival (see EXCL below).  The answer is a read grant, which the home
   gives only in a read phase (see EXCL below); under ``RETAIN`` the owner
   delivers it with the bytes, and when the requesting node is itself the
   owner the home's forward of the request is its answer.
@@ -420,16 +429,17 @@ confirms the migration that brought it the DB.  A program can observe what
 this rule means for each retention of EXCL:
 
 - Under ``PURGE`` (both CXL stores included) a reader whose read request is
-  out when its node's write turn arrives waits for that turn to come back:
-  the home grants a read request only in a read phase, and at the end of a
-  turn it grants the next queued write turn first, so the request is granted
-  in the read phase that follows the turn and every write turn queued behind
-  it, those of write requests that arrive meanwhile included.  An EDT that
-  holds a DB's write turn while its acquire walk waits for another DB (walks
-  are ordered by GUID and every acquire of a walk names a block that exists, so
-  the wait is bounded) therefore keeps waiting every reader of the first DB
-  that its node did not serve on arrival, the readers of its own node that
-  asked before the turn arrived included.
+  out when its node's write turn arrives is served by that arrival, and so is
+  a reader that arrives while the node holds the turn: each runs under the
+  turn with the node's writers, and the turn ends with the last writer or
+  reader to release.  An EDT that holds a DB's write turn while its acquire
+  walk waits for another DB (walks are ordered by GUID and every acquire of a
+  walk names a block that exists, so the wait is bounded) therefore keeps no
+  reader of its own node waiting, but the readers of other nodes: the home
+  grants a read request only in a read phase, and at the end of a turn it
+  grants the next queued write turn first, so such a request is granted in the
+  read phase that follows the turn and every write turn queued behind it,
+  those of write requests that arrive meanwhile included.
 - Under ``RETAIN`` the home sends a read request to the owner its lock word
   names: at once when no migration is under way, and otherwise at the
   confirmation that leaves no write request queued (a confirmation that finds
@@ -450,31 +460,35 @@ this rule means for each retention of EXCL:
 
 No write request can trail a legal destroy: its writers are still parked
 until its grant, and a destroy issued while an acquire is pending is a
-program error.  Nor can a read request on EXCL, whose readers are still parked
-until its answer, or a fetch on FLUSH, whose one acquirer is.  On VAL and on
-INV one can: a read request whose readers the arrival of the node's write
-permission served is still out, with nobody parked on it, and stays out until
-its own answer closes it; the node's answer to the destroy waits for that
-close.  Under INV with ``OWNER`` a read request can also be one the home holds,
+program error.  Nor can a read request on EXCL·RETAIN, whose readers are still
+parked until its answer, or a fetch on FLUSH, whose one acquirer is.  On VAL,
+on INV and on EXCL·PURGE one can: a read request whose readers the arrival of
+the node's write permission served is still out, with nobody parked on it, and
+stays out until its own answer closes it; the node's answer to the destroy
+waits for that close.  Under INV with ``OWNER`` a read request can also be one
+the home holds,
 when a holder returned it after it shipped the write right: it waits at the
 home for the confirmation of the shipment under way.  The node's answer to the
 destroy waits for it as for any such request, so the destroy's round ends only
 after the read was answered, and none is held when the round ends.
-On VAL and INV a read request that reaches the home after the retire (the
-home node's own request included), or a hop of one the home took in (under
-``OWNER`` a redirect or, on INV, a holder's bounce) that finds the DB torn
-down is answered with a message that names the block, and the requester
-judges it.  A request that readers are
-parked on, which only a program outside the destroy contract produces, ends
-the run there, with an error naming the block.  A request that nobody is
-parked on, which a legal destroy leaves on VAL and on INV as
-above, is closed with no error, and the node's answer to the destroy follows.
+On VAL, INV and EXCL·PURGE a read request that reaches the home after the
+retire (the home node's own request included), or a hop of one the home took
+in (under ``OWNER`` a redirect or, on INV, a holder's bounce) that finds the DB
+torn down is answered with a message that names the block, and the requester
+judges it.  Under EXCL·PURGE the block is also torn down, before the retire,
+once the destroy has marked the home's lock word and nothing is counted on it:
+a read request that reaches the word then is answered the same way.  A request
+that readers are parked on, which only a program outside the destroy contract
+produces, ends the run there, with an error naming the block.  A request that
+nobody is parked on, which a legal destroy leaves on VAL, on INV and on
+EXCL·PURGE as above, is closed with no error, and the node's answer to the
+destroy follows.
 Every other request or hop of the three arms that finds no block ends the run
 at the rank that meets it, with an error naming the block, as a write request
-does and, under EXCL·RETAIN, a forward to the owner.  Under EXCL·PURGE a
-request that reaches the home's marked lock word before the retire is refused
-and answered nothing, and one that arrives after the retire finds no block and
-ends the run.
+does and, under EXCL·RETAIN, a forward to the owner.  Under EXCL·PURGE a write
+request that reaches the home's lock word once the destroy has marked it and
+nothing is counted on it is refused and answered nothing, and one that arrives
+after the retire finds no block and ends the run.
 
 Every arm answers a destroy the same way.  The home that wins the retire
 owes one answer round: it takes one count of its descriptor for the round,
@@ -792,21 +806,20 @@ queue-based reader–writer synchronization (Mellor-Crummey & Scott).  The lock
 is granted to nodes, not to EDTs: on the node that holds the write grant, its
 writers share the turn, as on the node-exclusive arms, and a reader that
 arrives while the node holds the turn joins it (a write grant covers reads);
-a reader whose read request was already out waits for that request's answer:
-under ``PURGE`` in the read phase after the turn and the write turns queued
-behind it, under ``RETAIN`` from the
-node itself once it has confirmed to the home the migration that brought the
-turn, unless another node's write request reached the home before that
-confirmation (see `Requests per node`_). Priority between read and write
-grants is decided at the phase boundary, not on arrival: a queued writer takes
-the lock at the transition that ends a read phase, while a reader arriving
-during a live read phase is granted immediately rather than queued behind that
-writer. The read phase therefore ends only when its readers do, so a workload
-whose readers re-read without pause can hold writers off for as long as it
-keeps a read outstanding — the deliberate throughput bias of this arm, and the
-fairness exposure the adversarial suite measures. Data ships with the grant,
-in the style of entry consistency — the consistency actions are scoped to the
-DB whose lock is being acquired.
+a reader whose read request was already out when the turn arrived joins it
+under ``PURGE``, the grant's arrival serving it, while under ``RETAIN`` it
+waits for that request's answer, from the node itself once it has confirmed
+to the home the migration that brought the turn, unless another node's write
+request reached the home before that confirmation (see `Requests per node`_).
+Priority between read and write grants is decided at the phase boundary, not
+on arrival: a queued writer takes the lock at the transition that ends a read
+phase, while a reader arriving during a live read phase is granted immediately
+rather than queued behind that writer. The read phase therefore ends only
+when its readers do, so a workload whose readers re-read without pause can hold
+writers off for as long as it keeps a read outstanding — the deliberate
+throughput bias of this arm, and the fairness exposure the adversarial suite
+measures. Data ships with the grant, in the style of entry consistency — the
+consistency actions are scoped to the DB whose lock is being acquired.
 EXCL satisfies the OCR contract, and across nodes it is strictly stronger: a
 reader on a node that holds no write grant is isolated from writers by
 admission, not by promise.  It serves as the lock-philosophy point of the

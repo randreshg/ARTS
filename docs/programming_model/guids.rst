@@ -343,9 +343,9 @@ until the object is installed, while a message that names a data block reaches
 a rank that already holds the block (the home installs it before any rank
 learns its name, and a caching rank before the request that makes the home
 name it), and one that finds no block ends the run with an error naming the
-block (under VAL and under INV, a read request whose readers its node's write
-permission already served is the one a legal destroy can overtake: its
-requester closes it with no error).  Labeled GUIDs,
+block (under VAL, under INV and under EXCL with PURGE, a read request whose
+readers its node's write permission already served is the one a legal destroy
+can overtake: its requester closes it with no error).  Labeled GUIDs,
 and destroying and creating one GUID again, are there to run OCR programs that
 use them; they exist for events and EDTs only, since a data block's name comes
 from its create and names one block at a time.

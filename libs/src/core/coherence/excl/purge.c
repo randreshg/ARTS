@@ -366,9 +366,13 @@ void arts_handler_db_excl_request(void *item_v, void *args_v) {
                                                   memory_order_acq_rel,
                                                   memory_order_acquire));
   if (next == cur) {
-    /* Refused by a torn-down home: the request was still pending at the
-     * destroy, which the contract excludes, and is not answered. */
+    /* Refused by a torn-down home: answered GONE, and judged at its
+     * requester.  Inside the contract the request was covered by its rank's
+     * write permission, whose readers released before the destroy, and was
+     * still on its way here when the teardown ran.  To this rank's own
+     * request the answer runs inline (arts_send_db_gone). */
     arts_free(n);
+    arts_send_db_gone(requester, db->cache.db_guid, a->token, 0u);
     return;
   }
   if (grant != LOCK_GRANT_ALL_RO) {
@@ -594,7 +598,6 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
     seed = CACHE_MAKE(CACHE_ST_GRANT, CACHE_ST_IDLE, 1u, 0u);
   }
   atomic_store_explicit(&c->cache_state, seed, memory_order_relaxed);
-  atomic_store_explicit(&c->ro_aside, 0u, memory_order_relaxed);
   arts_lf_stack_init(&c->ro_pending);
   arts_lf_stack_init(&c->rw_pending);
 #ifndef ARTS_USE_CXL
@@ -727,8 +730,9 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
      * data-less and no landing is advertised.  The body can answer the
      * request inline (its grant), dropping the request's count, and run on
      * after it: it runs under a count of its own.  A descriptor no longer
-     * live was retired, outside the contract, and the request ends the run,
-     * as a message would. */
+     * live was retired, outside the contract: a write request ends the run,
+     * as a message would, and a read request is answered GONE to this rank's
+     * own request, as on the wire. */
     struct arts_db_excl_request_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
@@ -736,8 +740,13 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
         .rdzv = ARTS_RDZV_NO_LANDING,
         .token = token,
     };
-    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
-                    arts_handler_db_excl_request, &args);
+    if (mode == DB_MODE_RW) {
+      arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
+                      arts_handler_db_excl_request, &args);
+    } else {
+      arts_db_read_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
+                           arts_handler_db_excl_request, &args, token, 0u);
+    }
     return;
   }
   /* Zeroed outside every conditional: no arm may reach the send with stack
@@ -762,11 +771,11 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
 }
 
 /* Serve exactly `expected` waiters from `q` — the parked population the
- * caller's CAS, the one that starts serving the axis (a grant's commit),
- * counted, which is exact: arrivals under a held grant
- * self-serve (never push), and a waiter parks only on its own axis's
- * request, so everything that CAS counted on the axis (for a read grant,
- * with the readers it returned from ro_aside) is parked (or about to be).
+ * caller's CAS, the one that starts serving the axis (a grant's commit; a
+ * write grant's for both axes), counted, which is exact: arrivals under a
+ * held grant self-serve (never push), and a waiter parks only on its own
+ * axis's request, so everything that CAS counted parked on the axis is
+ * parked (or about to be).
  * Its committer is the SOLE drainer; each whole-stack atomic-exchange batch
  * is consumed once (exactly-once serve).  A counted waiter may not have
  * pushed yet:
@@ -1008,8 +1017,8 @@ void arts_handler_db_acquire(void *item, void *args) {
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    next = write ? cache_compute_next(cur, CACHE_OP_ACQ_RW, 0u, &act)
-                 : cache_compute_next(cur, CACHE_OP_ACQ_RO, 0u, &act);
+    next = write ? cache_compute_next(cur, CACHE_OP_ACQ_RW, &act)
+                 : cache_compute_next(cur, CACHE_OP_ACQ_RO, &act);
     if (act == CACHE_ACT_LATE) {
       ARTS_ERROR("lock: guid %lu has more %s acquires counted on one rank "
                  "than its cache word can hold (word=%llx)",
@@ -1065,57 +1074,61 @@ void arts_handler_db_acquire(void *item, void *args) {
  * packet alone; size is its byte count.
  *
  *   (1) The descriptor is the one the token names, which the request's count
- *       keeps; on a retired one nothing is committed, and the count goes once
- *       any bytes in flight have landed.
+ *       keeps.  On a retired one a write grant commits nothing, and the count
+ *       goes once any bytes in flight have landed; a read grant commits
+ *       whatever the tag shows and decides in its CAS, which reads owed
+ *       (unreachable: the destroy's notice follows this grant's return).
  *   (2) A payload sent one-sided must land BEFORE the CAS so drained waiters
  *       observe it: the commit waits for the write completion.
  *   (3) CAS the single word: RW grant Q→GRANT (action DRAIN_RW); RO grant
- *       Q→GRANT (DRAIN_RO), which first takes the readers set aside back.
+ *       Q→GRANT with readers counted (DRAIN_RO) or Q→IDLE with none
+ *       (REL_RO), decided in that one CAS.
  *   (4) Run the action after the CAS commits (mirrors the home grant path:
  *       compute decides, the pop/drain/send runs after).
  *
- * A grant's committer is the SOLE drainer of its own axis's pend stack: a
- * write grant serves the writers its CAS counted and no reader, a read grant
- * the readers its CAS counted, the ones set aside included.  Those are
+ * A grant's committer is the SOLE drainer of the pend stacks it serves: a
+ * write grant serves the writers its CAS counted and the readers it counted
+ * parked on the read request, holders now under the turn; a read grant the
+ * readers its CAS counted, or, with none, returns at once.  Those are
  * exactly the parked population (arrivals under a held grant self-serve and
  * never park), and lock_drain_pending consumes exactly that many nodes —
  * serving is exactly-once with no other drain path that could run against a
  * later round. */
 
+static void lock_send_release_ro(struct arts_db_cache_s *cache);
+
 /* What a committed grant transition owes, in order, and the request's count
  * last: the CAS closed the granted axis.  `cur` and `next` are the CAS's
- * words, `taken` what a read grant took from ro_aside before it.  A write
- * grant sets the readers parked on the read request aside before it resumes
- * a writer, so the release that ends the turn follows the add. */
+ * words.  A write grant serves its writers, then the readers parked on the
+ * read request, which its CAS made holders under the turn (the request stays
+ * out, covered): the turn's zero edge waits for every one of them. */
 static void lock_grant_apply(struct arts_db_s *db, arts_guid_t db_guid,
                              arts_db_access_mode_t mode, uint64_t cur,
-                             uint64_t next, uint32_t taken, uint32_t act) {
+                             uint64_t next, uint32_t act) {
   struct arts_db_cache_s *cache = &db->cache;
   switch (act) {
   case CACHE_ACT_DRAIN_RW:
-    arts_excl_set_readers_aside(cache, cache_set_aside(cur));
     lock_drain_pending(&cache->rw_pending, CACHE_RW_CNT(cur));
+    /* Readers are counted with the write grant not held only while the read
+     * request is out, so a count here is the readers parked on it. */
+    if (CACHE_RO_CNT(cur) != 0u) {
+      INCREMENT_NUM_DB_READ_COVERED_BY(1);
+      lock_drain_pending(&cache->ro_pending, CACHE_RO_CNT(cur));
+    }
     break;
   case CACHE_ACT_DRAIN_RO:
-    /* The next add needs this rank's next write turn, which the home grants
-     * only after the read turn this drain owes readers to has returned. */
-    assert(atomic_load_explicit(&cache->ro_aside, memory_order_relaxed) ==
-           0u);
     lock_drain_pending(&cache->ro_pending, CACHE_RO_CNT(next));
     break;
+  case CACHE_ACT_REL_RO:
+    /* The read grant found no reader: its CAS closed the request, and the
+     * grant goes back at once. */
+    lock_send_release_ro(cache);
+    break;
   case CACHE_ACT_LATE:
-    if (mode == DB_MODE_RO && CACHE_RO_ST(cur) == CACHE_ST_REQ &&
-        CACHE_RW_ST(cur) != CACHE_ST_GRANT &&
-        (uint64_t)CACHE_RO_CNT(cur) + taken > CACHE_CNT_MASK) {
-      ARTS_ERROR("lock: guid %lu has more read acquires counted on one rank "
-                 "than its cache word can hold (word=%llx, set aside %u)",
-                 (unsigned long)db_guid, (unsigned long long)cur, taken);
-    }
-    if (taken != 0u) {
-      ARTS_ERROR("lock: guid %lu got a read grant that cannot return the %u "
-                 "readers set aside to its word: no read request is out, or "
-                 "the write grant is held (word=%llx)",
-                 (unsigned long)db_guid, taken, (unsigned long long)cur);
+    if (mode == DB_MODE_RO && CACHE_OWED(cur) != 0u) {
+      ARTS_ERROR("lock: guid %lu got a read grant after its destroy's notice "
+                 "(word=%llx)",
+                 (unsigned long)db_guid, (unsigned long long)cur);
     }
     ARTS_ERROR("lock: guid %lu got a %s grant it has no request out for "
                "(word=%llx)",
@@ -1135,22 +1148,21 @@ static void lock_grant_apply(struct arts_db_s *db, arts_guid_t db_guid,
  * CAS will admit under, decided on the word the CAS then compares.  A word
  * that moved meanwhile is re-decided, and a fetch already taken stands.  That
  * holds because the granted axis stays at REQ until this CAS, so nothing
- * admits a holder of the copy in between.  A read grant takes the readers set
- * aside once, before the loop, so every decision of the loop, a refusal
- * included, counts them. */
+ * admits a holder of the copy in between.  A read grant that finds no reader
+ * fetches nothing: its CAS closes the request, so a reader that arrives after
+ * it opens a request of its own instead of reading a working copy no fetch
+ * filled. */
 static void lock_grant_commit(struct arts_db_s *db, arts_guid_t db_guid,
                               arts_db_access_mode_t mode) {
   struct arts_db_cache_s *cache = &db->cache;
   bool write = mode == DB_MODE_RW;
-  uint32_t taken =
-      (mode == DB_MODE_RO) ? arts_excl_take_readers_aside(cache) : 0u;
   bool fetched = false;
   uint32_t act;
   uint64_t cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
   uint64_t next;
   for (;;) {
-    next = write ? cache_compute_next(cur, CACHE_OP_GRANT_RW, taken, &act)
-                 : cache_compute_next(cur, CACHE_OP_GRANT_RO, taken, &act);
+    next = write ? cache_compute_next(cur, CACHE_OP_GRANT_RW, &act)
+                 : cache_compute_next(cur, CACHE_OP_GRANT_RO, &act);
     if (!fetched && (act == CACHE_ACT_DRAIN_RW || act == CACHE_ACT_DRAIN_RO)) {
       cxl_fetch_working_copy(cache);
       fetched = true;
@@ -1163,7 +1175,7 @@ static void lock_grant_commit(struct arts_db_s *db, arts_guid_t db_guid,
       break;
     }
   }
-  lock_grant_apply(db, db_guid, mode, cur, next, taken, act);
+  lock_grant_apply(db, db_guid, mode, cur, next, act);
 }
 #else
 /* Steps (3)+(4) of the grant: the cache_state transition + what it owes.
@@ -1182,18 +1194,16 @@ static void lock_grant_commit(struct arts_db_s *db, arts_guid_t db_guid,
   }
 
   bool write = mode == DB_MODE_RW;
-  uint32_t taken =
-      (mode == DB_MODE_RO) ? arts_excl_take_readers_aside(cache) : 0u;
   uint32_t act;
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    next = write ? cache_compute_next(cur, CACHE_OP_GRANT_RW, taken, &act)
-                 : cache_compute_next(cur, CACHE_OP_GRANT_RO, taken, &act);
+    next = write ? cache_compute_next(cur, CACHE_OP_GRANT_RW, &act)
+                 : cache_compute_next(cur, CACHE_OP_GRANT_RO, &act);
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
-  lock_grant_apply(db, db_guid, mode, cur, next, taken, act);
+  lock_grant_apply(db, db_guid, mode, cur, next, act);
 }
 #endif /* ARTS_USE_CXL */
 
@@ -1216,10 +1226,11 @@ struct lock_grant_landed_ctx_s {
 static void lock_grant_landed_cb(void *arg) {
   struct lock_grant_landed_ctx_s *ctx = (struct lock_grant_landed_ctx_s *)arg;
   struct arts_db_s *db = ctx->db;
-  if (arts_db_token_retired(db, ctx->db_guid)) {
-    /* Retired before or while the pairing was outstanding: the bytes have
-     * landed in the stable buffer, nothing is admitted, and the count goes
-     * only now, after them. */
+  if (ctx->mode == DB_MODE_RW && arts_db_token_retired(db, ctx->db_guid)) {
+    /* A write grant retired before or while the pairing was outstanding: the
+     * bytes have landed in the stable buffer, nothing is admitted, and the
+     * count goes only now, after them.  A read grant decides in its
+     * commit's CAS. */
     arts_free(ctx);
     arts_db_axis_drop(db, 1u);
     return;
@@ -1255,9 +1266,9 @@ void arts_handler_db_excl_grant(void *payload, size_t size) {
                p->header.rank);
   }
   struct arts_db_s *db = arts_db_from_token(p->token, p->db_guid);
-  if (arts_db_token_retired(db, p->db_guid)) {
-    /* Retired mid-flight: no landing exists on this arm, so only the count
-     * goes. */
+  if (p->mode == DB_MODE_RW && arts_db_token_retired(db, p->db_guid)) {
+    /* A write grant retired mid-flight: no landing exists on this arm, so
+     * only the count goes.  A read grant decides in its commit's CAS. */
     arts_db_axis_drop(db, 1u);
     return;
   }
@@ -1291,14 +1302,16 @@ void arts_handler_db_excl_grant(void *payload, size_t size) {
   excl_grant_on(arts_db_from_token(p->token, p->db_guid), p);
 }
 
-/* On a retired descriptor the grant commits nothing. */
+/* On a retired descriptor a write grant commits nothing; a read grant's
+ * commit decides in its CAS. */
 static void excl_grant_on(struct arts_db_s *db,
                           const struct arts_msg_excl_grant_packet_s *p) {
   arts_db_access_mode_t mode = (arts_db_access_mode_t)p->mode;
   struct arts_db_cache_s *cache = &db->cache;
   bool retired = arts_db_token_retired(db, p->db_guid);
+  bool commits = mode == DB_MODE_RO || !retired;
 
-  if (!retired) {
+  if (commits) {
     /* Hinted first touch: the size may still be unlearned here. */
     arts_db_cache_learn_size(cache, p->data_size);
   }
@@ -1321,7 +1334,7 @@ static void excl_grant_on(struct arts_db_s *db,
                          lock_grant_landed_discard, ctx);
     return;
   }
-  if (retired) {
+  if (!commits) {
     arts_db_axis_drop(db, 1u); /* nothing in flight */
     return;
   }
@@ -1332,6 +1345,87 @@ static void excl_grant_on(struct arts_db_s *db,
   arts_db_census_served(census);
 }
 #endif /* ARTS_USE_CXL */
+
+/* ===== The destroy's notice and GONE ====================================
+ * A read request may still be out when its block's destroy reaches this
+ * rank: covered by this rank's write permission, whose readers released
+ * before the destroy, it may still be on its way to the home when the
+ * teardown runs.  The notice then defers its answer to the request's closer,
+ * and the request, reaching the torn-down word or no block, is answered
+ * GONE.  The teardown's count of the destroy answers deferred to a read
+ * request and not yet sent: */
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+#define LOCK_NOTICE_OWED_COUNT(n) arts_db_notice_answers_owed_add(n)
+#else
+#define LOCK_NOTICE_OWED_COUNT(n) ((void)0)
+#endif
+
+bool arts_db_notice_defer(struct arts_db_s *db, uint64_t home_token) {
+  struct arts_db_cache_s *cache = &db->cache;
+  db->notice_home_token = home_token;
+  arts_sched_fuzz_point(); /* widen the retire<->decision window */
+  /* With no read request out the step decides on its acquire load and writes
+   * nothing.  That load cannot read the word as idle while a request is out:
+   * the only step from idle to a request out is a reader's opening CAS
+   * (arts_handler_db_acquire), which a notice inside the destroy contract is
+   * ordered after, and no closer opens a request. */
+  uint32_t act;
+  uint64_t cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+  uint64_t next;
+  for (;;) {
+    next = cache_compute_next(cur, CACHE_OP_NOTICE, &act);
+    if (act == CACHE_ACT_LATE) {
+      ARTS_ERROR("lock: guid %lu was told of its destroy twice (word=%llx)",
+                 (unsigned long)cache->db_guid, (unsigned long long)cur);
+    }
+    if (next == cur ||
+        atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur, next,
+                                              memory_order_acq_rel,
+                                              memory_order_acquire)) {
+      break;
+    }
+  }
+  if (act != CACHE_ACT_DEFER) {
+    return false;
+  }
+  LOCK_NOTICE_OWED_COUNT(1);
+  INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(1);
+  return true;
+}
+
+/* GONE, an answer: this rank's read request found the block torn down at its
+ * home, or no block.  It reads no tag: one CAS closes the request and decides
+ * from its pre-image.  Readers parked on the request (counted with no write
+ * grant held) end the run naming the block, and an answer the destroy owes
+ * goes, with the token the notice stored before its CAS, which this CAS
+ * reads from.  No landing is ended: the request's is this rank's stable
+ * buffer, or none in the CXL store.  Runs under the read request's count,
+ * which it drops at its end. */
+void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
+  struct arts_db_s *db = arts_db_from_token(p->token, p->db_guid);
+  struct arts_db_cache_s *cache = &db->cache;
+  uint32_t act;
+  uint64_t cur, next;
+  do {
+    cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+    next = cache_compute_next(cur, CACHE_OP_GONE, &act);
+    if (act == CACHE_ACT_LATE) {
+      ARTS_ERROR("lock: guid %lu got GONE with no read request out "
+                 "(word=%llx)",
+                 (unsigned long)p->db_guid, (unsigned long long)cur);
+    }
+  } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
+                                                  next, memory_order_acq_rel,
+                                                  memory_order_acquire));
+  if (CACHE_RO_CNT(cur) != 0u && CACHE_RW_ST(cur) != CACHE_ST_GRANT) {
+    arts_db_gone_parked(p->db_guid);
+  }
+  if (act == CACHE_ACT_RETIRED) {
+    LOCK_NOTICE_OWED_COUNT(-1);
+    arts_send_db_notice_owed(db, db->notice_home_token);
+  }
+  arts_db_axis_drop(db, 1u);
+}
 
 /* ===== arts_send_db_excl_release ========================================
  * Send EXCL_RELEASE to the home.  An RW release's bytes travel by PUT ahead
@@ -1517,7 +1611,7 @@ static void lock_send_release_ro(struct arts_db_cache_s *cache) {
  * Single-word release: CAS the count down (+ the 0-edge state transition,
  * atomic together) via cache_compute_next, then run the release action it
  * returns.  CACHE_ACT_REL_RW → publish (the last holder of an RW grant, incl.
- * the last RO joiner under it); CACHE_ACT_REL_RO → notify (last RO holder).
+ * the last reader under it); CACHE_ACT_REL_RO → notify (last RO holder).
  *
  * A count of 0 means this rank holds nothing to release — skip rather than
  * underflow.
@@ -1548,7 +1642,7 @@ void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
     if (CACHE_RW_CNT(cur) == 0u) {
       return; /* nothing held */
     }
-    next = cache_compute_next(cur, CACHE_OP_REL_RW, 0u, &act);
+    next = cache_compute_next(cur, CACHE_OP_REL_RW, &act);
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
@@ -1565,13 +1659,12 @@ void arts_db_release_ro(struct arts_db_cache_s *cache) {
     if (CACHE_RO_CNT(cur) == 0u) {
       return; /* nothing held */
     }
-    next = cache_compute_next(cur, CACHE_OP_REL_RO, 0u, &act);
+    next = cache_compute_next(cur, CACHE_OP_REL_RO, &act);
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
   if (act == CACHE_ACT_REL_RW) {
-    lock_send_release_rw(
-        cache); /* last RO joiner under an RW grant → publish */
+    lock_send_release_rw(cache); /* last reader under an RW grant → publish */
   } else if (act == CACHE_ACT_REL_RO) {
     lock_send_release_ro(cache);
   }
@@ -1586,7 +1679,7 @@ void arts_db_join_read(struct arts_db_cache_s *cache) {
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    next = cache_compute_next(cur, CACHE_OP_ACQ_RO, 0u, &act);
+    next = cache_compute_next(cur, CACHE_OP_ACQ_RO, &act);
     if (act == CACHE_ACT_LATE) {
       ARTS_ERROR("lock: guid %lu has more read acquires counted on one rank "
                  "than its cache word can hold (word=%llx)",

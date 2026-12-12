@@ -257,6 +257,14 @@ VAL.PURGE.HOME,INV.PURGE.HOME  grant_home_holds              load  writer_count 
 EXCL.PURGE.*  lock_grant_landed_cb     call  lock_grant_commit  -/1  -
 EXCL.PURGE.*  lock_grant_commit        rmw   cache_state        1/1  release
 EXCL.PURGE.*  arts_handler_db_acquire  rmw   cache_state        1/1  acquire
+# PURGE, the destroy's answer a rank defers while its read request is out:
+# the notice's step stores the home token in the head of its descriptor, then
+# its exchange that records owed releases the token; GONE's exchange, finding
+# owed, acquires it before reading it.  The read grant's exchange never finds
+# owed (the notice follows that grant's return), and a step that finds no
+# request out decides on its load and writes nothing.
+EXCL.PURGE.*  arts_db_notice_defer     rmw   cache_state        1/1  release
+EXCL.PURGE.*  arts_handler_db_gone     rmw   cache_state        1/1  acquire
 # PURGE, the write release at the home: its bytes land in place in the
 # home's buffer, and the lock word's transition releases them to whichever
 # thread grants next and ships that buffer.  A request granted at once reads
@@ -341,7 +349,9 @@ INV.*.*                          inv_deliver_commit                   load  cach
 INV.*.*                          inv_req_step                         load  cache_state   -/1  -
 EXCL.*.*                         arts_handler_db_acquire              load  cache_state   -/1  -
 EXCL.PURGE.*                     lock_grant_commit                    load  cache_state   -/1  -
-EXCL.*.*                         arts_excl_set_readers_aside          load  cache_state   -/1  -
+EXCL.PURGE.*                     arts_db_notice_defer                 load  cache_state   -/1  -
+EXCL.PURGE.*                     arts_handler_db_gone                 load  cache_state   -/1  -
+EXCL.RETAIN.*                    arts_excl_set_readers_aside          load  cache_state   -/1  -
 EXCL.RETAIN.*                    lock_deliver_commit                  load  cache_state   -/2  -
 EXCL.PURGE.*                     lock_release_commit                  load  lock_state    -/1  -
 VAL.*.*                          val_req_step                         load  req_state     -/1  -

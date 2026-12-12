@@ -5,9 +5,9 @@
  * Defines: arts_db_home_init, arts_db_home_teardown, arts_excl_home_teardown,
  *          arts_excl_set_readers_aside, arts_excl_take_readers_aside.
  *
- * This TU contains only the shared pieces that both the PURGE and RETAIN
- * retention variants need: the home-directory lifecycle, the DB-destroy
- * fan-out and the cache's two ro_aside steps.  Timing-specific arbiters
+ * This TU contains only the shared pieces: the home-directory lifecycle and
+ * the DB-destroy fan-out, which both retention variants need, and the two
+ * ro_aside steps, compiled under RETAIN alone.  Timing-specific arbiters
  * (excl_compute_next, cache_compute_next) and all acquire/release
  * handler/sender bodies live in the per-retention TU (purge.c or retain.c).
  * The home request FIFO is grantreq_queue.c.
@@ -142,6 +142,7 @@ void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
 
 /* ===== The cache's ro_aside steps (excl/types.h) ======================= */
 
+#ifdef ARTS_RETENTION_RETAIN
 void arts_excl_set_readers_aside(struct arts_db_cache_s *cache, uint32_t n) {
   if (n == 0u) {
     return;
@@ -149,11 +150,10 @@ void arts_excl_set_readers_aside(struct arts_db_cache_s *cache, uint32_t n) {
   arts_sched_fuzz_point();
   uint32_t had =
       atomic_fetch_add_explicit(&cache->ro_aside, n, memory_order_acq_rel);
-#ifdef ARTS_RETENTION_PURGE
-  uint64_t limit = CACHE_CNT_MASK;
-#else
+  /* The count goes back into the cache word's read field with the request's
+   * answer, so it never passes that field's width: an add that would take it
+   * past is fatal. */
   uint64_t limit = CACHE_OWNER_RC_MASK;
-#endif
   if ((uint64_t)had + n > limit) {
     ARTS_ERROR("lock: guid %lu has more read acquires parked on one rank "
                "than its cache word can hold (aside=%u, set aside %u)",
@@ -177,3 +177,4 @@ uint32_t arts_excl_take_readers_aside(struct arts_db_cache_s *cache) {
   arts_sched_fuzz_point();
   return taken;
 }
+#endif /* ARTS_RETENTION_RETAIN */

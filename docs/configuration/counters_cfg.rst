@@ -213,7 +213,9 @@ grant, a migration, a read reply), local when it serves from what the rank
 already holds (a phase change on the rank).  Under ``VAL`` and under ``INV``, a
 read parked on its rank's read request that
 the arrival of the rank's write right serves is remote: the grant is what
-serves it, and the request it parked on serves it nothing.  On a one-rank run
+serves it, and the request it parked on serves it nothing.  Under ``EXCL`` with
+``PURGE`` a read so served is remote the same way off the block's home rank (on
+the home rank every acquisition is a local hit).  On a one-rank run
 every acquisition is a local hit.
 ``NUM_DB_ACQUIRE_LOCAL_HIT + NUM_DB_ACQUIRE_REMOTE = NUM_DB_ACQUIRE_READ +
 NUM_DB_ACQUIRE_WRITE`` holds on every cell for a run whose shutdown is
@@ -597,10 +599,12 @@ hand-back and do not overlap: their sum is every hand-back, and
 Destroy Meeting a Read Request
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-On the validation and invalidation arms a read request, or a hop of one, that
-finds no block is answered ``GONE`` and judged at the requester, and a rank
-told of a block's destroy while its read request for that block is out
-answers only once that request has closed.
+On the validation and invalidation arms and under ``EXCL`` with ``PURGE`` a
+read request, or a hop of one, that finds no block is answered ``GONE`` and
+judged at the requester (under ``EXCL`` with ``PURGE`` so is one that finds
+the block's lock word at its home torn down), and a rank told of a block's
+destroy while its read request for that block is out answers only once that
+request has closed.
 
 .. list-table::
    :header-rows: 1
@@ -610,12 +614,13 @@ answers only once that request has closed.
      - Description
    * - ``NUM_DB_GONE``
      - ``GONE`` answers this rank sent, one per read request or hop of one
-       that found no block here (one to this rank's own request included).
+       that found no block here, or under ``EXCL`` with ``PURGE`` the block's
+       lock word torn down (one to this rank's own request included).
    * - ``NUM_DB_NOTICE_DEFERRED``
      - Destroy answers this rank deferred to the close of its read request
-       out at the time, the home rank's own request included (no notice
-       reaches the home rank: its destroy frame defers the unit it charged
-       for that request).
+       out at the time; under the ``OWNER`` read source the home rank's own
+       request is included (no notice reaches the home rank: its destroy
+       frame defers the unit it charged for that request).
 
 Write Permission Serving Reads
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -624,7 +629,9 @@ On the validation and invalidation arms,
 the write permission that reaches a rank serves the readers parked on that
 rank's read request, from the copy it brought (the rank's own copy when it
 brought none because that was already current); the request stays out until
-its own answer, which then serves no one it took.
+its own answer, which then serves no one it took.  Under ``EXCL`` with
+``PURGE`` the write permission serves them too, as holders of the rank's write
+turn, and the request stays out in the same way.
 
 .. list-table::
    :header-rows: 1
@@ -635,8 +642,8 @@ its own answer, which then serves no one it took.
    * - ``NUM_DB_READ_COVERED``
      - Arrivals of this rank's write permission that served readers parked on
        its read request (on the validation arm the request's readers and those
-       waiting for its next window, on the invalidation arm the fetch's), one
-       per arrival that found any.
+       waiting for its next window, on the invalidation arm the fetch's, under
+       ``EXCL`` with ``PURGE`` the request's), one per arrival that found any.
 
 .. note::
 

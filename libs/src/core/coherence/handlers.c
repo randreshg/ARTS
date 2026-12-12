@@ -19,35 +19,38 @@
  * (arts_db_miss).  Three keep a miss action of their own: a CACHE_DESTROY
  * that finds no cache is still answered, since the home's round owes a unit
  * for every notice; EXCL·RETAIN's RECALL, which a stale retainer bit may send
- * after the notice, is dropped; and a VAL or INV read request or a hop of one
- * is answered GONE, which its requester judges.  An (item, args) body
- * operates on the already-resolved, ref-pinned cache (the FIRST member of the
- * db_s the caller hands it) and does not look it up to operate on it.  A
- * message handed over as the whole packet (the EXCL·RETAIN FORWARD and
- * RECALL) has a wire entry that resolves its block once and a body on the
- * object (a FORWARD that serves this rank its own read request is an answer,
- * below).  The answers look nothing up:
+ * after the notice, is dropped; and a read request of VAL, INV or EXCL·PURGE,
+ * or on VAL and INV a hop of one, is answered GONE, which its requester
+ * judges.  An (item, args) body operates on the already-resolved, ref-pinned
+ * cache (the FIRST member of the db_s the caller hands it) and does not look
+ * it up to operate on it.  A message handed over as the whole packet (the
+ * EXCL·RETAIN FORWARD and RECALL) has a wire entry that resolves its block
+ * once and a body on the object (a FORWARD that serves this rank its own
+ * read request is an answer, below).  The answers look nothing up:
  *   - Answers to this rank's own requests (VAL, INV; EXCL: EXCL_GRANT,
- *     EXCL_DELIVER, and under RETAIN the EXCL_FORWARD that
+ *     EXCL_DELIVER, under PURGE GONE, and under RETAIN the EXCL_FORWARD that
  *     serves the owner its own read request): the entry takes the
  *     requester's descriptor from the token the answer echoes, under the
  *     count the open request holds.  A VAL or INV read request's answer
- *     (SNAPSHOT_RESPONSE, INV_DELIVER, GONE) decides "retired" from the
- *     destroy's owed answer in the pre-image of its own closing CAS, after
- *     it installed or ended the request's landing (GONE, which moved no
- *     bytes, only ends it), and reads no tag; on owed it closes the request,
- *     serves nothing, sends the destroy's answer and drops that count, and
- *     what it installed is nothing anyone reads.  Any other answer either
- *     runs the body on it or, when its tag shows it retired, commits
- *     nothing, ends the landing and drops that count (coherence.h; on EXCL,
- *     whose landing is the descriptor's own stable buffer, once any bytes in
- *     flight have landed).  The answers
- *     to a round a rank started (an INV round's acks, which reach the
- *     home under HOME and the write grant's holder under OWNER, a
- *     transfer's CONFIRM, the EXCL_CONFIRM that ends a migration) take that
- *     rank's descriptor from the token the round's messages carried (the
- *     INV round's round token, the others' home token) the same way, under
- *     the round's count.
+ *     (SNAPSHOT_RESPONSE, INV_DELIVER, GONE), and EXCL·PURGE's GONE, decides
+ *     "retired" from the destroy's owed answer in the pre-image of its own
+ *     closing CAS, after it installed or ended the request's landing (GONE,
+ *     which moved no bytes, only ends it; on EXCL, whose landing is the
+ *     stable buffer, it ends none), and reads no tag; on owed it closes the
+ *     request, serves nothing, sends the destroy's answer and drops that
+ *     count, and what it installed is nothing anyone reads.  An EXCL·PURGE
+ *     read grant commits whatever the tag shows and never finds the bit: the
+ *     destroy's notice follows the home's zero counts, which wait for the
+ *     grant's return, so an owed bit at its CAS is a fatal error.  Any other
+ *     answer either runs the body on it or, when its tag shows it retired,
+ *     commits nothing, ends the landing and drops that count (coherence.h; on
+ *     EXCL, whose landing is the descriptor's own stable buffer, once any
+ *     bytes in flight have landed).  The answers to a round a rank started
+ *     (an INV round's acks, which reach the home under HOME and the write
+ *     grant's holder under OWNER, a transfer's CONFIRM, the EXCL_CONFIRM that
+ *     ends a migration) take that rank's descriptor from the token the
+ *     round's messages carried (the INV round's round token, the others' home
+ *     token) the same way, under the round's count.
  *     So does EXCL·RETAIN's RORET, a read grant's return, under that grant's
  *     unit in r: the install's count until the home's retire, the teardown
  *     frame's until its torn CAS, and the count for the debts after it.  A
@@ -356,12 +359,13 @@ static inline uint32_t cache_destroy_arm_step(struct arts_db_s *db) {
 }
 
 /* The arm's step at a caching rank after the cache's retire, on the same
- * descriptor: VAL and INV defer the answer, in one CAS on the word that holds
- * the read axis, to the closer of this rank's read request when it is out
- * (arts_db_notice_defer), and the step returns true; no other arm has one. */
+ * descriptor: VAL, INV and EXCL·PURGE defer the answer, in one CAS on the
+ * word that holds the read axis, to the closer of this rank's read request
+ * when it is out (arts_db_notice_defer), and the step returns true. */
 static inline bool cache_destroy_owed_step(struct arts_db_s *db,
                                            uint64_t home_token) {
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
+    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
   return arts_db_notice_defer(db, home_token);
 #else
   (void)db;
@@ -386,8 +390,8 @@ static inline bool cache_destroy_owed_step(struct arts_db_s *db,
  * does the cleanup (free the parked-waiter nodes).  A parked EDT is an acquire
  * the destroy contract excludes, and so is a release still waiting for its
  * publish (a destroy follows the release of every hold), so no wake is
- * attempted.  Then, on VAL and INV, the step after the retire: with this
- * rank's read request out the answer is deferred to that request's closer,
+ * attempted.  Then, on VAL, INV and EXCL·PURGE, the step after the retire:
+ * with this rank's read request out the answer is deferred to its closer,
  * which sends it, and this frame touches the descriptor no more.  The retire
  * comes first, so the answer, whoever sends it, follows this rank's retire;
  * a closer that runs between the two finds no answer owed, commits on the

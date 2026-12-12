@@ -14,9 +14,10 @@
  *     the writer's store must be observable.
  *   - RO not-held: open an RO request unless one is already in flight,
  *     whatever the write axis holds.  The readers parked on it are served by
- *     its own answer; write permission that arrives first (a write grant, or
- *     under RETAIN the migration that makes this rank the owner) serves the
- *     writers alone, and a reader that arrives while it is held is served
+ *     its own answer, or under PURGE by a write grant that arrives first,
+ *     which serves them as holders of the turn with the writers; under
+ *     RETAIN the migration that makes this rank the owner serves the writers
+ *     alone.  A reader that arrives while write permission is held is served
  *     from it.
  *
  * Construction: many same-rank cohorts each hold a mix of RW and RO acquirers
