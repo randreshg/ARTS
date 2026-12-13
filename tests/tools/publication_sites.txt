@@ -508,7 +508,7 @@ reference  names_take_chunk       rmw   take_word    1/1  acquire
 # avail: a give's add releases what its publication wrote; a reservation that
 # reads the add (or a later RMW of the word) sees the give's names.
 reference  names_add              rmw   avail        1/1  release
-reference  names_reserve          rmw   avail        1/1  acquire
+reference  names_reserve_some     rmw   avail        1/1  acquire
 # A depot entry: the fill's compare-exchange reads a reader's drop (or the zero
 # fill) and orders the readers' copies before its writes of the slot numbers;
 # its count store publishes them; a claim's compare-exchange reads the store or
@@ -524,7 +524,7 @@ reference  names_fill             load  entry_words  -/1  -
 reference  names_claim            load  entry_words  -/1  -
 reference  names_wait_expired     load  entry_words  -/1  -
 reference  names_wait_expired     load  avail        -/1  -
-reference  names_reserve          load  avail        -/1  -
+reference  names_reserve_some     load  avail        -/1  -
 reference  arts_db_names_avail    load  avail        -/1  -
 reference  arts_db_names_node_init store root        -/1  -
 reference  arts_db_names_node_init store top_words   -/1  -
@@ -553,6 +553,85 @@ reference  arts_db_names_census   load  iw                  -/1  -
 reference  arts_db_names_census   load  fw                  -/1  -
 reference  arts_db_names_teardown load  names_issued_count  -/1  -
 reference  arts_db_names_teardown store names_issued_count  -/1  -
+
+# ---- A rank's lease of another home's data-block names
+#      (libs/src/core/gas/db_lease.c), and the home's batch take and a
+#      create's arrival (libs/src/core/gas/db_names.c) ------------------------
+#
+# No cell compiles this code differently.  A cell carries a batch's slot from
+# the installer that stores it to the take that claims it: the store's release
+# and the claim's exchange's acquire carry the allocator's history of the slot
+# (the batch take's acquire claims, then the answer's delivery) on to the
+# create.  The slot is the cell's own value, so ThreadSanitizer sees no plain
+# data behind the edge: these two rows are what keep its halves.
+reference  arts_db_lease_install     store  cell        1/1  release
+reference  lease_claim               rmw    cell        1/1  acquire
+# The cells: installed by the first take whose compare-exchange sets the
+# request slot, before its request leaves, by a compare-exchange from NULL whose
+# release publishes the zero-filled array (a loser frees its own copy and uses
+# the winner's, which the failure's acquire makes visible); every load of the
+# pointer acquires.  The installer's load follows the request's delivery, a
+# claimer's follows a count on ctl or rule_next (below).
+reference  lease_cells_install       rmw    cells       1/1  release/acquire
+reference  lease_cells_install       load   cells       1/1  acquire
+reference  lease_claim               load   cells       1/1  acquire
+reference  arts_db_lease_install     load   cells       1/1  acquire
+# ctl decides every step: a take's compare-exchange, the installer's serve and
+# closing compare-exchanges, each acq_rel and each deciding from the value it
+# commits, so of a take and a closing step the later in ctl's order reads the
+# other (same-word pairing), and the request slot hands the waiter queue's one
+# consumer from installer to installer.
+reference  arts_db_lease_take        rmw    ctl         1/1  acq_rel
+reference  lease_serve               rmw    ctl         1/1  acq_rel
+reference  arts_db_lease_serve_next  rmw    ctl         1/1  acq_rel
+# rule_next: a claim that finds the share used up, by its acquire load or by
+# its acq_rel fetch_add, reads a later take's fetch_add, whose take counted a
+# batch on ctl, so the cells that batch's request installed are visible to it.
+reference  lease_claim               load   rule_next   1/1  acquire
+reference  lease_claim               rmw    rule_next   1/1  acq_rel
+# The lease table (per class, one pointer per home) and each lease: installed
+# once by a compare-exchange from NULL whose release publishes the maker's
+# private initialization; loaded with acquire.
+reference  arts_db_lease_of          rmw    lease_root  1/1  release/acquire
+reference  arts_db_lease_of          load   lease_root  1/1  acquire
+reference  arts_db_lease_of          rmw    leases      1/1  release/acquire
+reference  arts_db_lease_of          load   leases      1/1  acquire
+# The refill counts of a class: installed by its first non-empty batch take
+# as the lease's pointers are; the counts themselves, and share_in, are
+# relaxed RMWs of values no access orders (not registered).
+reference  names_refill_counts       rmw    refill_out  1/1  release/acquire
+reference  names_refill_counts       load   refill_out  1/1  acquire
+reference  arts_db_names_arrive      load   refill_out  1/1  acquire
+# A waiting take's node is published by its push (mpsc.h: the head's acq_rel
+# exchange, then the previous node's release link store), which the take
+# calls at once after its registering compare-exchange.
+reference  arts_db_lease_take        call   arts_mpsc_push  -/1  -
+# The installer that holds the request slot, the queue's one consumer, takes a
+# waiting take's node by its pop (mpsc.h: the acquire loads of a link and of
+# the head), which reads the push that published it.
+reference  arts_db_lease_serve_next  call   arts_mpsc_pop   -/1  -
+# Relaxed accesses of the same objects: hints a compare-exchange or an
+# exchange decides, a lease's private initialization before the
+# compare-exchange that publishes it, and the teardowns' accesses after every
+# thread stopped.  The debug reads (ARTS_DEBUG_INJECTION) are compiled out
+# without the option, which a marker row allows.
+reference  arts_db_lease_install           load   cell        -/1  -
+reference  lease_claim                     load   cell        -/1  -
+reference  arts_db_lease_take              load   ctl         -/1  -
+reference  lease_serve                     load   ctl         -/1  -
+reference  arts_db_lease_serve_next        load   ctl         -/1  -
+reference  lease_make                      store  ctl         -/1  -
+reference  lease_make                      store  rule_next   -/1  -
+reference  lease_make                      store  cells       -/1  -
+reference  lease_free                      load   cells       -/1  -
+reference  arts_db_lease_teardown          load   lease_root  -/1  -
+reference  arts_db_lease_teardown          store  lease_root  -/1  -
+reference  arts_db_lease_teardown          load   leases      -/1  -
+reference  arts_db_names_teardown          load   refill_out  -/1  -
+reference  arts_db_lease_debug_waiters     load   lease_root  -/1  -
+reference  arts_db_lease_debug_waiters     load   leases      -/1  -
+reference  arts_db_lease_debug_waiters     load   ctl         -/1  -
+reference  arts_db_names_debug_refill_out  load   refill_out  -/1  -
 
 # ---- The cut record (libs/src/core/coherence/cut.c) -----------------------
 #

@@ -5515,6 +5515,22 @@ endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/generated_tests.cmake)
 
+# names_lease_units: the names a rank gives the blocks it creates on another
+# home (its lease of that home's class: a share by rule, then the home's
+# batches) and the home's side of them (the share's arithmetic, the batch
+# take, a create's arrival), whitebox, with takers and installers on threads.
+# No cell compiles this code differently.  ThreadSanitizer judges the waiter
+# queue's consumer handed from installer to installer; the orders of a cell's
+# value and of rule_next publish no plain data, so only the register guards
+# them.  A pair one of whose sides only reads needs the deeper history.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_pure_unit_src(names_lease_units PASS_REGEX "PASS names_lease_units" TIMEOUT 300)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set_property(TEST names_lease_units APPEND PROPERTY ENVIRONMENT_MODIFICATION
+                     "TSAN_OPTIONS=path_list_append:history_size=64")
+    endif()
+endif()
+
 # inv_round_snapshot: the pure per-word decision of an invalidation round's
 # roster snapshot (who is retired, who stays).  INV only.
 if(ARTS_VALIDITY STREQUAL "INV")

@@ -141,6 +141,12 @@ static inline uint32_t arts_db_names_ring_size(uint64_t slots,
   return (uint32_t)(r < 64u ? r : 64u);
 }
 
+/** The share divisor: every other rank's share of a class holds
+ *  floor(slots / (ARTS_DB_NAMES_SHARE_DIVISOR R)) of its names, R the rank
+ *  count, so the shares of a class together hold less than
+ *  1 / ARTS_DB_NAMES_SHARE_DIVISOR of it. */
+#define ARTS_DB_NAMES_SHARE_DIVISOR 64u
+
 /* ── Lifetime ────────────────────────────────────────────────────────────── */
 
 /** Opens every class (classes 0 to ARTS_DB_CLASS_COUNT - 1) with all its
@@ -162,8 +168,8 @@ void arts_db_names_thread_init(void);
  *  and a violation ends the run naming the class; under the name quarantine
  *  also each class's conservation (arts_db_names_census) and the rank's count
  *  against the bits its issued bitmaps hold, then the NAMES-INFO line.  Then
- *  it frees every magazine, ring, table, depot, segment, page and top, and
- *  the calling thread becomes foreign.  A node init may follow. */
+ *  it frees every magazine, ring, table, depot, segment, page, top and refill
+ *  count array, and the calling thread is foreign.  A node init may follow. */
 void arts_db_names_teardown(void);
 
 /* ── Issue and give ──────────────────────────────────────────────────────── */
@@ -209,6 +215,45 @@ uint64_t arts_db_names_reserve(unsigned int cls, uint64_t want);
  *  every 1,024th, yields there, and after ARTS_DB_NAMES_WAIT_NS ends the run
  *  ("size class <c>: a taker owing <k> names waited ..."). */
 void arts_db_names_obtain(unsigned int cls, uint64_t count, uint64_t *out);
+
+/* ── Shares, refills and arrivals ────────────────────────────────────────── */
+
+/** k: the share of class @p cls of this rank's names that every other rank
+ *  holds from the start, floor(slots / (ARTS_DB_NAMES_SHARE_DIVISOR R)) with
+ *  R arts_global_rank_count; 0 for none.  Rank r's share is the slots
+ *  [r k, (r + 1) k). */
+uint64_t arts_db_names_share(unsigned int cls);
+
+/** slots': the names of class @p cls that are not another rank's share,
+ *  slots - (R - 1) k. */
+uint64_t arts_db_names_home_slots(unsigned int cls);
+
+/** arts_db_names_reserve without its end of the run: 0 when it loads an
+ *  avail of zero. */
+uint64_t arts_db_names_reserve_some(unsigned int cls, uint64_t want);
+
+/** A batch of names of class @p cls for rank @p rank: reserves up to
+ *  @p want, obtains them into @p out (room for @p want slots) in the order
+ *  of every take, then adds their number to the rank's refill count, and
+ *  returns it, 0 when no name is free.  It marks no name issued: each is
+ *  marked when its create arrives (arts_db_names_arrive). */
+uint64_t arts_db_names_hand_out(unsigned int cls, uint64_t want,
+                                unsigned int rank, uint64_t *out);
+
+/** The arrival of a create from rank @p rank of slot @p slot of class @p cls,
+ *  which the rank took from its share (@p source 0) or from a batch
+ *  (@p source 1): installs the structures that cover the slot, then, under
+ *  the name quarantine, marks it issued, then counts it, before the caller
+ *  installs its block.  A Debug build ends the run on a batch's name when
+ *  the rank's refill count is zero. */
+void arts_db_names_arrive(unsigned int cls, uint64_t slot, unsigned int source,
+                          unsigned int rank);
+
+#ifdef ARTS_DEBUG_INJECTION
+/** The names of class @p cls handed to rank @p rank by batches whose creates
+ *  have not arrived.  A relaxed load: a value, no edge. */
+uint32_t arts_db_names_debug_refill_out(unsigned int cls, unsigned int rank);
+#endif
 
 /* ── Queries ─────────────────────────────────────────────────────────────── */
 

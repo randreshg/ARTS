@@ -170,6 +170,13 @@ struct db_names_class_s {
    * it fails or reads zero, so a taker whose reservation reads a give's add
    * (or a later RMW of the word) sees that give's names. */
   _Atomic(uint64_t) avail;
+  /* One count per rank, the names a batch handed that rank whose creates
+   * have not arrived: installed by a release compare-and-swap from NULL at
+   * the class's first batch (a loser frees its own copy) and loaded with
+   * acquire.  The counts and share_in, the shares' creates arrived, are
+   * relaxed RMWs: values no access orders. */
+  _Atomic(_Atomic(uint32_t) *) refill_out;
+  _Atomic(uint64_t) share_in;
 } ARTS_ALIGNED_MAX;
 
 static_assert(sizeof(struct db_names_class_s) == 2 * ARTS_CACHE_LINE_SIZE,
@@ -1014,12 +1021,12 @@ static void names_class_full(const struct db_names_class_s *c,
              arts_global_rank_id);
 }
 
-static uint64_t names_reserve(struct db_names_class_s *c, unsigned int cls,
-                              uint64_t want) {
+static uint64_t names_reserve_some(struct db_names_class_s *c, unsigned int cls,
+                                   uint64_t want) {
   uint64_t seen = atomic_load_explicit(&c->avail, memory_order_relaxed);
   for (;;) {
     if (seen == 0) {
-      names_class_full(c, cls);
+      return 0;
     }
     uint64_t r = seen < want ? seen : want;
     ARTS_DB_NAMES_POINT(ARTS_DB_NAMES_AT_RESERVE, cls, 0);
@@ -1030,6 +1037,15 @@ static uint64_t names_reserve(struct db_names_class_s *c, unsigned int cls,
       return r;
     }
   }
+}
+
+static uint64_t names_reserve(struct db_names_class_s *c, unsigned int cls,
+                              uint64_t want) {
+  uint64_t r = names_reserve_some(c, cls, want);
+  if (r == 0) {
+    names_class_full(c, cls);
+  }
+  return r;
 }
 
 /* A thread's first use of a class: the class's depot if it has none yet,
@@ -1282,6 +1298,108 @@ void arts_db_names_obtain(unsigned int cls, uint64_t count, uint64_t *out) {
     names_obtain(&names_class[cls], cls, t != NULL ? t->tid : 0u, count, out);
   }
 }
+
+/* ── Shares, refills and arrivals ──────────────────────────────────────── */
+
+uint64_t arts_db_names_share(unsigned int cls) {
+  assert(cls < ARTS_DB_CLASS_COUNT);
+  unsigned int ranks = arts_global_rank_count ? arts_global_rank_count : 1u;
+  return names_class[cls].slots /
+         ((uint64_t)ARTS_DB_NAMES_SHARE_DIVISOR * ranks);
+}
+
+uint64_t arts_db_names_home_slots(unsigned int cls) {
+  assert(cls < ARTS_DB_CLASS_COUNT);
+  unsigned int ranks = arts_global_rank_count ? arts_global_rank_count : 1u;
+  return names_class[cls].slots -
+         (uint64_t)(ranks - 1u) * arts_db_names_share(cls);
+}
+
+uint64_t arts_db_names_reserve_some(unsigned int cls, uint64_t want) {
+  assert(cls < ARTS_DB_CLASS_COUNT && want != 0);
+  return names_reserve_some(&names_class[cls], cls, want);
+}
+
+static _Atomic(uint32_t) *names_refill_counts(struct db_names_class_s *c,
+                                              unsigned int cls) {
+  _Atomic(uint32_t) *have =
+      atomic_load_explicit(&c->refill_out, memory_order_acquire);
+  if (have != NULL) {
+    return have;
+  }
+  _Atomic(uint32_t) *mine = (_Atomic(uint32_t) *)arts_calloc_aligned(
+      arts_global_rank_count ? arts_global_rank_count : 1u,
+      sizeof(_Atomic(uint32_t)), ARTS_CACHE_LINE_SIZE);
+  ARTS_DB_NAMES_POINT(ARTS_DB_NAMES_AT_INSTALL, cls, 0);
+  ARTS_DB_NAMES_WRITE(ARTS_DB_NAMES_AT_INSTALL, cls);
+  if (atomic_compare_exchange_strong_explicit(&c->refill_out, &have, mine,
+                                              memory_order_release,
+                                              memory_order_acquire)) {
+    return mine;
+  }
+  arts_free(mine);
+  return have;
+}
+
+uint64_t arts_db_names_hand_out(unsigned int cls, uint64_t want,
+                                unsigned int rank, uint64_t *out) {
+  assert(cls < ARTS_DB_CLASS_COUNT && want != 0 && want <= UINT32_MAX &&
+         rank < arts_global_rank_count && rank != arts_global_rank_id);
+  struct db_names_class_s *c = &names_class[cls];
+  uint64_t r = names_reserve_some(c, cls, want);
+  if (r == 0) {
+    return 0;
+  }
+  const struct db_names_thread_s *t = names_self;
+  names_obtain(c, cls, t != NULL ? t->tid : 0u, r, out);
+  _Atomic(uint32_t) *refill = names_refill_counts(c, cls);
+  atomic_fetch_add_explicit(&refill[rank], (uint32_t)r, memory_order_relaxed);
+  return r;
+}
+
+void arts_db_names_arrive(unsigned int cls, uint64_t slot, unsigned int source,
+                          unsigned int rank) {
+  assert(cls < ARTS_DB_CLASS_COUNT && slot < names_class[cls].slots &&
+         source <= 1u && rank < arts_global_rank_count &&
+         rank != arts_global_rank_id);
+  struct db_names_class_s *c = &names_class[cls];
+  names_install(c, cls, slot, slot + 1u);
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  names_issued_mark(cls, slot);
+#endif
+  if (source == 0) {
+    atomic_fetch_add_explicit(&c->share_in, 1u, memory_order_relaxed);
+    return;
+  }
+  _Atomic(uint32_t) *refill =
+      atomic_load_explicit(&c->refill_out, memory_order_acquire);
+  uint32_t had =
+      refill != NULL
+          ? atomic_fetch_sub_explicit(&refill[rank], 1u, memory_order_relaxed)
+          : 0u;
+#ifndef NDEBUG
+  if (had == 0) {
+    ARTS_ERROR("data block name %lu arrived from rank %u as a batch's name, "
+               "but no batch of size class %u handed to rank %u is "
+               "outstanding",
+               (unsigned long)arts_db_name_make(arts_global_rank_id, cls, slot),
+               rank, cls, rank);
+  }
+#else
+  (void)had;
+#endif
+}
+
+#ifdef ARTS_DEBUG_INJECTION
+uint32_t arts_db_names_debug_refill_out(unsigned int cls, unsigned int rank) {
+  assert(cls < ARTS_DB_CLASS_COUNT && rank < arts_global_rank_count);
+  _Atomic(uint32_t) *refill =
+      atomic_load_explicit(&names_class[cls].refill_out, memory_order_acquire);
+  return refill != NULL
+             ? atomic_load_explicit(&refill[rank], memory_order_relaxed)
+             : 0u;
+}
+#endif
 
 uint64_t arts_db_names_frontier(unsigned int cls) {
   return atomic_load_explicit(&names_class[cls].next, memory_order_relaxed);
@@ -1552,6 +1670,7 @@ void arts_db_names_teardown(void) {
   for (unsigned int cls = 0; cls < ARTS_DB_CLASS_COUNT; cls++) {
     struct db_names_class_s *c = &names_class[cls];
     arts_free(atomic_load_explicit(&c->depot, memory_order_relaxed));
+    arts_free(atomic_load_explicit(&c->refill_out, memory_order_relaxed));
     arts_free(atomic_load_explicit(&c->top_words, memory_order_relaxed));
     names_page_ptr_t *pages =
         atomic_load_explicit(&c->root, memory_order_relaxed);
