@@ -112,7 +112,7 @@ struct arts_route_item_s {
    * enters the engine: its block is installed at its home before any rank
    * learns its name, so a message that finds the slot absent ends the run
    * (arts_db_miss), the destroy notice (answered), a read request of VAL, INV
-   * or EXCL·PURGE, or on VAL and INV a hop of one (answered GONE), and
+   * or EXCL, or on VAL, INV and EXCL·RETAIN a hop of one (answered GONE), and
    * EXCL·RETAIN's recall (dropped) excepted.
    *
    * key == 0 means the slot is FREE.  A destroy returns the slot by zeroing

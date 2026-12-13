@@ -34,17 +34,27 @@
  * reader parked with no request out, a request out with nobody on it only
  * once write permission covered it, and no answer owed with no request out.
  *
- * RETAIN: cache_owner_compute_next, the cache word's arbiter: every row, the
- * parked populations a serving transition owes, sequences driven as
- * retain.c's commit sites drive them (ro_aside beside the word), and every
- * (word, ro_aside) reachable from an idle cache, a sticky owner and a
- * resident rank without the write permission, with ghost counts of the
- * parked and holding acquires, the direct transitions of owner_try_execute,
- * owner_serve_readers and the recall modelled on the word they commit; the
- * cancel of a read grant (CACHE_OP_CANCEL), row by row and as a terminal
- * move from every reachable word; and the home directory's
- * lock_owner_compute_next: its live rows, TEARDOWN, the torn word's rows
- * (its refused acquires included) and lock_owner_drops_debts's truth table.
+ * RETAIN: cache_owner_compute_next, the cache word's arbiter, its expected
+ * words written out by hand from the cell's rows, owed's bit (43) stated in
+ * the unit: every row (a migration's DELIVER keeps the readers parked on the
+ * read request in the count, holders under the owner bit, and leaves the
+ * request out; the read grant and the owner's answer to its own forwarded
+ * request each decide on owed in one transition, a grant that finds nobody
+ * kept when unmarked and returned at once when marked or early-tokened; the
+ * destroy's notice cancels a read grant or records owed while the read
+ * request is out, and a second notice is refused; GONE closes the request,
+ * on owed owing the answer, its readers parked ending the run; owed carried
+ * unchanged by every other transition); sequences driven as retain.c's
+ * commit sites drive the word; and every word reachable from an idle cache,
+ * a sticky owner and a resident rank without the write permission, with
+ * ghost counts of the parked and holding acquires, the direct transitions of
+ * owner_try_execute, owner_serve_readers and the recall modelled field-wise
+ * from their rows, through a legal destroy, its notice, GONE and the
+ * request's other closers.  And the home directory's
+ * lock_owner_compute_next: its live rows, the destroy's mark from each live
+ * phase, the marked word's counting steps and refused acquires, the
+ * zero-count edge (lock_owner_zero_counts) and every home word reachable
+ * through requests, CONFIRMs, returns, the mark and its counting steps.
  *
  * The arbiters are static to the unit that includes them; this file reaches
  * them the same way, by #including coherence/excl/arbiters.c.  Built and
@@ -932,63 +942,51 @@ int main(void) {
 
 #ifdef ARTS_RETENTION_RETAIN
 /* RETAIN's cache arbiter cache_owner_compute_next, its parked-population
- * reading, the readers a serving transition sets aside, and the home arbiter
- * lock_owner_compute_next with its torn word's decision. */
-static uint64_t cache_owner_compute_next(uint64_t cur, int op, uint32_t taken,
+ * reading, and the home arbiter lock_owner_compute_next with the destroy's
+ * mark and the zero-count edge. */
+static uint64_t cache_owner_compute_next(uint64_t cur, int op,
                                          uint32_t *out_action);
 static uint64_t lock_owner_compute_next(uint64_t cur, int op,
                                         unsigned int new_owner,
                                         uint32_t *out_action);
-static inline bool lock_owner_drops_debts(uint64_t pre, uint64_t next);
+static inline bool lock_owner_zero_counts(uint64_t pre, uint64_t next);
 static inline bool cache_owner_serves_ro(uint64_t s);
 static inline uint32_t cache_owner_parked_rw(uint64_t s);
 static inline uint32_t cache_owner_parked_ro(uint64_t s);
-static inline uint32_t cache_set_aside(uint64_t pre);
 
 static int g_rc = 0;
 static int g_checks = 0;
 
 #define NT ARTS_EXCL_NO_TARGET
 #define W(own, rws, ros, mt, wc, rc) CACHE_MAKE_FULL(own, rws, ros, mt, wc, rc)
+/* The destroy's owed, written out by hand: bit 43, below migrate_target
+ * (57..44) and above the spare bit 42. */
+#define OWED ((uint64_t)1 << 43)
+#define SPARE ((uint64_t)1 << 42)
+_Static_assert(OWED == CACHE_OWED_BIT, "owed is bit 43 of the word");
 
-/* What a transition owes besides its word, as its commit site computes it:
- * the writers and readers it drains and the readers it sets aside. */
-static uint32_t owed_rw(uint64_t pre, uint32_t act) {
-  return act == CACHE_ACT_DRAIN_RW ? cache_owner_parked_rw(pre) : 0u;
-}
-static uint32_t owed_ro(uint64_t pre, uint32_t taken, uint32_t act) {
-  return act == CACHE_ACT_DRAIN_RO ? cache_owner_parked_ro(pre) + taken : 0u;
-}
-static uint32_t owed_aside(uint64_t pre, uint32_t act) {
-  return act == CACHE_ACT_DRAIN_RW ? cache_set_aside(pre) : 0u;
+/* The readers a transition resumes, as its commit site computes them: a read
+ * grant's drain, from its pre-image. */
+static uint32_t owed_ro(uint64_t pre, uint32_t act) {
+  return act == CACHE_ACT_DRAIN_RO ? cache_owner_parked_ro(pre) : 0u;
 }
 
-/* One step of a cache-word sequence: apply `op` (with `taken` readers
- * returned from ro_aside), check the whole word (ro_granted and the spare
- * bits included), the action and the readers it sets aside, carry
- * the word on. */
-static void step_owner_x(const char *name, uint64_t *cur, int op,
-                         uint32_t taken, uint64_t want, uint32_t ex_act,
-                         uint32_t ex_aside) {
+/* One step of a cache-word sequence: apply `op`, check the whole word (the
+ * debt, owed and the spare bit included) and the action, carry the word on. */
+static void step_owner(const char *name, uint64_t *cur, int op, uint64_t want,
+                       uint32_t ex_act) {
   uint32_t act = 0xffffffff;
-  uint64_t next = cache_owner_compute_next(*cur, op, taken, &act);
-  uint32_t aside = owed_aside(*cur, act);
+  uint64_t next = cache_owner_compute_next(*cur, op, &act);
   g_checks++;
-  if (next != want || act != ex_act || aside != ex_aside) {
+  if (next != want || act != ex_act) {
     (void)fprintf(stderr,
-                  "FAIL [%s]: in %llx op=%d taken=%u => out %llx act=%u "
-                  "aside=%u, expected %llx act=%u aside=%u\n",
-                  name, (unsigned long long)*cur, op, taken,
-                  (unsigned long long)next, act, aside,
-                  (unsigned long long)want, ex_act, ex_aside);
+                  "FAIL [%s]: in %llx op=%d => out %llx act=%u, expected %llx "
+                  "act=%u\n",
+                  name, (unsigned long long)*cur, op, (unsigned long long)next,
+                  act, (unsigned long long)want, ex_act);
     g_rc = 1;
   }
   *cur = next;
-}
-
-static void step_owner(const char *name, uint64_t *cur, int op, uint64_t want,
-                       uint32_t ex_act) {
-  step_owner_x(name, cur, op, 0u, want, ex_act, 0u);
 }
 
 static void chk_owner(const char *name, uint64_t cur, int op, uint64_t want,
@@ -996,25 +994,19 @@ static void chk_owner(const char *name, uint64_t cur, int op, uint64_t want,
   step_owner(name, &cur, op, want, ex_act);
 }
 
-static void chk_owner_x(const char *name, uint64_t cur, int op, uint32_t taken,
-                        uint64_t want, uint32_t ex_act, uint32_t ex_aside) {
-  step_owner_x(name, &cur, op, taken, want, ex_act, ex_aside);
-}
-
 /* A read answer (op), checked with the readers it resumes. */
-static void chk_answer(const char *name, uint64_t cur, int op, uint32_t taken,
-                       uint64_t want, uint32_t ex_act, uint32_t ex_resumed) {
+static void chk_answer(const char *name, uint64_t cur, int op, uint64_t want,
+                       uint32_t ex_act, uint32_t ex_resumed) {
   uint32_t act = 0xffffffff;
-  uint64_t next = cache_owner_compute_next(cur, op, taken, &act);
-  uint32_t resumed = owed_ro(cur, taken, act);
+  uint64_t next = cache_owner_compute_next(cur, op, &act);
+  uint32_t resumed = owed_ro(cur, act);
   g_checks++;
   if (next != want || act != ex_act || resumed != ex_resumed) {
     (void)fprintf(stderr,
-                  "FAIL [%s]: in %llx op=%d taken=%u => out %llx act=%u "
-                  "resumed=%u, expected %llx act=%u resumed=%u\n",
-                  name, (unsigned long long)cur, op, taken,
-                  (unsigned long long)next, act, resumed,
-                  (unsigned long long)want, ex_act, ex_resumed);
+                  "FAIL [%s]: in %llx op=%d => out %llx act=%u resumed=%u, "
+                  "expected %llx act=%u resumed=%u\n",
+                  name, (unsigned long long)cur, op, (unsigned long long)next,
+                  act, resumed, (unsigned long long)want, ex_act, ex_resumed);
     g_rc = 1;
   }
 }
@@ -1027,6 +1019,39 @@ static void chk_parked(const char *name, uint64_t s, uint32_t ex_rw,
                   "FAIL [%s]: parked rw=%u ro=%u, expected rw=%u ro=%u\n", name,
                   cache_owner_parked_rw(s), cache_owner_parked_ro(s), ex_rw,
                   ex_ro);
+    g_rc = 1;
+  }
+}
+
+/* GONE's verdict at its requester: readers parked on the request (at an owner
+ * the count is holders, none parked) end the run. */
+static void chk_gone(const char *name, uint64_t cur, uint64_t want,
+                     uint32_t ex_act, bool ex_ends) {
+  chk_owner(name, cur, CACHE_OP_GONE, want, ex_act);
+  g_checks++;
+  if ((cache_owner_parked_ro(cur) != 0u) != ex_ends) {
+    (void)fprintf(stderr,
+                  "FAIL [%s]: GONE on %llx: the run %s, expected it to %s\n",
+                  name, (unsigned long long)cur,
+                  cache_owner_parked_ro(cur) != 0u ? "ends" : "goes on",
+                  ex_ends ? "end" : "go on");
+    g_rc = 1;
+  }
+}
+
+/* owed is set by the notice alone and taken off by the read request's closers
+ * alone: every other transition carries it as it is. */
+static void chk_carries_owed(const char *name, uint64_t cur, int op) {
+  uint32_t a0 = 0xffffffff, a1 = 0xffffffff;
+  uint64_t n0 = cache_owner_compute_next(cur, op, &a0);
+  uint64_t n1 = cache_owner_compute_next(cur | OWED, op, &a1);
+  g_checks++;
+  if ((n0 & OWED) != 0u || n1 != (n0 | OWED) || a1 != a0) {
+    (void)fprintf(stderr,
+                  "FAIL [%s]: op=%d on %llx => %llx act=%u, on it with owed => "
+                  "%llx act=%u (owed must ride the transition unchanged)\n",
+                  name, op, (unsigned long long)cur, (unsigned long long)n0, a0,
+                  (unsigned long long)n1, a1);
     g_rc = 1;
   }
 }
@@ -1046,33 +1071,32 @@ static void chk_lock(const char *name, uint64_t cur, int op,
   }
 }
 
-static void chk_drops(const char *name, uint64_t pre, uint64_t next,
-                      bool want) {
-  bool got = lock_owner_drops_debts(pre, next);
+static void chk_zero(const char *name, uint64_t pre, uint64_t next, bool want) {
+  bool got = lock_owner_zero_counts(pre, next);
   g_checks++;
   if (got != want) {
     (void)fprintf(stderr,
-                  "FAIL [%s]: drops_debts(%llx -> %llx) = %d, expected %d\n",
+                  "FAIL [%s]: zero_counts(%llx -> %llx) = %d, expected %d\n",
                   name, (unsigned long long)pre, (unsigned long long)next,
                   (int)got, (int)want);
     g_rc = 1;
   }
 }
 
-/* A home transition, checked with whether the word it commits takes a torn
- * word's r to zero. */
-static void chk_lock_d(const char *name, uint64_t cur, int op,
+/* A home transition, checked with whether it is the counting step that takes
+ * the marked word to zero counts (the step that retires the home). */
+static void chk_lock_z(const char *name, uint64_t cur, int op,
                        unsigned int new_owner, uint64_t want, uint32_t ex_act,
-                       bool ex_drops) {
+                       bool ex_zero) {
   uint32_t act = 0xffffffff;
   chk_lock(name, cur, op, new_owner, want, ex_act);
-  chk_drops(name, cur, lock_owner_compute_next(cur, op, new_owner, &act),
-            ex_drops);
+  chk_zero(name, cur, lock_owner_compute_next(cur, op, new_owner, &act),
+           ex_zero);
 }
 
-/* TEARDOWN from each live phase keeps owner, w and r, and RO_CANCEL
- * leaves a live word as it is. */
-static void teardown_rows(void) {
+/* The destroy's mark from each live phase keeps owner, w and r, is never the
+ * zero-count step itself, and a cancel leaves a live word as it is. */
+static void mark_rows(void) {
   static const uint32_t phases[3] = {EXCL_PHASE_IDLE, EXCL_PHASE_RW,
                                      EXCL_PHASE_RO};
   static const uint32_t counts[6][2] = {{0, 0}, {1, 0}, {0, 1},
@@ -1086,26 +1110,28 @@ static void teardown_rows(void) {
         uint32_t w = counts[k][0], r = counts[k][1];
         uint64_t cur = LOCK_MAKE(phases[p], owners[o], w, r);
         (void)snprintf(name, sizeof(name),
-                       "teardown tears phase %u, owner %u w %u r %u kept",
+                       "the mark on phase %u, owner %u w %u r %u kept",
                        phases[p], owners[o], w, r);
-        chk_lock_d(name, cur, EXCL_OP_TEARDOWN, 0u,
-                   LOCK_MAKE(EXCL_PHASE_TORN, owners[o], w, r),
+        chk_lock_z(name, cur, EXCL_OP_TEARDOWN, 0u,
+                   LOCK_MAKE(EXCL_PHASE_MARKED, owners[o], w, r),
                    EXCL_ACTION_NONE, false);
         (void)snprintf(name, sizeof(name),
                        "a cancel leaves phase %u (owner %u w %u r %u)",
                        phases[p], owners[o], w, r);
-        chk_lock_d(name, cur, EXCL_OP_RO_CANCEL, 0u, cur, EXCL_ACTION_NONE,
+        chk_lock_z(name, cur, EXCL_OP_RO_CANCEL, 0u, cur, EXCL_ACTION_NONE,
                    false);
       }
     }
   }
 }
 
-/* Every op on every torn word with (w, r) in {0,1,2}^2 and two owners, the
- * whole word compared.  A counting step finds its count above zero, the
- * caller's precondition: a return and a cancel run at r >= 1, a CONFIRM at
- * w >= 1. */
-static void torn_rows(void) {
+/* Every op on every marked word with (w, r) in {0,1,2}^2 and two owners, the
+ * whole word compared: a counting step takes its unit and decides no action
+ * (a return or a cancel at r >= 1, a CONFIRM at w >= 1, the callers'
+ * precondition); the step that leaves w == 0 && r == 0 is the zero-count
+ * step; a read request, a write request and a second destroy leave the word
+ * as it is (their callers answer GONE, end the run, end the run). */
+static void marked_rows(void) {
   static const unsigned int owners[2] = {3u,
                                          (unsigned int)EXCL_STATE_OWNER_MASK};
   char name[128];
@@ -1113,88 +1139,270 @@ static void torn_rows(void) {
     unsigned int own = owners[o], other = owners[1 - o];
     for (uint32_t w = 0; w <= 2u; w++) {
       for (uint32_t r = 0; r <= 2u; r++) {
-        uint64_t t = LOCK_MAKE(EXCL_PHASE_TORN, own, w, r);
+        uint64_t t = LOCK_MAKE(EXCL_PHASE_MARKED, own, w, r);
         if (r != 0u) {
           (void)snprintf(name, sizeof(name),
-                         "torn: a return takes one from r (owner %u w %u r %u)",
+                         "marked: a return takes one from r (owner %u w %u r "
+                         "%u)",
                          own, w, r);
-          chk_lock_d(name, t, EXCL_OP_RO_RET, 0u,
-                     LOCK_MAKE(EXCL_PHASE_TORN, own, w, r - 1u),
-                     EXCL_ACTION_NONE, r == 1u);
+          chk_lock_z(name, t, EXCL_OP_RO_RET, 0u,
+                     LOCK_MAKE(EXCL_PHASE_MARKED, own, w, r - 1u),
+                     EXCL_ACTION_NONE, w == 0u && r == 1u);
           (void)snprintf(name, sizeof(name),
-                         "torn: a cancel takes one from r (owner %u w %u r %u)",
+                         "marked: a cancel or a held read's GONE takes one "
+                         "from r (owner %u w %u r %u)",
                          own, w, r);
-          chk_lock_d(name, t, EXCL_OP_RO_CANCEL, 0u,
-                     LOCK_MAKE(EXCL_PHASE_TORN, own, w, r - 1u),
-                     EXCL_ACTION_NONE, r == 1u);
+          chk_lock_z(name, t, EXCL_OP_RO_CANCEL, 0u,
+                     LOCK_MAKE(EXCL_PHASE_MARKED, own, w, r - 1u),
+                     EXCL_ACTION_NONE, w == 0u && r == 1u);
         }
         if (w != 0u) {
           (void)snprintf(name, sizeof(name),
-                         "torn: a confirm takes one from w and writes the "
+                         "marked: a confirm takes one from w and writes the "
                          "owner (owner %u w %u r %u)",
                          own, w, r);
-          chk_lock_d(name, t, EXCL_OP_CONFIRM, other,
-                     LOCK_MAKE(EXCL_PHASE_TORN, other, w - 1u, r),
-                     EXCL_ACTION_NONE, false);
+          chk_lock_z(name, t, EXCL_OP_CONFIRM, other,
+                     LOCK_MAKE(EXCL_PHASE_MARKED, other, w - 1u, r),
+                     EXCL_ACTION_NONE, w == 1u && r == 0u);
         }
         (void)snprintf(name, sizeof(name),
-                       "torn: a write request is refused (owner %u w %u r %u)",
+                       "marked: a write request is not counted (owner %u w %u "
+                       "r %u)",
                        own, w, r);
-        chk_lock_d(name, t, EXCL_OP_RW_ACQ, other, t, EXCL_ACTION_NONE, false);
+        chk_lock_z(name, t, EXCL_OP_RW_ACQ, other, t, EXCL_ACTION_NONE, false);
         (void)snprintf(name, sizeof(name),
-                       "torn: a read request is refused (owner %u w %u r %u)",
+                       "marked: a read request is not counted (owner %u w %u r "
+                       "%u)",
                        own, w, r);
-        chk_lock_d(name, t, EXCL_OP_RO_ACQ, other, t, EXCL_ACTION_NONE, false);
+        chk_lock_z(name, t, EXCL_OP_RO_ACQ, other, t, EXCL_ACTION_NONE, false);
         (void)snprintf(name, sizeof(name),
-                       "torn: a second teardown leaves it (owner %u w %u r %u)",
+                       "marked: a second destroy leaves it (owner %u w %u r "
+                       "%u)",
                        own, w, r);
-        chk_lock_d(name, t, EXCL_OP_TEARDOWN, other, t, EXCL_ACTION_NONE,
+        chk_lock_z(name, t, EXCL_OP_TEARDOWN, other, t, EXCL_ACTION_NONE,
                    false);
       }
     }
   }
 }
 
-/* lock_owner_drops_debts over every (pre phase, pre r, next r) with r <= 2,
- * next in pre's phase and, from a live phase, in the torn one (TEARDOWN's
- * own step): true exactly when pre is torn with r above zero and next has r
- * at zero. */
-static void drops_table(void) {
+/* The zero-count edge over every (pre phase, pre w, pre r, next w, next r)
+ * with counts <= 2, next in pre's phase and, from a live phase, marked (the
+ * mark's own CAS): true exactly when pre is marked with a count above zero and
+ * next has both at zero. */
+static void zero_table(void) {
   static const uint32_t phases[4] = {EXCL_PHASE_IDLE, EXCL_PHASE_RW,
-                                     EXCL_PHASE_RO, EXCL_PHASE_TORN};
+                                     EXCL_PHASE_RO, EXCL_PHASE_MARKED};
   char name[128];
   for (int p = 0; p < 4; p++) {
-    for (uint32_t pr = 0; pr <= 2u; pr++) {
-      for (uint32_t nr = 0; nr <= 2u; nr++) {
-        uint64_t pre = LOCK_MAKE(phases[p], 5u, 1u, pr);
-        bool want = phases[p] == EXCL_PHASE_TORN && pr != 0u && nr == 0u;
-        (void)snprintf(name, sizeof(name),
-                       "drops: phase %u, r %u -> %u in the same phase",
-                       phases[p], pr, nr);
-        chk_drops(name, pre, LOCK_MAKE(phases[p], 5u, 1u, nr), want);
-        if (phases[p] != EXCL_PHASE_TORN) {
-          (void)snprintf(name, sizeof(name), "drops: phase %u, r %u -> %u torn",
-                         phases[p], pr, nr);
-          chk_drops(name, pre, LOCK_MAKE(EXCL_PHASE_TORN, 5u, 1u, nr), false);
+    for (uint32_t pw = 0; pw <= 2u; pw++) {
+      for (uint32_t pr = 0; pr <= 2u; pr++) {
+        for (uint32_t nw = 0; nw <= 2u; nw++) {
+          for (uint32_t nr = 0; nr <= 2u; nr++) {
+            uint64_t pre = LOCK_MAKE(phases[p], 5u, pw, pr);
+            bool want = phases[p] == EXCL_PHASE_MARKED &&
+                        (pw != 0u || pr != 0u) && nw == 0u && nr == 0u;
+            (void)snprintf(name, sizeof(name),
+                           "zero: phase %u, (%u,%u) -> (%u,%u) in that phase",
+                           phases[p], pw, pr, nw, nr);
+            chk_zero(name, pre, LOCK_MAKE(phases[p], 5u, nw, nr), want);
+            if (phases[p] != EXCL_PHASE_MARKED) {
+              (void)snprintf(name, sizeof(name),
+                             "zero: phase %u, (%u,%u) -> (%u,%u) marked",
+                             phases[p], pw, pr, nw, nr);
+              chk_zero(name, pre, LOCK_MAKE(EXCL_PHASE_MARKED, 5u, nw, nr),
+                       false);
+            }
+          }
         }
       }
     }
   }
 }
 
-/* A cache as the commit sites of retain.c drive it: the word and ro_aside,
- * which the committer of a transition that makes the rank serve reads (a
- * migration's DELIVER) adds to and the committer of the
- * read request's answer (a read DELIVER, or the answer the owner gives its
- * own forwarded request) takes whole before its CAS.  The ship, the serve's
- * demote, the self-grant and the recall are the direct CASes of
- * owner_try_execute, owner_serve_readers and excl_recall_on, modelled here on
- * the word they commit. */
+/* Every home word reachable from an idle home owned by rank 0 through at most
+ * LW_MAX write and read requests, their CONFIRMs and returns, one destroy and
+ * the counting steps after it, with ghost counts of the requests the word
+ * owes (each a write the home counted and no CONFIRM took, a read counted and
+ * no return, cancel or GONE closed).  Every word keeps its counts equal to
+ * the ghosts; IDLE has nothing counted, RW a write, RO a read; a marked word
+ * stays marked, its counts only fall, and no action is decided on it; the
+ * zero-count edge is met at most once per run and only on the marked word.
+ * A CONFIRM comes only from a migration the home forwarded (phase RW). */
+#define LW_MAX 2u
+struct lw_node {
+  uint64_t word;
+  uint8_t w, r;      /* ghosts */
+  uint8_t retired;   /* the zero-count step ran */
+  uint8_t forwarded; /* a migration forwarded and not yet confirmed */
+};
+static void lock_walk(void) {
+  enum { CAP = 4096 };
+  static struct lw_node seen[CAP];
+  int n = 0, head = 0;
+  bool mark_kept_rw = false, mark_kept_ro = false, mark_at_zero = false;
+  bool zero_by_confirm = false, zero_by_return = false, zero_by_cancel = false;
+  memset(seen, 0, sizeof(seen));
+  seen[n++].word = LOCK_MAKE(EXCL_PHASE_IDLE, 0u, 0u, 0u);
+  while (head < n) {
+    const struct lw_node cur = seen[head++];
+    uint64_t w = cur.word;
+    bool marked = LOCK_PHASE(w) == EXCL_PHASE_MARKED;
+    for (int op = 0; op <= 6; op++) {
+      struct lw_node nx = cur;
+      uint32_t act = 0xffffffff;
+      int lop;
+      unsigned int nown = 0u;
+      switch (op) {
+      case 0: /* at the marked word: not counted (the run ends) */
+        if (cur.w >= LW_MAX && !marked) {
+          continue;
+        }
+        lop = EXCL_OP_RW_ACQ;
+        nx.w += marked ? 0u : 1u;
+        break;
+      case 1: /* at the marked word: not counted (answered GONE) */
+        if (cur.r >= LW_MAX && !marked) {
+          continue;
+        }
+        lop = EXCL_OP_RO_ACQ;
+        nx.r += marked ? 0u : 1u;
+        break;
+      case 2:
+        if (!cur.forwarded) {
+          continue;
+        }
+        lop = EXCL_OP_CONFIRM;
+        nown = 1u + (unsigned int)(cur.w % 2u);
+        nx.w--;
+        nx.forwarded = 0;
+        break;
+      case 3: /* a return; on the marked word also a GONE's or a cancel's */
+        if (cur.r == 0u || (!marked && LOCK_PHASE(w) != EXCL_PHASE_RO)) {
+          continue;
+        }
+        lop = EXCL_OP_RO_RET;
+        nx.r--;
+        break;
+      case 4:
+        if (cur.r == 0u || !marked) {
+          continue;
+        }
+        lop = EXCL_OP_RO_CANCEL;
+        nx.r--;
+        break;
+      case 5: /* the mark; at the marked word a second destroy */
+        lop = EXCL_OP_TEARDOWN;
+        break;
+      default: /* a cancel on a live word: no step */
+        if (marked) {
+          continue;
+        }
+        lop = EXCL_OP_RO_CANCEL;
+        break;
+      }
+      nx.word = lock_owner_compute_next(w, lop, nown, &act);
+      bool zero = lock_owner_zero_counts(w, nx.word);
+      g_checks++;
+      uint32_t ph = LOCK_PHASE(nx.word);
+      bool ok = LOCK_W(nx.word) == nx.w && LOCK_R(nx.word) == nx.r;
+      if (ph == EXCL_PHASE_IDLE) {
+        ok = ok && nx.w == 0u && nx.r == 0u;
+      } else if (ph == EXCL_PHASE_RW) {
+        ok = ok && nx.w != 0u;
+      } else if (ph == EXCL_PHASE_RO) {
+        ok = ok && nx.r != 0u;
+      }
+      if (marked) {
+        ok = ok && ph == EXCL_PHASE_MARKED && act == EXCL_ACTION_NONE &&
+             (lop == EXCL_OP_CONFIRM || LOCK_OWNER(nx.word) == LOCK_OWNER(w)) &&
+             ((lop != EXCL_OP_RW_ACQ && lop != EXCL_OP_RO_ACQ &&
+               lop != EXCL_OP_TEARDOWN) ||
+              nx.word == w);
+      }
+      if (lop == EXCL_OP_TEARDOWN && !marked) {
+        ok = ok && ph == EXCL_PHASE_MARKED && act == EXCL_ACTION_NONE &&
+             LOCK_OWNER(nx.word) == LOCK_OWNER(w);
+        mark_kept_rw |= LOCK_PHASE(w) == EXCL_PHASE_RW;
+        mark_kept_ro |= LOCK_PHASE(w) == EXCL_PHASE_RO;
+        mark_at_zero |= nx.w == 0u && nx.r == 0u;
+        /* the marking frame retires at once when it found zero counts */
+        if (nx.w == 0u && nx.r == 0u) {
+          nx.retired = 1;
+        }
+      }
+      if (zero) {
+        ok = ok && marked && !cur.retired && nx.w == 0u && nx.r == 0u;
+        nx.retired = 1;
+        zero_by_confirm |= lop == EXCL_OP_CONFIRM;
+        zero_by_return |= lop == EXCL_OP_RO_RET;
+        zero_by_cancel |= lop == EXCL_OP_RO_CANCEL;
+      } else if (marked && nx.w == 0u && nx.r == 0u && !cur.retired) {
+        ok = false; /* reached zero counts and no step retires */
+      }
+      if (!marked && lop != EXCL_OP_TEARDOWN) {
+        if (act == EXCL_ACTION_FORWARD_MIGRATE) {
+          ok = ok && !nx.forwarded && ph == EXCL_PHASE_RW;
+          nx.forwarded = 1;
+        }
+      }
+      if (!ok) {
+        (void)fprintf(stderr,
+                      "FAIL [lock walk]: %llx (w %u r %u) op=%d => %llx act=%u "
+                      "zero=%d (ghost w %u r %u)\n",
+                      (unsigned long long)w, cur.w, cur.r, lop,
+                      (unsigned long long)nx.word, act, (int)zero, nx.w, nx.r);
+        g_rc = 1;
+        return;
+      }
+      int i = 0;
+      while (i < n && !(seen[i].word == nx.word && seen[i].w == nx.w &&
+                        seen[i].r == nx.r && seen[i].retired == nx.retired &&
+                        seen[i].forwarded == nx.forwarded)) {
+        i++;
+      }
+      if (i == n) {
+        if (n == CAP) {
+          (void)fprintf(stderr, "FAIL [lock walk]: too many states\n");
+          g_rc = 1;
+          return;
+        }
+        seen[n++] = nx;
+      }
+    }
+  }
+  if (!mark_kept_rw || !mark_kept_ro || !mark_at_zero || !zero_by_confirm ||
+      !zero_by_return || !zero_by_cancel) {
+    (void)fprintf(stderr,
+                  "FAIL [lock walk]: not reached: a mark on the write phase "
+                  "(%d), on the read phase (%d), at zero counts (%d); the "
+                  "zero-count step by a CONFIRM (%d), a return (%d), a cancel "
+                  "(%d)\n",
+                  (int)mark_kept_rw, (int)mark_kept_ro, (int)mark_at_zero,
+                  (int)zero_by_confirm, (int)zero_by_return,
+                  (int)zero_by_cancel);
+    g_rc = 1;
+  }
+  printf("lock walk: %d states\n", n);
+}
+
+/* A cache as retain.c's commit sites drive it, with ghost counts of the
+ * parked and holding acquires.  The ship, the serve's demote, the self-grant
+ * and the recall are the direct CASes of owner_try_execute,
+ * owner_serve_readers and excl_recall_on, modelled here from their rows on
+ * the fields each one moves (every other field, owed and the debt included,
+ * kept).  A legal destroy comes once nothing is held or parked, and after it
+ * no acquire or release: its notice, GONE, the request's other answers and a
+ * stale recall. */
 #define CW_MAX 3u
 struct cw_node {
   uint64_t word;
-  uint32_t aside;
   uint8_t parked_r, live_r, parked_w, live_w;
+  uint8_t covered;   /* write permission reached the rank with the request
+                      * out */
+  uint8_t destroyed; /* the block's destroy happened at its home */
+  uint8_t noticed;   /* its notice reached this rank */
+  uint8_t answers;   /* answers to the notice sent (by it or a closer) */
 };
 
 enum {
@@ -1202,51 +1410,57 @@ enum {
   M_DEMOTE,     /* the serve relinquishes the write grant, the bytes stay */
   M_SELF_GRANT, /* the home forwards this resident rank its own write turn */
   M_RECALL,     /* the home recalls a read grant (or overtakes its answer) */
-  M_CANCEL,     /* CACHE_OP_CANCEL, a terminal move: not walked on */
+  M_DESTROY,    /* the block's destroy at its home (no step on this word) */
 };
 
 static bool cw_serves(uint64_t w) { return cache_owner_serves_ro(w); }
 
-/* Invariant J of the RETAIN word, the parked and live acquires the ghost
- * counts follow, and the facts the commit sites lean on. */
+/* The word against the ghosts, and the facts the commit sites lean on. */
 static bool cw_invariant(const struct cw_node *s) {
   uint64_t w = s->word;
   uint32_t own = CACHE_OWNER(w), rws = CACHE_RW_ST(w), ros = CACHE_RO_ST(w);
   uint32_t wc = CACHE_RW_CNT(w), rc = CACHE_RO_CNT(w);
   bool serves = cw_serves(w);
   bool read_grant = ros == CACHE_ST_GRANT || ros == CACHE_ST_GRANT_PURGE;
-  return s->parked_r == (serves ? 0u : rc) + s->aside &&
-         s->live_r == (serves ? rc : 0u) &&
+  bool owed = (w & OWED) != 0u;
+  return s->parked_r == (serves ? 0u : rc) && s->live_r == (serves ? rc : 0u) &&
          s->parked_w == (rws == CACHE_ST_REQ ? wc : 0u) &&
          s->live_w == (rws == CACHE_ST_GRANT ? wc : 0u) &&
-         (s->aside == 0u || ros == CACHE_ST_REQ) &&
-         (ros == CACHE_ST_REQ) == (s->parked_r != 0u) &&
+         /* no reader parked with no request out */
+         (s->parked_r == 0u || ros == CACHE_ST_REQ) &&
+         /* a request out with nobody parked only once write permission
+          * covered it */
+         (ros != CACHE_ST_REQ || s->parked_r != 0u || s->covered) &&
          (rws == CACHE_ST_REQ) == (s->parked_w != 0u) &&
          (rws != CACHE_ST_IDLE || wc == 0u) &&
-         /* at a resident rank the read count is live readers only */
-         (own == 0u || s->parked_r == s->aside) &&
+         /* a resident rank parks no reader */
+         (own == 0u || s->parked_r == 0u) &&
          (rws != CACHE_ST_GRANT || own == 1u) &&
          !(read_grant && (own == 1u || rws == CACHE_ST_GRANT)) &&
          !(read_grant && !CACHE_GRANTED(w)) &&
          !(ros == CACHE_ST_IDLE && CACHE_GRANTED(w)) &&
-         CACHE_MIGRATE_TARGET(w) == NT &&
-         (w & ((uint64_t)3 << 42)) == 0u && rws != 3u;
+         /* owed only while the read request is out, after the notice */
+         (!owed || (ros == CACHE_ST_REQ && s->noticed)) &&
+         /* the notice is answered exactly once: by itself or, deferred, by
+          * the request's closer */
+         s->answers <= 1u && (!s->noticed || owed || s->answers == 1u) &&
+         (!s->noticed || !owed || s->answers == 0u) &&
+         CACHE_MIGRATE_TARGET(w) == NT && (w & SPARE) == 0u && rws != 3u;
 }
 
 static void cache_walk(void) {
   enum { CAP = 16384 };
   static struct cw_node seen[CAP];
   int n = 0, head = 0;
-  bool hit_with_readers_aside = false;
-  bool sticky_edge_with_readers_aside = false;
-  bool ship_with_readers_aside = false;
-  bool own_answer_under_live_writer = false;
-  bool aside_summed = false;
-  bool read_grant_returns_aside = false;
-  bool read_request_under_write_request = false;
-  bool cancel_retained = false, cancel_marked = false, cancel_live = false;
-  bool cancel_spares_request = false, cancel_spares_token = false;
-  bool cancel_spares_idle = false;
+  bool cover_with_readers = false, hit_at_owner_request_out = false;
+  bool ship_request_out = false, join_covered = false;
+  bool grant_serves = false, grant_kept_empty = false;
+  bool grant_returned_empty = false, own_under_writer = false;
+  bool own_under_readers = false, notice_cancels = false;
+  bool notice_defers = false, notice_idle = false;
+  bool retired_by_grant = false, retired_by_own = false;
+  bool retired_by_gone = false, gone_quiet = false, recall_token = false;
+  bool recall_returns = false, recall_marks = false;
   memset(seen, 0, sizeof(seen));
   /* an idle first-touch cache, the creator's sticky owner after its
    * release, and a resident rank without the write permission */
@@ -1261,118 +1475,103 @@ static void cache_walk(void) {
                             CACHE_OP_OWN_RO,
                             CACHE_OP_REL_RW,
                             CACHE_OP_REL_RO,
+                            CACHE_OP_NOTICE,
+                            CACHE_OP_GONE,
                             M_SHIP,
                             M_DEMOTE,
                             M_SELF_GRANT,
                             M_RECALL,
-                            M_CANCEL};
+                            M_DESTROY};
+  const uint64_t lm = CACHE_OWNER_LEASED_MASK;
   while (head < n) {
     const struct cw_node cur = seen[head++];
     uint64_t w = cur.word;
     uint32_t own = CACHE_OWNER(w), rws = CACHE_RW_ST(w), ros = CACHE_RO_ST(w);
     uint32_t wc = CACHE_RW_CNT(w), rc = CACHE_RO_CNT(w);
+    bool quiet = cur.parked_r == 0u && cur.live_r == 0u && cur.parked_w == 0u &&
+                 cur.live_w == 0u;
     for (size_t k = 0; k < sizeof(ops) / sizeof(ops[0]); k++) {
       int op = ops[k];
+      bool acquire = op == CACHE_OP_ACQ_RW || op == CACHE_OP_ACQ_RO;
+      bool release = op == CACHE_OP_REL_RW || op == CACHE_OP_REL_RO;
+      if ((acquire || release) && cur.destroyed) {
+        continue; /* nothing is acquired or released after a legal destroy */
+      }
       if ((op == CACHE_OP_ACQ_RW && cur.parked_w + cur.live_w >= CW_MAX) ||
           (op == CACHE_OP_ACQ_RO && cur.parked_r + cur.live_r >= CW_MAX) ||
           (op == CACHE_OP_REL_RW && cur.live_w == 0u) ||
-          (op == CACHE_OP_REL_RO && cur.live_r == 0u)) {
+          (op == CACHE_OP_REL_RO && cur.live_r == 0u) ||
+          (op == CACHE_OP_NOTICE && (!cur.destroyed || cur.noticed)) ||
+          (op == CACHE_OP_GONE && (!cur.destroyed || ros != CACHE_ST_REQ)) ||
+          (op == M_DESTROY && (cur.destroyed || !quiet))) {
         continue;
       }
       struct cw_node nx = cur;
       uint32_t act = CACHE_ACT_NONE;
       bool ok = true;
-      bool moved = true;
       g_checks++;
-      if (op == M_CANCEL) {
-        /* Either granted state goes to IDLE with ro_granted, whatever its
-         * readers, every other field kept; a pending read request (its
-         * early token included) and an idle read axis are left.  The walk's
-         * model runs no later row on a cancelled cache, so the word is
-         * checked here and not walked on. */
-        bool grant = ros == CACHE_ST_GRANT || ros == CACHE_ST_GRANT_PURGE;
-        uint64_t want =
-            grant ? w & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK) : w;
-        uint32_t want_act = grant ? CACHE_ACT_CANCELLED : CACHE_ACT_NONE;
-        act = 0xffffffff;
-        nx.word = cache_owner_compute_next(w, CACHE_OP_CANCEL, 0u, &act);
-        if (nx.word != want || act != want_act) {
-          (void)fprintf(stderr,
-                        "FAIL [cache walk]: cancel %llx => %llx act=%u, "
-                        "expected %llx act=%u\n",
-                        (unsigned long long)w, (unsigned long long)nx.word, act,
-                        (unsigned long long)want, want_act);
-          g_rc = 1;
-          return;
-        }
-        cancel_retained |= ros == CACHE_ST_GRANT;
-        cancel_marked |= ros == CACHE_ST_GRANT_PURGE;
-        cancel_live |= grant && rc != 0u;
-        cancel_spares_request |= ros == CACHE_ST_REQ && !CACHE_GRANTED(w);
-        cancel_spares_token |= ros == CACHE_ST_REQ && CACHE_GRANTED(w);
-        cancel_spares_idle |= ros == CACHE_ST_IDLE;
-        continue;
-      }
-      if (op == M_SHIP) {
-        /* owner_try_execute's real migration: no live granted writer, no
-         * reader counted. */
-        if (own != 1u || (rws == CACHE_ST_GRANT && wc != 0u) || rc != 0u) {
+      if (op == M_DESTROY) {
+        nx.destroyed = 1;
+      } else if (op == M_SHIP) {
+        /* owner_try_execute's migration away: no live granted writer, no
+         * reader counted; a pending migration means a live acquire, which no
+         * legal destroy follows. */
+        if (own != 1u || (rws == CACHE_ST_GRANT && wc != 0u) || rc != 0u ||
+            cur.destroyed) {
           continue;
         }
-        ship_with_readers_aside |= cur.aside != 0u;
-        nx.word = W(0, rws == CACHE_ST_GRANT ? CACHE_ST_IDLE : rws, ros, NT,
-                    wc, rc) |
-                  (w & CACHE_OWNER_LEASED_MASK);
+        ship_request_out |= ros == CACHE_ST_REQ;
+        nx.word = w & ~((uint64_t)1 << 62);
+        if (rws == CACHE_ST_GRANT) {
+          nx.word &= ~((uint64_t)3 << 60);
+        }
       } else if (op == M_DEMOTE) {
         /* owner_serve_readers: resident, the write grant with no writer. */
         if (own != 1u || rws != CACHE_ST_GRANT || wc != 0u) {
           continue;
         }
-        nx.word = W(1, CACHE_ST_IDLE, ros, NT, wc, rc) |
-                  (w & CACHE_OWNER_LEASED_MASK);
+        nx.word = w & ~((uint64_t)3 << 60);
       } else if (op == M_SELF_GRANT) {
         /* owner_try_execute's self-migration: it drains rw_pending only. */
-        if (own != 1u || rws != CACHE_ST_REQ ||
-            (ros == CACHE_ST_GRANT && rc != 0u)) {
+        if (own != 1u || rws != CACHE_ST_REQ || cur.destroyed) {
           continue;
         }
-        nx.word = W(1, CACHE_ST_GRANT, ros, NT, wc, rc) |
-                  (w & CACHE_OWNER_LEASED_MASK);
+        nx.word = (w & ~((uint64_t)3 << 60)) | ((uint64_t)CACHE_ST_GRANT << 60);
         nx.live_w += nx.parked_w;
         nx.parked_w = 0u;
       } else if (op == M_RECALL) {
-        uint64_t lm = CACHE_OWNER_LEASED_MASK;
         if (ros == CACHE_ST_GRANT && rc == 0u) {
-          nx.word = W(own, rws, CACHE_ST_IDLE, NT, wc, rc);
+          nx.word = w & ~(((uint64_t)3 << 58) | lm); /* returned */
+          recall_returns = true;
         } else if (ros == CACHE_ST_GRANT) {
-          nx.word = W(own, rws, CACHE_ST_GRANT_PURGE, NT, wc, rc) | (w & lm);
+          nx.word = (w & ~((uint64_t)3 << 58)) |
+                    ((uint64_t)CACHE_ST_GRANT_PURGE << 58);
+          recall_marks = true;
         } else if (ros == CACHE_ST_REQ && !CACHE_GRANTED(w)) {
-          nx.word = w | lm;
+          nx.word = w | lm; /* the early token */
+          recall_token = true;
         } else {
           continue;
         }
       } else {
-        uint32_t taken = (op == CACHE_OP_GRANT_RO ||
-                          op == CACHE_OP_GRANT_RO_MARKED ||
-                          op == CACHE_OP_OWN_RO)
-                             ? cur.aside
-                             : 0u;
         act = 0xffffffff;
-        nx.word = cache_owner_compute_next(w, op, taken, &act);
-        bool acquire = op == CACHE_OP_ACQ_RW || op == CACHE_OP_ACQ_RO;
-        bool release = op == CACHE_OP_REL_RW || op == CACHE_OP_REL_RO;
+        nx.word = cache_owner_compute_next(w, op, &act);
         if (act == CACHE_ACT_LATE) {
-          /* Refused, the word unchanged: never an acquire inside the bound
-           * or a holder's release; a message the home never sends. */
-          ok = nx.word == w && !acquire && !release;
-          moved = false;
+          /* Refused, the word unchanged: never an acquire inside the bound,
+           * a holder's release or the notice inside the contract; a
+           * message the home never sends here. */
+          if (nx.word == w && !acquire && !release && op != CACHE_OP_NOTICE &&
+              op != CACHE_OP_GONE) {
+            continue;
+          }
+          ok = false;
         } else if (act == CACHE_ACT_SELF_SERVE) {
           ok = acquire;
           if (op == CACHE_OP_ACQ_RW) {
             nx.live_w++;
           } else {
             nx.live_r++;
-            hit_with_readers_aside |= own == 1u && cur.aside != 0u;
+            hit_at_owner_request_out |= own == 1u && ros == CACHE_ST_REQ;
           }
         } else if (act == CACHE_ACT_SEND_RW || act == CACHE_ACT_SEND_RO ||
                    act == CACHE_ACT_PARK) {
@@ -1382,70 +1581,111 @@ static void cache_walk(void) {
             nx.parked_w++;
           } else {
             /* A reader nothing here serves opens the read request exactly
-             * when that axis is idle, whatever the write axis holds. */
+             * when that axis is idle, and joins it (a covered one too)
+             * otherwise, whatever the write axis holds. */
             ok = op == CACHE_OP_ACQ_RO && !cw_serves(w) &&
                  act == (ros == CACHE_ST_IDLE ? CACHE_ACT_SEND_RO
                                               : CACHE_ACT_PARK);
-            read_request_under_write_request |=
-                act == CACHE_ACT_SEND_RO && rws == CACHE_ST_REQ;
+            join_covered |= act == CACHE_ACT_PARK && cur.parked_r == 0u;
+            if (act == CACHE_ACT_SEND_RO) {
+              nx.covered = 0;
+            }
             nx.parked_r++;
           }
         } else if (act == CACHE_ACT_DRAIN_RW) {
+          /* The writers and the readers parked on the read request become
+           * holders under the owner bit; the request stays out. */
           ok = op == CACHE_OP_GRANT_RW &&
-               owed_rw(w, act) == cur.parked_w &&
-               owed_aside(w, act) == cur.parked_r - cur.aside;
-          nx.aside += owed_aside(w, act);
+               cache_owner_parked_rw(w) == cur.parked_w &&
+               cache_owner_parked_ro(w) == cur.parked_r &&
+               CACHE_RO_ST(nx.word) == ros;
+          cover_with_readers |= cur.parked_r != 0u;
+          if (ros == CACHE_ST_REQ) {
+            nx.covered = 1;
+          }
           nx.live_w += nx.parked_w;
           nx.parked_w = 0u;
-        } else if (act == CACHE_ACT_DRAIN_RO) {
-          ok = (op == CACHE_OP_GRANT_RO || op == CACHE_OP_GRANT_RO_MARKED ||
-                op == CACHE_OP_OWN_RO) &&
-               owed_ro(w, taken, act) == cur.parked_r &&
-               (op != CACHE_OP_OWN_RO || taken == cur.parked_r);
-          if (op == CACHE_OP_OWN_RO) {
-            own_answer_under_live_writer |= cur.live_w != 0u;
-          } else {
-            read_grant_returns_aside |= taken != 0u;
-          }
-          nx.aside = 0u;
           nx.live_r += nx.parked_r;
           nx.parked_r = 0u;
+        } else if (act == CACHE_ACT_DRAIN_RO) {
+          ok = (op == CACHE_OP_GRANT_RO || op == CACHE_OP_GRANT_RO_MARKED) &&
+               owed_ro(w, act) == cur.parked_r && cur.parked_r != 0u;
+          grant_serves = true;
+          nx.live_r += nx.parked_r;
+          nx.parked_r = 0u;
+          nx.covered = 0;
+        } else if (act == CACHE_ACT_RETIRED) {
+          /* A closer that found owed: the request closes, nothing is
+           * admitted, the deferred answer goes. */
+          ok = (op == CACHE_OP_GRANT_RO || op == CACHE_OP_GRANT_RO_MARKED ||
+                op == CACHE_OP_OWN_RO || op == CACHE_OP_GONE) &&
+               (w & OWED) != 0u && CACHE_RO_ST(nx.word) == CACHE_ST_IDLE;
+          retired_by_grant |=
+              op == CACHE_OP_GRANT_RO || op == CACHE_OP_GRANT_RO_MARKED;
+          retired_by_own |= op == CACHE_OP_OWN_RO;
+          retired_by_gone |= op == CACHE_OP_GONE;
+          nx.answers++;
+          nx.covered = 0;
+        } else if (act == CACHE_ACT_GONE) {
+          ok = op == CACHE_OP_GONE && cur.parked_r == 0u &&
+               CACHE_RO_ST(nx.word) == CACHE_ST_IDLE;
+          gone_quiet = true;
+          nx.covered = 0;
+        } else if (act == CACHE_ACT_CANCELLED) {
+          ok = op == CACHE_OP_NOTICE;
+          notice_cancels = true;
+          nx.noticed = 1;
+          nx.answers++;
+        } else if (act == CACHE_ACT_DEFER) {
+          ok = op == CACHE_OP_NOTICE && ros == CACHE_ST_REQ;
+          notice_defers = true;
+          nx.noticed = 1;
+        } else if (op == CACHE_OP_NOTICE) {
+          ok = act == CACHE_ACT_NONE && nx.word == w;
+          notice_idle = true;
+          nx.noticed = 1;
+          nx.answers++;
+        } else if (op == CACHE_OP_OWN_RO) {
+          /* The owner answers its own request: its readers are holders
+           * already, so nobody is resumed. */
+          ok = act == CACHE_ACT_NONE && CACHE_RO_CNT(nx.word) == rc;
+          own_under_writer |= cur.live_w != 0u;
+          own_under_readers |= cur.live_r != 0u;
+          nx.covered = 0;
+        } else if (op == CACHE_OP_GRANT_RO || op == CACHE_OP_GRANT_RO_MARKED) {
+          /* A grant that found nobody: kept (unmarked) or returned at once
+           * (marked or early-tokened). */
+          ok = cur.parked_r == 0u &&
+               (act == CACHE_ACT_NONE || act == CACHE_ACT_REL_RO);
+          grant_kept_empty |= act == CACHE_ACT_NONE;
+          grant_returned_empty |= act == CACHE_ACT_REL_RO;
+          nx.covered = 0;
         } else if (release) {
-          ok = act == CACHE_ACT_NONE || act == CACHE_ACT_REL_RO;
+          ok = act == CACHE_ACT_NONE || act == CACHE_ACT_REL_RO ||
+               act == CACHE_ACT_MIGRATE;
           if (op == CACHE_OP_REL_RW) {
             nx.live_w--;
-            sticky_edge_with_readers_aside |=
-                nx.live_w == 0u && cur.aside != 0u && own == 1u;
           } else {
             nx.live_r--;
           }
         } else {
           ok = false;
         }
-        if (!moved) {
-          continue;
-        }
-        if (ok && op == CACHE_OP_GRANT_RW) {
-          /* a second migration in adds to the readers set aside before */
-          aside_summed |= cur.aside != 0u && cache_set_aside(w) != 0u;
-        }
       }
       if (!ok || !cw_invariant(&nx)) {
-        (void)fprintf(stderr,
-                      "FAIL [cache walk]: %llx aside=%u op=%d => %llx "
-                      "aside=%u act=%u (parked r=%u w=%u, live r=%u w=%u)\n",
-                      (unsigned long long)w, cur.aside, op,
-                      (unsigned long long)nx.word, nx.aside, act, nx.parked_r,
-                      nx.parked_w, nx.live_r, nx.live_w);
+        (void)fprintf(
+            stderr,
+            "FAIL [cache walk]: %llx op=%d => %llx act=%u (parked r=%u "
+            "w=%u, live r=%u w=%u, covered %u destroyed %u noticed "
+            "%u answers %u)\n",
+            (unsigned long long)w, op, (unsigned long long)nx.word, act,
+            nx.parked_r, nx.parked_w, nx.live_r, nx.live_w, nx.covered,
+            nx.destroyed, nx.noticed, nx.answers);
         g_rc = 1;
         return;
       }
       int i = 0;
-      while (i < n && !(seen[i].word == nx.word && seen[i].aside == nx.aside &&
-                        seen[i].parked_r == nx.parked_r &&
-                        seen[i].live_r == nx.live_r &&
-                        seen[i].parked_w == nx.parked_w &&
-                        seen[i].live_w == nx.live_w)) {
+      while (i < n && memcmp(&seen[i], &nx, sizeof(nx)) != 0) {
         i++;
       }
       if (i == n) {
@@ -1458,37 +1698,31 @@ static void cache_walk(void) {
       }
     }
   }
-  if (!hit_with_readers_aside || !sticky_edge_with_readers_aside ||
-      !ship_with_readers_aside || !own_answer_under_live_writer ||
-      !aside_summed || !read_grant_returns_aside ||
-      !read_request_under_write_request) {
-    (void)fprintf(stderr,
-                  "FAIL [cache walk]: not reached: a local hit at an owner "
-                  "with readers set aside (%d), a sticky zero edge with "
-                  "readers set aside (%d), a migration away with readers set "
-                  "aside (%d), the owner's answer to its own read under a "
-                  "live writer (%d), a second migration adding to the "
-                  "readers set aside (%d), a read grant returning readers "
-                  "set aside (%d), a read request opened while the write "
-                  "request is out (%d)\n",
-                  (int)hit_with_readers_aside,
-                  (int)sticky_edge_with_readers_aside,
-                  (int)ship_with_readers_aside,
-                  (int)own_answer_under_live_writer, (int)aside_summed,
-                  (int)read_grant_returns_aside,
-                  (int)read_request_under_write_request);
-    g_rc = 1;
-  }
-  if (!cancel_retained || !cancel_marked || !cancel_live ||
-      !cancel_spares_request || !cancel_spares_token || !cancel_spares_idle) {
-    (void)fprintf(stderr,
-                  "FAIL [cache walk]: the cancel not reached on: a retained "
-                  "grant (%d), a marked grant (%d), a grant with live "
-                  "readers (%d), a pending read request (%d), one with the "
-                  "early token (%d), an idle read axis (%d)\n",
-                  (int)cancel_retained, (int)cancel_marked, (int)cancel_live,
-                  (int)cancel_spares_request, (int)cancel_spares_token,
-                  (int)cancel_spares_idle);
+  if (!cover_with_readers || !hit_at_owner_request_out || !ship_request_out ||
+      !join_covered || !grant_serves || !grant_kept_empty ||
+      !grant_returned_empty || !own_under_writer || !own_under_readers ||
+      !notice_cancels || !notice_defers || !notice_idle || !retired_by_grant ||
+      !retired_by_own || !retired_by_gone || !gone_quiet || !recall_token ||
+      !recall_returns || !recall_marks) {
+    (void)fprintf(
+        stderr,
+        "FAIL [cache walk]: not reached: write permission covering "
+        "parked readers %d, a local hit at an owner with its request "
+        "out %d, a migration away with the request out %d, a reader "
+        "joining a covered request %d, a read grant serving %d, kept "
+        "empty %d, returned empty %d, the owner's own answer under a "
+        "live writer %d, under live readers %d, the notice "
+        "cancelling %d, deferring %d, at an idle axis %d, owed closed "
+        "by a read grant %d, by the own answer %d, by GONE %d, GONE "
+        "closing quietly %d, a recall's early token %d, return %d, "
+        "mark %d\n",
+        (int)cover_with_readers, (int)hit_at_owner_request_out,
+        (int)ship_request_out, (int)join_covered, (int)grant_serves,
+        (int)grant_kept_empty, (int)grant_returned_empty, (int)own_under_writer,
+        (int)own_under_readers, (int)notice_cancels, (int)notice_defers,
+        (int)notice_idle, (int)retired_by_grant, (int)retired_by_own,
+        (int)retired_by_gone, (int)gone_quiet, (int)recall_token,
+        (int)recall_returns, (int)recall_marks);
     g_rc = 1;
   }
   printf("cache walk: %d states\n", n);
@@ -1499,7 +1733,6 @@ int main(void) {
                  GP = CACHE_ST_GRANT_PURGE;
   const uint64_t LEASED = CACHE_OWNER_LEASED_MASK;
   const uint32_t D = 5u; /* a migrate target */
-  const uint32_t RCMAX = (uint32_t)CACHE_OWNER_RC_MASK;
 
   /* ===== ACQ_RW: the count and the decision in one transition ===== */
   chk_owner("rwacq joins the held grant", W(1, G, I, NT, 0, 0), CACHE_OP_ACQ_RW,
@@ -1512,18 +1745,26 @@ int main(void) {
   chk_owner("rwacq: a non-owner requests, its read request out",
             W(0, I, Q, NT, 0, 1), CACHE_OP_ACQ_RW, W(0, Q, Q, NT, 1, 1),
             CACHE_ACT_SEND_RW);
+  chk_owner("rwacq: an owner with its covered read request out joins the "
+            "grant",
+            W(1, G, Q, NT, 0, 1), CACHE_OP_ACQ_RW, W(1, G, Q, NT, 1, 1),
+            CACHE_ACT_SELF_SERVE);
   chk_owner("rwacq: a full count is refused",
             W(1, G, I, NT, CACHE_OWNER_WC_MASK, 0), CACHE_OP_ACQ_RW,
             W(1, G, I, NT, CACHE_OWNER_WC_MASK, 0), CACHE_ACT_LATE);
 
-  /* ===== ACQ_RO ===== */
+  /* ===== ACQ_RO: served under the owner bit, the write grant or a read
+   * grant; otherwise it opens or joins its own read request ===== */
   chk_owner("roacq: the resident copy serves", W(1, I, I, NT, 0, 0),
             CACHE_OP_ACQ_RO, W(1, I, I, NT, 0, 1), CACHE_ACT_SELF_SERVE);
   chk_owner("roacq: resident with a write request out, ro_st untouched",
             W(1, Q, I, NT, 1, 0), CACHE_OP_ACQ_RO, W(1, Q, I, NT, 1, 1),
             CACHE_ACT_SELF_SERVE);
-  chk_owner("roacq: resident with its read request out, a local hit",
-            W(1, G, Q, NT, 1, 0), CACHE_OP_ACQ_RO, W(1, G, Q, NT, 1, 1),
+  chk_owner("roacq: an owner with its covered request out, a local hit",
+            W(1, G, Q, NT, 1, 2), CACHE_OP_ACQ_RO, W(1, G, Q, NT, 1, 3),
+            CACHE_ACT_SELF_SERVE);
+  chk_owner("roacq: a demoted owner with its covered request out, a local hit",
+            W(1, I, Q, NT, 0, 0), CACHE_OP_ACQ_RO, W(1, I, Q, NT, 0, 1),
             CACHE_ACT_SELF_SERVE);
   chk_owner("roacq: the write grant serves", W(1, G, I, NT, 1, 0),
             CACHE_OP_ACQ_RO, W(1, G, I, NT, 1, 1), CACHE_ACT_SELF_SERVE);
@@ -1541,6 +1782,10 @@ int main(void) {
             CACHE_ACT_SEND_RO);
   chk_owner("roacq coalesces on the read request out", W(0, I, Q, NT, 0, 1),
             CACHE_OP_ACQ_RO, W(0, I, Q, NT, 0, 2), CACHE_ACT_PARK);
+  chk_owner("roacq joins the covered request the bytes left behind, opening "
+            "none",
+            W(0, I, Q, NT, 0, 0), CACHE_OP_ACQ_RO, W(0, I, Q, NT, 0, 1),
+            CACHE_ACT_PARK);
   chk_owner("roacq coalesces on the read request out, the write request out",
             W(0, Q, Q, NT, 1, 1), CACHE_OP_ACQ_RO, W(0, Q, Q, NT, 1, 2),
             CACHE_ACT_PARK);
@@ -1552,7 +1797,7 @@ int main(void) {
   chk_parked("parked: both requests out", W(0, Q, Q, NT, 2, 3), 2, 3);
   chk_parked("parked: resident, writers wait for the self-grant",
              W(1, Q, I, NT, 2, 1), 2, 0);
-  chk_parked("parked: resident with its read request out, the count live",
+  chk_parked("parked: an owner with its covered request out, holders only",
              W(1, G, Q, NT, 1, 2), 0, 0);
   chk_parked("parked: under the write grant every count is live",
              W(1, G, I, NT, 2, 1), 0, 0);
@@ -1562,16 +1807,23 @@ int main(void) {
              W(0, Q, GP, NT, 1, 2) | LEASED, 1, 0);
   chk_parked("parked: idle", W(0, I, I, NT, 0, 0), 0, 0);
 
-  /* ===== a migration's DELIVER (write permission and the bytes) ===== */
-  chk_owner_x("grant rw: the writers, no reader request out",
-              W(0, Q, I, NT, 2, 0), CACHE_OP_GRANT_RW, 0u,
-              W(1, G, I, NT, 2, 0), CACHE_ACT_DRAIN_RW, 0u);
-  chk_owner_x("grant rw: the readers parked on the read request go aside",
-              W(0, Q, Q, NT, 1, 3), CACHE_OP_GRANT_RW, 0u,
-              W(1, G, Q, NT, 1, 0), CACHE_ACT_DRAIN_RW, 3u);
-  chk_owner_x("grant rw: an early recall's token stays with the read request",
-              W(0, Q, Q, NT, 1, 1) | LEASED, CACHE_OP_GRANT_RW, 0u,
-              W(1, G, Q, NT, 1, 0) | LEASED, CACHE_ACT_DRAIN_RW, 1u);
+  /* ===== a migration's DELIVER keeps the read count ===== */
+  chk_owner("grant rw: the writers, no reader request out",
+            W(0, Q, I, NT, 2, 0), CACHE_OP_GRANT_RW, W(1, G, I, NT, 2, 0),
+            CACHE_ACT_DRAIN_RW);
+  chk_parked("grant rw: it owes the two writers", W(0, Q, I, NT, 2, 0), 2, 0);
+  chk_owner("grant rw: the readers parked on the read request stay counted, "
+            "holders under the owner bit, the request out",
+            W(0, Q, Q, NT, 1, 3), CACHE_OP_GRANT_RW, W(1, G, Q, NT, 1, 3),
+            CACHE_ACT_DRAIN_RW);
+  chk_parked("grant rw: it owes the writer and the three readers",
+             W(0, Q, Q, NT, 1, 3), 1, 3);
+  chk_owner("grant rw: an early recall's token stays with the read request",
+            W(0, Q, Q, NT, 1, 1) | LEASED, CACHE_OP_GRANT_RW,
+            W(1, G, Q, NT, 1, 1) | LEASED, CACHE_ACT_DRAIN_RW);
+  chk_owner("grant rw: a covered request with nobody parked stays out",
+            W(0, Q, Q, NT, 1, 0), CACHE_OP_GRANT_RW, W(1, G, Q, NT, 1, 0),
+            CACHE_ACT_DRAIN_RW);
   chk_owner("grant rw: no write request out is late", W(0, I, Q, NT, 0, 1),
             CACHE_OP_GRANT_RW, W(0, I, Q, NT, 0, 1), CACHE_ACT_LATE);
   chk_owner("grant rw: at an owner is late", W(1, Q, I, NT, 1, 0),
@@ -1586,60 +1838,76 @@ int main(void) {
             W(0, Q, I, NT, 1, 1), CACHE_OP_GRANT_RW, W(0, Q, I, NT, 1, 1),
             CACHE_ACT_LATE);
 
-  /* ===== a read DELIVER: the readers parked since and the ones set aside
-   * ===== */
+  /* ===== a read DELIVER, one transition deciding on owed ===== */
   chk_answer("grant ro: the parked readers", W(0, I, Q, NT, 0, 2),
-             CACHE_OP_GRANT_RO, 0u, W(0, I, G, NT, 0, 2) | LEASED,
-             CACHE_ACT_DRAIN_RO, 2u);
-  chk_answer("grant ro: the readers set aside and the one parked since",
-             W(0, I, Q, NT, 0, 1), CACHE_OP_GRANT_RO, 3u,
-             W(0, I, G, NT, 0, 4) | LEASED, CACHE_ACT_DRAIN_RO, 4u);
-  chk_answer("grant ro: the readers set aside alone", W(0, I, Q, NT, 0, 0),
-             CACHE_OP_GRANT_RO, 2u, W(0, I, G, NT, 0, 2) | LEASED,
+             CACHE_OP_GRANT_RO, W(0, I, G, NT, 0, 2) | LEASED,
              CACHE_ACT_DRAIN_RO, 2u);
   chk_answer("grant ro: the write request out", W(0, Q, Q, NT, 1, 1),
-             CACHE_OP_GRANT_RO, 0u, W(0, Q, G, NT, 1, 1) | LEASED,
+             CACHE_OP_GRANT_RO, W(0, Q, G, NT, 1, 1) | LEASED,
              CACHE_ACT_DRAIN_RO, 1u);
   chk_answer("grant ro: an early recall marks the grant for return",
-             W(0, I, Q, NT, 0, 1) | LEASED, CACHE_OP_GRANT_RO, 0u,
+             W(0, I, Q, NT, 0, 1) | LEASED, CACHE_OP_GRANT_RO,
              W(0, I, GP, NT, 0, 1) | LEASED, CACHE_ACT_DRAIN_RO, 1u);
-  chk_answer("grant ro: the home marked it for return", W(0, I, Q, NT, 0, 1),
-             CACHE_OP_GRANT_RO_MARKED, 2u, W(0, I, GP, NT, 0, 3) | LEASED,
+  chk_answer("grant ro: the home marked it for return", W(0, I, Q, NT, 0, 3),
+             CACHE_OP_GRANT_RO_MARKED, W(0, I, GP, NT, 0, 3) | LEASED,
              CACHE_ACT_DRAIN_RO, 3u);
+  chk_answer("grant ro: nobody parked, unmarked: kept", W(0, I, Q, NT, 0, 0),
+             CACHE_OP_GRANT_RO, W(0, I, G, NT, 0, 0) | LEASED, CACHE_ACT_NONE,
+             0u);
+  chk_answer("grant ro: nobody parked, the write request out: kept",
+             W(0, Q, Q, NT, 1, 0), CACHE_OP_GRANT_RO,
+             W(0, Q, G, NT, 1, 0) | LEASED, CACHE_ACT_NONE, 0u);
+  chk_answer("grant ro: nobody parked, the home marked it: returned at once",
+             W(0, I, Q, NT, 0, 0), CACHE_OP_GRANT_RO_MARKED,
+             W(0, I, I, NT, 0, 0), CACHE_ACT_REL_RO, 0u);
+  chk_answer("grant ro: nobody parked, early-tokened: returned at once",
+             W(0, I, Q, NT, 0, 0) | LEASED, CACHE_OP_GRANT_RO,
+             W(0, I, I, NT, 0, 0), CACHE_ACT_REL_RO, 0u);
+  chk_answer("grant ro: nobody parked, marked and early-tokened: returned",
+             W(0, Q, Q, NT, 1, 0) | LEASED, CACHE_OP_GRANT_RO_MARKED,
+             W(0, Q, I, NT, 1, 0), CACHE_ACT_REL_RO, 0u);
+  chk_answer("grant ro: owed: the request closes, nothing admitted",
+             W(0, I, Q, NT, 0, 0) | OWED, CACHE_OP_GRANT_RO,
+             W(0, I, I, NT, 0, 0), CACHE_ACT_RETIRED, 0u);
+  chk_answer("grant ro marked: owed: closes, the early token with it",
+             W(0, I, Q, NT, 0, 0) | OWED | LEASED, CACHE_OP_GRANT_RO_MARKED,
+             W(0, I, I, NT, 0, 0), CACHE_ACT_RETIRED, 0u);
+  chk_answer("grant ro: owed with a reader parked: nothing admitted",
+             W(0, I, Q, NT, 0, 1) | OWED, CACHE_OP_GRANT_RO,
+             W(0, I, I, NT, 0, 1), CACHE_ACT_RETIRED, 0u);
   chk_answer("grant ro: no read request out is late", W(0, I, I, NT, 0, 0),
-             CACHE_OP_GRANT_RO, 0u, W(0, I, I, NT, 0, 0), CACHE_ACT_LATE, 0u);
+             CACHE_OP_GRANT_RO, W(0, I, I, NT, 0, 0), CACHE_ACT_LATE, 0u);
   chk_answer("grant ro: at an owner is late", W(1, I, Q, NT, 0, 0),
-             CACHE_OP_GRANT_RO, 1u, W(1, I, Q, NT, 0, 0), CACHE_ACT_LATE, 0u);
+             CACHE_OP_GRANT_RO, W(1, I, Q, NT, 0, 0), CACHE_ACT_LATE, 0u);
   chk_answer("grant ro: under the write grant is late", W(1, G, Q, NT, 1, 0),
-             CACHE_OP_GRANT_RO, 1u, W(1, G, Q, NT, 1, 0), CACHE_ACT_LATE, 0u);
-  chk_answer("grant ro: no reader to serve is late", W(0, I, Q, NT, 0, 0),
-             CACHE_OP_GRANT_RO, 0u, W(0, I, Q, NT, 0, 0), CACHE_ACT_LATE, 0u);
-  chk_answer("grant ro: a count past the field is late",
-             W(0, I, Q, NT, 0, RCMAX), CACHE_OP_GRANT_RO, 1u,
-             W(0, I, Q, NT, 0, RCMAX), CACHE_ACT_LATE, 0u);
+             CACHE_OP_GRANT_RO, W(1, G, Q, NT, 1, 0), CACHE_ACT_LATE, 0u);
+  chk_answer("grant ro marked: at an owner is late", W(1, G, Q, NT, 0, 1),
+             CACHE_OP_GRANT_RO_MARKED, W(1, G, Q, NT, 0, 1), CACHE_ACT_LATE,
+             0u);
 
-  /* ===== the answer the owner gives its own forwarded read request ===== */
-  chk_answer("own ro: under a live writer, the write grant untouched",
-             W(1, G, Q, NT, 1, 0), CACHE_OP_OWN_RO, 2u, W(1, G, I, NT, 1, 2),
-             CACHE_ACT_DRAIN_RO, 2u);
+  /* ===== the owner's answer to its own forwarded read request ===== */
+  chk_answer("own ro: under a live writer, its readers holders already",
+             W(1, G, Q, NT, 1, 2), CACHE_OP_OWN_RO, W(1, G, I, NT, 1, 2),
+             CACHE_ACT_NONE, 0u);
   chk_answer("own ro: beside a live reader, the early token cleared",
-             W(1, G, Q, NT, 0, 1) | LEASED, CACHE_OP_OWN_RO, 1u,
-             W(1, G, I, NT, 0, 2), CACHE_ACT_DRAIN_RO, 1u);
-  chk_answer("own ro: at a demoted owner", W(1, I, Q, NT, 0, 0),
-             CACHE_OP_OWN_RO, 3u, W(1, I, I, NT, 0, 3), CACHE_ACT_DRAIN_RO,
-             3u);
+             W(1, G, Q, NT, 0, 1) | LEASED, CACHE_OP_OWN_RO,
+             W(1, G, I, NT, 0, 1), CACHE_ACT_NONE, 0u);
+  chk_answer("own ro: at a demoted owner with nobody", W(1, I, Q, NT, 0, 0),
+             CACHE_OP_OWN_RO, W(1, I, I, NT, 0, 0), CACHE_ACT_NONE, 0u);
   chk_answer("own ro: its write request out", W(1, Q, Q, NT, 1, 0),
-             CACHE_OP_OWN_RO, 1u, W(1, Q, I, NT, 1, 1), CACHE_ACT_DRAIN_RO,
-             1u);
+             CACHE_OP_OWN_RO, W(1, Q, I, NT, 1, 0), CACHE_ACT_NONE, 0u);
+  chk_answer("own ro: a migration pending is kept", W(1, G, Q, D, 0, 1),
+             CACHE_OP_OWN_RO, W(1, G, I, D, 0, 1), CACHE_ACT_NONE, 0u);
+  chk_answer("own ro: owed: closes and owes the answer",
+             W(1, I, Q, NT, 0, 0) | OWED, CACHE_OP_OWN_RO, W(1, I, I, NT, 0, 0),
+             CACHE_ACT_RETIRED, 0u);
+  chk_answer("own ro: owed and the early token",
+             W(1, G, Q, NT, 0, 0) | OWED | LEASED, CACHE_OP_OWN_RO,
+             W(1, G, I, NT, 0, 0), CACHE_ACT_RETIRED, 0u);
   chk_answer("own ro: not the owner is late", W(0, I, Q, NT, 0, 1),
-             CACHE_OP_OWN_RO, 1u, W(0, I, Q, NT, 0, 1), CACHE_ACT_LATE, 0u);
+             CACHE_OP_OWN_RO, W(0, I, Q, NT, 0, 1), CACHE_ACT_LATE, 0u);
   chk_answer("own ro: no read request out is late", W(1, G, I, NT, 0, 0),
-             CACHE_OP_OWN_RO, 0u, W(1, G, I, NT, 0, 0), CACHE_ACT_LATE, 0u);
-  chk_answer("own ro: no reader set aside is late", W(1, G, Q, NT, 0, 0),
-             CACHE_OP_OWN_RO, 0u, W(1, G, Q, NT, 0, 0), CACHE_ACT_LATE, 0u);
-  chk_answer("own ro: a count past the field is late",
-             W(1, G, Q, NT, 0, RCMAX), CACHE_OP_OWN_RO, 1u,
-             W(1, G, Q, NT, 0, RCMAX), CACHE_ACT_LATE, 0u);
+             CACHE_OP_OWN_RO, W(1, G, I, NT, 0, 0), CACHE_ACT_LATE, 0u);
 
   /* ===== releases ===== */
   {
@@ -1679,78 +1947,14 @@ int main(void) {
   chk_owner("rorel: an unmarked grant is retained",
             W(0, I, G, NT, 0, 1) | LEASED, CACHE_OP_REL_RO,
             W(0, I, G, NT, 0, 0) | LEASED, CACHE_ACT_REL_RO);
-  chk_owner("rorel: a local reader at an owner whose request is out",
+  chk_owner("rorel: a covered reader at an owner, the request left out",
             W(1, G, Q, NT, 0, 1) | LEASED, CACHE_OP_REL_RO,
             W(1, G, Q, NT, 0, 0) | LEASED, CACHE_ACT_REL_RO);
+  chk_owner("rorel: a covered reader at a demoted owner, the request out",
+            W(1, I, Q, NT, 0, 1), CACHE_OP_REL_RO, W(1, I, Q, NT, 0, 0),
+            CACHE_ACT_REL_RO);
 
-  /* ===== sequences, as retain.c's commit sites drive the word ===== */
-  {
-    /* A request held through the rank's own migration: the two readers
-     * parked on it go aside at the DELIVER, a third reader is a local hit,
-     * the writer's release keeps the sticky grant with them still aside, and
-     * the home forwards the request to this rank, the owner it names: the
-     * answer resumes exactly the two. */
-    uint64_t w = W(0, I, I, NT, 0, 0);
-    uint32_t aside = 0u;
-    step_owner("held: R1 opens the read request", &w, CACHE_OP_ACQ_RO,
-               W(0, I, Q, NT, 0, 1), CACHE_ACT_SEND_RO);
-    step_owner("held: W opens the write request", &w, CACHE_OP_ACQ_RW,
-               W(0, Q, Q, NT, 1, 1), CACHE_ACT_SEND_RW);
-    step_owner("held: R2 joins the read request", &w, CACHE_OP_ACQ_RO,
-               W(0, Q, Q, NT, 1, 2), CACHE_ACT_PARK);
-    w |= LEASED; /* a recall overtook the request's answer */
-    step_owner_x("held: the migration lands", &w, CACHE_OP_GRANT_RW, 0u,
-                 W(1, G, Q, NT, 1, 0) | LEASED, CACHE_ACT_DRAIN_RW, 2u);
-    aside += 2u;
-    step_owner("held: R3 is a local hit", &w, CACHE_OP_ACQ_RO,
-               W(1, G, Q, NT, 1, 1) | LEASED, CACHE_ACT_SELF_SERVE);
-    step_owner("held: W releases, the grant sticks", &w, CACHE_OP_REL_RW,
-               W(1, G, Q, NT, 0, 1) | LEASED, CACHE_ACT_NONE);
-    step_owner_x("held: the owner answers its own request", &w,
-                 CACHE_OP_OWN_RO, aside, W(1, G, I, NT, 0, 3),
-                 CACHE_ACT_DRAIN_RO, 0u);
-    aside = 0u;
-    step_owner("held: a reader after the answer is a local hit", &w,
-               CACHE_OP_ACQ_RO, W(1, G, I, NT, 0, 4), CACHE_ACT_SELF_SERVE);
-  }
-  {
-    /* The bytes leave with the readers still aside (their request was not
-     * yet counted at the home); readers that arrive after park on the
-     * request, and the next owner's read DELIVER returns all of them. */
-    uint64_t w = W(0, Q, Q, NT, 1, 2);
-    step_owner_x("away: the migration lands", &w, CACHE_OP_GRANT_RW, 0u,
-                 W(1, G, Q, NT, 1, 0), CACHE_ACT_DRAIN_RW, 2u);
-    step_owner("away: the writer releases", &w, CACHE_OP_REL_RW,
-               W(1, G, Q, NT, 0, 0), CACHE_ACT_NONE);
-    w = W(0, I, Q, NT, 0, 0); /* owner_try_execute ships */
-    step_owner("away: a reader parks again", &w, CACHE_OP_ACQ_RO,
-               W(0, I, Q, NT, 0, 1), CACHE_ACT_PARK);
-    step_owner_x("away: the read DELIVER returns three", &w, CACHE_OP_GRANT_RO,
-                 2u, W(0, I, G, NT, 0, 3) | LEASED, CACHE_ACT_DRAIN_RO, 0u);
-  }
-  {
-    /* Two migrations in while one read request stays out: each sets its
-     * cohort aside and ro_aside sums them. */
-    uint64_t w = W(0, Q, Q, NT, 1, 1);
-    uint32_t aside = 0u;
-    step_owner_x("twice: the first migration", &w, CACHE_OP_GRANT_RW, 0u,
-                 W(1, G, Q, NT, 1, 0), CACHE_ACT_DRAIN_RW, 1u);
-    aside += 1u;
-    step_owner("twice: its writer releases", &w, CACHE_OP_REL_RW,
-               W(1, G, Q, NT, 0, 0), CACHE_ACT_NONE);
-    w = W(0, I, Q, NT, 0, 0); /* shipped away */
-    step_owner("twice: a reader parks", &w, CACHE_OP_ACQ_RO,
-               W(0, I, Q, NT, 0, 1), CACHE_ACT_PARK);
-    step_owner("twice: a writer requests", &w, CACHE_OP_ACQ_RW,
-               W(0, Q, Q, NT, 1, 1), CACHE_ACT_SEND_RW);
-    step_owner_x("twice: the second migration", &w, CACHE_OP_GRANT_RW, 0u,
-                 W(1, G, Q, NT, 1, 0), CACHE_ACT_DRAIN_RW, 1u);
-    aside += 1u;
-    chk_answer("twice: the answer resumes both", w, CACHE_OP_OWN_RO, aside,
-               W(1, G, I, NT, 1, 2), CACHE_ACT_DRAIN_RO, 2u);
-  }
-
-  /* ===== the cancel of a read grant ===== */
+  /* ===== the destroy's notice ===== */
   {
     static const uint32_t rcs[3] = {0u, 1u, 3u};
     char name[128];
@@ -1758,51 +1962,191 @@ int main(void) {
       uint32_t ros = g == 0 ? G : GP;
       const char *kind = g == 0 ? "retained" : "marked";
       for (int k = 0; k < 3; k++) {
-        (void)snprintf(name, sizeof(name), "cancel: a %s grant, rc %u", kind,
-                       rcs[k]);
-        chk_owner(name, W(0, I, ros, NT, 0, rcs[k]) | LEASED, CACHE_OP_CANCEL,
+        (void)snprintf(name, sizeof(name), "notice: cancels a %s grant, rc %u",
+                       kind, rcs[k]);
+        chk_owner(name, W(0, I, ros, NT, 0, rcs[k]) | LEASED, CACHE_OP_NOTICE,
                   W(0, I, I, NT, 0, rcs[k]), CACHE_ACT_CANCELLED);
         (void)snprintf(name, sizeof(name),
-                       "cancel: a %s grant, rc %u, the write request out", kind,
-                       rcs[k]);
-        chk_owner(name, W(0, Q, ros, NT, 1, rcs[k]) | LEASED, CACHE_OP_CANCEL,
+                       "notice: cancels a %s grant, rc %u, the write request "
+                       "out",
+                       kind, rcs[k]);
+        chk_owner(name, W(0, Q, ros, NT, 1, rcs[k]) | LEASED, CACHE_OP_NOTICE,
                   W(0, Q, I, NT, 1, rcs[k]), CACHE_ACT_CANCELLED);
       }
     }
   }
-  chk_owner("cancel: a migrate target is kept", W(0, I, G, D, 0, 1) | LEASED,
-            CACHE_OP_CANCEL, W(0, I, I, D, 0, 1), CACHE_ACT_CANCELLED);
-  chk_owner("cancel: a pending read request is left", W(0, I, Q, NT, 0, 1),
-            CACHE_OP_CANCEL, W(0, I, Q, NT, 0, 1), CACHE_ACT_NONE);
-  chk_owner("cancel: a pending read request with the early token is left",
-            W(0, I, Q, NT, 0, 1) | LEASED, CACHE_OP_CANCEL,
-            W(0, I, Q, NT, 0, 1) | LEASED, CACHE_ACT_NONE);
-  chk_owner("cancel: the owner's own read request out is left",
-            W(1, G, Q, NT, 1, 0) | LEASED, CACHE_OP_CANCEL,
-            W(1, G, Q, NT, 1, 0) | LEASED, CACHE_ACT_NONE);
-  chk_owner("cancel: an idle read axis is left", W(0, I, I, NT, 0, 0),
-            CACHE_OP_CANCEL, W(0, I, I, NT, 0, 0), CACHE_ACT_NONE);
-  chk_owner("cancel: the sticky owner's readers are left", W(1, G, I, NT, 1, 2),
-            CACHE_OP_CANCEL, W(1, G, I, NT, 1, 2), CACHE_ACT_NONE);
-  chk_owner("cancel: a retained grant without ro_granted is refused",
-            W(0, I, G, NT, 0, 1), CACHE_OP_CANCEL, W(0, I, G, NT, 0, 1),
+  chk_owner("notice: a cancel keeps a migrate target",
+            W(0, I, G, D, 0, 1) | LEASED, CACHE_OP_NOTICE, W(0, I, I, D, 0, 1),
+            CACHE_ACT_CANCELLED);
+  chk_owner("notice: a covered request out records owed", W(0, I, Q, NT, 0, 0),
+            CACHE_OP_NOTICE, W(0, I, Q, NT, 0, 0) | OWED, CACHE_ACT_DEFER);
+  chk_owner("notice: a request out with a reader parked records owed",
+            W(0, I, Q, NT, 0, 1), CACHE_OP_NOTICE, W(0, I, Q, NT, 0, 1) | OWED,
+            CACHE_ACT_DEFER);
+  chk_owner("notice: a request with the early token records owed, the token "
+            "kept",
+            W(0, I, Q, NT, 0, 0) | LEASED, CACHE_OP_NOTICE,
+            W(0, I, Q, NT, 0, 0) | LEASED | OWED, CACHE_ACT_DEFER);
+  chk_owner("notice: the owner's own covered request records owed",
+            W(1, G, Q, NT, 0, 0) | LEASED, CACHE_OP_NOTICE,
+            W(1, G, Q, NT, 0, 0) | LEASED | OWED, CACHE_ACT_DEFER);
+  chk_owner("notice: a demoted owner's covered request records owed",
+            W(1, I, Q, NT, 0, 0), CACHE_OP_NOTICE, W(1, I, Q, NT, 0, 0) | OWED,
+            CACHE_ACT_DEFER);
+  chk_owner("notice: an idle read axis is left, answered at once",
+            W(0, I, I, NT, 0, 0), CACHE_OP_NOTICE, W(0, I, I, NT, 0, 0),
+            CACHE_ACT_NONE);
+  chk_owner("notice: a write request alone out owes nothing",
+            W(0, Q, I, NT, 1, 0), CACHE_OP_NOTICE, W(0, Q, I, NT, 1, 0),
+            CACHE_ACT_NONE);
+  chk_owner("notice: the sticky owner is left", W(1, G, I, NT, 0, 0),
+            CACHE_OP_NOTICE, W(1, G, I, NT, 0, 0), CACHE_ACT_NONE);
+  chk_owner("notice: a second notice is refused", W(0, I, Q, NT, 0, 0) | OWED,
+            CACHE_OP_NOTICE, W(0, I, Q, NT, 0, 0) | OWED, CACHE_ACT_LATE);
+  chk_owner("notice: a retained grant without ro_granted is refused",
+            W(0, I, G, NT, 0, 1), CACHE_OP_NOTICE, W(0, I, G, NT, 0, 1),
             CACHE_ACT_LATE);
-  chk_owner("cancel: a marked grant without ro_granted is refused",
-            W(0, I, GP, NT, 0, 0), CACHE_OP_CANCEL, W(0, I, GP, NT, 0, 0),
+  chk_owner("notice: a marked grant without ro_granted is refused",
+            W(0, I, GP, NT, 0, 0), CACHE_OP_NOTICE, W(0, I, GP, NT, 0, 0),
             CACHE_ACT_LATE);
   /* A reader's release on the word a cancel leaves reaches the rc zero edge
    * with ro_st IDLE before and after: it relinquishes nothing, so no
    * RO_RETURN derives from it. */
-  chk_owner("cancel: a reader's release after it decides no send",
+  chk_owner("notice: a reader's release after a cancel decides no send",
             W(0, I, I, NT, 0, 1), CACHE_OP_REL_RO, W(0, I, I, NT, 0, 0),
             CACHE_ACT_REL_RO);
 
+  /* ===== GONE at the requester ===== */
+  chk_gone("gone: a covered request closes quietly", W(0, I, Q, NT, 0, 0),
+           W(0, I, I, NT, 0, 0), CACHE_ACT_GONE, false);
+  chk_gone("gone: the early token goes with it", W(0, Q, Q, NT, 1, 0) | LEASED,
+           W(0, Q, I, NT, 1, 0), CACHE_ACT_GONE, false);
+  chk_gone("gone: at an owner its readers are holders, none parked",
+           W(1, G, Q, NT, 0, 2), W(1, G, I, NT, 0, 2), CACHE_ACT_GONE, false);
+  chk_gone("gone: owed: closes and owes the answer",
+           W(0, I, Q, NT, 0, 0) | OWED, W(0, I, I, NT, 0, 0), CACHE_ACT_RETIRED,
+           false);
+  chk_gone("gone: owed at an owner", W(1, I, Q, NT, 0, 0) | OWED | LEASED,
+           W(1, I, I, NT, 0, 0), CACHE_ACT_RETIRED, false);
+  chk_gone("gone: readers parked end the run", W(0, I, Q, NT, 0, 2),
+           W(0, I, I, NT, 0, 2), CACHE_ACT_GONE, true);
+  chk_gone("gone: readers parked end the run, owed or not",
+           W(0, I, Q, NT, 0, 1) | OWED, W(0, I, I, NT, 0, 1), CACHE_ACT_RETIRED,
+           true);
+  chk_owner("gone: no read request out is late", W(0, I, I, NT, 0, 0),
+            CACHE_OP_GONE, W(0, I, I, NT, 0, 0), CACHE_ACT_LATE);
+  chk_owner("gone: a read grant is late", W(0, I, G, NT, 0, 0) | LEASED,
+            CACHE_OP_GONE, W(0, I, G, NT, 0, 0) | LEASED, CACHE_ACT_LATE);
+
+  /* ===== owed rides every other transition unchanged ===== */
+  chk_carries_owed("owed: a writer's local hit", W(1, G, Q, NT, 0, 0),
+                   CACHE_OP_ACQ_RW);
+  chk_carries_owed("owed: a reader's local hit", W(1, G, Q, NT, 0, 0),
+                   CACHE_OP_ACQ_RO);
+  chk_carries_owed("owed: a reader joins", W(0, I, Q, NT, 0, 0),
+                   CACHE_OP_ACQ_RO);
+  chk_carries_owed("owed: a writer requests", W(0, I, Q, NT, 0, 0),
+                   CACHE_OP_ACQ_RW);
+  chk_carries_owed("owed: a migration's DELIVER", W(0, Q, Q, NT, 1, 0),
+                   CACHE_OP_GRANT_RW);
+  chk_carries_owed("owed: a writer's release", W(1, G, Q, NT, 1, 0),
+                   CACHE_OP_REL_RW);
+  chk_carries_owed("owed: a release that ships", W(1, G, Q, D, 1, 0),
+                   CACHE_OP_REL_RW);
+  chk_carries_owed("owed: a reader's release", W(1, G, Q, NT, 0, 1),
+                   CACHE_OP_REL_RO);
+
+  /* ===== sequences, as retain.c's commit sites drive the word ===== */
+  {
+    /* A request held through the rank's own migration.  The two
+     * readers parked on it run at the DELIVER as holders under the owner
+     * bit, a third reader is a local hit, the writer's release keeps the
+     * sticky grant, and the home forwards the request to this rank, the
+     * owner it names: the answer resumes nobody and touches no count. */
+    uint64_t w = W(0, I, I, NT, 0, 0);
+    step_owner("held: R1 opens the read request", &w, CACHE_OP_ACQ_RO,
+               W(0, I, Q, NT, 0, 1), CACHE_ACT_SEND_RO);
+    step_owner("held: W opens the write request", &w, CACHE_OP_ACQ_RW,
+               W(0, Q, Q, NT, 1, 1), CACHE_ACT_SEND_RW);
+    step_owner("held: R2 joins the read request", &w, CACHE_OP_ACQ_RO,
+               W(0, Q, Q, NT, 1, 2), CACHE_ACT_PARK);
+    w |= LEASED; /* a recall overtook the request's answer */
+    chk_parked("held: the migration owes the writer and both readers", w, 1, 2);
+    step_owner("held: the migration lands", &w, CACHE_OP_GRANT_RW,
+               W(1, G, Q, NT, 1, 2) | LEASED, CACHE_ACT_DRAIN_RW);
+    step_owner("held: R3 is a local hit", &w, CACHE_OP_ACQ_RO,
+               W(1, G, Q, NT, 1, 3) | LEASED, CACHE_ACT_SELF_SERVE);
+    step_owner("held: W releases, the grant sticks", &w, CACHE_OP_REL_RW,
+               W(1, G, Q, NT, 0, 3) | LEASED, CACHE_ACT_NONE);
+    step_owner("held: the owner answers its own request", &w, CACHE_OP_OWN_RO,
+               W(1, G, I, NT, 0, 3), CACHE_ACT_NONE);
+    step_owner("held: a reader after the answer is a local hit", &w,
+               CACHE_OP_ACQ_RO, W(1, G, I, NT, 0, 4), CACHE_ACT_SELF_SERVE);
+  }
+  {
+    /* The other side: a migration away waits for the covered readers as
+     * for the writers; the bytes leave with the request still out; a reader
+     * after that joins it, and the read DELIVER serves it. */
+    uint64_t w = W(0, Q, Q, NT, 1, 2);
+    step_owner("away: the migration lands", &w, CACHE_OP_GRANT_RW,
+               W(1, G, Q, NT, 1, 2), CACHE_ACT_DRAIN_RW);
+    w = W(1, G, Q, D, 1, 2); /* the next migration is forwarded in */
+    step_owner("away: the writer releases, the readers hold the bytes", &w,
+               CACHE_OP_REL_RW, W(1, G, Q, D, 0, 2), CACHE_ACT_NONE);
+    step_owner("away: a covered reader releases", &w, CACHE_OP_REL_RO,
+               W(1, G, Q, D, 0, 1), CACHE_ACT_NONE);
+    step_owner("away: the last covered reader's zero edge", &w, CACHE_OP_REL_RO,
+               W(1, G, Q, D, 0, 0), CACHE_ACT_REL_RO);
+    w = W(0, I, Q, NT, 0, 0); /* owner_try_execute ships */
+    step_owner("away: a reader joins the covered request, opening none", &w,
+               CACHE_OP_ACQ_RO, W(0, I, Q, NT, 0, 1), CACHE_ACT_PARK);
+    chk_answer("away: the read DELIVER serves it", w, CACHE_OP_GRANT_RO,
+               W(0, I, G, NT, 0, 1) | LEASED, CACHE_ACT_DRAIN_RO, 1u);
+  }
+  {
+    /* The covered request's notice, then each closer. */
+    uint64_t base[3] = {W(0, I, Q, NT, 0, 0), W(1, G, Q, NT, 0, 0),
+                        W(0, I, Q, NT, 0, 0) | LEASED};
+    uint64_t w = base[0];
+    step_owner("closers: the notice records owed", &w, CACHE_OP_NOTICE,
+               W(0, I, Q, NT, 0, 0) | OWED, CACHE_ACT_DEFER);
+    step_owner("closers: GONE sends the answer", &w, CACHE_OP_GONE,
+               W(0, I, I, NT, 0, 0), CACHE_ACT_RETIRED);
+    w = base[0];
+    step_owner("closers: the notice records owed (2)", &w, CACHE_OP_NOTICE,
+               W(0, I, Q, NT, 0, 0) | OWED, CACHE_ACT_DEFER);
+    step_owner("closers: a read grant sends the answer, admits nothing", &w,
+               CACHE_OP_GRANT_RO, W(0, I, I, NT, 0, 0), CACHE_ACT_RETIRED);
+    w = base[1];
+    step_owner("closers: the owner's notice records owed", &w, CACHE_OP_NOTICE,
+               W(1, G, Q, NT, 0, 0) | OWED, CACHE_ACT_DEFER);
+    step_owner("closers: the own answer sends it", &w, CACHE_OP_OWN_RO,
+               W(1, G, I, NT, 0, 0), CACHE_ACT_RETIRED);
+    w = base[2];
+    step_owner("closers: GONE first closes quietly", &w, CACHE_OP_GONE,
+               W(0, I, I, NT, 0, 0), CACHE_ACT_GONE);
+    step_owner("closers: the notice then answers at once", &w, CACHE_OP_NOTICE,
+               W(0, I, I, NT, 0, 0), CACHE_ACT_NONE);
+    w = base[0];
+    step_owner("closers: a kept grant first", &w, CACHE_OP_GRANT_RO,
+               W(0, I, G, NT, 0, 0) | LEASED, CACHE_ACT_NONE);
+    step_owner("closers: the notice then cancels it", &w, CACHE_OP_NOTICE,
+               W(0, I, I, NT, 0, 0), CACHE_ACT_CANCELLED);
+  }
+
   cache_walk();
 
-  /* ===== the home directory ===== */
+  /* ===== the home directory: requests, CONFIRMs and returns on a live word,
+   * unchanged by the destroy's mark ===== */
   chk_lock("home: a writer at idle migrates", LOCK_MAKE(EXCL_PHASE_IDLE, 0, 0, 0),
            EXCL_OP_RW_ACQ, 0, LOCK_MAKE(EXCL_PHASE_RW, 0, 1, 0),
            EXCL_ACTION_FORWARD_MIGRATE);
+  chk_lock("home: a writer in the write phase queues",
+           LOCK_MAKE(EXCL_PHASE_RW, 2, 1, 0), EXCL_OP_RW_ACQ, 0,
+           LOCK_MAKE(EXCL_PHASE_RW, 2, 2, 0), EXCL_ACTION_NONE);
+  chk_lock("home: a writer in the read phase is held",
+           LOCK_MAKE(EXCL_PHASE_RO, 2, 0, 1), EXCL_OP_RW_ACQ, 0,
+           LOCK_MAKE(EXCL_PHASE_RO, 2, 1, 1), EXCL_ACTION_NONE);
   chk_lock("home: a reader at idle is served", LOCK_MAKE(EXCL_PHASE_IDLE, 0, 0, 0),
            EXCL_OP_RO_ACQ, 0, LOCK_MAKE(EXCL_PHASE_RO, 0, 0, 1),
            EXCL_ACTION_FORWARD_SERVE_ONE);
@@ -1815,31 +2159,45 @@ int main(void) {
   chk_lock("home: the confirm flips to the read phase",
            LOCK_MAKE(EXCL_PHASE_RW, 0, 1, 1), EXCL_OP_CONFIRM, 3,
            LOCK_MAKE(EXCL_PHASE_RO, 3, 0, 1), EXCL_ACTION_FORWARD_SERVE_ALL);
-  chk_lock("home: the confirm chains the next writer",
+  chk_lock("home: the confirm chains the next writer (D6)",
            LOCK_MAKE(EXCL_PHASE_RW, 0, 2, 0), EXCL_OP_CONFIRM, 3,
            LOCK_MAKE(EXCL_PHASE_RW, 3, 1, 0), EXCL_ACTION_FORWARD_MIGRATE);
+  chk_lock("home: the confirm chains the next writer, reads held (D6)",
+           LOCK_MAKE(EXCL_PHASE_RW, 0, 2, 2), EXCL_OP_CONFIRM, 3,
+           LOCK_MAKE(EXCL_PHASE_RW, 3, 1, 2), EXCL_ACTION_FORWARD_MIGRATE);
+  chk_lock("home: the last confirm idles", LOCK_MAKE(EXCL_PHASE_RW, 0, 1, 0),
+           EXCL_OP_CONFIRM, 3, LOCK_MAKE(EXCL_PHASE_IDLE, 3, 0, 0),
+           EXCL_ACTION_NONE);
   chk_lock("home: the last read return flips to the write phase",
            LOCK_MAKE(EXCL_PHASE_RO, 3, 1, 1), EXCL_OP_RO_RET, 0,
            LOCK_MAKE(EXCL_PHASE_RW, 3, 1, 0), EXCL_ACTION_FORWARD_MIGRATE);
   chk_lock("home: the last read return idles", LOCK_MAKE(EXCL_PHASE_RO, 3, 0, 1),
            EXCL_OP_RO_RET, 0, LOCK_MAKE(EXCL_PHASE_IDLE, 3, 0, 0),
            EXCL_ACTION_NONE);
-  teardown_rows();
-  torn_rows();
-  drops_table();
+  chk_lock("home: a read return keeps the read phase",
+           LOCK_MAKE(EXCL_PHASE_RO, 3, 1, 2), EXCL_OP_RO_RET, 0,
+           LOCK_MAKE(EXCL_PHASE_RO, 3, 1, 1), EXCL_ACTION_NONE);
+
+  /* ===== the destroy's mark and the zero-count edge ===== */
+  mark_rows();
+  marked_rows();
+  zero_table();
+  lock_walk();
 
   if (g_rc != 0) {
     return 1;
   }
   printf("PASS excl_compute_next: %d transitions (RETAIN cache word: the "
-         "acquire's count and decision in one transition, a reader's own "
-         "request beside the write request, the readers a migration sets "
-         "aside, the read answers that return them, the "
-         "owner's answer to its own forwarded request, the parked "
-         "populations, the sticky owner's migration and releases, the "
-         "cancel, every reachable word; the home directory: its "
-         "live rows, TEARDOWN, the torn word's rows and the drop "
-         "decision) all correct\n",
+         "acquire's count and decision in one transition, write permission "
+         "keeping the readers parked on the read request as holders under "
+         "the owner bit with the request out, the read grant and the owner's "
+         "own answer each one transition deciding on owed, a grant that finds "
+         "nobody kept or returned, the notice cancelling a grant or recording "
+         "owed, GONE, owed carried by every other transition, the parked "
+         "populations, every reachable word through a legal destroy; the "
+         "home directory: its live rows, the mark, the marked word's counting "
+         "steps and refusals, the zero-count edge, every reachable word) all "
+         "correct\n",
          g_checks);
   return 0;
 }

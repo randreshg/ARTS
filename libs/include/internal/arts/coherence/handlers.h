@@ -25,11 +25,11 @@
  *     the message, in every build.  Three keep a miss of their own:
  *     CACHE_DESTROY answers it (the home's round owes a unit for every
  *     notice), EXCL·RETAIN's RECALL, which a stale retainer bit may send
- *     after the notice, drops it, and a read request of VAL, INV or
- *     EXCL·PURGE, or on VAL and INV a hop of one (SNAPSHOT_REQUEST,
+ *     after the notice, drops it, and a read request of VAL, INV or EXCL,
+ *     or on VAL, INV and EXCL·RETAIN a hop of one (SNAPSHOT_REQUEST,
  *     SNAPSHOT_REDIRECT, INV_REQUEST and its bounce, INV_REDIRECT,
- *     EXCL_REQUEST in a read mode), answers it GONE, which the requester
- *     judges.
+ *     EXCL_REQUEST in a read mode, EXCL·RETAIN's read EXCL_FORWARD), answers
+ *     it GONE, which the requester judges.
  *   An (item, args) body is handed its block already resolved and held and
  *   does not look it up to operate on it.  A message handed over as the
  *   whole packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry that
@@ -45,54 +45,56 @@
  *   wire.
  *   Answers (VAL, INV: SNAPSHOT_RESPONSE, GRANT_RESPONSE,
  *     GRANT_CONFIRM_ACK, PUBLISH_ACK, INV_DELIVER, GONE; EXCL: EXCL_GRANT,
- *     EXCL_DELIVER and, under PURGE, GONE): no lookup.  The entry takes the
- *     requester's descriptor from the token the answer echoes, under the
- *     count its open request holds.  An answer to a VAL or INV read request
- *     (SNAPSHOT_RESPONSE, INV_DELIVER, GONE), and EXCL·PURGE's GONE, reads
- *     no tag: it decides whether the descriptor was retired from the
- *     destroy's owed answer in the pre-image of its own closing CAS, after
- *     it installed or ended the request's landing (GONE, which moved no
- *     bytes, ends it through the cookie it echoes; an EXCL landing is the
- *     stable buffer, which nothing ends); on owed it closes the request,
- *     serves nothing, sends the destroy's answer and drops that count.  An
- *     EXCL·PURGE read grant commits whatever the tag shows: its closing CAS
- *     decides, and finds owed fatal, the destroy's notice following the
- *     home's zero counts, which wait for the grant's return.  Any other
- *     answer runs the body on the descriptor unless its tag shows it
- *     retired, when it commits nothing, ends the landing and drops that
- *     count (coherence.h; on EXCL, whose landing is the descriptor's own
- *     stable buffer, once any bytes in flight have landed).  The answers to
- *     a round a rank started (INV_INVALIDATE_ACK, which reaches the home
- *     under HOME and the write grant's holder under OWNER, GRANT_CONFIRM, and
+ *     EXCL_DELIVER and GONE): no lookup.  The entry takes the requester's
+ *     descriptor from the token the answer echoes, under the count its open
+ *     request holds.  An answer to a VAL or INV read request
+ *     (SNAPSHOT_RESPONSE, INV_DELIVER, GONE), and on EXCL GONE and
+ *     EXCL·RETAIN's forward of the owner's own read request, reads no tag: it
+ *     decides whether the descriptor was retired from the destroy's owed
+ *     answer in the pre-image of its own closing CAS, after it installed or
+ *     ended the request's landing (GONE, which moved no bytes, ends it
+ *     through the cookie it echoes; an EXCL landing is the stable buffer,
+ *     which nothing ends); on owed it closes the request, serves nothing,
+ *     sends the destroy's answer and drops that count.  An EXCL read grant
+ *     commits whatever the tag shows: its closing CAS decides (EXCL·PURGE's
+ *     finds owed fatal, the destroy's notice following the home's zero
+ *     counts, which wait for the grant's return; EXCL·RETAIN's, on owed,
+ *     admits nothing, returns the grant and sends the destroy's answer).  Any
+ *     other answer runs the body on the descriptor unless its tag shows it
+ *     retired, when it commits nothing, ends the landing and drops that count
+ *     (coherence.h; on EXCL, whose landing is the descriptor's own stable
+ *     buffer, once any bytes in flight have landed).  The answers to a round
+ *     a rank started (INV_INVALIDATE_ACK, which reaches the home under HOME
+ *     and the write grant's holder under OWNER, GRANT_CONFIRM, and
  *     EXCL_CONFIRM, which ends a migration) take that rank's descriptor from
  *     the token the round's messages carried (INV_INVALIDATE_ACK's round
  *     token, the others' home token) the same way, under the round's count
- *     (on EXCL the home's count, held while w is above zero), and on a
- *     retired one take only the round's counting step.  EXCL·RETAIN's RORET,
- *     a read grant's return, takes the home's descriptor from the home token
- *     the grant's serve carried, under that grant's unit in r: the install's
- *     count keeps the descriptor until its retire, the teardown frame until
- *     its torn CAS, and the count for the debts after it.  On a live word it
- *     takes the live row; on the torn word its counting step alone, which
- *     drops the count for the debts when it takes r to zero.
- *     CACHE_DESTROY_ACK answers the destroy round the home's teardown starts
- *     on every arm, FLUSH's included, once its retire detached the block: it
- *     takes the home's descriptor from the home token under the unit it
- *     consumes and takes that counting step; under EXCL·RETAIN an answer that
- *     reports a read grant its notice cancelled first takes that grant's step
- *     on r.  On VAL, INV and EXCL·PURGE the answer a notice deferred is sent
- *     by the closer of the read request it waited for (EXCL·PURGE's: GONE),
- *     and under the OWNER read source of VAL and INV the home rank's own read
- *     request's closer takes that step itself, on the home's descriptor, for
- *     the unit the destroy frame charged for it.  The wire and a self-send
- *     call the same entry, except that an INV self-serve, its landing already
- *     settled, runs the INV_DELIVER body (inv_deliver_on); an EXCL_CONFIRM
- *     self-send calls excl_confirm_answer, the body its wire entry unpacks
- *     the packet into, and a RORET to its own home runs the return's body on
- *     the descriptor its caller holds, the home's, whatever its state.  Under
- *     EXCL·RETAIN the FORWARD that serves the owner its own read request is
- *     such an answer, on the requester's token: its wire entry and the home's
- *     self-send call one answer body.
+ *     (on EXCL the CONFIRM's own unit in w, which keeps the home installed),
+ *     and on a retired one take only the round's counting step.
+ *     EXCL·RETAIN's RORET, a read grant's return, takes the home's descriptor
+ *     from the home token the grant's serve carried, under that grant's unit
+ *     in r, which keeps the home installed: the destroy marks the word and
+ *     keeps its counts, and the step that takes the marked word to zero
+ *     counts retires the home.  On a live word it takes the live row; on the
+ *     marked word its counting step alone.  CACHE_DESTROY_ACK answers the
+ *     destroy round the home starts on every arm, FLUSH's included (once its
+ *     retire detached the block; on EXCL·RETAIN before its mark): it takes
+ *     the home's descriptor from the home token under the unit it consumes
+ *     and takes that counting step; under EXCL·RETAIN an answer that reports
+ *     a read grant its notice cancelled first takes that grant's step on r.
+ *     On every arm but FLUSH the answer a notice deferred is sent by the
+ *     closer of the read request it waited for (EXCL·PURGE's: GONE), and
+ *     under the OWNER read source (VAL, INV and EXCL·RETAIN) the home rank's
+ *     own read request's closer takes that step itself, on the home's
+ *     descriptor, for the unit the destroy frame charged for it.  The wire
+ *     and a self-send call the same entry, except that an INV self-serve, its
+ *     landing already settled, runs the INV_DELIVER body (inv_deliver_on); an
+ *     EXCL_CONFIRM self-send calls excl_confirm_answer, the body its wire
+ *     entry unpacks the packet into, and a RORET to its own home runs the
+ *     return's body on the descriptor its caller holds, the home's, whatever
+ *     its state.  Under EXCL·RETAIN the FORWARD that serves the owner its own
+ *     read request is such an answer, on the requester's token: its wire
+ *     entry and the home's self-send call one answer body.
  *     Under EXCL·PURGE in rank memory the PUBLISH_CTS that answers a
  *     landing-less release's announce takes the releaser's descriptor from
  *     the token it echoes the same way, under the count the release took when
@@ -364,9 +366,9 @@ void arts_handler_db_publish(void *item_v, void *args_v);
  * retired here; a coherent block goes to arts_db_destroy_arrived. */
 void arts_handler_db_destroy(void *item_v, void *args_v);
 /* A coherent block's destroy at its home (each arm's own): the retire of
- * `db`, at once or at the edge the arm waits for, then, when that retire
- * detached it, the destroy round over its roster (arts_db_destroy_begin,
- * coherence.h).  The caller holds `db`. */
+ * `db`, at once or at the edge the arm waits for, and the destroy round over
+ * its roster, begun by the frame whose retire detached it or, on EXCL·RETAIN,
+ * before the mark (coherence.h).  The caller holds `db`. */
 void arts_db_destroy_arrived(struct arts_db_s *db);
 /* A create's request body and its answer body are declared in db.h. */
 
@@ -421,12 +423,13 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a);
 /* CACHE_DESTROY's body: item_v is the db_s the dispatcher's one lookup pinned
  * (cache is its first member), or NULL on a miss, which this notice alone
  * answers rather than ending the run; args_v is an
- * arts_db_cache_destroy_args_s.  On a hit it takes the arm's step
- * (EXCL·RETAIN cancels a read grant this rank holds) and retires the cache,
- * then, on VAL, INV and EXCL·PURGE, defers the answer to the closer of this
- * rank's read request when one is out (arts_db_notice_defer); otherwise, on a
- * hit or a miss, it answers the home once (CACHE_DESTROY_ACK), with the count
- * of grants it cancelled. */
+ * arts_db_cache_destroy_args_s.  On a hit it retires the cache, then, on
+ * every arm but FLUSH, defers the answer to the closer of this rank's read
+ * request when one is out (arts_db_notice_defer; EXCL·RETAIN's
+ * arts_excl_notice_step also cancels a read grant this rank holds);
+ * otherwise, on a hit or a miss, it answers the home once
+ * (CACHE_DESTROY_ACK), with the count of grants it cancelled.  Then, on a
+ * hit, EXCL·RETAIN answers the reads its ro_serve still holds. */
 void arts_handler_db_cache_destroy(void *item_v, void *args_v);
 /* CACHE_DESTROY_ACK (an answer to the home's destroy round): no lookup; the
  * home's descriptor is the token's, under the unit the answer consumes.  The
@@ -552,20 +555,22 @@ void arts_send_db_cache_destroy(unsigned int sharer_rank, arts_guid_t db_guid,
 void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
                                     uint64_t home_token, uint32_t cancelled);
 
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
 /* The destroy's answer a read request's closer owes: called by the closer
  * whose CAS took owed off the word, under that request's count, on the
- * descriptor the destroy retired, with the home token the deferring frame
- * stored, which the closer read after that CAS.  It sends the answer with that
+ * descriptor the destroy retired (on EXCL·RETAIN's home rank, the marked
+ * home), with the home token the deferring frame stored, which the closer
+ * read after that CAS.  It sends the answer with that
  * token, or, on the home rank (OWNER read source only), consumes the unit the
  * home's destroy frame charged for its own request. */
 void arts_send_db_notice_owed(struct arts_db_s *db, uint64_t home_token);
 /* GONE to requester_rank, echoing token and cookie, the request's landing (0
- * where it advertised none, and always on EXCL·PURGE, whose landing is the
+ * where it advertised none, and always on EXCL, whose landing is the
  * requester's stable buffer, which the token names): the answer to a read
- * request or a hop of one that found no block on this rank.  To this rank
- * itself it runs the answer inline. */
+ * request or a hop of one that found no block on this rank (on EXCL also the
+ * torn-down or marked word at the home).  To this rank itself it runs the
+ * answer inline. */
 void arts_send_db_gone(unsigned int requester_rank, arts_guid_t db_guid,
                        uint64_t token, uint64_t cookie);
 /* GONE at the requester (an answer: no lookup), on the descriptor the token
@@ -865,49 +870,55 @@ void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
 /* ===== EXCL·RETAIN handlers (whole-packet entries) = */
 
 /* arts_handler_db_excl_forward @owner.  item_v is the full wire packet
- * (arts_msg_excl_forward_packet_s *); the wire entry resolves the db_s by
- * ->db_guid once (arts_db_resolve).  Handles home→owner forward: either
- * migrate RW to a new owner or serve one RO reader directly from the owner's
- * buffer.  A FORWARD that finds no block ends the run.  A reader that is this
- * rank itself makes it the answer to its own read request, given in place on
- * the descriptor the token names, with no lookup; on a retired one it commits
- * nothing and drops the request's count. */
+ * (arts_msg_excl_forward_packet_s *); the wire entry looks the db_s up by
+ * ->db_guid once.  Handles home→owner forward: either migrate RW to a new
+ * owner or serve one RO reader directly from the owner's buffer.  A read
+ * FORWARD that finds no block returns the read's count to the home by the
+ * FORWARD's home token and answers the reader GONE; a migration that finds
+ * none ends the run.  A reader that is this rank itself makes it the answer
+ * to its own read request, given in place on the descriptor the token
+ * names, with no lookup: one CAS closes the read axis and decides on owed,
+ * reading no tag. */
 void arts_handler_db_excl_forward(void *item_v);
 
 /* arts_handler_db_excl_deliver: an answer @target.  payload is the full wire
  * buffer (header + inline data); size is total bytes (data starts at
  * sizeof(arts_msg_excl_deliver_packet_s)).  On the descriptor the token
  * names: installs data + transitions cache state (GRANT or RO-hold), drains
- * any pending local acquires and drops the request's count; on a retired one
- * it commits nothing and drops the count once any bytes in flight have
- * landed. */
+ * any pending local acquires and drops the request's count.  On a retired
+ * one a migration commits nothing and drops the count once any bytes in
+ * flight have landed; a read grant commits whatever the tag shows and
+ * decides on owed in its CAS. */
 void arts_handler_db_excl_deliver(void *payload, size_t size);
 
 /* arts_handler_db_excl_confirm: an answer @home.  item_v is the full wire
  * packet (arts_msg_excl_confirm_packet_s *).  New owner → home: migration
  * complete; on the descriptor the home token names, the home transitions
- * lock_state and serves the next waiter if any (a retired home takes the
- * w-- and serves nothing).  packet->rank = new owner. */
+ * lock_state and serves the next waiter if any (the marked word takes the
+ * w-- and serves nothing, and retires the home when that leaves it with zero
+ * counts).  packet->rank = new owner. */
 void arts_handler_db_excl_confirm(void *item_v);
 
 /* arts_handler_db_excl_roret: an answer @home.  item_v is the full wire
  * packet (arts_msg_excl_roret_packet_s *).  Reader → home: a read grant
  * returned (data-less), on the descriptor the home token names, with no
  * lookup: the home decrements the reader count and serves the next waiter
- * when the count reaches zero; on the torn word of a home torn down it takes
- * the counting step alone.  packet->rank = the returning reader. */
+ * when the count reaches zero; on the marked word it takes the counting step
+ * alone, and retires the home when that leaves it with zero counts.
+ * packet->rank = the returning reader. */
 void arts_handler_db_excl_roret(void *item_v);
 
 #ifdef ARTS_DEBUG_INJECTION
 /* Called by the owner's answer to its own forwarded read request after its
- * drain resumed the readers and before the answer's RO_RETURN leaves, with
- * the block's GUID.  NULL unless a test sets it, before the runtime starts,
- * to act on the block from another thread in that window; the caller holds
- * the read request's count and the descriptor across the call.  On the home
- * rank the answer runs inside the home's serve drain (a read request's body
- * or a CONFIRM's flip), so a hook that holds there also holds the FORWARDs of
- * that drain's other readers and, in a flip, the home's count for w, which
- * that CONFIRM drops after the drain. */
+ * CAS closed the read axis (and after the destroy's answer, when it owed
+ * one) and before the answer's RO_RETURN leaves, with the block's GUID.  NULL
+ * unless a test sets it, before the runtime starts, to act on the block from
+ * another thread in that window; the caller holds the read request's count
+ * and the descriptor across the call.  On the home rank the answer runs
+ * inside the home's serve drain (a read request's body or a CONFIRM's flip),
+ * so a hook that holds there also holds the FORWARDs of that drain's other
+ * readers and, in a flip, the CONFIRM's count of its own, which that CONFIRM
+ * drops after the drain. */
 extern void (*arts_excl_own_read_return_hook)(arts_guid_t db_guid);
 #endif
 
@@ -918,7 +929,8 @@ extern void (*arts_excl_own_read_return_hook)(arts_guid_t db_guid);
  * the body on it under a count of its own (arts_db_on_self), and ends the run
  * when it is no longer live; a recall's runs the body on it while it is live,
  * and on what a lookup finds otherwise, dropping a miss; a roret's runs the
- * body on it whatever its state, never by name.  confirm takes the new
+ * body on it whatever its state, never by name (a read's count keeps the
+ * home installed).  confirm takes the new
  * owner's descriptor and the home token its migration carried, and a
  * self-send runs the answer on the descriptor the token names; deliver never
  * self-sends and takes the target's rank and the GUID. */

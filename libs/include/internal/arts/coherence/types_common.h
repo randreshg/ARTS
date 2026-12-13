@@ -107,15 +107,18 @@ struct arts_db_retired_home_s; /* coherence/destroy.c */
 /* The home's destroy round (coherence.h), embedded in every arm's home after
  * its own home fields, so a cache-only stub never carries it.
  *
- * due: the units the round still owes: the frame that won the retire, until
- * its finish, plus every notice charged and not yet answered.  0 until that
- * frame stores 1, before anything names the round; afterwards every write is
- * an acq_rel RMW (a charge, a finish, an answer), so the one that takes it
- * from 1 to 0 reads every earlier one and is the round's end; the teardown
- * sweep reads and closes it once every other thread stopped.
+ * due: the units the round still owes: the frame that begins it, until its
+ * finish (under EXCL·RETAIN also the home's retire, until the counting step
+ * that retires the marked home), plus every unit charged and not yet
+ * consumed (a notice's, the home rank's own read request's).  0 until that
+ * frame writes it, before anything names the round (a store; under
+ * EXCL·RETAIN a CAS from 0, which a round already open fails); afterwards
+ * every write is an acq_rel RMW (a charge, a finish, an answer), so the one
+ * that takes it from 1 to 0 reads every earlier one and is the round's end;
+ * the teardown sweep reads and closes it once every other thread stopped.
  *
  * registry: the retired-home registry's node listing this home, written by
- * the frame that won the retire before its first notice, NULL from
+ * the frame that begins the round before its first notice, NULL from
  * construction otherwise; read by the descriptor's destructor, which the last
  * release of its count orders after that write. */
 struct arts_db_destroy_round_s {

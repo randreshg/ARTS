@@ -38,11 +38,12 @@
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/census.h"
 #include "arts/coherence/coherence.h"
-#include "arts/coherence/handlers.h"
 #include "arts/coherence/directory.h"
+#include "arts/coherence/handlers.h"
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/gas/route_table.h"
+#include "arts/ooo.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/identity.h"
@@ -86,6 +87,8 @@ static void excl_recall_on(struct arts_db_s *db);
  * token names (the wire) or the home's own rank holds (a self-send): the
  * returned grant's unit in r keeps it. */
 static void excl_roret_on(struct arts_db_s *db);
+/* An EXCL_RORET on the wire, to the home of db_guid, another rank. */
+static void excl_roret_send(arts_guid_t db_guid, uint64_t home_token);
 /* EXCL_CONFIRM, an answer to the round the home started (the wire and a
  * self-send alike): on the descriptor the home token names. */
 static void excl_confirm_answer(uint64_t home_token, arts_guid_t db_guid,
@@ -98,6 +101,14 @@ static void lock_answer_own_read(struct arts_db_s *db, arts_guid_t db_guid,
 
 #ifdef ARTS_DEBUG_INJECTION
 void (*arts_excl_own_read_return_hook)(arts_guid_t db_guid) = NULL;
+#endif
+
+/* The teardown's count of the destroy answers deferred to a read request and
+ * not yet sent (coherence.c). */
+#if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
+#define LOCK_NOTICE_OWED_COUNT(n) arts_db_notice_answers_owed_add(n)
+#else
+#define LOCK_NOTICE_OWED_COUNT(n) ((void)0)
 #endif
 
 /* ===== arts_db_acquire_is_serialized ===================================
@@ -134,7 +145,6 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
                            ARTS_EXCL_NO_TARGET, 0u, 0u);
   }
   atomic_store_explicit(&c->cache_state, seed, memory_order_relaxed);
-  atomic_store_explicit(&c->ro_aside, 0u, memory_order_relaxed);
   arts_lf_stack_init(&c->ro_pending);
   arts_lf_stack_init(&c->rw_pending);
   arts_lf_stack_init(&c->ro_serve);
@@ -158,7 +168,9 @@ void arts_db_cache_destructor(struct arts_db_cache_s *cache) {
   arts_db_cache_common_destroy_pre(cache); /* buffer-NULL FIRST */
   /* Drain + free the parked-waiter stacks (ro_pending, rw_pending) and the
    * RO-phase serve list (ro_serve).  All empty in the normal case — a legit
-   * destroy has no outstanding acquirers and no pending RO serve. */
+   * destroy has no outstanding acquirers, and the notice answered every read
+   * ro_serve held (arts_excl_notice_serves): a node is left only by an end
+   * that cut a serve. */
   for (arts_lf_stack_t *q = &cache->ro_pending;; q = &cache->rw_pending) {
     arts_lf_link_t *node = arts_lf_stack_drain(q);
     while (node != NULL) {
@@ -279,32 +291,24 @@ static void owner_try_execute(struct arts_db_cache_s *cache, uint64_t word) {
   bool granted_here = false;
   for (;;) {
     uint32_t mt = CACHE_MIGRATE_TARGET(cur);
-    /* The standalone-RO clause is the reader guard for the self-migration shape,
-     * which has no wc/rc gate of its own: a self-grant must not overwrite a
-     * live, separately held RO grant.  A pending RO request, or an orphan grant
-     * left by a reader that self-served through a write grant and released, is
-     * not a live reader and must not block.  The real-ship arm needs none of
-     * this — its wc==0 && rc==0 gate is strictly stronger, and additionally
-     * catches a reader that joined under a write grant, which is counted in rc
-     * while ro_st stays IDLE. */
-    if (mt == ARTS_EXCL_NO_TARGET || CACHE_OWNER(cur) == 0u ||
-        (CACHE_RO_ST(cur) == CACHE_ST_GRANT && CACHE_RO_CNT(cur) != 0u)) {
-      break; /* no eligible migration (or a live standalone RO grant) */
+    if (mt == ARTS_EXCL_NO_TARGET || CACHE_OWNER(cur) == 0u) {
+      break; /* no eligible migration */
     }
     if (mt == arts_global_rank_id) {
       /* Self-migration → local RW grant.  Keep owner-bit + counts; set
        * rw_st=GRANT, clear migrate_target in one CAS, then drain rw_pending and
-       * CONFIRM home.  (No data ship.)  Does NOT require wc==0.  The FORWARD
-       * answered this rank's own write request, so the CAS closes it. */
+       * CONFIRM home.  (No data ship.)  Does NOT require wc==0, and an owner
+       * holds no read grant (a read grant commits only at a rank that is not
+       * resident), so none can be overwritten.  The FORWARD answered this
+       * rank's own write request, so the CAS closes it. */
       if (CACHE_RW_ST(cur) != CACHE_ST_REQ) {
         ARTS_ERROR("lock: guid %lu got a write turn it has no request out for "
                    "(word=%llx)",
                    (unsigned long)cache->db_guid, (unsigned long long)cur);
       }
-      uint64_t next = CACHE_MAKE_FULL(1u, CACHE_ST_GRANT, CACHE_RO_ST(cur),
-                                      ARTS_EXCL_NO_TARGET, CACHE_RW_CNT(cur),
-                                      CACHE_RO_CNT(cur)) |
-                      (cur & CACHE_OWNER_LEASED_MASK);
+      uint64_t next = (cur & ~CACHE_RW_ST_FIELD) |
+                      CACHE_RW_ST_AT(CACHE_ST_GRANT) |
+                      CACHE_MIGRATE_TARGET_FIELD;
       if (atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur, next,
                                                 memory_order_acq_rel,
                                                 memory_order_acquire)) {
@@ -324,10 +328,10 @@ static void owner_try_execute(struct arts_db_cache_s *cache, uint64_t word) {
             cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
         /* Only rw_pending: a reader never parks while this rank is resident
          * (the read acquire's owner-bit branch serves it immediately), and
-         * the readers parked on a read request still out were set aside when
-         * this rank became resident: that request's own answer serves them.
-         * A change that removed the read fast path would strand parked
-         * readers here.  The write right never left this rank. */
+         * the readers parked on a read request still out when this rank
+         * became resident were served then, by the migration's DELIVER.  A
+         * change that removed the read fast path would strand parked readers
+         * here.  The write right never left this rank. */
         uint8_t census = arts_db_census_serving(false);
         lock_drain_pending(&cache->rw_pending, cache_owner_parked_rw(cur));
         arts_db_census_served(census);
@@ -370,12 +374,10 @@ static void owner_try_execute(struct arts_db_cache_s *cache, uint64_t word) {
       break;
     }
     uint64_t next =
-        CACHE_MAKE_FULL(0u,
-                        (CACHE_RW_ST(cur) == CACHE_ST_GRANT) ? CACHE_ST_IDLE
-                                                             : CACHE_RW_ST(cur),
-                        CACHE_RO_ST(cur), ARTS_EXCL_NO_TARGET,
-                        CACHE_RW_CNT(cur), CACHE_RO_CNT(cur)) |
-        (cur & CACHE_OWNER_LEASED_MASK); /* preserve ro_granted */
+        (cur &
+         ~(CACHE_OWNER_BIT |
+           ((CACHE_RW_ST(cur) == CACHE_ST_GRANT) ? CACHE_RW_ST_FIELD : 0u))) |
+        CACHE_MIGRATE_TARGET_FIELD;
     if (atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur, next,
                                               memory_order_acq_rel,
                                               memory_order_acquire)) {
@@ -436,8 +438,8 @@ static void owner_serve_readers(struct arts_db_cache_s *cache) {
    *     the gate on the retry rather than be demoted out from under.
    *   - only GRANT -> IDLE: clearing a parked REQ would make the next local
    *     ACQ_RW open a SECOND request, double-counting the home's w.
-   *   - ro_granted preserved: CACHE_MAKE_FULL zeroes it, and losing that token
-   *     strands the home's r.
+   *   - field-wise: only rw_st changes, so ro_granted (losing that token
+   *     strands the home's r) and the destroy's owed survive the demote.
    * The emptiness probe is a relaxed load: every caller reaches it after its
    * own acq_rel RMW of cache_state, the FORWARD that pushed included, and
    * that same-word pairing is what orders a push against the probe.
@@ -446,12 +448,13 @@ static void owner_serve_readers(struct arts_db_cache_s *cache) {
    * ro_serve is a reader the home counted in a read phase whose owner is this
    * rank and forwarded here, and nobody served it; while this thread holds
    * the batch drained below, those counts keep the home in that read phase,
-   * so it forwards no migration: this rank stays resident, rw_st cannot
-   * become GRANT again (only a migration in or a self-grant sets it) and no
-   * writer can go live.  So the gate is judged again on a word read after the
-   * drain, which shows this rank resident: an open gate it shows stays open
-   * until the deliveries, and the batch goes back when a live granted writer
-   * closes it. */
+   * so it forwards no migration and no self-grant: this rank stays resident
+   * and an IDLE rw_st cannot become GRANT again (only a migration in or a
+   * self-grant sets it).  A grant that came back before the drain can still
+   * admit a local writer until the re-judge.  So the gate is judged again on
+   * a word read after the drain, which shows this rank resident: an open gate
+   * it shows stays open until the deliveries, and the batch goes back when a
+   * live granted writer closes it. */
   for (;;) {
     for (;;) {
       uint64_t cur =
@@ -466,11 +469,7 @@ static void owner_serve_readers(struct arts_db_cache_s *cache) {
       if (CACHE_RW_ST(cur) != CACHE_ST_GRANT) {
         break; /* permission already relinquished */
       }
-      uint64_t next =
-          CACHE_MAKE_FULL(CACHE_OWNER(cur), CACHE_ST_IDLE, CACHE_RO_ST(cur),
-                          CACHE_MIGRATE_TARGET(cur), CACHE_RW_CNT(cur),
-                          CACHE_RO_CNT(cur)) |
-          (cur & CACHE_OWNER_LEASED_MASK);
+      uint64_t next = cur & ~CACHE_RW_ST_FIELD;
       if (atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                 next, memory_order_acq_rel,
                                                 memory_order_acquire)) {
@@ -489,6 +488,7 @@ static void owner_serve_readers(struct arts_db_cache_s *cache) {
     if (node == NULL) {
       return;
     }
+    arts_sched_fuzz_point(); /* widen the drain<->re-judge window */
     bool open = false;
     for (;;) {
       uint64_t cur =
@@ -501,11 +501,7 @@ static void owner_serve_readers(struct arts_db_cache_s *cache) {
         open = true;
         break;
       }
-      uint64_t next =
-          CACHE_MAKE_FULL(CACHE_OWNER(cur), CACHE_ST_IDLE, CACHE_RO_ST(cur),
-                          CACHE_MIGRATE_TARGET(cur), CACHE_RW_CNT(cur),
-                          CACHE_RO_CNT(cur)) |
-          (cur & CACHE_OWNER_LEASED_MASK);
+      uint64_t next = cur & ~CACHE_RW_ST_FIELD;
       if (atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                 next, memory_order_acq_rel,
                                                 memory_order_acquire)) {
@@ -642,13 +638,19 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
     /* The requester's cache is the home's descriptor, installed before any
      * rank learned the block's name, on which the request body runs inline.
      * The body can answer the request inline (the write turn this rank grants
-     * itself as the owner, or the answer it gives its own read request as the
-     * owner), dropping the request's count, and run on after it: it runs
-     * under a count of its own.  A descriptor no longer live was retired,
-     * outside the contract, and the request ends the run, as a message
-     * would. */
-    arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
-                    arts_handler_db_excl_request, &args);
+     * itself as the owner, the answer it gives its own read request as the
+     * owner, or GONE at the mark), dropping the request's count, and run on
+     * after it: it runs under a count of its own.  A descriptor no longer
+     * live was retired, outside the contract: a write request ends the run,
+     * as a message would, and a read request is answered GONE to this rank's
+     * own request, as on the wire. */
+    if (mode == DB_MODE_RW) {
+      arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
+                      arts_handler_db_excl_request, &args);
+    } else {
+      arts_db_read_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
+                           arts_handler_db_excl_request, &args, token, 0u);
+    }
     return;
   }
   struct arts_rdzv_landing_s rdzv;
@@ -712,8 +714,8 @@ void arts_send_db_excl_forward(struct arts_db_s *db, unsigned int owner_rank,
      * the home's descriptor, the caller's own, under a count of its own
      * (arts_db_on_self), which stands in for the wire's pin, so the body
      * depends on nothing its caller holds: a migrate to this rank can grant
-     * the write turn and CONFIRM it inline, dropping the write request's count
-     * and, when w returns to zero, the home's. */
+     * the write turn and CONFIRM it inline, dropping the write request's
+     * count. */
     arts_db_on_self(db, "MSG_DB_EXCL_FORWARD", excl_forward_on, &p);
     return;
   }
@@ -775,11 +777,12 @@ void arts_send_db_excl_deliver(unsigned int target_rank, arts_guid_t db_guid,
  * new owner → home: migration complete, an answer naming the home by the
  * token its migration carried.  Self-send (new owner == home) runs the answer
  * inline, on the descriptor the token names, which is this rank's.  Its body
- * never drops the count its caller runs under: it drops the home's count of
- * the write turns it confirms, and its read drain can forward this rank's
- * own read request back to it, whose answer drops that request's count;
- * each caller runs under the count of the write request its own frame just
- * granted (or a count of its own), which it drops after this. */
+ * never drops the count its caller runs under: it runs its actions under a
+ * count of its own, which it drops after them, and its read drain can
+ * forward this rank's own read request back to it, whose answer drops that
+ * request's count; each caller runs under the count of the write request its
+ * own frame just granted (or a count of its own), which it drops after
+ * this. */
 void arts_send_db_excl_confirm(struct arts_db_s *db, uint64_t home_token) {
   arts_guid_t db_guid = db->cache.db_guid;
   unsigned int home_rank = arts_guid_get_rank(db_guid);
@@ -888,11 +891,9 @@ static void excl_recall_on(struct arts_db_s *db) {
     } else {
       return; /* IDLE / GRANT_PURGE — nothing to do */
     }
-    next = CACHE_MAKE_FULL(CACHE_OWNER(cur), CACHE_RW_ST(cur), ro_next,
-                           CACHE_MIGRATE_TARGET(cur), CACHE_RW_CNT(cur),
-                           CACHE_RO_CNT(cur));
-    if (!retire) {
-      next |= (cur & CACHE_OWNER_LEASED_MASK); /* debt still outstanding */
+    next = (cur & ~CACHE_RO_ST_FIELD) | CACHE_RO_ST_AT(ro_next);
+    if (retire) {
+      next &= ~CACHE_OWNER_LEASED_MASK; /* the debt goes with the return */
     }
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
@@ -926,11 +927,16 @@ void arts_send_db_excl_roret(struct arts_db_s *db, uint64_t home_token) {
     excl_roret_on(db);
     return;
   }
+  excl_roret_send(db_guid, home_token);
+}
+
+static void excl_roret_send(arts_guid_t db_guid, uint64_t home_token) {
   struct arts_msg_excl_roret_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_EXCL_RORET);
   p.db_guid = db_guid;
   p.home_token = home_token;
-  arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
+  arts_transport_send_async((int)arts_guid_get_rank(db_guid), (char *)&p,
+                            sizeof(p));
 }
 
 /* ===== arts_handler_db_acquire =========================================
@@ -949,9 +955,9 @@ void arts_send_db_excl_roret(struct arts_db_s *db, uint64_t home_token) {
  *               send — by the time any answer to the request can exist, the
  *               opener's node is already drainable.
  *   PARK        its axis's request is out: park on it.  The transition that
- *               serves it counts it in its CAS (a reader set aside by a
- *               migration, through ro_aside) and waits for
- *               a push that trails it, so it is awaited, never lost. */
+ *               serves it (the request's answer, or for a reader a
+ *               migration's DELIVER) counts it in its CAS and waits for a
+ *               push that trails it, so it is awaited, never lost. */
 void arts_handler_db_acquire(void *item, void *args) {
   struct arts_db_s *db = (struct arts_db_s *)item;
   struct arts_db_acquire_args_s *a = (struct arts_db_acquire_args_s *)args;
@@ -967,8 +973,8 @@ void arts_handler_db_acquire(void *item, void *args) {
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    next = write ? cache_owner_compute_next(cur, CACHE_OP_ACQ_RW, 0u, &act)
-                 : cache_owner_compute_next(cur, CACHE_OP_ACQ_RO, 0u, &act);
+    next = write ? cache_owner_compute_next(cur, CACHE_OP_ACQ_RW, &act)
+                 : cache_owner_compute_next(cur, CACHE_OP_ACQ_RO, &act);
     if (act == CACHE_ACT_LATE) {
       ARTS_ERROR("lock: guid %lu has more %s acquires counted on one rank "
                  "than its cache word can hold (word=%llx)",
@@ -1035,74 +1041,70 @@ void arts_handler_db_acquire(void *item, void *args) {
  * A read FORWARD whose reader is this rank serves it its own read request:
  * an answer, which acts on the descriptor the request's token names.  Any
  * other is a hop: the wire entry resolves the block once and runs
- * excl_forward_on.  A FORWARD that finds no block continues a request whose
- * waiters still wait, so the block was destroyed with an acquire in
- * progress, outside the contract: it ends the run (arts_db_resolve). */
+ * excl_forward_on.  A read FORWARD that finds no block reached an owner the
+ * block's destroy retired since the home took the request in: the request's
+ * count at the home goes back by the FORWARD's home token and the reader is
+ * answered GONE, from the FORWARD's own fields.  A migration that finds no
+ * block was forwarded for a write request pending at the destroy, outside
+ * the contract: it ends the run (arts_db_miss). */
 void arts_handler_db_excl_forward(void *item_v) {
   struct arts_msg_excl_forward_packet_s *p =
       (struct arts_msg_excl_forward_packet_s *)item_v;
-  if ((arts_db_access_mode_t)p->mode == DB_MODE_RO &&
-      p->target == arts_global_rank_id) {
+  bool read = (arts_db_access_mode_t)p->mode == DB_MODE_RO;
+  if (read && p->target == arts_global_rank_id) {
     lock_answer_own_read(arts_db_from_token(p->token, p->db_guid), p->db_guid,
                          p->home_token);
     return;
   }
-  arts_shared_ptr_t db_h = arts_db_resolve(p->db_guid, "MSG_DB_EXCL_FORWARD");
+  arts_shared_ptr_t db_h = arts_route_table_lookup_db(p->db_guid);
+  if (db_h == NULL) {
+    if (!read) {
+      arts_db_miss(p->db_guid, "MSG_DB_EXCL_FORWARD");
+    }
+    excl_roret_send(p->db_guid, p->home_token);
+    arts_send_db_gone(p->target, p->db_guid, p->token, 0u);
+    return;
+  }
   excl_forward_on(arts_shared_get(db_h), p);
   arts_shared_release(&db_h);
 }
 
 /* The home forwarded this rank, the owner its lock word names, this rank's
  * own read request: a request held through the write phase that made this
- * rank the owner.  It is answered here.  Its readers were all set aside
- * when this rank became resident, so the answer takes them back as holders
- * under the owner bit and resumes exactly that many; nothing is queued on
- * ro_serve, no writer is waited for and the write permission is untouched.
- * Then the RO_RETURN gives back the home's count of the request, by the
- * home's token the FORWARD carried, which keeps the home in its read phase
- * until it lands, so the bytes cannot leave this rank meanwhile; a RECALL
- * that arrives later finds the read axis idle.  The CAS closes the read axis:
- * its count goes last.  `db` is the descriptor the request's token names,
- * which that count keeps; on a retired one the answer commits nothing and
- * drops the count. */
+ * rank the owner.  It is answered here.  Its readers are holders under the
+ * owner bit already (the migration's DELIVER that made this rank resident
+ * served them), so the answer serves no one: nothing is queued on ro_serve,
+ * no writer is waited for and the write permission is untouched.  One CAS
+ * closes the read axis and decides on owed, reading no tag: with the
+ * destroy's answer owed (the notice came after this rank's retire) it sends
+ * that answer.  Then the RO_RETURN gives back the home's count of the
+ * request, by the home's token the FORWARD carried, which keeps the home in
+ * its read phase until it lands, so the bytes cannot leave this rank
+ * meanwhile; a RECALL that arrives later finds the read axis idle.  `db` is
+ * the descriptor the request's token names, which that request's count
+ * keeps; the count goes last. */
 static void lock_answer_own_read(struct arts_db_s *db, arts_guid_t db_guid,
                                  uint64_t home_token) {
-  if (arts_db_token_retired(db, db_guid)) {
-    arts_db_axis_drop(db, 1u);
-    return;
-  }
   struct arts_db_cache_s *cache = &db->cache;
-  uint32_t taken = arts_excl_take_readers_aside(cache);
   uint32_t act;
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    next = cache_owner_compute_next(cur, CACHE_OP_OWN_RO, taken, &act);
+    next = cache_owner_compute_next(cur, CACHE_OP_OWN_RO, &act);
     if (act == CACHE_ACT_LATE) {
-      if (taken != 0u && CACHE_RO_ST(cur) == CACHE_ST_REQ &&
-          CACHE_OWNER(cur) == 1u) {
-        ARTS_ERROR("lock: guid %lu has more read acquires counted on one "
-                   "rank than its cache word can hold (word=%llx, set aside "
-                   "%u)",
-                   (unsigned long)cache->db_guid, (unsigned long long)cur,
-                   taken);
-      }
       ARTS_ERROR("lock: guid %lu: the home forwarded this rank its own read "
-                 "request, and this rank is not its owner, has no read "
-                 "request out or set no reader aside for it (word=%llx, set "
-                 "aside %u)",
-                 (unsigned long)cache->db_guid, (unsigned long long)cur, taken);
+                 "request, and this rank is not its owner or has no read "
+                 "request out (word=%llx)",
+                 (unsigned long)cache->db_guid, (unsigned long long)cur);
     }
+    arts_sched_fuzz_point(); /* widen the decision<->CAS window */
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
-  /* The next add needs this rank to become resident again, which takes a
-   * migration away and back; the home migrates nothing until the RO_RETURN
-   * below has landed. */
-  assert(atomic_load_explicit(&cache->ro_aside, memory_order_relaxed) == 0u);
-  uint8_t census = arts_db_census_serving(false);
-  lock_drain_pending(&cache->ro_pending, cache_owner_parked_ro(cur) + taken);
-  arts_db_census_served(census);
+  if (act == CACHE_ACT_RETIRED) {
+    LOCK_NOTICE_OWED_COUNT(-1);
+    arts_send_db_notice_owed(db, db->notice_home_token);
+  }
 #ifdef ARTS_DEBUG_INJECTION
   if (arts_excl_own_read_return_hook != NULL) {
     arts_excl_own_read_return_hook(db_guid);
@@ -1137,9 +1139,8 @@ static void excl_forward_on(void *item_v, void *args_v) {
     do {
       cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
       next =
-          CACHE_MAKE_FULL(CACHE_OWNER(cur), CACHE_RW_ST(cur), CACHE_RO_ST(cur),
-                          p->target, CACHE_RW_CNT(cur), CACHE_RO_CNT(cur)) |
-          (cur & CACHE_OWNER_LEASED_MASK); /* preserve ro_granted */
+          (cur & ~CACHE_MIGRATE_TARGET_FIELD) |
+          (((uint64_t)p->target & CACHE_OWNER_MT_MASK) << CACHE_OWNER_MT_SHIFT);
     } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                     next, memory_order_acq_rel,
                                                     memory_order_acquire));
@@ -1177,17 +1178,21 @@ static void excl_forward_on(void *item_v, void *args_v) {
  * db_size data bytes); size is the byte count.
  *
  *   RW → become owner: install the data, set owner-bit + rw_st=GRANT (CAS),
- *        drain rw_pending (the parked RW writers are secured + ready), send
- *        CONFIRM to home, then owner_try_execute (in case a migrate_target /
- *        ro_serve was already pending — RW chain / RW→RO flip).
- *   RO → install the copy, keep the home's token for the grant's return, set
- *        ro_st=GRANT (CAS), drain ro_pending (the parked RO readers are
- *        secured + ready).
+ *        drain rw_pending (the parked RW writers are secured + ready), then
+ *        the readers parked on the read request if it is out (holders now
+ *        under the owner bit), send CONFIRM to home, then owner_try_execute
+ *        (in case a migrate_target / ro_serve was already pending — RW chain
+ *        / RW→RO flip).
+ *   RO → install the copy, keep the home's token for the grant's return, and
+ *        in one CAS decide on owed and the readers parked on the request:
+ *        serve them, keep the grant, return it at once, or, owed, close the
+ *        request and send the destroy's answer.
  *
  * It acts on the descriptor the token names, which the request's count
- * keeps; on a retired one it commits nothing and drops that count once any
- * bytes in flight have landed.  Data is installed BEFORE the CAS so drained
- * waiters observe it. */
+ * keeps, and the count goes last.  On a retired one a migration commits
+ * nothing and drops that count once any bytes in flight have landed; a read
+ * grant commits whatever the tag shows and decides in its CAS.  Data is
+ * installed BEFORE the CAS so drained waiters observe it. */
 /* Post-arrival tail of the DELIVER handler: the state transition + drains /
  * CONFIRM / return, run once the payload bytes are available.  `data` is the
  * inline same-rank payload; NULL on the one-sided path, whose bytes already
@@ -1226,10 +1231,11 @@ static void lock_deliver_landed_cb(void *arg) {
   struct lock_deliver_landed_ctx_s *ctx =
       (struct lock_deliver_landed_ctx_s *)arg;
   struct arts_db_s *db = ctx->db;
-  if (arts_db_token_retired(db, ctx->db_guid)) {
-    /* Retired before or while the pairing was outstanding: the bytes have
-     * landed in the stable buffer, nothing is admitted or confirmed, and the
-     * count goes only now, after them. */
+  if (ctx->mode == DB_MODE_RW && arts_db_token_retired(db, ctx->db_guid)) {
+    /* A migration retired before or while the pairing was outstanding: the
+     * bytes have landed in the stable buffer, nothing is admitted or
+     * confirmed, and the count goes only now, after them.  A read grant
+     * decides in its commit's CAS. */
     arts_free(ctx);
     arts_db_axis_drop(db, 1u);
     return;
@@ -1261,9 +1267,10 @@ void arts_handler_db_excl_deliver(void *payload, size_t size) {
   excl_deliver_on(arts_db_from_token(p->token, p->db_guid), p, size);
 }
 
-/* The DELIVER's body on the target's descriptor.  On a retired one it commits
- * nothing: a migration that ends there is not confirmed, its write request
- * having been pending at the teardown, which the destroy contract excludes. */
+/* The DELIVER's body on the target's descriptor.  On a retired one a
+ * migration commits nothing: one that ends there is not confirmed, its write
+ * request having been pending at the teardown, which the destroy contract
+ * excludes.  A read grant commits wherever its CAS decides. */
 static void excl_deliver_on(struct arts_db_s *db,
                             const struct arts_msg_excl_deliver_packet_s *p,
                             size_t size) {
@@ -1271,8 +1278,9 @@ static void excl_deliver_on(struct arts_db_s *db,
   const void *data = (const char *)p + sizeof(*p);
   uint64_t data_size = (uint64_t)size - (uint64_t)sizeof(*p);
   bool retired = arts_db_token_retired(db, p->db_guid);
+  bool commits = mode == DB_MODE_RO || !retired;
 
-  if (!retired) {
+  if (commits) {
     /* Hinted first touch: the size may still be unlearned here. */
     arts_db_cache_learn_size(&db->cache, p->data_size);
   }
@@ -1295,7 +1303,7 @@ static void excl_deliver_on(struct arts_db_s *db,
                          lock_deliver_landed_discard, ctx);
     return;
   }
-  if (retired) {
+  if (!commits) {
     arts_db_axis_drop(db, 1u); /* nothing in flight */
     return;
   }
@@ -1328,22 +1336,27 @@ static void lock_deliver_commit(struct arts_db_s *db, arts_guid_t db_guid,
     uint64_t cur, next;
     do {
       cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-      next = cache_owner_compute_next(cur, CACHE_OP_GRANT_RW, 0u, &act);
+      next = cache_owner_compute_next(cur, CACHE_OP_GRANT_RW, &act);
       /* A migration answers this rank's write request. */
       if (act == CACHE_ACT_LATE) {
         ARTS_ERROR("lock: guid %lu got a write grant it has no request out "
                    "for (word=%llx)",
                    (unsigned long)db_guid, (unsigned long long)cur);
       }
+      arts_sched_fuzz_point(); /* widen the decision<->CAS window */
     } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                     next, memory_order_acq_rel,
                                                     memory_order_acquire));
-    /* The readers parked on a read request still out go aside before any
-     * writer is resumed and before the CONFIRM leaves: the answer that
-     * returns them comes back only after the home has processed that
-     * CONFIRM, or after the writers resumed here have released. */
-    arts_excl_set_readers_aside(cache, cache_set_aside(cur));
     lock_drain_pending(&cache->rw_pending, cache_owner_parked_rw(cur));
+    /* The readers parked on the read request, if it is out, are holders under
+     * the owner bit from the CAS on: they run with the writers, before the
+     * CONFIRM leaves, and a migration away waits for them as for the
+     * writers.  The request stays out, covered, until its own answer. */
+    uint32_t covered = cache_owner_parked_ro(cur);
+    if (covered != 0u) {
+      INCREMENT_NUM_DB_READ_COVERED_BY(1);
+      lock_drain_pending(&cache->ro_pending, covered);
+    }
     /* Tell home the migration is complete so it can advance (RW chain / flip).
      */
     arts_send_db_excl_confirm(db, home_token);
@@ -1353,19 +1366,19 @@ static void lock_deliver_commit(struct arts_db_s *db, arts_guid_t db_guid,
   } else {
     /* RO grant: a borrower receives a read-only copy from the owner, another
      * rank (an owner answers its own read request in place).  The one-sided
-     * bytes already sit in the stable buffer, an inline payload installs
-     * here; set ro_st=GRANT + ro_granted (owes one RO_RETURN when its readers
-     * drain), then serve them.  A read grant never meets this rank holding
-     * the write grant or ownership: the home counts this grant in its read
-     * phase until its RO_RETURN, so no write phase -- no migration to this
-     * rank -- can start while it is out.  Meeting either is a grant for no
-     * request: fatal.  Its readers are the ones parked on the request and
-     * the ones a migration set aside meanwhile, taken
-     * once before the CAS that returns them to the count, so the count is at
-     * least one, and a grant marked for return is repaid at the count's zero
-     * edge by the release that reaches it.  The home's token, which that
-     * RO_RETURN echoes, is kept before the CAS that publishes the grant. */
-    uint32_t taken = arts_excl_take_readers_aside(cache);
+     * bytes already sit in the stable buffer, an inline payload installs here.
+     * A read grant never meets this rank holding the write grant or ownership:
+     * the home counts this grant in its read phase until its RO_RETURN, so no
+     * write phase -- no migration to this rank -- can start while it is out.
+     * Meeting either is a grant for no request: fatal.  One CAS decides, the
+     * descriptor's retire tag unread: owed (the descriptor was retired since)
+     * closes the request with nothing admitted, and the frame returns the
+     * grant and sends the destroy's answer; readers parked on the request are
+     * served under the grant (ro_granted: it owes its return, which a grant
+     * marked for return repays at the count's zero edge); with none a grant is
+     * kept, or, marked for return or overtaken by a recall, closes the request
+     * and goes back at once.  The home's token, which a later RO_RETURN
+     * echoes, is kept before the CAS that publishes the grant. */
     bool marked = tag != 0u;
     uint32_t act;
     uint64_t cur, next;
@@ -1375,24 +1388,17 @@ static void lock_deliver_commit(struct arts_db_s *db, arts_guid_t db_guid,
                           memory_order_relaxed);
     do {
       cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-      next = marked ? cache_owner_compute_next(cur, CACHE_OP_GRANT_RO_MARKED,
-                                               taken, &act)
-                    : cache_owner_compute_next(cur, CACHE_OP_GRANT_RO, taken,
-                                               &act);
+      next = marked
+                 ? cache_owner_compute_next(cur, CACHE_OP_GRANT_RO_MARKED, &act)
+                 : cache_owner_compute_next(cur, CACHE_OP_GRANT_RO, &act);
       if (act == CACHE_ACT_LATE) {
         if (CACHE_RW_ST(cur) == CACHE_ST_GRANT || CACHE_OWNER(cur) == 1u) {
           ARTS_ERROR("lock: guid %lu got a read grant while it holds the "
                      "write grant or ownership (word=%llx)",
                      (unsigned long)db_guid, (unsigned long long)cur);
         }
-        if (CACHE_RO_ST(cur) == CACHE_ST_REQ && taken != 0u) {
-          ARTS_ERROR("lock: guid %lu has more read acquires counted on one "
-                     "rank than its cache word can hold (word=%llx, set "
-                     "aside %u)",
-                     (unsigned long)db_guid, (unsigned long long)cur, taken);
-        }
         ARTS_ERROR("lock: guid %lu got a read grant it has no read request "
-                   "out for, or no reader counted (word=%llx)",
+                   "out for (word=%llx)",
                    (unsigned long)db_guid, (unsigned long long)cur);
       }
       if (!installed) {
@@ -1413,17 +1419,27 @@ static void lock_deliver_commit(struct arts_db_s *db, arts_guid_t db_guid,
         }
         installed = true;
       }
+      arts_sched_fuzz_point(); /* widen the decision<->CAS window */
     } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                     next, memory_order_acq_rel,
                                                     memory_order_acquire));
-    /* The next add needs a migration to this rank, which the home starts only
-     * after this grant's RO_RETURN, which waits for the readers drained
-     * here. */
-    assert(atomic_load_explicit(&cache->ro_aside, memory_order_relaxed) ==
-           0u);
-    /* Bytes were installed before the publish above; wake the parked
-     * readers. */
-    lock_drain_pending(&cache->ro_pending, cache_owner_parked_ro(cur) + taken);
+    switch (act) {
+    case CACHE_ACT_DRAIN_RO:
+      /* Bytes were installed before the publish above; wake the parked
+       * readers. */
+      lock_drain_pending(&cache->ro_pending, cache_owner_parked_ro(cur));
+      break;
+    case CACHE_ACT_REL_RO:
+      arts_send_db_excl_roret(db, home_token);
+      break;
+    case CACHE_ACT_RETIRED:
+      LOCK_NOTICE_OWED_COUNT(-1);
+      arts_send_db_notice_owed(db, db->notice_home_token);
+      arts_send_db_excl_roret(db, home_token);
+      break;
+    default:
+      break; /* kept: a later reader of this rank is served by it */
+    }
   }
 
   arts_db_axis_drop(db, 1u);
@@ -1473,7 +1489,7 @@ void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
       return; /* nothing held */
     }
     target = CACHE_MIGRATE_TARGET(cur); /* captured pre-CAS for the ship */
-    next = cache_owner_compute_next(cur, CACHE_OP_REL_RW, 0u, &act);
+    next = cache_owner_compute_next(cur, CACHE_OP_REL_RW, &act);
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
@@ -1514,7 +1530,7 @@ void arts_db_release_ro(struct arts_db_cache_s *cache) {
     if (CACHE_RO_CNT(cur) == 0u) {
       return; /* nothing held */
     }
-    next = cache_owner_compute_next(cur, CACHE_OP_REL_RO, 0u, &act);
+    next = cache_owner_compute_next(cur, CACHE_OP_REL_RO, &act);
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
@@ -1556,7 +1572,7 @@ void arts_db_join_read(struct arts_db_cache_s *cache) {
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
-    next = cache_owner_compute_next(cur, CACHE_OP_ACQ_RO, 0u, &act);
+    next = cache_owner_compute_next(cur, CACHE_OP_ACQ_RO, &act);
     if (act == CACHE_ACT_LATE) {
       ARTS_ERROR("lock: guid %lu has more read acquires counted on one rank "
                  "than its cache word can hold (word=%llx)",
@@ -1572,15 +1588,107 @@ void arts_db_join_read(struct arts_db_cache_s *cache) {
                                                   memory_order_acquire));
 }
 
-/* The destroy tears the home down on arrival.  No release here owes the
+/* ===== the home's marked word ===========================================
+ * The counting step that takes the marked word to zero counts retires the
+ * home (one call), then consumes the round's retire unit.  The round, begun
+ * before the mark, keeps the descriptor across both: its end needs that
+ * unit.  The caller touches the descriptor no more unless it holds a count
+ * of its own. */
+static void lock_retire_at_zero(struct arts_db_s *db) {
+  bool detached = arts_ooo_retire(db->cache.db_guid, db->self_cb);
+  assert(detached && "the marked home's one retire found it installed");
+  (void)detached;
+  arts_db_destroy_finish(db);
+}
+
+/* Each read request of the drained list `node` (from ro_waiters, counted in r)
+ * is held at the marked home: answered GONE, from the node's own fields, with
+ * its counting step on r, the step before the answer.  The step that takes
+ * the word to zero counts can only be the last node's, and it retires the
+ * home; the caller touches the descriptor no more unless it holds a count of
+ * its own. */
+static void lock_gone_held(struct arts_db_s *db, arts_lf_link_t *node) {
+  arts_guid_t db_guid = db->cache.db_guid;
+  while (node != NULL) {
+    arts_lf_link_t *nx =
+        atomic_load_explicit(&node->next, memory_order_relaxed);
+    struct arts_lock_ro_node_s *rn =
+        ARTS_CONTAINER_OF(node, struct arts_lock_ro_node_s, link);
+    unsigned int rank = rn->rank;
+    uint64_t token = rn->token;
+    arts_free(rn);
+    uint32_t action;
+    uint64_t cur, next;
+    do {
+      cur = atomic_load_explicit(&db->lock_state, memory_order_acquire);
+      /* A node on ro_waiters is a read request this word counts. */
+      assert(LOCK_PHASE(cur) == EXCL_PHASE_MARKED && LOCK_R(cur) != 0u);
+      next = lock_owner_compute_next(cur, EXCL_OP_RO_CANCEL, /*new_owner=*/0u,
+                                     &action);
+    } while (!atomic_compare_exchange_weak_explicit(&db->lock_state, &cur, next,
+                                                    memory_order_acq_rel,
+                                                    memory_order_acquire));
+    arts_send_db_gone(rank, db_guid, token, 0u);
+    if (lock_owner_zero_counts(cur, next)) {
+      lock_retire_at_zero(db);
+    }
+    node = nx;
+  }
+}
+
+/* The destroy marks the home's word, and the counting step that takes the
+ * marked word to zero counts retires the home.  No release here owes the
  * home anything it must wait for: the payload legs move owner->owner, a
  * pending migration means a live acquire, which the destroy contract
- * excludes, a CONFIRM that trails the teardown acts on the retired home its
- * token names (its count), and a RO_RETURN that trails it acts on that home
- * too, through its token, kept by the count for the debts until the last
- * grant counted at the teardown has been returned or cancelled. */
+ * excludes, and a CONFIRM or a RO_RETURN that trails the destroy acts on the
+ * marked home its token names, which its unit in w or r keeps installed.
+ *
+ * The frame, on the descriptor it runs under the count of: the destroy round
+ * begins (its count, the frame's unit and the unit of the retire; a round
+ * already open is a second destroy and ends the run), then the mark's CAS;
+ * then the home rank's own cache, under one more unit of the round, which
+ * goes back unless the home rank's read request is out (its closer consumes
+ * it); then one notice per roster rank but this one, each charged before it
+ * leaves; then every read request held on ro_waiters is answered GONE with
+ * its counting step; then the counting step of the read grant the home
+ * rank's own step cancelled; then, when the mark's CAS found zero counts, the
+ * retire; then the frame's unit. */
 void arts_db_destroy_arrived(struct arts_db_s *db) {
-  arts_excl_home_teardown(db, db->cache.db_guid);
+  arts_guid_t guid = db->cache.db_guid;
+  arts_db_destroy_round_begin(db);
+  arts_sched_fuzz_point();
+  uint32_t action;
+  uint64_t cur, next;
+  do {
+    cur = atomic_load_explicit(&db->lock_state, memory_order_acquire);
+    if (LOCK_PHASE(cur) == EXCL_PHASE_MARKED) {
+      arts_db_destroy_second(guid);
+    }
+    next = lock_owner_compute_next(cur, EXCL_OP_TEARDOWN, /*new_owner=*/0u,
+                                   &action);
+  } while (!atomic_compare_exchange_weak_explicit(
+      &db->lock_state, &cur, next, memory_order_acq_rel, memory_order_acquire));
+  uint32_t own_cancelled = 0u;
+  if (!arts_excl_notice_step(db, arts_db_destroy_charge(db), &own_cancelled)) {
+    arts_db_destroy_finish(db);
+  }
+  struct arts_rank_bitset_cursor_s c =
+      arts_rank_bitset_cursor(&db->cached_ranks);
+  unsigned int rank;
+  while (arts_rank_bitset_next(&c, &rank)) {
+    if (rank != arts_global_rank_id) {
+      uint64_t token = arts_db_destroy_charge(db);
+      arts_send_db_cache_destroy(rank, guid, token);
+    }
+  }
+  lock_gone_held(db, arts_lf_stack_drain(&db->ro_waiters));
+  if (own_cancelled != 0u) {
+    arts_excl_answer_cancelled(db);
+  }
+  if (LOCK_W(cur) == 0u && LOCK_R(cur) == 0u) {
+    lock_retire_at_zero(db);
+  }
+  arts_db_destroy_finish(db);
 }
 
 /* ===== Home-side handlers ==============================================
@@ -1670,7 +1778,13 @@ static void lock_owner_home_forward(struct arts_db_s *db, uint32_t action,
      * packet, same shape as SERVE_ONE).  The reader may be the owner the
      * fresh load names: its request was held through the write phase that
      * made it the owner.  That owner answers its own request in place
-     * (lock_answer_own_read). */
+     * (lock_answer_own_read).
+     *
+     * A fresh load that shows the mark (the block's destroy, which keeps
+     * every count) answers every node drained GONE with its counting step,
+     * as the marking frame's own drain does; the push-back's re-load treats
+     * the mark the same way, draining again, since the marking frame's drain
+     * may have run between this frame's drain and its push-back. */
     for (;;) {
       arts_sched_fuzz_point();
       arts_lf_link_t *node = arts_lf_stack_drain(&db->ro_waiters);
@@ -1679,6 +1793,10 @@ static void lock_owner_home_forward(struct arts_db_s *db, uint32_t action,
       }
       uint64_t fresh =
           atomic_load_explicit(&db->lock_state, memory_order_acquire);
+      if (LOCK_PHASE(fresh) == EXCL_PHASE_MARKED) {
+        lock_gone_held(db, node);
+        break;
+      }
       if (LOCK_PHASE(fresh) == EXCL_PHASE_RO) {
         unsigned int serve_owner = LOCK_OWNER(fresh);
         uint32_t tag = (LOCK_W(fresh) > 0u) ? 1u : 0u;
@@ -1704,12 +1822,13 @@ static void lock_owner_home_forward(struct arts_db_s *db, uint32_t action,
         arts_lf_stack_push(&db->ro_waiters, node);
         node = nx;
       }
-      /* Same-word pairing with the flipping frame's drain of ro_waiters
-       * (this function, after the CAS that opens the read phase): either
-       * that drain takes these nodes or this load sees the read phase.  No
-       * fence. */
+      /* Same-word pairing with the drain of ro_waiters by the flipping frame
+       * (this function, after the CAS that opens the read phase) and by the
+       * marking frame (after the mark's CAS): either that drain takes these
+       * nodes or this load sees the read phase or the mark.  No fence. */
       fresh = atomic_load_explicit(&db->lock_state, memory_order_acquire);
-      if (LOCK_PHASE(fresh) != EXCL_PHASE_RO) {
+      if (LOCK_PHASE(fresh) != EXCL_PHASE_RO &&
+          LOCK_PHASE(fresh) != EXCL_PHASE_MARKED) {
         break; /* still held: the flip that ends this write phase serves them */
       }
     }
@@ -1726,7 +1845,9 @@ static void lock_owner_home_forward(struct arts_db_s *db, uint32_t action,
  * drain never forwards a serve for a reader the word does not yet count (see
  * the RO arm).  A write request that finds the lock idle FORWARDs the owner to
  * migrate to the queue front; a read request is served at once in the read-only
- * or idle phase and otherwise held for the eventual flip. */
+ * or idle phase and otherwise held for the eventual flip.  At the marked word
+ * (the block's destroy) a read request is answered GONE, uncounted, and a
+ * write request, an acquire issued after the destroy, ends the run. */
 void arts_handler_db_excl_request(void *item_v, void *args_v) {
   struct arts_db_s *db = (struct arts_db_s *)item_v;
   struct arts_db_excl_request_args_s *a =
@@ -1757,17 +1878,6 @@ void arts_handler_db_excl_request(void *item_v, void *args_v) {
     arts_home_grantreq_queue_push(&db->rw_waiters, requester, &a->rdzv,
                                   ARTS_GRANT_VERSION_NONE, a->token);
     arts_sched_fuzz_point();
-    /* The home's count, held while w is above zero (excl/types.h), is taken
-     * before the CAS that may lift w off zero.  Once that CAS commits,
-     * another frame (a read return's flip, a drain's) can start this
-     * migration, and its CONFIRM can return w to zero and drop the count
-     * before this frame runs again; every write of lock_state is an acq_rel
-     * RMW, so that CONFIRM's CAS reads from this one's release sequence and
-     * the take happens before its drop.  A CAS that did not take w from zero
-     * to one lifted nothing (w was above zero, or the torn word refused the
-     * request and is left as it was): the count goes back, under this
-     * frame's own. */
-    arts_db_axis_take(db);
     do {
       cur = atomic_load_explicit(&db->lock_state, memory_order_acquire);
       next = lock_owner_compute_next(cur, EXCL_OP_RW_ACQ, /*new_owner=*/0u,
@@ -1775,11 +1885,13 @@ void arts_handler_db_excl_request(void *item_v, void *args_v) {
     } while (!atomic_compare_exchange_weak_explicit(&db->lock_state, &cur, next,
                                                     memory_order_acq_rel,
                                                     memory_order_acquire));
-    arts_sched_fuzz_point();
-    bool lifted = LOCK_W(cur) == 0u && LOCK_W(next) == 1u;
-    if (!lifted) {
-      arts_db_axis_drop(db, 1u);
+    if (LOCK_PHASE(cur) == EXCL_PHASE_MARKED) {
+      ARTS_ERROR("lock: data block %lu: a write request from rank %u reached "
+                 "its home after the block's destroy",
+                 (unsigned long)db->cache.db_guid, requester);
     }
+    arts_sched_fuzz_point();
+    bool lifted = LOCK_W(cur) == 0u;
     if (action != EXCL_ACTION_FORWARD_MIGRATE) {
       INCREMENT_NUM_EXCL_QUEUE_WAIT_BY(1);
     }
@@ -1796,8 +1908,7 @@ void arts_handler_db_excl_request(void *item_v, void *args_v) {
      * r++ still in flight, and erasing it would leave that rank with no future
      * edge able to recall it — its grant would be retained forever and the home
      * would never reach r == 0 again.  The edge is the one this frame's own
-     * CAS made: a refused request, whose CAS left a torn word as it was,
-     * makes none, whatever w that word still counts. */
+     * CAS made. */
     if (lifted && LOCK_R(next) > 0u) {
       struct arts_rank_bitset_s *bs = &db->ro_retainers;
       for (unsigned int i = 0; i < bs->nwords; i++) {
@@ -1838,6 +1949,16 @@ void arts_handler_db_excl_request(void *item_v, void *args_v) {
     } while (!atomic_compare_exchange_weak_explicit(&db->lock_state, &cur, next,
                                                     memory_order_acq_rel,
                                                     memory_order_acquire));
+    if (LOCK_PHASE(cur) == EXCL_PHASE_MARKED) {
+      /* Refused by the marked word: answered GONE, uncounted, and judged at
+       * its requester.  Inside the contract the request was covered by its
+       * rank's write permission, whose readers released before the destroy.
+       * To this rank's own request the answer runs inline
+       * (arts_send_db_gone). */
+      arts_free(n);
+      arts_send_db_gone(requester, db->cache.db_guid, a->token, 0u);
+      return;
+    }
     if (action != EXCL_ACTION_FORWARD_SERVE_ONE) {
       INCREMENT_NUM_EXCL_QUEUE_WAIT_BY(1);
     }
@@ -1853,25 +1974,31 @@ void arts_handler_db_excl_request(void *item_v, void *args_v) {
      * are acq_rel RMWs of the one stack head, so either the flip's drain
      * reads the push and finds this node, or the push reads the drain and
      * synchronizes with it and the load finds the phase already read-only
-     * (the read phase, never idle: this request's own count is unserved). */
+     * (the read phase, never idle: this request's own count is unserved), or
+     * the mark, which the marking frame's drain of ro_waiters follows the
+     * same way. */
     arts_sched_fuzz_point();
     arts_lf_stack_push(&db->ro_waiters, &n->link);
     /* RO/idle phase (SERVE_ONE): drain ro_waiters and FORWARD each reader to
      * the freshly-CAS'd owner — this serves the just-pushed node (plus any
      * reader a concurrent request pushed; XCHG drain partitions are disjoint).
      * RW phase (NONE): the node stays held for the RW→RO flip's SERVE_ALL,
-     * unless that flip already ran. */
+     * unless that flip already ran, or the destroy marked the word since this
+     * CAS, whose frame's drain answers the held nodes GONE. */
     if (action == EXCL_ACTION_FORWARD_SERVE_ONE) {
       lock_owner_home_forward(db, EXCL_ACTION_FORWARD_SERVE_ALL, next);
     } else {
-      /* Same-word pairing with the flipping frame's drain of ro_waiters
-       * (lock_owner_home_forward, after the CAS that opens the read phase):
-       * either that drain takes this node or this load sees the read phase.
-       * No fence. */
+      /* Same-word pairing with the drain of ro_waiters by the flipping frame
+       * (lock_owner_home_forward, after the CAS that opens the read phase)
+       * and by the marking frame (after the mark's CAS): either that drain
+       * takes this node or this load sees the read phase or the mark, and the
+       * serve-all drain then forwards the node or answers it GONE.  No
+       * fence. */
       arts_sched_fuzz_point();
       uint64_t fresh =
           atomic_load_explicit(&db->lock_state, memory_order_acquire);
-      if (LOCK_PHASE(fresh) == EXCL_PHASE_RO) {
+      if (LOCK_PHASE(fresh) == EXCL_PHASE_RO ||
+          LOCK_PHASE(fresh) == EXCL_PHASE_MARKED) {
         lock_owner_home_forward(db, EXCL_ACTION_FORWARD_SERVE_ALL, fresh);
       }
     }
@@ -1895,32 +2022,31 @@ void arts_handler_db_excl_confirm(void *item_v) {
  * w-- + next phase + action in ONE CAS.  Dispatch: MIGRATE → next RW migrate;
  * SERVE_ALL → RW→RO flip drain.
  *
- * The home's count, held while w is above zero, keeps the descriptor, which
- * a CONFIRM can legally reach after the block's teardown retired it:
- * one is sent once the new owner's writers are ready, and they may run,
- * release and have the block destroyed before it lands.  On a retired home
- * the CONFIRM takes the counting step (w--) and pops, forwards and serves
- * nothing: a read request held there was pending at the destroy, which the
- * contract excludes, and the home's teardown frees its node.  Either way the
- * CONFIRM whose CAS returns w to zero drops the count, last. */
+ * The CONFIRM's unit in w keeps the home installed until its CAS: the
+ * counting step that retires a marked home needs w at zero.  Its actions
+ * after the CAS run under a count the CONFIRM takes before it (a serve-all
+ * drain can meet the mark and answer the held reads GONE, whose last
+ * counting step may retire the home while this frame still drains), dropped
+ * after them.  On the marked word the CONFIRM takes the counting step (w--)
+ * and the pop, and forwards and serves nothing: a read request held there
+ * the marking frame's drain answered GONE; the step that takes the marked
+ * word to zero counts retires the home. */
 static void excl_confirm_answer(uint64_t home_token, arts_guid_t db_guid,
                                 unsigned int new_owner) {
   struct arts_db_s *db = arts_db_from_token(home_token, db_guid);
-  bool retired = arts_db_token_retired(db, db_guid);
-  if (!retired) {
-    /* pop the confirming requester off the RW queue (it was the migrate
-     * target).  front must equal new_owner (the home FORWARDed migrate to
-     * the queue front, and CONFIRM comes only from that owner).  The target
-     * was pushed before the FORWARD that made it one, and only its own
-     * CONFIRM pops it, so the queue is never empty here; an empty one means
-     * w is zero, whose decrement below borrows from the fields above it. */
-    unsigned int front;
-    bool popped =
-        arts_home_grantreq_queue_pop(&db->rw_waiters, &front, NULL, NULL, NULL);
-    assert(popped && "a CONFIRM found no migrate target queued");
-    (void)popped;
-    (void)front;
-  }
+  arts_db_axis_take(db);
+  /* pop the confirming requester off the RW queue (it was the migrate
+   * target).  front must equal new_owner (the home FORWARDed migrate to the
+   * queue front, and CONFIRM comes only from that owner).  The target was
+   * pushed before the FORWARD that made it one, and only its own CONFIRM
+   * pops it, so the queue is never empty here; an empty one means w is zero,
+   * whose decrement below borrows from the fields above it. */
+  unsigned int front;
+  bool popped =
+      arts_home_grantreq_queue_pop(&db->rw_waiters, &front, NULL, NULL, NULL);
+  assert(popped && "a CONFIRM found no migrate target queued");
+  (void)popped;
+  (void)front;
 
   uint32_t action;
   uint64_t cur, next;
@@ -1932,12 +2058,14 @@ static void excl_confirm_answer(uint64_t home_token, arts_guid_t db_guid,
     next = lock_owner_compute_next(cur, EXCL_OP_CONFIRM, new_owner, &action);
   } while (!atomic_compare_exchange_weak_explicit(
       &db->lock_state, &cur, next, memory_order_acq_rel, memory_order_acquire));
-  if (!retired) {
+  if (LOCK_PHASE(cur) == EXCL_PHASE_MARKED) {
+    if (lock_owner_zero_counts(cur, next)) {
+      lock_retire_at_zero(db);
+    }
+  } else {
     lock_owner_home_forward(db, action, next);
   }
-  if (LOCK_W(next) == 0u) {
-    arts_db_axis_drop(db, 1u);
-  }
+  arts_db_axis_drop(db, 1u);
 }
 
 /* ===== arts_handler_db_excl_roret ======================================
@@ -1945,7 +2073,7 @@ static void excl_confirm_answer(uint64_t home_token, arts_guid_t db_guid,
  * (arts_msg_excl_roret_packet_s *); the returning reader is
  * packet->header.rank (informational — RO accounting is rank-agnostic).  It
  * acts on the descriptor the home token names, with no lookup: the returned
- * grant's unit in r keeps it, whether the home is live or torn down. */
+ * grant's unit in r keeps it installed, whether its word is marked or not. */
 void arts_handler_db_excl_roret(void *item_v) {
   struct arts_msg_excl_roret_packet_s *p =
       (struct arts_msg_excl_roret_packet_s *)item_v;
@@ -1954,12 +2082,11 @@ void arts_handler_db_excl_roret(void *item_v) {
 
 /* CAS lock_owner_compute_next(RO_RET) — r--; on r→0 with RW waiting, flip
  * phase to RW and MIGRATE to the next RW waiter (RO→RW flip).  Dispatch the
- * action.  On a torn word the CAS takes the counting step alone (no action),
- * and the frame whose CAS takes the torn word's r to zero drops the count for
- * the debts, its last access.  The drop is decided on the committed word,
- * never on the descriptor's retire: a return whose CAS lands between the
- * retire and the torn CAS takes the live row, and the torn CAS sees the r it
- * left. */
+ * action.  On the marked word the CAS takes the counting step alone (no
+ * action), and the step whose CAS takes the marked word to zero counts
+ * retires the home, its last access.  The decision is the committed word's:
+ * a return whose CAS lands before the mark takes the live row, and the mark
+ * keeps the r it left. */
 static void excl_roret_on(struct arts_db_s *db) {
   uint32_t action;
   uint64_t cur, next;
@@ -1974,66 +2101,117 @@ static void excl_roret_on(struct arts_db_s *db) {
         lock_owner_compute_next(cur, EXCL_OP_RO_RET, /*new_owner=*/0u, &action);
   } while (!atomic_compare_exchange_weak_explicit(
       &db->lock_state, &cur, next, memory_order_acq_rel, memory_order_acquire));
-  lock_owner_home_forward(db, action, next);
-  if (lock_owner_drops_debts(cur, next)) {
-    arts_db_axis_drop(db, 1u);
+  if (LOCK_PHASE(cur) == EXCL_PHASE_MARKED) {
+    if (lock_owner_zero_counts(cur, next)) {
+      lock_retire_at_zero(db);
+    }
+    return;
   }
+  lock_owner_home_forward(db, action, next);
 }
 
-/* ===== the RETAIN steps of the home's teardown =========================
- * The frame whose retire detached the home runs them between the round's
- * begin and its walk; see excl/types.h (the RETAIN lock_state) for the count
- * for the debts they take. */
+/* ===== the destroy's notice, GONE, and a cancelled grant's step ==========
+ * A read request may still be out when its block's destroy reaches this
+ * rank: covered by this rank's write permission, whose readers released
+ * before the destroy, it may be held at the home, on its way to the owner, or
+ * still to be answered by this rank as the owner.  The notice then defers its
+ * answer to the request's closer, and a request that reaches the marked word
+ * or no block is answered GONE. */
 
-uint32_t arts_excl_cancel_read_grant(struct arts_db_cache_s *cache) {
-  /* A debt appears only through a read DELIVER's commit, none of which is in
-   * flight at a legal destroy, so deciding "no grant" on this load misses
-   * nothing a CAS would catch; a commit after it is a read request pending at
-   * the destroy, which is not cancelled. */
+bool arts_excl_notice_step(struct arts_db_s *db, uint64_t home_token,
+                           uint32_t *cancelled) {
+  struct arts_db_cache_s *cache = &db->cache;
+  db->notice_home_token = home_token;
+  arts_sched_fuzz_point(); /* widen the retire<->decision window */
+  /* With the read axis idle the step decides on its acquire load and writes
+   * nothing.  That load cannot read the axis idle while a request is out:
+   * the only step from idle to a request out is a reader's opening CAS
+   * (arts_handler_db_acquire), which a notice inside the destroy contract is
+   * ordered after, and no closer opens a request.  Nor can it read it idle
+   * while this rank holds a read grant: a grant goes back to idle only by a
+   * CAS, which the loop below re-reads. */
+  uint32_t act;
   uint64_t cur =
       atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+  uint64_t next;
   for (;;) {
-    uint32_t act;
-    uint64_t next = cache_owner_compute_next(cur, CACHE_OP_CANCEL, 0u, &act);
-    if (act == CACHE_ACT_NONE) {
-      return 0u;
-    }
+    next = cache_owner_compute_next(cur, CACHE_OP_NOTICE, &act);
     if (act == CACHE_ACT_LATE) {
+      if (CACHE_OWED(cur) != 0u) {
+        ARTS_ERROR("lock: guid %lu was told of its destroy twice (word=%llx)",
+                   (unsigned long)cache->db_guid, (unsigned long long)cur);
+      }
       ARTS_ERROR("lock: guid %lu holds a read grant that owes the home no "
                  "return (word=%llx)",
                  (unsigned long)cache->db_guid, (unsigned long long)cur);
     }
+    if (next == cur) {
+      break;
+    }
+    arts_sched_fuzz_point(); /* widen the decision<->CAS window */
     if (atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur, next,
                                               memory_order_acq_rel,
                                               memory_order_acquire)) {
-      return 1u;
+      break;
     }
+  }
+  *cancelled = (act == CACHE_ACT_CANCELLED) ? 1u : 0u;
+  if (act != CACHE_ACT_DEFER) {
+    return false;
+  }
+  LOCK_NOTICE_OWED_COUNT(1);
+  INCREMENT_NUM_DB_NOTICE_DEFERRED_BY(1);
+  return true;
+}
+
+void arts_excl_notice_serves(struct arts_db_s *db) {
+  struct arts_db_cache_s *cache = &db->cache;
+  arts_lf_link_t *node = arts_lf_stack_drain(&cache->ro_serve);
+  while (node != NULL) {
+    arts_lf_link_t *nx =
+        atomic_load_explicit(&node->next, memory_order_relaxed);
+    struct arts_lock_ro_serve_node_s *rn =
+        ARTS_CONTAINER_OF(node, struct arts_lock_ro_serve_node_s, link);
+    arts_send_db_gone(rn->rank, cache->db_guid, rn->token, 0u);
+    arts_send_db_excl_roret(db, rn->home_token);
+    arts_free(rn);
+    node = nx;
   }
 }
 
-uint32_t arts_excl_teardown_tear(struct arts_db_s *db) {
-  uint32_t own = arts_excl_cancel_read_grant(&db->cache);
-  /* The count for the debts, taken before the CAS that lets another frame
-   * drop it: every drop is a CAS of lock_state reading from the torn CAS's
-   * release sequence. */
-  arts_db_axis_take(db);
-  arts_sched_fuzz_point();
-  uint32_t action;
+/* GONE, an answer: this rank's read request met the marked word at its home,
+ * found no block there, or its forward found no block at a retired owner.
+ * It reads no tag: one CAS closes the request and decides from its
+ * pre-image.  Readers parked on the request (at an owner the count is
+ * holders) end the run naming the block, and an answer the destroy owes goes,
+ * with the token the notice stored before its CAS, which this CAS reads from.
+ * No landing is ended: the request's is this rank's stable buffer.  Runs
+ * under the read request's count, which it drops at its end. */
+void arts_handler_db_gone(const struct arts_msg_gone_packet_s *p) {
+  struct arts_db_s *db = arts_db_from_token(p->token, p->db_guid);
+  struct arts_db_cache_s *cache = &db->cache;
+  uint32_t act;
   uint64_t cur, next;
   do {
-    cur = atomic_load_explicit(&db->lock_state, memory_order_acquire);
-    /* Only the frame that won the retire tears the word. */
-    assert(LOCK_PHASE(cur) != EXCL_PHASE_TORN);
-    next = lock_owner_compute_next(cur, EXCL_OP_TEARDOWN, /*new_owner=*/0u,
-                                   &action);
-  } while (!atomic_compare_exchange_weak_explicit(
-      &db->lock_state, &cur, next, memory_order_acq_rel, memory_order_acquire));
-  if (LOCK_R(next) == 0u) {
-    /* No grant owed: never the descriptor's last count, which the frame's
-     * and the round's outlast. */
-    arts_db_axis_drop(db, 1u);
+    cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+    next = cache_owner_compute_next(cur, CACHE_OP_GONE, &act);
+    if (act == CACHE_ACT_LATE) {
+      ARTS_ERROR("lock: guid %lu got GONE with no read request out "
+                 "(word=%llx)",
+                 (unsigned long)p->db_guid, (unsigned long long)cur);
+    }
+    arts_sched_fuzz_point(); /* widen the decision<->CAS window */
+  } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
+                                                  next, memory_order_acq_rel,
+                                                  memory_order_acquire));
+  if (cache_owner_parked_ro(cur) != 0u) {
+    arts_db_gone_parked(p->db_guid);
   }
-  return own;
+  if (act == CACHE_ACT_RETIRED) {
+    LOCK_NOTICE_OWED_COUNT(-1);
+    arts_send_db_notice_owed(db, db->notice_home_token);
+  }
+  arts_db_axis_drop(db, 1u);
 }
 
 void arts_excl_answer_cancelled(struct arts_db_s *db) {
@@ -2043,16 +2221,16 @@ void arts_excl_answer_cancelled(struct arts_db_s *db) {
     cur = atomic_load_explicit(&db->lock_state, memory_order_acquire);
     /* The cancelled grant is counted in r until this step. */
     assert(LOCK_R(cur) != 0u);
-    if (LOCK_PHASE(cur) != EXCL_PHASE_TORN) {
+    if (LOCK_PHASE(cur) != EXCL_PHASE_MARKED) {
       ARTS_ERROR("lock: guid %lu: a destroy answer reports a cancelled read "
-                 "grant to a home whose word is not torn (word=%llx)",
+                 "grant to a home whose word is not marked (word=%llx)",
                  (unsigned long)db->cache.db_guid, (unsigned long long)cur);
     }
     next = lock_owner_compute_next(cur, EXCL_OP_RO_CANCEL, /*new_owner=*/0u,
                                    &action);
   } while (!atomic_compare_exchange_weak_explicit(
       &db->lock_state, &cur, next, memory_order_acq_rel, memory_order_acquire));
-  if (lock_owner_drops_debts(cur, next)) {
-    arts_db_axis_drop(db, 1u);
+  if (lock_owner_zero_counts(cur, next)) {
+    lock_retire_at_zero(db);
   }
 }

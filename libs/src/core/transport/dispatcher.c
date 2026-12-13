@@ -61,8 +61,8 @@
 #include "arts/utils/malloc.h"
 #include "arts/utils/shared.h" /* arts_shared_get / arts_shared_release */
 
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
 /* The resolution of a read request or a hop of one: a block found gone is
  * answered GONE to the requester, echoing its token and its landing's cookie
  * (0 on EXCL), and the requester judges it; NULL then, and no body runs. */
@@ -184,10 +184,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * the descriptor, held across the call; a block found gone is a message
    * the program sent for a block it had destroyed, and arts_db_miss ends the
    * run naming the block and the message.  Three keep a miss of their own:
-   * CACHE_DESTROY answers it, EXCL·RETAIN's RECALL drops it, and on VAL, INV
-   * and EXCL·PURGE a read request, or on VAL and INV a hop of one, answers it
-   * GONE (resolve_read), which the requester judges.  The answers resolve
-   * nothing.
+   * CACHE_DESTROY answers it, EXCL·RETAIN's RECALL drops it, and a read
+   * request, or on VAL, INV and EXCL·RETAIN a hop of one, answers it GONE
+   * (resolve_read; EXCL·RETAIN's read FORWARD in its own entry), which the
+   * requester judges.  The answers resolve nothing.
    *
    * GRANT_REQUEST: shared by the arms with a migrating grant (VAL, INV)
    * under both read sources, but EXCL has no such concept.  Fatal in
@@ -411,10 +411,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_msg_cache_destroy_packet_s *pack =
         (struct arts_msg_cache_destroy_packet_s *)(packet);
     /* One pinned lookup: a hit retires this rank's cache (parked acquirers
-     * are freed with it, never resumed) and answers, on VAL, INV and
-     * EXCL·PURGE once this rank's read request for the block closes when one
-     * is out; a miss answers all the same, since the home's round owes a unit
-     * for every notice. */
+     * are freed with it, never resumed) and answers, on every arm but FLUSH
+     * once this rank's read request for the block closes when one is out; a
+     * miss answers all the same, since the home's round owes a unit for
+     * every notice. */
     struct arts_db_cache_destroy_args_s args = {
         .db_guid = pack->db_guid,
         .home_token = pack->home_token,
@@ -430,9 +430,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     struct arts_msg_cache_destroy_ack_packet_s *pack =
         (struct arts_msg_cache_destroy_ack_packet_s *)(packet);
     /* An answer: no lookup; the home's descriptor is the token's, which the
-     * unit this answer consumes keeps (the home's slot is empty by now).
-     * Under EXCL·RETAIN it also reports the read grants its notice
-     * cancelled. */
+     * unit this answer consumes keeps (the home's slot is empty by now, but
+     * an EXCL·RETAIN home stays installed, marked, until its last count is
+     * answered); there it also reports the read grants the notice cancelled. */
     struct arts_db_cache_destroy_args_s args = {
         .db_guid = pack->db_guid,
         .home_token = pack->home_token,
@@ -444,19 +444,12 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     arts_handler_db_cache_destroy_ack(&args);
     break;
   }
-  /* GONE: the answer to a read request of VAL, INV or EXCL·PURGE, or on VAL
-   * and INV a hop of one, that found no block.  EXCL·RETAIN sends none and
-   * refuses it; FLUSH refuses it with its other rounds, below. */
+  /* GONE: the answer to a read request, or on VAL, INV and EXCL·RETAIN a hop
+   * of one, that found no block (on EXCL also the marked or torn-down word).
+   * FLUSH refuses it with its other rounds, below. */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm has none of these rounds. */
-#elif defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-  case MSG_DB_GONE: {
-    ARTS_ERROR("EXCL build received GONE from rank %u — this protocol "
-               "answers no read request GONE; binary mode mismatch?",
-               packet->rank);
-    break;
-  }
-#else /* VAL, INV, EXCL·PURGE */
+#else  /* VAL, INV, EXCL */
   case MSG_DB_GONE: {
     ARTS_DEBUG("Coh GONE Received");
     /* An answer, on the requester's descriptor the token names. */
@@ -832,7 +825,6 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                  .txid = pack->rdzv.txid},
         .token = pack->token,
     };
-#ifdef ARTS_RETENTION_PURGE
     /* A read request that finds no block is answered GONE to its requester,
      * echoing its token; a write request's miss ends the run. */
     arts_shared_ptr_t h =
@@ -843,12 +835,6 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
       arts_handler_db_excl_request(arts_shared_get(h), &args);
       arts_shared_release(&h);
     }
-#else
-    arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_EXCL_REQUEST");
-    arts_handler_db_excl_request(arts_shared_get(h), &args);
-    arts_shared_release(&h);
-#endif
     break;
   }
 #ifdef ARTS_RETENTION_PURGE
@@ -894,13 +880,15 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #ifdef ARTS_RETENTION_RETAIN
   /* RETAIN-only: async migration/serve protocol, each handler called on the
    * packet.  FORWARD and RECALL resolve the block once where they arrive (a
-   * FORWARD is a hop, whose miss ends the run; a RECALL unsolicited, whose
-   * miss is dropped).  DELIVER, CONFIRM, RORET and the
-   * FORWARD that serves this rank its own read request are answers and act on
-   * the descriptor their token names: the requester's, or for CONFIRM and
-   * RORET the home's.  The home's count, held while w is above zero, keeps it
-   * however late a CONFIRM lands, and a read grant's unit in r however late
-   * its RORET lands, the home's teardown included. */
+   * FORWARD is a hop, whose miss answers a read GONE and ends the run on a
+   * migration; a RECALL unsolicited, whose miss is dropped).  DELIVER,
+   * CONFIRM, RORET and the FORWARD that serves this rank its own read request
+   * are answers and act on the descriptor their token names: the requester's,
+   * or for CONFIRM and RORET the home's.  A migration's unit in w keeps the
+   * home installed however late its CONFIRM lands, and a read grant's unit in
+   * r however late its RORET lands, the block's destroy included: the destroy
+   * marks the word and keeps its counts, and the home's retire waits for them
+   * all. */
   case MSG_DB_EXCL_FORWARD: {
     ARTS_DEBUG("Coh EXCL_FORWARD Received");
     arts_handler_db_excl_forward((void *)packet);

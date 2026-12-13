@@ -98,8 +98,8 @@ static struct arts_db_retired_home_s **retired_home_own_list(void) {
   return &g_retired_lists[t];
 }
 
-/* By the frame that won the retire, under its entry and round counts, before
- * its first notice. */
+/* By the frame that begins the round, under its entry and round counts,
+ * before its first notice. */
 static void retired_home_register(struct arts_db_s *db) {
   struct arts_db_retired_home_s **head = retired_home_own_list();
   retired_home_prune_list(head);
@@ -252,13 +252,13 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
     return;
   }
   /* The round's end gives the block's name back.  This step read every
-   * earlier unit, and each rank of the round retired its copy before its
-   * unit (the home before due's first unit, a roster rank before its
-   * answer), so every retire under the name happens-before the give and,
-   * through the allocator, the name's next issue.  The name is read before
-   * the drop, which can be the descriptor's last use, and given before
-   * destroy_round_ended, the release that publishes the round's end where
-   * ARTS_DEBUG_LANDING_BALANCE counts the rounds. */
+   * earlier unit, and each rank retired its copy before a unit of its own
+   * (the home before due's first unit or, where the retire has a unit,
+   * before that one; a roster rank before its answer), so every retire
+   * under the name happens-before the give and, through the allocator, the
+   * name's next issue.  The name is read before the drop, which can be the
+   * descriptor's last use, and given before destroy_round_ended, which
+   * publishes the end where ARTS_DEBUG_LANDING_BALANCE counts the rounds. */
   assert(db->db_type == ARTS_DB && "a destroy round is a coherent block's");
   destroy_end_arm_step(db);
   arts_guid_t name = db->cache.db_guid;
@@ -268,8 +268,9 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
 }
 
 /* An answer's step for the read grants its notice cancelled, before its
- * unit's step: EXCL·RETAIN's step on r, which the unit it has yet to consume
- * covers; no other arm's notice cancels anything. */
+ * unit's step: EXCL·RETAIN's step on the marked word's r, which the unit it
+ * has yet to consume covers, and which retires the home when it takes the
+ * word to zero counts; no other arm's notice cancels anything. */
 static inline void destroy_answer_arm_step(struct arts_db_s *db,
                                            uint32_t cancelled) {
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
@@ -325,3 +326,37 @@ void arts_db_retired_home_sweep(struct arts_db_s *db,
     acc->tenure_pins++;
   }
 }
+
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+/* ===== EXCL·RETAIN's round, begun before the mark ======================
+ * The home is retired by the counting step that takes its marked word to
+ * zero counts, so the round begins before the mark's CAS with a unit for the
+ * frame and one for that retire.  The begin is the one CAS of due from 0: a
+ * round already open (a second destroy, which a live descriptor still
+ * resolves) fails it and ends the run. */
+void arts_db_destroy_second(arts_guid_t db_guid) {
+  ARTS_ERROR("data block %lu: a second destroy of the block, on rank %u",
+             (unsigned long)db_guid, arts_global_rank_id);
+}
+
+void arts_db_destroy_round_begin(struct arts_db_s *db) {
+  uint32_t none = 0u;
+  /* Relaxed on both halves: every other write of due is an acq_rel RMW that
+   * follows the begin through the mark, a notice's delivery or the owed bit. */
+  if (!atomic_compare_exchange_strong_explicit(&db->destroy_round.due, &none,
+                                               2u, memory_order_relaxed,
+                                               memory_order_relaxed)) {
+    arts_db_destroy_second(db->cache.db_guid);
+  }
+  /* The round's count, under the count the frame runs under. */
+  arts_db_axis_take(db);
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+  retired_home_register(db);
+#endif
+#ifdef ARTS_DEBUG_LANDING_BALANCE
+  (void)atomic_fetch_add_explicit(&g_rounds_outstanding, 1,
+                                  memory_order_relaxed);
+  (void)atomic_fetch_add_explicit(&g_rounds_started, 1u, memory_order_release);
+#endif
+}
+#endif

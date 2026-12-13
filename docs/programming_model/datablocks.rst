@@ -304,21 +304,27 @@ when the destroy is issued: the runtime need not serve it, and it may never
 complete, and one issued after the destroy finds no block, or, once the
 name names a later block, finds that block.  A block is destroyed once: a
 second destroy of it is a program error too, and one that finds the block gone
-ends the run with an error naming the block, or, once the name names a later
-block, destroys that block.  After a block's destroy every word of it names
-nothing defined (see :doc:`guids`, "Reuse and generations").
+ends the run with an error naming the block (under EXCL with ``RETAIN`` so does
+one that finds the home still installed, marked), or, once the name names a
+later block, destroys that block.  After a block's destroy every word of it
+names nothing defined (see :doc:`guids`, "Reuse and generations").
 
 The destroy is fire-and-forget for its caller: the call returns without
 waiting for the block's teardown, and nothing the caller does afterwards
 depends on it.  The home tears the block down and runs a round of its own:
 it retires its descriptor, which returns the block's route slot, and notifies
 every rank on the block's roster, and a rank's copy is retired when its notice
-lands.  Each notified rank answers its notice once, whether or not it still
-holds a descriptor of the block, so a notice that finds the slot empty (a copy
-retired some other way) is answered all the same.  The round ends when the
-home has consumed every answer, and the block's name then returns to its size
-class, which may issue it for a later block (a GPU kind's name is never
-returned); every arm runs this one round.  The home's
+lands.  Under EXCL the home marks its lock word at the destroy and retires its
+descriptor only once nothing the word counts is still owed (under PURGE the
+releases of the turns it granted; under RETAIN the confirmations of its
+migrations and the returns of its read grants, where the round also begins
+before the mark and notifies the roster while the word is marked).  Each
+notified rank answers its notice once, whether or not it still holds a
+descriptor of the block, so a notice that finds the slot empty (a copy retired
+some other way) is answered all the same.  The round ends when the home has
+consumed every answer (under RETAIN also after the retire), and the block's
+name then returns to its size class, which may issue it for a later block (a
+GPU kind's name is never returned); every arm runs this one round.  The home's
 descriptor is freed at its last reference: the round holds one until it ends,
 and a dispatch frame or a protocol exchange that outlived the destroy (a
 grant's confirmation, an invalidation round) can hold one after that.  The
@@ -328,15 +334,13 @@ transfer of the payload holds the buffer until its local completion.  The
 slot's return, the round's end, the descriptor's last reference and the
 buffer's are distinct events, and a run that ends while a round is open keeps
 its home, and its name, to the process exit.  A release message sent before the
-destroy may still reach the home after it, since nothing orders the delivery
-of the two messages; the runtime absorbs it.
-No write request can follow a legal destroy, under any coherence protocol,
-and no read request but one of VAL's, of INV's and of EXCL's under the PURGE
-retention:
-a write request's writers wait for its grant and a read request's readers for
-its own answer, so either is out only while an acquisition is pending.  Under
-VAL, under INV and under EXCL with PURGE, the arrival of a node's write
-permission serves the readers parked on the node's read request, which then
-stays out with nobody waiting on it until its own answer closes it, so a
-legal destroy can meet it.  The runtime closes such a request with no error,
-and the node's answer to the destroy follows its close.
+destroy may still reach the home after it, since nothing orders the delivery of
+the two messages; the runtime absorbs it.  No write request can follow a legal
+destroy, under any coherence protocol, and no read request but one of VAL's, of
+INV's and of EXCL's: a write request's writers wait for its grant and a read
+request's readers for its own answer, so either is out only while an
+acquisition is pending.  Under VAL, under INV and under EXCL, the arrival of a
+node's write permission serves the readers parked on the node's read request,
+which then stays out with nobody waiting on it until its own answer closes it,
+so a legal destroy can meet it.  The runtime closes such a request with no
+error, and the node's answer to the destroy follows its close.

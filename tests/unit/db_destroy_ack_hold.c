@@ -18,16 +18,20 @@
  * reached it, retired its descriptor and its answer is held; it then
  * satisfies an event on H.  The task on H that this event fires waits for
  * the successor's record (a destroy that waited for its round would never
- * let the successor run, and the run fails 20 s later) and then checks that
- * the block is no longer installed there and, where the build counts destroy
- * rounds (ARTS_DEBUG_LANDING_BALANCE), that H started one round and that it
- * is the one outstanding.  One chain of tasks carries a round, so none is
- * left running when a round, or the run, ends; no task pins the descriptor
- * to watch it.
+ * let the successor run, and the run fails 20 s later) and then checks the
+ * block's home and, where the build counts destroy rounds
+ * (ARTS_DEBUG_LANDING_BALANCE), that H started one round and that it is the
+ * one outstanding.  The home is no longer installed, but under EXCL·RETAIN:
+ * there P's read grant, which its notice cancelled, keeps a count on the
+ * marked word until P's held answer reports it, and the marked home stays
+ * installed until that answer takes its last count and retires it.  One chain
+ * of tasks carries a round, so none is left running when a round, or the run,
+ * ends; no task pins the descriptor to watch it.
  *
  *   release  two rounds, (H, P) = (0, 1) then (1, 0).  After H's checks a
  *            task on P opens P's hold; where the build counts destroy rounds,
- *            H then polls until its round ended, having started exactly one.
+ *            H then polls until its round ended, having started exactly one,
+ *            and requires its home no longer installed.
  *            Where the build counts the descriptors a rank ended
  *            (ARTS_DEBUG_DB_QUARANTINE), P's poll also waits until P ended
  *            exactly one descriptor since its reader began, its descriptor of
@@ -209,6 +213,14 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)edt_on(settle, arts_get_current_rank(), P_COUNT, pv, 0, NULL_GUID);
     return;
   }
+  /* The round ended after the home's retire: the home is gone. */
+  if (installed((arts_guid_t)paramv[P_BLOCK])) {
+    arts_printf("FAIL: db_destroy_ack_hold round %lu: home %u's round ended "
+                "with the block still installed\n",
+                (unsigned long)paramv[P_ROUND], arts_get_current_rank());
+    fail_and_end();
+    return;
+  }
 #endif
 #ifdef ARTS_DEBUG_DB_QUARANTINE
   /* The home's descriptor is the one this rank ends after its checks: it
@@ -305,12 +317,23 @@ static void check(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   bool ok = true;
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+  /* The peer's cancelled grant, which its held answer reports, is still a
+   * count on the marked word, so the home stays installed. */
+  if (!installed(g)) {
+    arts_printf("FAIL: db_destroy_ack_hold %s round %u: the marked home went "
+                "while its peer's cancelled grant is still counted\n",
+                g_mode_name[mode], round);
+    ok = false;
+  }
+#else
   if (installed(g)) {
     arts_printf("FAIL: db_destroy_ack_hold %s round %u: the destroyed block "
                 "is still installed on its home\n",
                 g_mode_name[mode], round);
     ok = false;
   }
+#endif
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   uint64_t started = arts_db_destroy_rounds_started();
   int64_t open = arts_db_destroy_rounds_outstanding();

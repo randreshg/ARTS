@@ -308,14 +308,14 @@ counters:
   NUM_DB_GONE:
     group: 'Destroy meeting a read request'
     unit: count
-    help: 'VAL, INV and EXCL (under the PURGE retention) GONE answers this rank sent, one per read request or hop of one that found no block here, or, under EXCL, the block''s lock word torn down (one to this rank''s own request included)'
+    help: 'VAL, INV and EXCL GONE answers this rank sent, one per read request or hop of one that found no block here or, under EXCL, the block''s lock word torn down or marked (one to this rank''s own request included)'
 
   NUM_DB_NOTICE_DEFERRED:
     group: 'Destroy meeting a read request'
     unit: count
-    help: 'VAL, INV and EXCL (under the PURGE retention) destroy answers this rank deferred to the close of its read request out at the time; under the OWNER read source the home rank''s own request is included (no notice reaches the home rank: its destroy frame defers the unit it charged for that request)'
+    help: 'VAL, INV and EXCL destroy answers this rank deferred to the close of its read request out at the time; under the OWNER read source the home rank''s own request is included (no notice reaches the home rank: its destroy frame defers the unit it charged for that request)'
 
   NUM_DB_READ_COVERED:
     group: 'Write permission serving reads'
     unit: count
-    help: 'VAL, INV and EXCL (under the PURGE retention): arrivals of this rank''s write permission that served readers parked on its read request (VAL: the request''s readers and those waiting for its next window; INV: the fetch''s; EXCL: the request''s), one per arrival that found any; the request stays out, and its own answer later serves no one it took'
+    help: 'VAL, INV and EXCL: arrivals of this rank''s write permission that served readers parked on its read request (VAL: the request''s readers and those waiting for its next window; INV: the fetch''s; EXCL: the request''s, holders then under the write turn or, under RETAIN, the owner bit), one per arrival that found any; the request stays out, and its own answer later serves no one it took'

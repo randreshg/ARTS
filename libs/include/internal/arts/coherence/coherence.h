@@ -104,22 +104,24 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * teardown resumes nothing.  A rendezvous pairing context of an answer
  * borrows the count; its callback decides "retired" the same way, and its
  * discard never reads the descriptor.  The answers to a read request of VAL,
- * INV and EXCL·PURGE (and their pairing callbacks) are the exception: the
- * destroy's answer may wait for this request (arts_db_notice_defer), so each
- * decides from the owed bit in the pre-image of its own closing CAS on the
- * word that holds the read axis, after it installed or ended the request's
- * landing (GONE, which moved no bytes, ends it through the cookie it echoes;
- * EXCL's landing is the stable buffer, which nothing ends), and no tag decides;
- * on owed it closes the request, serves nothing, sends the destroy's answer
- * (arts_send_db_notice_owed) and drops the count, and what it installed is
- * nothing anyone reads (EXCL·PURGE's read grant never finds owed: the notice
- * follows the home's zero counts, which wait for that grant's return).  On
- * EXCL, whose landing is the descriptor's own stable buffer, an answer that
- * finds it retired while its bytes may still be in flight does not drop at
- * once: the pairing context it registers owns the count instead, and its
- * callback, once the bytes have landed (EXCL·PURGE's read grant through its
- * commit), or its discard drops it through the descriptor, whose memory that
- * count keeps.
+ * INV and EXCL (and their pairing callbacks; on EXCL·RETAIN also the owner's
+ * answer to its own forwarded read request) are the exception: the destroy's
+ * answer may wait for this request (arts_db_notice_defer, and EXCL·RETAIN's
+ * arts_excl_notice_step), so each decides from the owed bit in the pre-image
+ * of its own closing CAS on the word that holds the read axis, after it
+ * installed or ended the request's landing (GONE, which moved no bytes, ends
+ * it through the cookie it echoes; EXCL's landing is the stable buffer,
+ * which nothing ends), and no tag decides; on owed it closes the request,
+ * serves nothing, sends the destroy's answer (arts_send_db_notice_owed) and
+ * drops the count, and what it installed is nothing anyone reads (EXCL·PURGE's
+ * read grant never finds owed: the notice follows the home's zero counts,
+ * which wait for that grant's return; EXCL·RETAIN's read answer then also
+ * returns the grant's count at the home).  On EXCL, whose landing is the
+ * descriptor's own stable buffer, an answer that finds it retired while its
+ * bytes may still be in flight does not drop at once: the pairing context it
+ * registers owns the count instead, and its callback, once the bytes have
+ * landed (a read grant through its commit), or its discard drops it through
+ * the descriptor, whose memory that count keeps.
  *
  * A round a rank starts for answers it waits on is an axis of that rank's
  * descriptor under the same rule, its messages carrying a token of that
@@ -130,23 +132,20 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * the home,
  * where the home revokes the write right, the transfer baton's tenure (taken
  * by the claim that lifts the baton off zero, carried across every pop of
- * the tenure, dropped by the put-down that ends it); on EXCL·RETAIN, the
- * home's unconfirmed write requests, queued or migrating, while w is above zero
- * (taken by every write request before the CAS that may lift w off zero and
- * given back by one whose CAS did not take w from zero to one, dropped by the
- * EXCL_CONFIRM whose CAS returns w to zero), and, from the teardown on, the
- * read grants still counted in r (the count for the debts: taken by the
- * tearing frame before the CAS that tears the word, dropped at once when that
- * CAS leaves r at zero, else by the RORET or the cancelled answer whose CAS
- * takes the torn r to zero).  An answer to a round that finds the home
- * retired still takes the round's counting step on the descriptor (an ack's
- * decrement, a CONFIRM's put-down, an EXCL_CONFIRM's w decrement) and nothing
- * else: it finishes, serves, sends and resumes nothing, and the step that
- * ends the round drops its count.  A RORET decides on the lock word, not on
- * the retire: on the torn word it takes its r decrement alone, and one whose
- * CAS lands between the retire and the torn CAS takes the live row, which
- * forwards a migration only at r 1 -> 0 with w above zero, a pair no destroy
- * inside the contract leaves.  As for a request axis, the teardown sweep
+ * the tenure, dropped by the put-down that ends it).  An answer to a round
+ * that finds the home retired still takes the round's counting step on the
+ * descriptor (an ack's decrement, a CONFIRM's put-down) and nothing else: it
+ * finishes, serves, sends and resumes nothing, and the step that ends the
+ * round drops its count.  EXCL·RETAIN's home holds no such count: its
+ * migrations and read serves are counted in its lock word (w and r), and the
+ * block's destroy marks that word, keeping its counts, so the home stays
+ * installed until the counting step that takes the marked word to zero
+ * counts retires it; an EXCL_CONFIRM, a RORET and a cancelled grant's answer
+ * act through the home token on a descriptor their own unit keeps installed,
+ * and decide on the word: on the marked word each takes its counting step
+ * alone, and one whose CAS lands before the mark takes the live row (a
+ * CONFIRM's actions, which can follow the retire another step makes, run
+ * under a count of its own).  As for a request axis, the teardown sweep
  * drops the count of a round a cut shutdown left open on a home still
  * installed at teardown; on a retired home, which the retired-home registry
  * lists from its destroy round on, the teardown's retired-home sweep drops it
@@ -168,20 +167,10 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * frame for a flight), so that EDT can neither run nor release, and no
  * destroy can follow it, before the take and the send; and a request a closer
  * opens for the next cohort (VAL's next window, a flight's relaunch) carries
- * the count of the one it closes and takes none.  The EXCL·RETAIN home's
- * count is the exception: another frame can start the migration a write
- * request's CAS counted, and its EXCL_CONFIRM can legally reach the home
- * retired meanwhile and drop the count, so the take precedes the CAS that
- * lifts w; every write of that word is an acq_rel read-modify-write, so the
- * CAS that returns w to zero reads from the lifting CAS's release sequence
- * and the take happens before its drop.  So is
- * its count for the debts: a RORET or a cancelled answer can legally reach the
- * torn home at once and drop it, so the tearing frame takes it before the CAS
- * that tears the word, and every drop is a CAS reading from that CAS's release
- * sequence.  A home round's take runs under the frame that starts the round:
- * the request body whose claim lifts the baton or whose CAS lifts w, the
- * release body that runs the round, the tearing frame, or a finisher, under
- * the count of the round it ends, for a round it re-arms.  The tag load is
+ * the count of the one it closes and takes none.  A home round's take runs
+ * under the frame that starts the round: the request body whose claim lifts
+ * the baton, the release body that runs the round, or a finisher, under the
+ * count of the round it ends, for a round it re-arms.  The tag load is
  * relaxed: the descriptor stays valid either way, and a body that runs while
  * a retire is under way copes with it as one a lookup pinned before the
  * retire does. */
@@ -230,7 +219,7 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  * take it.  So does the EXCL·RETAIN home's FORWARD to itself as owner, a hop
  * whose wire entry pins the block by its resolution (a migrate to this rank can
  * grant the write turn and CONFIRM it inline, dropping the write request's
- * count and, when w returns to zero, the home's).
+ * count).
  *
  * The new owner's CONFIRM to its own rank, an answer to the home's own
  * tenure, takes none: its body is reached through the home token and runs
@@ -238,9 +227,10 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  * drops the count of the write request its committing caller runs under, so
  * that caller sends the CONFIRM as its last access.  An EXCL_CONFIRM to its
  * own home takes none: its body never drops the write request's count its
- * callers run under (it drops the home's count, and its read drain can
- * forward this rank's own read request back to it, whose answer drops that
- * request's count), and they drop it after it returns.  A self-sent answer
+ * callers run under (it runs its actions under a count of its own, and its
+ * read drain can forward this rank's own read request back to it, whose
+ * answer drops that request's count), and they drop it after it returns.  A
+ * self-sent answer
  * (on EXCL also the PURGE home's grant, and the RETAIN home's FORWARD that
  * serves its own read request, which acts on the request's token as its wire
  * entry does) takes none: it drops its count as its last access, and its
@@ -266,9 +256,9 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
  * otherwise, and drops a miss, since a recall sent for a stale retainer bit
  * may trail the notice.  Its RO_RETURN runs on the descriptor its caller
  * holds, the home's, whatever its state (its callers, a recall body, a read
- * release and the owner's answer to its own read request, run under a pin or
- * a count no body drops, and its body can drop only the count for the
- * debts). */
+ * release, a read grant's answer and the owner's answer to its own read
+ * request, run under a pin or a count no body drops; on the marked word its
+ * body can retire the home and consume the round's retire unit). */
 
 /* Run `body` on `db`, the descriptor the caller holds of a block this rank
  * sends a message to itself about, under a count of the call's own, released
@@ -278,8 +268,8 @@ static inline bool arts_db_token_retired(struct arts_db_s *db,
 void arts_db_on_self(struct arts_db_s *db, const char *what,
                      void (*body)(void *db, void *args), void *args);
 
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
 /* arts_db_on_self for a read request this rank sends itself, under the
  * request's count: `db` no longer live is answered GONE to this rank's own
  * request, inline (arts_send_db_gone), with the request's token and the
@@ -730,45 +720,49 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb);
 
 #if !defined(ARTS_VALIDITY_FLUSH)
 /* The home's rows of the sweep: how many rounds the home started and has not
- * ended (an armed INV round, a held {VAL,INV}·RETAIN baton, EXCL·RETAIN's
- * w != 0 and its torn word with r != 0), each owning one count of the home's
- * descriptor; under INV·OWNER, whose round runs at the rank that holds the
+ * ended (an armed INV round, a held {VAL,INV}·RETAIN baton), each owning one
+ * count of the home's descriptor; under INV·OWNER, whose round runs at the
+ * rank that holds the
  * write grant, an armed round of this rank, home or not, owning one count of
  * this rank's descriptor.  On a cache-only stub only that round is counted.
- * Read relaxed, after every other thread stopped. */
+ * EXCL has no row: its homes count their requests in the lock word.  Read
+ * relaxed, after every other thread stopped. */
 unsigned int arts_db_home_open_rows(struct arts_db_s *db);
 #endif
 
 /*--- The home's destroy round ----------------------------------------------
- * The frame whose retire detaches a home (arts_db_destroy_begin, on every
- * arm, under the count that frame runs under) starts one round on it: it
- * takes one count of the descriptor for the round, owes one unit for itself
- * (destroy_round.due := 1), and, for each remote rank of the arm's own roster,
- * charges one unit (arts_db_destroy_charge) before it sends that rank its
- * CACHE_DESTROY, which carries the home's token; its own finish
- * (arts_db_destroy_finish) consumes its unit.  Each rank answers its notice
- * once, whether its lookup hit or missed, and the answer consumes one unit
- * through the token, after the arm's step for what the notice cancelled
- * (EXCL·RETAIN's read grant: its step on r, which the frame's own unit also
- * follows for the home's own grant).  On VAL, INV and EXCL·PURGE a rank whose
- * read request for the block is out answers only when that request closes
- * (arts_db_notice_defer).  Under VAL's and INV's OWNER read source the home
- * rank's own read request can be out too, and the home tells its own rank
- * nothing: the frame charges one more unit before its first notice and either
- * defers it to that request's closer, which consumes it with the finish, or
- * consumes it at once.  (EXCL·PURGE's home rank sends its read request inline
- * from its opener's frame, and the home counts it until its read grant is
- * returned, so none is out at its teardown.)  Only these three steps write
- * due while the runtime runs; each is an acq_rel RMW, so the one that takes
- * it from 1 to 0 reads every earlier one, and that step alone drops the
- * round's count, the descriptor's last use through the round.  A step that
- * leaves due above zero does not touch the descriptor again: an answer may
- * consume the last unit at once, on another thread.  A frame that loses the
- * retire starts no round.  The
- * descriptor's last count, the round's or another's (a dispatch pin, a home
- * round's), runs its destructor, which releases its buffer.  A run cut with a
- * round open keeps the descriptor: the teardown's retired-home sweep closes it
- * once the writes are shut out, and nothing else does.
+ * The frame whose retire detaches a home (arts_db_destroy_begin, under the
+ * count that frame runs under; on EXCL·RETAIN the destroy's frame before its
+ * mark, arts_db_destroy_round_begin, below) starts one round on it: it takes
+ * one count of the descriptor for the round, owes one unit for itself
+ * (destroy_round.due := 1; on EXCL·RETAIN one more for the home's retire,
+ * which the counting step that takes the marked word to zero counts consumes
+ * after it), and, for each remote rank of the arm's own roster, charges one
+ * unit (arts_db_destroy_charge) before it sends that rank its CACHE_DESTROY,
+ * which carries the home's token; its own finish (arts_db_destroy_finish)
+ * consumes its unit.  Each rank answers its notice once, whether its lookup
+ * hit or missed, and the answer consumes one unit through the token, after
+ * the arm's step for what the notice cancelled (EXCL·RETAIN's read grant: its
+ * step on the marked word's r, which the home's own cancelled grant takes in
+ * the frame).  A rank whose read request for the block is out answers only
+ * when that request closes (arts_db_notice_defer; EXCL·RETAIN's
+ * arts_excl_notice_step).  Under the OWNER read source (VAL, INV and
+ * EXCL·RETAIN) the home rank's own read request can be out too, and the home
+ * tells its own rank nothing: the frame charges one more unit before its
+ * first notice and either defers it to that request's closer, which consumes
+ * it with the finish, or consumes it at once.  (EXCL·PURGE's home rank sends
+ * its read request inline from its opener's frame, and the home counts it
+ * until its read grant is returned, so none is out at its teardown.)  Only
+ * these steps write due while the runtime runs; each but the begin is an
+ * acq_rel RMW, so the one that takes it from 1 to 0 reads every earlier one,
+ * and that step alone drops the round's count, the descriptor's last use
+ * through the round.  A step that leaves due above zero does not touch the
+ * descriptor again: an answer may consume the last unit at once, on another
+ * thread.  A frame that loses the retire starts no round.  The descriptor's
+ * last count, the round's or another's (a dispatch pin, a home round's), runs
+ * its destructor, which releases its buffer.  A run cut with a round open
+ * keeps the descriptor: the teardown's retired-home sweep closes it once the
+ * writes are shut out, and nothing else does.
  *
  * Settle counts (ARTS_DEBUG_LANDING_BALANCE): the rounds this rank started,
  * monotone, and those not yet ended.  A winning begin adds one to the
@@ -780,6 +774,23 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
 bool arts_db_destroy_begin(struct arts_db_s *db);
 uint64_t arts_db_destroy_charge(struct arts_db_s *db);
 void arts_db_destroy_finish(struct arts_db_s *db);
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+/* EXCL·RETAIN's begin, before the mark: one CAS of due from 0 to the frame's
+ * unit and the retire's; a round already open fails it, a second destroy,
+ * which ends the run (arts_db_destroy_second).  It takes the round's count
+ * and lists the home in the retired-home registry, which so lists a marked
+ * home still installed.  The home is retired later, by the counting step
+ * that takes its marked word to zero counts, which then consumes the
+ * retire's unit. */
+void arts_db_destroy_round_begin(struct arts_db_s *db);
+/* A second destroy of one block ends the run naming the block. */
+#ifdef __cplusplus
+[[noreturn]]
+#else
+_Noreturn
+#endif
+void arts_db_destroy_second(arts_guid_t db_guid);
+#endif
 /* A full home's round fields at construction: no round, no registry node. */
 void arts_db_destroy_round_init(struct arts_db_s *db);
 #ifdef ARTS_DEBUG_LANDING_BALANCE
@@ -919,8 +930,13 @@ void arts_db_ro_gone(struct arts_db_cache_s *cache);
  * neither answers nor touches the token again; the OWNER destroy frame goes
  * on with its roster under its own unit); no request out leaves the word as
  * it is (false: the caller answers now).  A call that finds an answer still
- * owed is fatal: a descriptor is told of its destroy once. */
+ * owed is fatal: a descriptor is told of its destroy once.  (EXCL·RETAIN's
+ * step, which also cancels a read grant, is arts_excl_notice_step.) */
 bool arts_db_notice_defer(struct arts_db_s *db, uint64_t home_token);
+#endif
+
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
 /* A read request answered GONE with readers parked on it: they wait for a
  * block that no longer exists, so the run ends naming the block. */
 #ifdef __cplusplus
@@ -931,8 +947,7 @@ _Noreturn
 void arts_db_gone_parked(arts_guid_t db_guid);
 #endif
 
-#if (defined(ARTS_VALIDITY_INV) ||                                             \
-     (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))) &&        \
+#if (defined(ARTS_VALIDITY_INV) || defined(ARTS_VALIDITY_EXCL)) &&             \
     defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3
 /* Adds n to the teardown's count of the destroy answers this rank deferred
  * to a read request and has not sent (coherence.c, the walk's information

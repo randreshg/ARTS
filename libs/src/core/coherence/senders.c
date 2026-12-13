@@ -356,8 +356,8 @@ void arts_send_db_cache_destroy_ack(unsigned int home_rank, arts_guid_t db_guid,
   arts_transport_send_async((int)home_rank, (char *)&p, sizeof(p));
 }
 
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
 void arts_send_db_notice_owed(struct arts_db_s *db, uint64_t home_token) {
   arts_guid_t db_guid = db->cache.db_guid;
   unsigned int home_rank = arts_guid_get_rank(db_guid);
@@ -390,16 +390,17 @@ void arts_send_db_gone(unsigned int requester_rank, arts_guid_t db_guid,
     /* Self-send of an answer: it acts on the descriptor its token names
      * under the read request's count, which it drops as its last access.  Its
      * caller holds no such count (the dispatcher's miss, or VAL·OWNER's
-     * redirect body or EXCL·PURGE's request body at the torn-down word, under
-     * a count of its own), or is a self-sent read request's sender, whose
-     * caller may run under the very count this drops and makes the send its
-     * last access (arts_db_read_on_self). */
+     * redirect body, EXCL·PURGE's request body at the torn-down word or
+     * EXCL·RETAIN's at the marked word, or a frame that answers a read held
+     * at the marked word, under a count of its own), or is a self-sent read
+     * request's sender, whose caller may run under the very count this drops
+     * and makes the send its last access (arts_db_read_on_self). */
     arts_handler_db_gone(&p);
     return;
   }
   arts_transport_send_async((int)requester_rank, (char *)&p, sizeof(p));
 }
-#endif /* the read axis's answers on VAL, INV and EXCL·PURGE */
+#endif /* the read axis's answers on VAL, INV and EXCL */
 
 /* The OWNER-only senders (CONFIRM_ACK, SNAPSHOT_REDIRECT) live in
  * coherence/grant_owner.c and coherence/val/owner.c alongside their handlers;

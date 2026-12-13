@@ -2,15 +2,15 @@
  *
  * EXCL protocol shared infrastructure.
  *
- * Defines: arts_db_home_init, arts_db_home_teardown, arts_excl_home_teardown,
- *          arts_excl_set_readers_aside, arts_excl_take_readers_aside.
+ * Defines: arts_db_home_init, arts_db_home_teardown, and under PURGE
+ *          arts_excl_home_teardown.
  *
- * This TU contains only the shared pieces: the home-directory lifecycle and
- * the DB-destroy fan-out, which both retention variants need, and the two
- * ro_aside steps, compiled under RETAIN alone.  Timing-specific arbiters
- * (excl_compute_next, cache_compute_next) and all acquire/release
- * handler/sender bodies live in the per-retention TU (purge.c or retain.c).
- * The home request FIFO is grantreq_queue.c.
+ * This TU contains only the shared pieces: the home-directory lifecycle,
+ * which both retention variants need, and PURGE's DB-destroy fan-out (RETAIN's
+ * destroy marks the word and tells the roster from its own frame, retain.c).
+ * Timing-specific arbiters (excl_compute_next, cache_compute_next) and all
+ * acquire/release handler/sender bodies live in the per-retention TU
+ * (purge.c or retain.c).  The home request FIFO is grantreq_queue.c.
  *
  * Compiled only for ARTS_VALIDITY=EXCL.
  */
@@ -30,7 +30,6 @@
 #include "arts/ooo.h"
 #include "arts/system/identity.h"
 #include "arts/system/print.h"
-#include "arts/system/schedfuzz.h"
 #include "arts/transport/net.h"
 #include "arts/utils/malloc.h"
 
@@ -80,7 +79,9 @@ void arts_db_home_teardown(struct arts_db_s *db) {
   }
   arts_home_grantreq_queue_destroy(&db->rw_waiters);
   /* Drain + free any rank-nodes still on ro_waiters (single-threaded at
-   * teardown — the route slot is already absent, no concurrent push). */
+   * teardown — the route slot is already absent, no concurrent push).  Under
+   * RETAIN a destroy answers every held read GONE before the round ends, so
+   * a node is left only by an end that cut a round. */
   arts_lf_link_t *node = arts_lf_stack_drain(&db->ro_waiters);
   while (node != NULL) {
     arts_lf_link_t *nx =
@@ -96,15 +97,13 @@ void arts_db_home_teardown(struct arts_db_s *db) {
 #endif
 }
 
+#ifdef ARTS_RETENTION_PURGE
 /* Tear the home down: return the route slot, then notify every rank that
  * ever cached this DB.  The fan-out sits INSIDE the retire's single flight
  * rather than before it: only the caller whose retire detaches the object
  * starts the destroy round (coherence.h) and puts CACHE_DESTROY on the wire,
  * so each roster rank is told once whatever the number of destroys (a second
- * one is a program error).  Under RETAIN that caller also tears lock_state
- * before the first notice (every notice's answer may report a cancelled read
- * grant, which only a torn word takes), and its own answer, for the home's
- * own cancelled grant, follows the notices and precedes its unit's step. */
+ * one is a program error). */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
   /* Retire first: only the caller that detaches the object fans out.
    * Reading db below stays safe after the detach — the caller's count on the
@@ -113,9 +112,6 @@ void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
   if (!arts_db_destroy_begin(db)) {
     return;
   }
-#ifdef ARTS_RETENTION_RETAIN
-  uint32_t own_cancelled = arts_excl_teardown_tear(db);
-#endif
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);
   unsigned int rank;
@@ -125,56 +121,12 @@ void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
       arts_send_db_cache_destroy(rank, db_guid, token);
     }
   }
-#ifdef ARTS_RETENTION_RETAIN
-  if (own_cancelled != 0u) {
-    arts_excl_answer_cancelled(db);
-  }
-#endif
   arts_db_destroy_finish(db);
-  /* No rw_waiters drain here: the request queue is single-consumer (under
-   * RETAIN the CONFIRM that pops the migrated requester, under PURGE the
+  /* No rw_waiters drain here: the request queue is single-consumer (the
    * committer of the transition that grants the front its write turn,
    * serialized by the lock phase machine).  Every rank that ever requested RW
    * is in cached_ranks (recorded at request time) and was just notified
    * above.  Draining here would be a second, unsynchronized consumer of a
    * single-consumer queue — a use-after-free against a concurrent pop. */
 }
-
-/* ===== The cache's ro_aside steps (excl/types.h) ======================= */
-
-#ifdef ARTS_RETENTION_RETAIN
-void arts_excl_set_readers_aside(struct arts_db_cache_s *cache, uint32_t n) {
-  if (n == 0u) {
-    return;
-  }
-  arts_sched_fuzz_point();
-  uint32_t had =
-      atomic_fetch_add_explicit(&cache->ro_aside, n, memory_order_acq_rel);
-  /* The count goes back into the cache word's read field with the request's
-   * answer, so it never passes that field's width: an add that would take it
-   * past is fatal. */
-  uint64_t limit = CACHE_OWNER_RC_MASK;
-  if ((uint64_t)had + n > limit) {
-    ARTS_ERROR("lock: guid %lu has more read acquires parked on one rank "
-               "than its cache word can hold (aside=%u, set aside %u)",
-               (unsigned long)cache->db_guid, had, n);
-  }
-#ifndef NDEBUG
-  /* The transition that set these readers aside still holds the writers it
-   * counted, none resumed yet, so its write grant stands, and the answer that
-   * will take this count cannot have come; the word this thread wrote is the
-   * latest it can read. */
-  uint64_t now =
-      atomic_load_explicit(&cache->cache_state, memory_order_relaxed);
-  assert(CACHE_RW_ST(now) == CACHE_ST_GRANT &&
-         CACHE_RO_ST(now) == CACHE_ST_REQ);
-#endif
-}
-
-uint32_t arts_excl_take_readers_aside(struct arts_db_cache_s *cache) {
-  uint32_t taken =
-      atomic_exchange_explicit(&cache->ro_aside, 0u, memory_order_acq_rel);
-  arts_sched_fuzz_point();
-  return taken;
-}
-#endif /* ARTS_RETENTION_RETAIN */
+#endif /* ARTS_RETENTION_PURGE */

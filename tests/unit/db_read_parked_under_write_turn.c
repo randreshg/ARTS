@@ -46,19 +46,24 @@
  * X on rank A sets once T completed.  W0 then starts T on rank H.  T makes WC
  * {B: RW} ready and then RC {B: RO}; rank H is B's home, so rank H's write
  * request and then its read request run at the home inside T's body, in that
- * order and behind rank A's turn, whatever the timing.  T's completion
- * readies X; WA writes a range of B and returns, and rank A's release
- * migrates B to rank H.  The migration's DELIVER sets RC aside and serves WC,
- * and rank H's EXCL_CONFIRM, inline at the home, opens the read phase with
- * rank H as the owner and forwards RC's held read request to rank H itself:
- * that forward is the request's answer, and RC resumes under the owner bit.
- * RC reads only ranges WC does not write.  What judges it: the census, in
- * which RC is a local hit (its own rank's answer) where a serve by the
- * migration would count it remote; the runtime's fatal checks of an answer
- * that finds no reader set aside; and the latch, which counts RC, so a held
- * read request that is never answered leaves the run without an end.
- * Whether the answer comes before WC's release is not judged here: no
- * program's end depends on it.
+ * order and behind rank A's turn, whatever the timing, and RC parks on rank
+ * H's read request.  T's completion readies X; WA writes a range of B and
+ * returns, and rank A's release migrates B to rank H.  The migration's
+ * DELIVER makes rank H the owner and serves WC and then RC, both holders
+ * under the owner bit, before rank H's EXCL_CONFIRM leaves; that CONFIRM,
+ * inline at the home, opens the read phase with rank H as the owner and
+ * forwards rank H's read request, still out, to rank H itself, which answers
+ * it in place, resuming nobody.  RC reads only ranges WC does not write, and
+ * requires rank H's cache word to show rank H the owner and RC counted, a
+ * holder.  What judges it: the census, in which RC is served by the
+ * migration, which
+ * came from rank A (remote), where an answer that resumed RC would count a
+ * local hit, and, where it is captured, the one write permission on rank H
+ * that served a parked reader; the runtime's fatal checks of an answer for no
+ * request; and the latch, which counts RC, so a reader never served leaves
+ * the run without an end.  When RC runs against the CONFIRM's flip is the
+ * scheduler's: rank H is the home, so its CONFIRM runs inline in the
+ * DELIVER's frame, and no order of the two is judged here.
  *
  * A latch counts every EDT but main and the final EDT {B: RO} on rank H,
  * which it readies: the final EDT checks B, destroys it and ends the run, so
@@ -73,7 +78,8 @@
  * status, PASS line, no FAIL line and no QUIESCENCE-DEBUG marker; where the
  * tree captures the acquisition census, the registration checks each rank's
  * record (under PURGE rank A's two acquisitions served by what came from the
- * home, and, where it is captured, one write permission that served a
+ * home, under RETAIN rank H's writer and covered reader served by the
+ * migration; and, where it is captured, one write permission that served a
  * parked reader).
  */
 
@@ -84,11 +90,9 @@
 #include "arts/utils/stdatomic_compat.h"
 #include "../test_failure_status.h"
 
-#ifdef ARTS_RETENTION_PURGE
 #include "arts/coherence/excl/types.h"
 #include "arts/gas/route_table.h"
 #include "arts/utils/shared.h"
-#endif
 
 #define B_WORDS 32u
 #define SPAN 8u
@@ -168,12 +172,6 @@ static void nap(void) {
   (void)nanosleep(&t, NULL);
 }
 
-#ifdef ARTS_RETENTION_PURGE
-/* Rank A: set by RC once it ran and by Y once rank H's writer WD queued
- * behind rank A's turn (release); read by WC and RC (acquire). */
-static _Atomic(int) g_rc_ran;
-static _Atomic(int) g_wd_queued;
-
 /* This rank's descriptor of B: the home's on rank H, the cache-only stub on
  * rank A.  NULL (and the run failed) when there is none. */
 static struct arts_db_s *pin_db(arts_guid_t b, arts_shared_ptr_t *h,
@@ -188,6 +186,12 @@ static struct arts_db_s *pin_db(arts_guid_t b, arts_shared_ptr_t *h,
   }
   return db;
 }
+
+#ifdef ARTS_RETENTION_PURGE
+/* Rank A: set by RC once it ran and by Y once rank H's writer WD queued
+ * behind rank A's turn (release); read by WC and RC (acquire). */
+static _Atomic(int) g_rc_ran;
+static _Atomic(int) g_wd_queued;
 
 /* Waits, bounded, until the home's lock word, on this rank, counts w write
  * requests and r read requests; false (and the run failed) at the bound. */
@@ -352,7 +356,7 @@ static void wc(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* depv: B (RO).  PURGE: paramv: B */
+/* depv: B (RO).  paramv: B */
 static void rc(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -364,7 +368,25 @@ static void rc(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   check_range(b, RC_FIRST, SPAN, S_MARK, "RC", "B");
   check_range(b, WA_FIRST, SPAN, WA_MARK, "RC", "B");
-#ifdef ARTS_RETENTION_PURGE
+#ifdef ARTS_RETENTION_RETAIN
+  /* RC runs under the owner bit the migration brought, counted in its rank's
+   * read count as a holder from the DELIVER on. */
+  arts_shared_ptr_t h;
+  struct arts_db_s *db = pin_db((arts_guid_t)paramv[0], &h, "RC");
+  if (db == NULL) {
+    return;
+  }
+  uint64_t s =
+      atomic_load_explicit(&db->cache.cache_state, memory_order_acquire);
+  if (CACHE_OWNER(s) != 1u || CACHE_RO_CNT(s) == 0u) {
+    arts_printf("FAIL: db_read_parked_under_write_turn RC ran on rank %u "
+                "without its rank the owner and RC counted a holder "
+                "(word=%llx)\n",
+                RANK_H, (unsigned long long)s);
+    arts_test_fail();
+  }
+  arts_shared_release(&h);
+#else
   atomic_store_explicit(&g_rc_ran, 1, memory_order_release);
   arts_guid_t g = (arts_guid_t)paramv[0];
   arts_shared_ptr_t h;
@@ -430,7 +452,8 @@ static void t_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * request, both behind rank A's write turn. */
   arts_guid_t w = edt_on(wc, here, 0, NULL, 1, latch);
   arts_add_dependence(b, w, 0, DB_MODE_RW);
-  arts_guid_t r = edt_on(rc, here, 0, NULL, 1, latch);
+  uint64_t rpv[1] = {(uint64_t)b};
+  arts_guid_t r = edt_on(rc, here, 1, rpv, 1, latch);
   arts_add_dependence(b, r, 0, DB_MODE_RO);
 }
 

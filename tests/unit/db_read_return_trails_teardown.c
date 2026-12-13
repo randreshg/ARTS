@@ -5,8 +5,10 @@
 
 /* db_read_return_trails_teardown — under EXCL·RETAIN the return of a read
  * request its rank answered itself, as the owner, can reach the home after
- * the block's teardown: it acts on the home through the home's token, takes
- * the torn word's last unit and drops the home's last count.
+ * the block's destroy: the destroy marks the home's word with that read still
+ * counted, the round waits for it, and the return, acting on the home
+ * through the home's token, takes the marked word to zero counts, retires the
+ * home and lets the round end.
  *
  * Ranks H (0), the block's home, and O (1).  The main task creates B on H,
  * fills it and releases it, so H is B's owner.  WH {B: RW} on H makes WO
@@ -14,25 +16,29 @@
  * (w = 1); it then makes RO {B: RO} ready on O and waits until the word
  * counts O's read request (r = 1), which the home holds through the write
  * phase; then it returns.  Its release migrates B to O: O's DELIVER serves WO
- * and sets RO aside, and O's EXCL_CONFIRM opens the read phase with O as the
- * owner, so the home forwards O's own read request to O.  O answers it
- * itself: the answer resumes RO, and the runtime's injection hook, called
- * after that resume and before the request's return leaves, holds the
- * progress thread running the answer until a flag is set.
+ * and RO, the reader parked on O's read request a holder under the owner bit,
+ * and O's EXCL_CONFIRM opens the read phase with O as the owner, so the home
+ * forwards O's own read request to O.  O answers it itself, resuming nobody,
+ * and the runtime's injection hook, called after the answer's close and
+ * before the request's return leaves, records that it was entered and holds
+ * the progress thread running the answer until a flag is set.  A watcher on
+ * O waits until the hook was entered.
  *
- * Once WO and RO completed, the destroyer on H samples H's count of
- * descriptors ended and destroys B.  The home tears its word with r = 1, O's
- * other progress thread answers the notice with no read grant cancelled, and
- * the destroy round ends.  The settle task on H requires its one round
- * started and ended and the count unchanged: the home keeps its descriptor
- * while the read request's return is owed.  It then sets the flag through a
- * task on O, and the return leaves; the settle task requires the count up by
- * exactly one, the home's descriptor ended by the return.
+ * Once WO, RO and the watcher completed, the destroyer on H samples H's count
+ * of descriptors ended and destroys B.  The destroy begins its round, marks
+ * the home's word with r = 1 and tells O; O's other progress thread retires
+ * its cache and, its read axis closed, answers at once with no read grant
+ * cancelled.  The settle task on H, through a transient pin of the marked
+ * home, waits until its round owes one unit, the retire's: it then requires
+ * the round open, the word marked with O's read still counted and the count
+ * of descriptors ended unchanged, the home kept by that count.  It releases
+ * the pin, sets the flag through a task on O, and the return leaves; the
+ * settle task requires the round ended and the count up by exactly one, the
+ * home retired by the return.
  *
- * The setup reads H's lock word (whitebox) through a transient pin released
- * before any destroy.  Every wait is bounded at 20 s and fails the run at its
- * bound.  Needs two ranks, and two progress threads on O: the hook holds one,
- * and the other dispatches the notice and the task that sets the flag.
+ * Every wait is bounded at 20 s and fails the run at its bound.  Needs two
+ * ranks, and two progress threads on O: the hook holds one, and the other
+ * dispatches the notice and the task that sets the flag.
  */
 
 #include <sched.h>
@@ -65,6 +71,8 @@ injection hooks, the landing count and the descriptor quarantine"
 
 /* Set once on O by let_go (release); read by the hook (acquire). */
 static _Atomic(bool) g_let_go;
+/* Set once on O by the hook (release); read by the watcher (acquire). */
+static _Atomic(bool) g_hook_entered;
 
 static long now_ms(void) {
   struct timespec t;
@@ -87,10 +95,11 @@ static arts_guid_t latch_on(unsigned int rank, int32_t n) {
   return arts_event_create(&h);
 }
 
-/* The owner's answer to its own read request, after it resumed the readers
- * and before the request's return leaves. */
+/* The owner's answer to its own read request, after its close and before the
+ * request's return leaves. */
 static void own_return_hook(arts_guid_t db_guid) {
   (void)db_guid;
+  atomic_store_explicit(&g_hook_entered, true, memory_order_release);
   long start = now_ms();
   while (!atomic_load_explicit(&g_let_go, memory_order_acquire)) {
     if (now_ms() - start > WAIT_MS) {
@@ -163,7 +172,29 @@ static void ro(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   check_storage(&depv[0], "RO");
 }
 
-/* runs on O, made by the settle task once the round ended */
+/* runs on O: waits until the own answer's hook holds its return */
+static void watcher(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                    arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  long start = now_ms();
+  while (!atomic_load_explicit(&g_hook_entered, memory_order_acquire)) {
+    if (now_ms() - start > WAIT_MS) {
+      arts_printf("FAIL: db_read_return_trails_teardown rank %u never "
+                  "answered its own read request within %ld ms\n",
+                  arts_get_current_rank(), WAIT_MS);
+      arts_test_fail();
+      arts_shutdown();
+      return;
+    }
+    sched_yield();
+  }
+}
+
+/* runs on O, made by the settle task once the round owes only the retire's
+ * unit */
 static void let_go(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -189,32 +220,44 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   bool late = now_ms() - (long)pv[S_SINCE] > WAIT_MS;
   if (pv[S_LET_GO] == 0u) {
-    /* started, then outstanding: a zero read after the start was counted is
-     * the round's end.  The count of descriptors ended last: the round's end
-     * is released after its count's drop, which a home without another count
-     * ends at. */
+    /* The marked home stays installed while a count is left on its word:
+     * pinned here, transiently, it shows the units its round still owes. */
+    arts_shared_ptr_t h = arts_route_table_lookup_db((arts_guid_t)pv[S_BLOCK]);
+    struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
+    if (db == NULL) {
+      arts_printf("FAIL: db_read_return_trails_teardown the home of B went "
+                  "with its read request's return still owed\n");
+      arts_test_fail();
+      arts_shutdown();
+      return;
+    }
+    uint32_t due =
+        atomic_load_explicit(&db->destroy_round.due, memory_order_acquire);
+    uint64_t word = atomic_load_explicit(&db->lock_state, memory_order_acquire);
     uint64_t started = arts_db_destroy_rounds_started();
     int64_t open = arts_db_destroy_rounds_outstanding();
     uint64_t ended = arts_db_descriptors_ended() - pv[S_ENDED];
-    if (started > 1u || ended != 0u) {
-      arts_printf("FAIL: db_read_return_trails_teardown the home started %lu "
-                  "destroy round(s) and ended %lu descriptor(s) before the "
-                  "read request's return left, expected 1 and 0\n",
-                  (unsigned long)started, (unsigned long)ended);
+    arts_shared_release(&h);
+    if (due > 1u && !late) {
+      (void)edt_on(settle, RANK_H, S_COUNT, pv, 0, NULL_GUID);
+      return;
+    }
+    if (due != 1u || started != 1u || open != 1 || ended != 0u ||
+        word != LOCK_MAKE(EXCL_PHASE_MARKED, RANK_O, 0u, 1u)) {
+      arts_printf("FAIL: db_read_return_trails_teardown before the read "
+                  "request's return left, the home's round owes %u unit(s) "
+                  "(expected 1, the retire's), %lu round(s) started and %lld "
+                  "outstanding (expected 1 and 1), %lu descriptor(s) ended "
+                  "(expected 0), word %llx (expected marked, r = 1)\n",
+                  due, (unsigned long)started, (long long)open,
+                  (unsigned long)ended, (unsigned long long)word);
       arts_test_fail();
       arts_shutdown();
+      return;
     }
-    if (started == 1u && open == 0) {
-      pv[S_SINCE] = 0u;
-      pv[S_LET_GO] = 1u;
-      (void)edt_on(let_go, RANK_O, 0, NULL, 0, NULL_GUID);
-    } else if (late) {
-      arts_printf("FAIL: db_read_return_trails_teardown the home's destroy "
-                  "round did not end (%lu started, %lld outstanding)\n",
-                  (unsigned long)started, (long long)open);
-      arts_test_fail();
-      arts_shutdown();
-    }
+    pv[S_SINCE] = 0u;
+    pv[S_LET_GO] = 1u;
+    (void)edt_on(let_go, RANK_O, 0, NULL, 0, NULL_GUID);
     (void)edt_on(settle, RANK_H, S_COUNT, pv, 0, NULL_GUID);
     return;
   }
@@ -226,23 +269,26 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_test_fail();
     arts_shutdown();
   }
-  if (ended == 1u) {
+  if (ended == 1u && arts_db_destroy_rounds_outstanding() == 0) {
     if (arts_test_status() == 0) {
       arts_printf("PASS: db_read_return_trails_teardown the return after the "
-                  "teardown ended the home\n");
+                  "destroy retired the marked home and ended its round\n");
     }
     arts_shutdown();
+    return;
   }
   if (late) {
     arts_printf("FAIL: db_read_return_trails_teardown the home's descriptor "
-                "did not end after the read request's return was let go\n");
+                "or its round did not end after the read request's return was "
+                "let go\n");
     arts_test_fail();
     arts_shutdown();
+    return;
   }
   (void)edt_on(settle, RANK_H, S_COUNT, pv, 0, NULL_GUID);
 }
 
-/* runs on H once WO and RO completed. paramv: B */
+/* runs on H once WO, RO and the watcher completed. paramv: B */
 static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -253,7 +299,8 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)edt_on(settle, RANK_H, S_COUNT, pv, 0, NULL_GUID);
 }
 
-/* runs on H. depv: B (RW). paramv: the latch of WO's and RO's completions */
+/* runs on H. depv: B (RW). paramv: the latch of WO's, RO's and the
+ * watcher's completions */
 static void wh(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -294,7 +341,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   memset(p, 0x5a, BYTES);
   arts_db_release(b);
-  arts_guid_t latch = latch_on(RANK_H, 2);
+  arts_guid_t latch = latch_on(RANK_H, 3);
+  (void)edt_on(watcher, RANK_O, 0, NULL, 0, latch);
   uint64_t dpv[1] = {(uint64_t)b};
   arts_guid_t d = edt_on(destroyer, RANK_H, 1, dpv, 1, NULL_GUID);
   arts_add_dependence(latch, d, 0, DB_MODE_NULL);

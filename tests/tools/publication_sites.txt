@@ -281,9 +281,19 @@ EXCL.PURGE.*  arts_handler_db_excl_request load  lock_state           3/3  acqui
 # read turn (a read deliver) is the publication.  As for PURGE, the drained
 # waiters come through their own stack.
 EXCL.RETAIN.*  lock_deliver_landed_cb   call  lock_deliver_commit  -/1  -
-EXCL.RETAIN.*  lock_deliver_commit      rmw   cache_state          1/2  release
-EXCL.RETAIN.*  lock_deliver_commit      rmw   cache_state          2/2  release
+EXCL.RETAIN.*  lock_deliver_commit      rmw   cache_state          1/2  acq_rel
+EXCL.RETAIN.*  lock_deliver_commit      rmw   cache_state          2/2  acq_rel
 EXCL.RETAIN.*  arts_handler_db_acquire  rmw   cache_state          1/1  acquire
+# RETAIN, the destroy's answer a rank defers while its read request is out: the
+# notice's step stores the home token in the head of its descriptor, then its
+# exchange that records owed releases the token; each closer's exchange (the
+# owner's own answer, GONE and the read grant, the second `lock_deliver_commit`
+# row above, whose acquire half reads it), finding owed, acquires it before
+# reading it.  A step that finds the read axis idle decides on its load and
+# writes nothing.
+EXCL.RETAIN.*  arts_excl_notice_step    rmw   cache_state          1/1  release
+EXCL.RETAIN.*  arts_handler_db_gone     rmw   cache_state          1/1  acquire
+EXCL.RETAIN.*  lock_answer_own_read     rmw   cache_state          1/1  acquire
 
 # ---- Accesses of the registered objects that carry no edge of a landed install
 #
@@ -351,8 +361,9 @@ EXCL.*.*                         arts_handler_db_acquire              load  cach
 EXCL.PURGE.*                     lock_grant_commit                    load  cache_state   -/1  -
 EXCL.PURGE.*                     arts_db_notice_defer                 load  cache_state   -/1  -
 EXCL.PURGE.*                     arts_handler_db_gone                 load  cache_state   -/1  -
-EXCL.RETAIN.*                    arts_excl_set_readers_aside          load  cache_state   -/1  -
 EXCL.RETAIN.*                    lock_deliver_commit                  load  cache_state   -/2  -
+EXCL.RETAIN.*                    arts_excl_notice_step                load  cache_state   -/1  -
+EXCL.RETAIN.*                    arts_handler_db_gone                 load  cache_state   -/1  -
 EXCL.PURGE.*                     lock_release_commit                  load  lock_state    -/1  -
 VAL.*.*                          val_req_step                         load  req_state     -/1  -
 INV.*.HOME                       inv_round_submit                     load  round_queue   -/1  -
@@ -383,11 +394,6 @@ EXCL.PURGE.*                   arts_db_destroy_arrived              rmw   lock_s
 INV.*.*,VAL.*.*                release_write_half                   rmw   version       -/1  -
 INV.*.HOME,VAL.*.HOME          pub_flight_drive                     load  version       -/1  -
 INV.*.*,VAL.*.*                arts_send_db_grant_request           load  version       -/1  -
-
-# The destroy's cancel of a read grant (RETAIN), at a rank's notice or at the
-# home's own teardown: it closes the grant's debt and moves no bytes.
-EXCL.RETAIN.*                  arts_excl_cancel_read_grant          load  cache_state   -/1  -
-EXCL.RETAIN.*                  arts_excl_cancel_read_grant          rmw   cache_state   -/1  -
 
 # The grant's count after the install's possession edge.  Every write of the
 # count is a read-modify-write, so each continues the install's release
@@ -422,7 +428,6 @@ EXCL.RETAIN.*                      excl_recall_on                       rmw   ca
 EXCL.RETAIN.*                      owner_serve_readers                  load  cache_state   -/2  -
 EXCL.RETAIN.*                      owner_serve_readers                  rmw   cache_state   -/3  -
 EXCL.RETAIN.*                      lock_answer_own_read                 load  cache_state   -/1  -
-EXCL.RETAIN.*                      lock_answer_own_read                 rmw   cache_state   -/1  -
 EXCL.RETAIN.*                      owner_try_execute                    rmw   cache_state   -/2  -
 EXCL.PURGE.*                       lock_home_serve_ro                   load  lock_state    -/2  -
 INV.*.OWNER                        arts_send_db_inv_deliver             load  version       -/1  -
@@ -582,6 +587,7 @@ reference  arts_db_destroy_round_init     init   due  -/1  -
 reference  arts_db_destroy_begin          store  due  -/1  -
 reference  arts_db_retired_home_sweep     load   due  -/1  -
 reference  arts_db_retired_home_sweep     store  due  -/1  -
+EXCL.RETAIN.*  arts_db_destroy_round_begin  rmw  due  -/1  -
 
 # The regpool's round words are named `done` as well: the open's store runs
 # before the round is shared; the work's acq_rel read-modify-write is the

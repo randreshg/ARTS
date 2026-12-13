@@ -5,9 +5,10 @@
 
 /* db_read_covered_then_destroyed -- a rank's read request, covered by the
  * write permission its rank received, is still out when the program, legally,
- * destroys the block.  The program runs on VAL, INV and EXCL·PURGE, whose
- * write permission serves the readers parked on its rank's read request (on
- * EXCL·PURGE as holders of the write turn) and leaves the request out.
+ * destroys the block.  The program runs on VAL, INV and EXCL, whose write
+ * permission serves the readers parked on its rank's read request (on EXCL as
+ * holders of the write turn, under RETAIN of the ownership the migration
+ * brings) and leaves the request out.
  *
  * Rank 0 creates a block B homed there, fills it and releases it.  On rank 1
  * an opener E makes pad EDTs runnable (two; more in three of the modes
@@ -19,16 +20,18 @@
  * write request is never held: the permission it brings to rank 1 serves R at
  * its install, the cover, and leaves the read request out with nobody on it
  * (on EXCL·PURGE R is a holder of rank 1's write turn, which ends with the
- * last of R and W).  R runs while E and the pads still keep its request held,
- * which no answer of that request can have served; E then finds the request
+ * last of R and W; on EXCL·RETAIN a holder under the owner bit).  R runs
+ * while E and the pads still keep its request held, which no answer of that
+ * request can have served; E then finds the request
  * out and covered, reading the word that holds rank 1's read axis through a
  * pin of its descriptor.  Once R and W have completed, rank 0 destroys B: its
  * notice reaches rank 1 while the request is still held, and E finds the
  * destroy's answer deferred to the request.
  *
  * Default mode: E and the pads return, the request leaves, finds no block at
- * the home (retired before its notice left) and is answered GONE, which closes
- * the covered request and sends the deferred answer.  A checker on rank 1
+ * the home (retired by the destroy, which counted nothing there) and is
+ * answered GONE, which closes the covered request and sends the deferred
+ * answer.  A checker on rank 1
  * requires the request closed with no answer owed and, where the build counts
  * them, no landing left; the destroyer on rank 0 requires, where the build
  * counts them, the one round it started ended.  The end follows every EDT's
@@ -43,7 +46,9 @@
  * landed; under OWNER the release lands nothing there; the wait is the
  * same), E and the pads return, the request leaves and the home answers it: the
  * answer finds the request covered, serves nobody and closes it (EXCL·PURGE: a
- * read grant, in the read phase after rank 1's turn, that goes back at once),
+ * read grant, in the read phase after rank 1's turn, that goes back at once;
+ * EXCL·RETAIN: the forward of the request to rank 1, its owner, which answers
+ * it in place),
  * and a checker on rank 1 requires the request closed (INV: the copy valid), R
  * run once and, where the build counts them, no landing left.  The end follows
  * every EDT's completion.
@@ -53,12 +58,12 @@
  * of R's and W's releases); under RETAIN a writer X0 {B: RW} on rank 0, which
  * writes nothing, takes it.  E then readies a reader R2 {B: RO} on rank 1,
  * which finds neither the right nor a copy and joins the covered request
- * (VAL: its next window; INV: the covered fetch; EXCL·PURGE: the request),
+ * (VAL: its next window; INV: the covered fetch; EXCL: the request),
  * opening no request: nothing serves it while the request is held.  Once the
  * watcher saw W's completion, E and the pads return, the request leaves, and
  * its answer serves R2 (VAL: the answer opens the next window, whose answer
  * serves it; INV: the fetch's reply, which under RETAIN X0's round may have
- * kill-marked, serves it once; EXCL·PURGE: the read grant).
+ * kill-marked, serves it once; EXCL: the read grant).
  * A checker on rank 1, which follows R2's completion, requires the request
  * closed, R and R2 each run once and, where the build counts them, no landing
  * left.  The end follows every EDT's completion.
@@ -69,7 +74,7 @@
  * the request out with nobody on it again; once the watcher saw W's and
  * W2's completions (W2's release publishes too), its answer serves nobody.
  * Registered where the right comes back with no round that kill-marks the
- * covered request: every VAL cell, and INV and EXCL under PURGE.  (Under
+ * covered request: every VAL cell, INV under PURGE, and EXCL.  (Under
  * INV·RETAIN X0's release round kill-marks rank 1's covered fetch and X0's
  * ship waits for that fetch's reply, so W2's write right arrives only after
  * it.)
@@ -189,9 +194,9 @@ static void failed(const char *what) {
 
 /* Rank 1's word that holds B's read axis, through E's pin, and what it says
  * of the read request: out, readers parked on it, the destroy's answer owed
- * to it.  On EXCL·PURGE the cache word counts readers as parked on the read
- * request only while no write grant is held, as holders of the turn under
- * one. */
+ * to it.  On EXCL the cache word counts readers as parked on the read request
+ * only while nothing here serves a read (no write grant held and, under
+ * RETAIN, not the owner), as holders under one. */
 static uint64_t read_word(void) {
   struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(g_pin);
 #ifdef ARTS_VALIDITY_VAL
@@ -216,6 +221,9 @@ static bool readers_parked(uint64_t w) {
   return INV_CACHE_HEAD_RO(w) != 0u;
 #else
   return CACHE_RO_ST(w) == CACHE_ST_REQ && CACHE_RW_ST(w) != CACHE_ST_GRANT &&
+#ifdef ARTS_RETENTION_RETAIN
+         CACHE_OWNER(w) == 0u &&
+#endif
          CACHE_RO_CNT(w) != 0u;
 #endif
 }
@@ -259,7 +267,7 @@ static bool reader2_ran(void) {
   return atomic_load_explicit(&g_reader2_ran, memory_order_acquire) != 0;
 }
 /* Rank 1 holds no write right (EXCL·PURGE: its turn ended with its last
- * holder). */
+ * holder; EXCL·RETAIN: the bytes left with the ownership). */
 static bool right_left(void) {
 #ifdef ARTS_VALIDITY_EXCL
   uint64_t w = read_word();
@@ -271,7 +279,7 @@ static bool right_left(void) {
 #endif
 }
 /* A reader parked on the request out, as a reader that joined it after the
- * cover: VAL, for its next window; INV, on the fetch; EXCL·PURGE, on the
+ * cover: VAL, for its next window; INV, on the fetch; EXCL, on the
  * request. */
 static bool joiner_parked(uint64_t w) {
 #if defined(ARTS_VALIDITY_VAL)

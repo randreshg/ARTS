@@ -331,8 +331,8 @@ void *arts_db_acquire_local(struct arts_db_cache_s *cache) {
 /* ===== Case 7: remote-RO / remote-snapshot path =================== */
 
 #if defined(ARTS_DEBUG_TEARDOWN) && ARTS_LOG_LEVEL >= 3 &&                     \
-    (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||              \
-     (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)))
+    (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
+     defined(ARTS_VALIDITY_EXCL))
 /* Destroy answers deferred to a read request and not yet sent, read by the
  * walk once every other thread stopped: their descriptors are retired. */
 static _Atomic(int64_t) g_notice_answers_owed;
@@ -605,8 +605,8 @@ void arts_db_self_live(struct arts_db_s *db, const char *what) {
   }
 }
 
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
 void arts_db_read_on_self(struct arts_db_s *db, const char *what,
                           void (*body)(void *db, void *args), void *args,
                           uint64_t token, uint64_t cookie) {
@@ -1123,20 +1123,17 @@ static unsigned int excl_axis_row(const struct arts_db_cache_s *c, uint64_t cw,
  * under it is a lost zero edge (the edge returns the grant in the same CAS).
  * RETAIN: a resting grant with nothing counted is the retention's normal
  * state.
- * Read axis, RETAIN: the read request's readers are parked, in the word's
- * count while nothing here serves a read or in ro_aside, so a request out
- * with none parked, readers set aside with no request out, and readers
- * counted with neither a request out nor anything serving them are lost.
- * PURGE: the read request's readers are parked in the word's count while no
- * write grant is held, and holders under it, so readers counted with neither
- * a request out nor a grant serving them are lost; a request out with none
- * parked is one the write grant covered, whose answer may still have been in
- * flight when the network stopped, and is no violation.  On both, readers
- * parked on the request, or holding under a grant or (RETAIN) the resident
- * copy, are unfinished (quiescent only).  What serves a read is a held grant
- * on either axis or (RETAIN) the owner bit.  PURGE: a read grant with no
- * reader counted is a lost zero edge; RETAIN: a resting read grant is the
- * retention's normal state. */
+ * Read axis: the read request's readers are parked in the word's count while
+ * nothing here serves a read, and holders otherwise, so readers counted with
+ * neither a request out nor anything serving them are lost; a request out
+ * with none parked is one write permission covered (a write grant under
+ * PURGE, a migration that made this rank the owner under RETAIN), whose
+ * answer may still have been in flight when the network stopped, and is no
+ * violation.  Readers parked on the request, or holding under a grant or
+ * (RETAIN) the resident copy, are unfinished (quiescent only).  What serves
+ * a read is a held grant on either axis or (RETAIN) the owner bit.  PURGE: a
+ * read grant with no reader counted is a lost zero edge; RETAIN: a resting
+ * read grant is the retention's normal state. */
 static unsigned int excl_cache_word_rows(const struct arts_db_cache_s *c,
                                          uint64_t cw, bool quiescent) {
   uint32_t rws = CACHE_RW_ST(cw), ros = CACHE_RO_ST(cw);
@@ -1163,21 +1160,12 @@ static unsigned int excl_cache_word_rows(const struct arts_db_cache_s *c,
                        true, quiescent);
   }
 #ifdef ARTS_RETENTION_RETAIN
-  /* Relaxed: the walk runs once every other thread has stopped. */
-  uint32_t aside = atomic_load_explicit(&c->ro_aside, memory_order_relaxed);
   bool write_held = rws == CACHE_ST_GRANT || CACHE_OWNER(cw) == 1u;
-  if (aside != 0u && ros != CACHE_ST_REQ) {
-    v += excl_axis_row(c, cw,
-                       "ro readers are set aside with no read request out",
-                       false, quiescent);
-  }
   if (ros == CACHE_ST_REQ) {
-    bool parked = aside != 0u || (!write_held && rcn != 0u);
-    v += excl_axis_row(c, cw,
-                       parked ? "ro readers rest on an open read request"
-                              : "ro axis rests at its request with no reader "
-                                "parked on it",
-                       parked, quiescent);
+    if (!write_held && rcn != 0u) {
+      v += excl_axis_row(c, cw, "ro readers rest on an open read request", true,
+                         quiescent);
+    }
   } else if ((ros == CACHE_ST_GRANT || ros == CACHE_ST_GRANT_PURGE) &&
              rcn != 0u) {
     v += excl_axis_row(c, cw,
@@ -1385,6 +1373,23 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
               EXCL_STATE_R(ls) == 0u) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu home rests marked for "
                        "teardown with nothing counted (lock_state=%llx)",
+                       (unsigned long)c->db_guid, (unsigned long long)ls);
+            viol++;
+          }
+        }
+#endif
+#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
+        if (db->home_initialized) {
+          /* A marked home still installed with nothing counted is a retire
+           * that was skipped: the counting step that takes the marked word
+           * to zero counts retires it.  One with counts left is a destroy
+           * round whose answers or returns the end cut. */
+          uint64_t ls =
+              atomic_load_explicit(&db->lock_state, memory_order_relaxed);
+          if (LOCK_PHASE(ls) == EXCL_PHASE_MARKED && LOCK_W(ls) == 0u &&
+              LOCK_R(ls) == 0u) {
+            ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu home rests marked and "
+                       "installed with nothing counted (lock_state=%llx)",
                        (unsigned long)c->db_guid, (unsigned long long)ls);
             viol++;
           }
@@ -1753,8 +1758,8 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
       }
     }
   }
-#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||               \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
   /* Information, never a verdict: a covered read request can still be out
    * when its block's destroy reaches the rank, and the shutdown can cut its
    * answer, so the destroy's answer deferred to it is never sent. */
@@ -1810,22 +1815,6 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
       atomic_load_explicit(&db->round.round_acks, memory_order_relaxed) != 0u
           ? 1u
           : 0u;
-#endif
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-  /* The home's count, held while w is above zero: after the stop, a write
-   * request the home took in whose CONFIRM the shutdown cut.  And the count
-   * for the debts, held exactly while the word is torn with r above zero
-   * (excl/types.h): a read grant counted at the teardown whose return or
-   * cancelled answer the shutdown cut, or that was never served.  No stop
-   * falls inside the tearing frame, the one step that holds the count with r
-   * at zero. */
-  uint64_t ls = atomic_load_explicit(&db->lock_state, memory_order_relaxed);
-  if (LOCK_W(ls) != 0u) {
-    open += 1u;
-  }
-  if (LOCK_PHASE(ls) == EXCL_PHASE_TORN && LOCK_R(ls) != 0u) {
-    open += 1u;
-  }
 #endif
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
     !defined(ARTS_RETENTION_PURGE)

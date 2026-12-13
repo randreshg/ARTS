@@ -14,8 +14,8 @@
 /// use must end the run on the rank that finds no block, with status 1 and the
 /// line `data block <guid>: <message> found no block on rank <r>`, in every
 /// build.  A read request is answered instead where the runtime answers one
-/// that finds no block (the validation and invalidation protocols, and the
-/// exclusion protocol under PURGE): the run ends on the requesting rank,
+/// that finds no block (the validation, invalidation and exclusion
+/// protocols): the run ends on the requesting rank,
 /// whose reader waits on the request, with status 1 and the line `data block
 /// <guid>: a read request found no block, with readers parked on it on rank
 /// <r>`.  A use that is served, or that returns, fails the program (a use that

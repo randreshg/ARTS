@@ -43,19 +43,19 @@
  *      release that found no landing in the home's copy registers its
  *      continuation, lies wholly inside the cache-only stub: that release is
  *      a creator's on another rank than the home, whose descriptor is a stub.
- *  10. (VAL, INV, EXCL·PURGE) notice_home_token, the home token of the
- *      destroy's answer a rank defers to its read request's closer (VAL's in
- *      the cache, INV's and EXCL·PURGE's in the descriptor's head), lies
- *      wholly inside the cache-only stub: a notice reaches ranks whose
- *      descriptor is a stub.  The word that holds the read axis carries owed
- *      in its highest spare bit: bit 60 of VAL's req_state, bit 58 of INV's
- *      cache_state, bit 59 of EXCL·PURGE's cache_state, the word's other
- *      fields where they were.  On EXCL·PURGE neither grows anything:
+ *  10. (VAL, INV, EXCL) notice_home_token, the home token of the destroy's
+ *      answer a rank defers to its read request's closer (VAL's in the
+ *      cache, INV's and EXCL's in the descriptor's head), lies wholly inside
+ *      the cache-only stub: a notice reaches ranks whose descriptor is a
+ *      stub.  The word that holds the read axis carries owed in its highest
+ *      spare bit: bit 60 of VAL's req_state, bit 58 of INV's cache_state,
+ *      bit 59 of EXCL·PURGE's cache_state, bit 43 of EXCL·RETAIN's, the
+ *      word's other fields where they were.  On EXCL neither grows anything:
  *      home_initialized lies in the hole after db_type, the token takes its
- *      old place before lock_state, and the cache, the stub and the
- *      descriptor keep their sizes on every residency (rank memory: 96, 120,
- *      256; the CXL store: 80, 104, 256); EXCL·RETAIN's layout is untouched
- *      (cache 128, ro_aside at 120, descriptor 320).
+ *      old place before lock_state, the stub's end, and the cache, the stub
+ *      and the descriptor keep their sizes (EXCL·PURGE in rank memory: 96,
+ *      120, 256; on the CXL store: 80, 104, 256; EXCL·RETAIN: 128, 152,
+ *      320).
  *  11. (INV) The invalidation round's three words are one struct.  Under
  *      the HOME read source it is the descriptor's first home-arm field (3),
  *      wholly in the home region, and the publication axis hver follows it.
@@ -317,9 +317,6 @@ static void print_fingerprint(void) {
 #endif
   MEMBER(cache_t, db_guid);
   MEMBER(cache_t, db_size);
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-  MEMBER(cache_t, ro_aside);
-#endif
   MEMBER(cache_t, payload_pending);
 #if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
   MEMBER(cache_t, served);
@@ -331,7 +328,7 @@ static void print_fingerprint(void) {
   MEMBER(db_t, db_type);
   MEMBER(db_t, self_cb);
   MEMBER(db_t, home_initialized);
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
+#if defined(ARTS_VALIDITY_EXCL)
   MEMBER(db_t, notice_home_token);
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
@@ -557,14 +554,20 @@ int main(void) {
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
   /* The exclusion arm's cache word under RETAIN: [ro_granted:1 (63) |
    * owner:1 (62) | rw_st:2 (61..60) | ro_st:2 (59..58) | migrate_target:14
-   * (57..44) | spare:2 (43..42) | wc:20 (41..22) | rc:22 (21..0)]. */
-  if ((CACHE_MAKE_FULL(1u, 3u, 3u, CACHE_OWNER_MT_MASK, CACHE_OWNER_WC_MASK,
-                       CACHE_OWNER_RC_MASK) |
-       CACHE_OWNER_LEASED_MASK) != ~((uint64_t)3 << 42) ||
+   * (57..44) | owed:1 (43) | spare:1 (42) | wc:20 (41..22) | rc:22
+   * (21..0)]. */
+  uint64_t retain_fields =
+      CACHE_MAKE_FULL(1u, 3u, 3u, CACHE_OWNER_MT_MASK, CACHE_OWNER_WC_MASK,
+                      CACHE_OWNER_RC_MASK) |
+      CACHE_OWNER_LEASED_MASK;
+  if (CACHE_OWED_BIT != (uint64_t)1 << 43 ||
+      (retain_fields & CACHE_OWED_BIT) != 0u ||
+      (retain_fields | CACHE_OWED_BIT) != ~((uint64_t)1 << 42) ||
       CACHE_MAKE_FULL(0u, 0u, 0u, 0u, CACHE_OWNER_WC_MASK, 0u) !=
           (uint64_t)0xfffffULL << 22) {
-    (void)fprintf(stderr, "FAIL db_cache_layout: the RETAIN cache word's "
-                          "fields do not fill bits 63..44 and 41..0\n");
+    (void)fprintf(stderr, "FAIL db_cache_layout: owed is not bit 43 of the "
+                          "RETAIN cache word, or its fields do not fill bits "
+                          "63..43 and 41..0\n");
     rc = 1;
   }
   /* (8) the read grant's home token inside the cache-only stub. */
@@ -596,7 +599,7 @@ int main(void) {
   }
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
-    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE))
+    defined(ARTS_VALIDITY_EXCL)
   /* (10) the deferred answer's home token inside the cache-only stub, and
    * owed's bit in the word that holds the read axis. */
 #ifndef ARTS_VALIDITY_VAL
@@ -619,8 +622,8 @@ int main(void) {
                   end_notice_home_token, (unsigned long long)stub);
     rc = 1;
   }
-  /* Its place costs no byte: INV's and EXCL·PURGE's in the descriptor's
-   * head, past the cache and self_cb; VAL's in the cache, in the hole between
+  /* Its place costs no byte: INV's and EXCL's in the descriptor's head, past
+   * the cache and self_cb; VAL's in the cache, in the hole between
    * writer_count and the buffer's 16-aligned slot. */
 #ifndef ARTS_VALIDITY_VAL
   if (!(offsetof(struct arts_db_s, notice_home_token) >=
@@ -644,7 +647,7 @@ int main(void) {
   }
 #endif
 #endif
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE)
+#if defined(ARTS_VALIDITY_EXCL)
   /* home_initialized in the hole after db_type, before self_cb; the token
    * right before lock_state, the stub's end. */
   size_t off_home_init_x = offsetof(struct arts_db_s, home_initialized);
@@ -658,42 +661,26 @@ int main(void) {
     rc = 1;
   }
 #ifndef ARTS_GPU_LAYOUT
-#ifdef ARTS_USE_CXL
-  const size_t want_cache = 80u, want_stub = 104u;
+#if defined(ARTS_RETENTION_RETAIN)
+  const size_t want_cache = 128u, want_stub = 152u, want_db = 320u;
+#elif defined(ARTS_USE_CXL)
+  const size_t want_cache = 80u, want_stub = 104u, want_db = 256u;
 #else
-  const size_t want_cache = 96u, want_stub = 120u;
+  const size_t want_cache = 96u, want_stub = 120u, want_db = 256u;
 #endif
   if (sizeof(struct arts_db_cache_s) != want_cache || stub != want_stub
 #ifdef ARTS_RETIRED_HOME_REGISTRY
-      || sizeof(struct arts_db_s) != 256u
+      || sizeof(struct arts_db_s) != want_db
 #endif
   ) {
     (void)fprintf(stderr,
                   "FAIL db_cache_layout: the cache is %zu bytes and the stub "
-                  "%llu, the descriptor %zu; expected %zu, %zu and 256\n",
+                  "%llu, the descriptor %zu; expected %zu, %zu and %zu\n",
                   sizeof(struct arts_db_cache_s), (unsigned long long)stub,
-                  sizeof(struct arts_db_s), want_cache, want_stub);
+                  sizeof(struct arts_db_s), want_cache, want_stub, want_db);
     rc = 1;
   }
 #endif
-#endif
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN) &&           \
-    !defined(ARTS_GPU_LAYOUT)
-  if (sizeof(struct arts_db_cache_s) != 128u ||
-      offsetof(struct arts_db_cache_s, ro_aside) != 120u
-#ifdef ARTS_RETIRED_HOME_REGISTRY
-      || sizeof(struct arts_db_s) != 320u
-#endif
-  ) {
-    (void)fprintf(stderr,
-                  "FAIL db_cache_layout: the RETAIN cache is %zu bytes with "
-                  "ro_aside at %zu, the descriptor %zu; expected 128, 120 and "
-                  "320\n",
-                  sizeof(struct arts_db_cache_s),
-                  offsetof(struct arts_db_cache_s, ro_aside),
-                  sizeof(struct arts_db_s));
-    rc = 1;
-  }
 #endif
 #ifdef ARTS_VALIDITY_VAL
   /* [rw:2 (63..62) | ro:1 (61) | owed:1 (60) | spare:2 (59..58) |
@@ -846,12 +833,6 @@ int main(void) {
     rc = 1;
   }
 #endif
-#endif
-#if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-  if (sizeof(db.cache.ro_aside) != sizeof(uint32_t)) {
-    (void)fprintf(stderr, "FAIL db_cache_layout: ro_aside is not 32 bits\n");
-    rc = 1;
-  }
 #endif
 
   /* arts_db_of_cache round-trip (cache is first ⇒ same address; NULL-safe). */

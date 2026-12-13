@@ -174,10 +174,10 @@ enum arts_msg_type {
   /* A try of a channel for an EDT's slot, routed to the channel's home. */
   MSG_EVENT_TRY_DEPENDENCE,
 
-  /* VAL, INV and EXCL·PURGE: the answer to a read request, or on VAL and INV
-   * to a hop of one, that found no block where it was sent (on EXCL·PURGE
-   * also the home's lock word torn down), echoing the request's token;
-   * judged at the requester.  EXCL·RETAIN and FLUSH refuse it. */
+  /* VAL, INV and EXCL: the answer to a read request, or on VAL, INV and
+   * EXCL·RETAIN to a hop of one, that found no block where it was sent (on
+   * EXCL also the home's lock word torn down or marked), echoing the
+   * request's token; judged at the requester.  FLUSH refuses it. */
   MSG_DB_GONE,
 
   MSG_COUNT, /* sentinel — keep last: the number of message types */
@@ -590,8 +590,8 @@ struct ARTS_PACKED arts_msg_cache_destroy_ack_packet_s {
  * Each one's comment names the arms that send it; a rank whose arm neither
  * sends nor handles one fatals on receipt (see dispatcher.c). */
 
-/* GONE — VAL, INV, EXCL·PURGE: control-only, built from the read request or
- * hop that found no block: the block's name, the request's token, on whose
+/* GONE — VAL, INV, EXCL: control-only, built from the read request or hop
+ * that found no block: the block's name, the request's token, on whose
  * descriptor the requester acts, and, off EXCL (whose landing is the
  * requester's stable buffer), the cookie of the landing the request
  * advertised, which the requester ends.  The one conditional member makes
@@ -677,14 +677,15 @@ struct ARTS_PACKED arts_msg_db_create_return_packet_s {
 /* Answer tokens (EXCL), as on VAL and INV: a request names the requester's
  * descriptor in `token`, which the home stores with the request (and under
  * RETAIN a FORWARD carries to the owner that serves it) and every answer
- * echoes: EXCL_GRANT, EXCL_DELIVER and, under PURGE, GONE.  Under RETAIN the
- * home's own descriptor rides as `home_token` too.  A migration carries it on
- * FORWARD, DELIVER and EXCL_CONFIRM: the home holds a count on it while a
- * write request it took in is unconfirmed (w above zero), which the CONFIRM
- * that returns w to zero drops.  A read serve carries it on FORWARD and
- * DELIVER, the reader keeps it with its read grant, and EXCL_RORET, the
- * grant's return, echoes it: the home counts the grant in r until that
- * return, or until the destroy notice's answer reports it cancelled. */
+ * echoes: EXCL_GRANT, EXCL_DELIVER and GONE.  Under RETAIN the home's own
+ * descriptor rides as `home_token` too.  A migration carries it on FORWARD,
+ * DELIVER and EXCL_CONFIRM: the home counts the write request in w until
+ * that CONFIRM.  A read serve carries it on FORWARD and DELIVER, the reader
+ * keeps it with its read grant, and EXCL_RORET, the grant's return, echoes
+ * it: the home counts the grant in r until that return, or until the
+ * destroy notice's answer reports it cancelled.  The home stays installed
+ * while either count is above zero: its destroy marks the word, keeping
+ * both, and the counting step that takes them to zero retires it. */
 struct ARTS_PACKED arts_msg_excl_request_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;

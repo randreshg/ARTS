@@ -307,10 +307,10 @@ extern void (*arts_db_create_answer_hook)(arts_guid_t db_guid);
  * hold.  So a miss is a block used after its destroy, and it ends the run in
  * every build (ARTS_ERROR: printed at every log level, status 1, origin
  * RUNTIME_ERROR), naming the block, `what` (the message or operation) and
- * this rank.  It does not return.  A read request of VAL, INV or EXCL·PURGE,
- * or on VAL and INV a hop of one, is not such a message, whether it came over
- * the wire or this rank sent it to itself: one that finds no block is
- * answered GONE and judged at its requester (arts_send_db_gone). */
+ * this rank.  It does not return.  A read request of VAL, INV or EXCL, or on
+ * VAL, INV and EXCL·RETAIN a hop of one, is not such a message, whether it
+ * came over the wire or this rank sent it to itself: one that finds no block
+ * is answered GONE and judged at its requester (arts_send_db_gone). */
 #ifdef __cplusplus
 [[noreturn]]
 #else

@@ -355,12 +355,11 @@ static ARTS_ALWAYS_INLINE bool cache_owner_serves_ro(uint64_t s) {
  * nothing here serves it; the write axis leaves GRANT only at a zero count
  * (a migration and the serve's relinquish wait for it), and a read grant
  * returns only at one.  A transition that starts serving writes drains the
- * parked writers; one that starts serving reads while the read request is
- * out (a migration's DELIVER) takes the parked readers out of the count,
- * which ro_aside keeps until the request's answer.  So a count is either all
- * parked waiters or all live holders, and a transition that starts serving
- * owes the parked count its pre-image shows, counted waiters whose push has
- * not landed included. */
+ * parked writers; one that starts serving reads (a migration's DELIVER with
+ * the read request out, a read grant) drains the parked readers, holders from
+ * its CAS on.  So a count is either all parked waiters or all live holders,
+ * and a transition that starts serving owes the parked count its pre-image
+ * shows, counted waiters whose push has not landed included. */
 static ARTS_ALWAYS_INLINE uint32_t cache_owner_parked_rw(uint64_t s) {
   return (CACHE_RW_ST(s) == CACHE_ST_REQ) ? CACHE_RW_CNT(s) : 0u;
 }
@@ -370,12 +369,11 @@ static ARTS_ALWAYS_INLINE uint32_t cache_owner_parked_ro(uint64_t s) {
 }
 
 /* ===== cache_owner_compute_next =========================================
- * Cache arbiter — pure function of the single cache_state word (and, for a
- * read request's answer, of the count its committer took from the cache's
- * ro_aside before the CAS), run inside a CAS-retry loop.  The cache_state
- * packs owner-bit + rw_st/ro_st + migrate_target + wc + rc into one word, so
- * every transition (the acquire's count++ and the RW-release 0-edge migration
- * decision included) is a single CAS.
+ * Cache arbiter — pure function of the single cache_state word, run inside a
+ * CAS-retry loop.  The cache_state packs owner-bit + rw_st/ro_st +
+ * migrate_target + owed + wc + rc into one word, so every transition (the
+ * acquire's count++ and the RW-release 0-edge migration decision included)
+ * is a single CAS.
  *
  * The word keeps two facts apart:
  *   owner-bit  = the canonical bytes are RESIDENT here.  Gates serving and
@@ -385,17 +383,16 @@ static ARTS_ALWAYS_INLINE uint32_t cache_owner_parked_ro(uint64_t s) {
  *                during the home's read phase the bytes are still here while
  *                the permission has been given up.
  *
- * That is also the difference in when the right goes back, though not the
- * only one: the cache word's rows differ in how write permission treats the
- * readers parked on a read request still out (PURGE keeps them counted as
- * holders of the turn, RETAIN sets them aside until the request's answer)
- * and PURGE's word carries the destroy's `owed` (rows NOTICE and GONE).
- * PURGE relinquishes VOLUNTARILY at the count zero edge, RETAIN holds until
- * another node asks — a recall, or a grant the home issued pre-marked
- * (ro_st==GRANT_PURGE) because a writer was already queued.  A read acquire
- * still keys off the owner-bit alone: reading one's own resident bytes is safe,
- * since rw_st==GRANT implies the owner-bit and ownership is unique, so no other
- * rank can be writing.
+ * That is also the difference between the two retentions' rows: when the
+ * right goes back.  PURGE relinquishes VOLUNTARILY at the count zero edge,
+ * RETAIN holds until another node asks — a recall, or a grant the home issued
+ * pre-marked (ro_st==GRANT_PURGE) because a writer was already queued — or
+ * until the destroy's notice cancels the grant it holds.  Both count the
+ * readers parked on a read request still out as holders of the write
+ * permission when it arrives, and both words carry the destroy's `owed`
+ * (rows NOTICE and GONE).  A read acquire still keys off the owner-bit alone:
+ * reading one's own resident bytes is safe, since rw_st==GRANT implies the
+ * owner-bit and ownership is unique, so no other rank can be writing.
  *
  * The forwards that serve another rank or migrate the block do NOT pass
  * through this arbiter — their target rank is not derivable from the word, so
@@ -407,17 +404,19 @@ static ARTS_ALWAYS_INLINE uint32_t cache_owner_parked_ro(uint64_t s) {
  * run, released and seen its grant migrate away, and open a request no EDT
  * waits for.  An arrival that a grant or the resident copy serves joins
  * without parking (SELF_SERVE), and a waiter parks only on its own axis's
- * request, which only that request's answer serves: the waiters a transition
- * owes are a function of its
- * pre-image (cache_owner_parked_rw/_ro above, with the readers the cache set
- * aside for a read answer).  The REL_* ops carry the count-- inside the CAS,
- * because the decrement and the 0-edge transition must be atomic together; a
- * release finds its count above zero (its caller checks), so the count moves
- * by subtracting its unit.  A refused transition (LATE) leaves the word as it
- * is.
+ * request, which only that request's answer, or a migration's DELIVER that
+ * makes this rank the owner, serves: the waiters a transition owes are a
+ * function of its pre-image (cache_owner_parked_rw/_ro above).  The REL_*
+ * ops carry the count-- inside the CAS, because the decrement and the 0-edge
+ * transition must be atomic together; a release finds its count above zero
+ * (its caller checks), so the count moves by subtracting its unit.  owed (the
+ * destroy's answer deferred to the read request) is set by NOTICE alone and
+ * cleared by the read request's closers alone (a read DELIVER, OWN_RO, GONE),
+ * each of which decides on it in its own CAS; every other op carries it as
+ * it is.  A refused transition (LATE) leaves the word as it is.
  */
-static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
-    uint64_t cur, int op, uint32_t taken, uint32_t *out_action) {
+static ARTS_ALWAYS_INLINE uint64_t
+cache_owner_compute_next(uint64_t cur, int op, uint32_t *out_action) {
   uint32_t own = CACHE_OWNER(cur);
   uint32_t rws = CACHE_RW_ST(cur);
   uint32_t ros = CACHE_RO_ST(cur);
@@ -428,12 +427,13 @@ static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
   uint32_t act = CACHE_ACT_NONE;
   /* ro_granted = "this rank owes the home exactly one RO_RETURN" (and, while
    * the read request is out, the early-recall token).  A read grant sets it;
-   * the ro_st -> IDLE TRANSITION clears it (OWN_RO, REL_RO on a grant marked
-   * for return, and CANCEL), not the rc zero edge: under RETAIN rc oscillates
-   * 0<->1 while the grant is retained, so clearing on the edge would drop the
-   * token on the first release and the eventual recall-driven return would
-   * never be sent — the home's r would stick.  An owner serving its own
-   * readers (RW⊇RO, the resident copy) borrowed nothing and never sets it. */
+   * the ro_st -> IDLE TRANSITION clears it (a read grant returned at once,
+   * OWN_RO, GONE, REL_RO on a grant marked for return, and the notice's
+   * cancel), not the rc zero edge: under RETAIN rc oscillates 0<->1 while the
+   * grant is retained, so clearing on the edge would drop the token on the
+   * first release and the eventual recall-driven return would never be sent
+   * — the home's r would stick.  An owner serving its own readers (RW⊇RO, the
+   * resident copy) borrowed nothing and never sets it. */
   switch (op) {
   case CACHE_OP_ACQ_RW:
     if (wc == (uint32_t)CACHE_OWNER_WC_MASK) {
@@ -491,66 +491,77 @@ static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
   case CACHE_OP_GRANT_RW:
     /* A migration answers this rank's write request, its writers counted; the
      * bytes come from the owner, which is another rank, and the home migrates
-     * nothing while a read grant of this rank is out.  The readers parked on
-     * a read request still out stay parked on it until its own answer, and
-     * leave the count for ro_aside (the caller adds them), so that at a
-     * resident rank the count is holders alone. */
+     * nothing while a read grant of this rank is out, so readers are counted
+     * with no grant only while the read request is out.  The readers parked
+     * on that request stay in the count, holders under the owner bit from
+     * this CAS on, with the writers; the request stays out, covered, until
+     * its own answer. */
     if (rws != CACHE_ST_REQ || wc == 0u || own != 0u ||
         ros == CACHE_ST_GRANT || ros == CACHE_ST_GRANT_PURGE ||
         (ros == CACHE_ST_IDLE && rc != 0u)) {
       act = CACHE_ACT_LATE;
       break;
     }
-    next = (cur & ~(CACHE_RW_ST_FIELD | CACHE_RO_CNT_FIELD)) | CACHE_OWNER_BIT |
+    next = (cur & ~CACHE_RW_ST_FIELD) | CACHE_OWNER_BIT |
            CACHE_RW_ST_AT(CACHE_ST_GRANT);
     act = CACHE_ACT_DRAIN_RW;
     break;
   case CACHE_OP_GRANT_RO:
   case CACHE_OP_GRANT_RO_MARKED: {
-    /* A read grant answers the read request, which stays out until it: its
-     * readers are the ones counted in the word and the ones a migration set
-     * aside, which `taken` returns.  The home counts this
-     * grant in its read phase until its RO_RETURN, so no migration to this
-     * rank can start while it is out, and a rank that is the owner answers
-     * its own read request itself: the grant never meets the write grant or
-     * the resident bytes.  It is marked for return when the home marked it or
-     * a recall overtook it (the early token in ro_granted), and it always
-     * owes the home its return. */
-    uint64_t sum = (uint64_t)rc + taken;
-    if (ros != CACHE_ST_REQ || rws == CACHE_ST_GRANT || own != 0u ||
-        sum == 0u || sum > CACHE_OWNER_RC_MASK) {
+    /* A read grant answers the read request, which stays out until it.  The
+     * home counts this grant in its read phase until its RO_RETURN, so no
+     * migration to this rank can start while it is out, and a rank that is
+     * the owner answers its own read request itself: the grant never meets
+     * the write grant or the resident bytes.  With the destroy's answer owed
+     * the request closes and nothing is admitted.  Otherwise the readers
+     * counted are the ones parked on the request (write permission that
+     * reached this rank meanwhile served every reader the request had): with
+     * some the grant serves them; with none it is kept when unmarked, and
+     * returned at once, closing the request in this CAS, when the home
+     * marked it or a recall overtook it (the early token in ro_granted).  A
+     * kept or serving grant owes the home its return. */
+    if (ros != CACHE_ST_REQ || rws == CACHE_ST_GRANT || own != 0u) {
       act = CACHE_ACT_LATE;
       break;
     }
-    next = ((cur + taken) & ~CACHE_RO_ST_FIELD) | CACHE_OWNER_LEASED_MASK |
-           CACHE_RO_ST_AT((op == CACHE_OP_GRANT_RO_MARKED || CACHE_GRANTED(cur))
-                              ? CACHE_ST_GRANT_PURGE
-                              : CACHE_ST_GRANT);
-    act = CACHE_ACT_DRAIN_RO;
+    if ((cur & CACHE_OWED_BIT) != 0u) {
+      next =
+          cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK | CACHE_OWED_BIT);
+      act = CACHE_ACT_RETIRED;
+      break;
+    }
+    bool marked = op == CACHE_OP_GRANT_RO_MARKED || CACHE_GRANTED(cur);
+    if (rc == 0u && marked) {
+      next = cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK);
+      act = CACHE_ACT_REL_RO;
+      break;
+    }
+    next = (cur & ~CACHE_RO_ST_FIELD) | CACHE_OWNER_LEASED_MASK |
+           CACHE_RO_ST_AT(marked ? CACHE_ST_GRANT_PURGE : CACHE_ST_GRANT);
+    act = (rc != 0u) ? CACHE_ACT_DRAIN_RO : CACHE_ACT_NONE;
     break;
   }
-  case CACHE_OP_OWN_RO: {
+  case CACHE_OP_OWN_RO:
     /* The home forwarded this rank's own read request to the owner it names,
-     * this rank: the request is answered here.  Its readers are all set
-     * aside (at a resident rank the count is holders alone), `taken` returns
-     * them to the count as holders under the owner bit, and the read axis
-     * closes; the caller returns the home's count of the request.  The write
-     * permission is untouched. */
-    uint64_t sum = (uint64_t)rc + taken;
-    if (ros != CACHE_ST_REQ || own != 1u || taken == 0u ||
-        sum > CACHE_OWNER_RC_MASK) {
+     * this rank: the request is answered here.  Its readers are holders
+     * under the owner bit already (a resident rank parks no reader), so the
+     * count is untouched; the read axis closes, its early token and owed with
+     * it, and the caller returns the home's count of the request and sends
+     * the destroy's answer when owed.  The write permission is untouched. */
+    if (ros != CACHE_ST_REQ || own != 1u) {
       act = CACHE_ACT_LATE;
       break;
     }
-    next = (cur + taken) & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK);
-    act = CACHE_ACT_DRAIN_RO;
+    next =
+        cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK | CACHE_OWED_BIT);
+    act = (cur & CACHE_OWED_BIT) != 0u ? CACHE_ACT_RETIRED : CACHE_ACT_NONE;
     break;
-  }
   case CACHE_OP_REL_RW: /* precond: rws==GRANT, own==1, wc>0 */
     next = cur - CACHE_RW_CNT_ONE;
     /* The grant ends only when BOTH counts reach zero: readers that joined
-     * under it (RW⊇RO) may outlive the last writer, so wc==0 with rc>0 keeps the
-     * grant and the migration ships at the rc 0-edge instead. */
+     * under it (RW⊇RO, or covered by the migration that brought it) may
+     * outlive the last writer, so wc==0 with rc>0 keeps the grant and the
+     * migration ships at the rc 0-edge instead. */
     if ((next & (CACHE_RW_CNT_FIELD | CACHE_RO_CNT_FIELD)) == 0u &&
         mt != ARTS_EXCL_NO_TARGET) {
       /* 0-edge with a pending migration: the permission leaves with the
@@ -570,37 +581,57 @@ static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
   case CACHE_OP_REL_RO: /* precond: rc>0 */
     next = cur - CACHE_RO_CNT_ONE;
     if ((next & CACHE_RO_CNT_FIELD) == 0u) {
-      /* The two axes are INDEPENDENT here.  Under RETAIN a rank can hold a
-       * write permission (rw_st==GRANT, taken locally) and a read grant from
-       * the home at the same time, so an if/else-if between them lets the RO
-       * side be swallowed: ro_st would stay GRANT_PURGE, no RO_RETURN would go
-       * out, the home's r would stick and the waiting writer would hang.
-       *
-       * Neither axis relinquishes merely because the count hit zero — that is
-       * PURGE's rule.  Only a grant already marked to return voluntarily
-       * (GRANT_PURGE, set when the home issued it pre-marked or when a recall
-       * arrived while readers were live) gives itself back here. */
+      /* Neither axis relinquishes merely because the count hit zero — that
+       * is PURGE's rule.  Only a read grant already marked to return
+       * voluntarily (GRANT_PURGE, set when the home issued it pre-marked or
+       * when a recall arrived while readers were live) gives itself back
+       * here; the write axis is left as it is, and at the owner, whose
+       * readers are holders under the owner bit, the read axis is idle or a
+       * request out, which this edge leaves. */
       if (ros == CACHE_ST_GRANT_PURGE) {
         next &= ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK);
       }
       act = CACHE_ACT_REL_RO; /* the edge; the caller derives any send */
     }
     break;
-  case CACHE_OP_CANCEL:
-    /* A read grant, retained or marked for return, is cancelled whatever its
-     * reader count: a reader that releases later finds the read axis idle.
-     * A pending read request, its early token included, is no grant and is
-     * left; a grant always carries ro_granted, so one without it is
-     * refused. */
-    if (ros != CACHE_ST_GRANT && ros != CACHE_ST_GRANT_PURGE) {
-      break;
-    }
-    if (!CACHE_GRANTED(cur)) {
+  case CACHE_OP_NOTICE:
+    /* The destroy's notice, after the cache's retire (the home rank's own
+     * cache: after the mark).  A descriptor is told of its destroy once.  A
+     * read grant, retained or marked for return, is cancelled whatever its
+     * reader count: a reader that releases later finds the read axis idle,
+     * and the answer reports the grant, whose count the home then takes.
+     * With the read request out the answer waits for its closer; with the
+     * read axis idle the word is left as it is and the caller answers now.  A
+     * write request out is an acquire pending at the destroy, outside the
+     * contract, and owes nothing here.  A grant always carries ro_granted, so
+     * one without it is refused. */
+    if ((cur & CACHE_OWED_BIT) != 0u) {
       act = CACHE_ACT_LATE;
       break;
     }
-    next = cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK);
-    act = CACHE_ACT_CANCELLED;
+    if (ros == CACHE_ST_GRANT || ros == CACHE_ST_GRANT_PURGE) {
+      if (!CACHE_GRANTED(cur)) {
+        act = CACHE_ACT_LATE;
+        break;
+      }
+      next = cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK);
+      act = CACHE_ACT_CANCELLED;
+    } else if (ros == CACHE_ST_REQ) {
+      next = cur | CACHE_OWED_BIT;
+      act = CACHE_ACT_DEFER;
+    }
+    break;
+  case CACHE_OP_GONE:
+    /* The read request's answer when it found no block: it closes the
+     * request, its early token and owed with it.  The caller judges the
+     * pre-image's parked readers. */
+    if (ros != CACHE_ST_REQ) {
+      act = CACHE_ACT_LATE;
+      break;
+    }
+    next =
+        cur & ~(CACHE_RO_ST_FIELD | CACHE_OWNER_LEASED_MASK | CACHE_OWED_BIT);
+    act = (cur & CACHE_OWED_BIT) != 0u ? CACHE_ACT_RETIRED : CACHE_ACT_GONE;
     break;
   default:
     break;
@@ -609,20 +640,12 @@ static ARTS_ALWAYS_INLINE uint64_t cache_owner_compute_next(
   return next;
 }
 
-/* The readers a transition that makes this rank serve reads with its read
- * request out (CACHE_ACT_DRAIN_RW: a migration's DELIVER) took out of the
- * word's read count, read from its pre-image: its committer
- * adds them to the cache's ro_aside. */
-static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
-  return CACHE_RO_ST(pre) == CACHE_ST_REQ ? CACHE_RO_CNT(pre) : 0u;
-}
-
 /* ===== lock_owner_compute_next ==========================================
  * Home arbiter — pure function of the single lock_state word
  * [phase:2 | owner:14 | w:24 | r:24], run inside a CAS-retry loop.  This IS the
  * home phase-transition table.
  *
- * The transitions on a live word (phase IDLE, RW or RO):
+ * The transitions on a word not marked (phase IDLE, RW or RO):
  *   RW_REQ  : w++; phase==IDLE → phase=RW, action=MIGRATE.
  *             (phase==RW: just queue, the next migrate fires at CONFIRM;
  *             phase==RO: hold, r untouched)
@@ -632,16 +655,19 @@ static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
  *             elif r>0 → phase=RO + SERVE_ALL (RW→RO flip); else phase=IDLE.
  *   RO_RET  : r--; on r==0: w>0 → phase=RW + MIGRATE (RO→RW flip);
  *             else phase=IDLE.
- *   TEARDOWN: phase=TORN; owner, w and r kept.
- *   RO_CANCEL: unchanged (only a torn word counts a cancel).
+ *   TEARDOWN: phase=MARKED; owner, w and r kept.
+ *   RO_CANCEL: unchanged (only a marked word counts a cancel).
  *
- * The transitions on a torn word (phase TORN, which nothing clears), each a
- * counting step at most, with no action:
+ * The transitions on a marked word (phase MARKED, which nothing clears), each
+ * a counting step at most, deciding no action and reading no phase the word
+ * held before its mark:
  *   RO_RET, RO_CANCEL : r--.
  *   CONFIRM           : w--, owner=new_owner.
  *   RW_REQ, RO_REQ    : refused, the word unchanged: neither counted nor
- *                       served.
- *   TEARDOWN          : unchanged.
+ *                       served (the caller answers a read request GONE and
+ *                       ends the run on a write request).
+ *   TEARDOWN          : unchanged (the caller ends the run: a second
+ *                       destroy).
  *
  * phase==RW means a migration is in flight and phase==RO that read grants are
  * being served; no separate flag carries either — everything lives in the
@@ -651,7 +677,7 @@ static ARTS_ALWAYS_INLINE uint32_t cache_set_aside(uint64_t pre) {
  * target / served reader(s) are resolved by the caller from
  * rw_waiters/ro_waiters.
  *
- * w and r never pass their fields, and a CONFIRM, RO_RET or torn RO_CANCEL
+ * w and r never pass their fields, and a CONFIRM, RO_RET or marked RO_CANCEL
  * finds its count above zero, the caller's precondition, which no run inside
  * the contract breaks; a count moves by adding its unit to the word, so one
  * at zero borrows from the fields above it. */
@@ -660,12 +686,12 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
   uint32_t phase = LOCK_PHASE(cur);
   uint32_t w = LOCK_W(cur);
   uint32_t r = LOCK_R(cur);
-  bool torn = phase == EXCL_PHASE_TORN;
+  bool marked = phase == EXCL_PHASE_MARKED;
   uint64_t next = cur;
   uint32_t action = EXCL_ACTION_NONE;
   switch (op) {
   case EXCL_OP_RW_ACQ:
-    if (torn) {
+    if (marked) {
       break; /* refused: neither counted nor served */
     }
     next = cur + EXCL_STATE_W_ONE;
@@ -677,7 +703,7 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
      * phase==RO: hold (r unaffected here — the RW parks in rw_waiters). */
     break;
   case EXCL_OP_RO_ACQ:
-    if (torn) {
+    if (marked) {
       break; /* refused: neither counted nor served */
     }
     next = cur + EXCL_STATE_R_ONE;
@@ -693,7 +719,7 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
     next = ((cur - EXCL_STATE_W_ONE) & ~EXCL_STATE_OWNER_FIELD) |
            (((uint64_t)new_owner & EXCL_STATE_OWNER_MASK)
             << EXCL_STATE_OWNER_SHIFT);
-    if (torn) {
+    if (marked) {
       break; /* the counting step and the owner alone */
     }
     if (w - 1u > 0u) {
@@ -708,7 +734,7 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
     break;
   case EXCL_OP_RO_RET:
     next = cur - EXCL_STATE_R_ONE;
-    if (torn) {
+    if (marked) {
       break; /* the counting step alone */
     }
     if (r - 1u == 0u) {
@@ -722,13 +748,13 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
     }
     break;
   case EXCL_OP_TEARDOWN:
-    if (!torn) {
+    if (!marked) {
       next = (cur & ~EXCL_STATE_PHASE_FIELD) |
-             EXCL_STATE_PHASE_AT(EXCL_PHASE_TORN);
+             EXCL_STATE_PHASE_AT(EXCL_PHASE_MARKED);
     }
     break;
   case EXCL_OP_RO_CANCEL:
-    if (torn) {
+    if (marked) {
       next = cur - EXCL_STATE_R_ONE;
     }
     break;
@@ -739,13 +765,15 @@ static ARTS_ALWAYS_INLINE uint64_t lock_owner_compute_next(
   return next;
 }
 
-/* Whether the committed transition pre → next takes a torn word's r from
- * above zero to zero.  No transition raises a torn word's r, so at most one
- * per word does; the transition that tears the word (pre not torn) never
- * does, whatever r it leaves. */
-static ARTS_ALWAYS_INLINE bool lock_owner_drops_debts(uint64_t pre,
+/* Whether the committed transition pre → next is the counting step that takes
+ * a marked word to zero counts (w == 0 && r == 0), the step that retires the
+ * home.  No transition raises a marked word's counts, so at most one per word
+ * is; the mark's own CAS (pre not marked) never is, whatever counts it
+ * leaves. */
+static ARTS_ALWAYS_INLINE bool lock_owner_zero_counts(uint64_t pre,
                                                       uint64_t next) {
-  return LOCK_PHASE(pre) == EXCL_PHASE_TORN && LOCK_R(pre) != 0u &&
+  return LOCK_PHASE(pre) == EXCL_PHASE_MARKED &&
+         (LOCK_W(pre) != 0u || LOCK_R(pre) != 0u) && LOCK_W(next) == 0u &&
          LOCK_R(next) == 0u;
 }
 #endif /* ARTS_RETENTION_RETAIN */
