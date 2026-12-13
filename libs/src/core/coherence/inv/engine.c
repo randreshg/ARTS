@@ -286,11 +286,12 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
   arts_db_home_destroy_now(db);
 }
 
-/* The teardown, run by the destroy: the slot return, then, when that return
- * detached the block, the destroy round (coherence.h) over the roster, so its
- * CACHE_DESTROYs leave once however many destroys arrive; the roster is read
- * after the detach, under the count the destroy runs under, and each rank is
- * charged before its notice leaves, the round's units a word of their own,
+/* The teardown, run by the destroy: the destroy round's begin, which one
+ * destroy of the block wins, then the winner's retire (the slot return) and
+ * the round (coherence.h) over the roster, so its CACHE_DESTROYs leave once
+ * however many destroys arrive; the roster is read after the retire, under
+ * the count the destroy runs under, and each rank is charged before its
+ * notice leaves, the round's units a word of their own,
  * apart from an invalidation round's acks.  The roster
  * is complete: every rank holding a cache of the block (its creator, every
  * read requester and every write requester) has a bit, so each is told.  No
@@ -310,9 +311,12 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
  * when no fetch is out.  Under HOME the home rank serves its own reads and
  * opens no fetch. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
-  if (!arts_db_destroy_begin(db)) {
+  if (!arts_db_destroy_begin(db, 1u)) {
     return;
   }
+  bool detached = arts_db_destroy_retire(db);
+  assert(detached && "the round's one retire found its home installed");
+  (void)detached;
 #ifdef ARTS_READ_SOURCE_OWNER
   uint64_t own_token = arts_db_destroy_charge(db);
   if (!arts_db_notice_defer(db, own_token)) {

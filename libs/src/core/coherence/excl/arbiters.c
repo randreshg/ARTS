@@ -666,8 +666,8 @@ cache_owner_compute_next(uint64_t cur, int op, uint32_t *out_action) {
  *   RW_REQ, RO_REQ    : refused, the word unchanged: neither counted nor
  *                       served (the caller answers a read request GONE and
  *                       ends the run on a write request).
- *   TEARDOWN          : unchanged (the caller ends the run: a second
- *                       destroy).
+ *   TEARDOWN          : unchanged; never reached (only the frame whose begin
+ *                       won marks, and every later begin fails on begun).
  *
  * phase==RW means a migration is in flight and phase==RO that read grants are
  * being served; no separate flag carries either — everything lives in the

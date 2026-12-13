@@ -603,7 +603,9 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
 #ifndef ARTS_USE_CXL
   atomic_store_explicit(&c->announce_source, (arts_shared_ptr_t)NULL,
                         memory_order_relaxed);
-  c->home_pub_rdzv = ARTS_RDZV_NO_LANDING;
+  atomic_store_explicit(&c->home_pub_rdzv.addr, 0u, memory_order_relaxed);
+  atomic_store_explicit(&c->home_pub_rdzv.key, 0u, memory_order_relaxed);
+  atomic_store_explicit(&c->home_pub_rdzv.txid, 0u, memory_order_relaxed);
 #endif
   arts_db_cache_common_init(c, db_guid, db_size, kind, creator_rank);
 }
@@ -1190,7 +1192,12 @@ static void lock_grant_commit(struct arts_db_s *db, arts_guid_t db_guid,
    * BEFORE the CAS that lets local writers run (the single RW releaser
    * consumes it). */
   if (mode == DB_MODE_RW && pub != NULL) {
-    cache->home_pub_rdzv = *pub;
+    atomic_store_explicit(&cache->home_pub_rdzv.addr, pub->addr,
+                          memory_order_relaxed);
+    atomic_store_explicit(&cache->home_pub_rdzv.key, pub->key,
+                          memory_order_relaxed);
+    atomic_store_explicit(&cache->home_pub_rdzv.txid, pub->txid,
+                          memory_order_release);
   }
 
   bool write = mode == DB_MODE_RW;
@@ -1514,8 +1521,15 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
                                                      memory_order_relaxed)
                               : 0u;
   /* Consume this grant's home publish landing (1:1 grant:release). */
-  struct arts_rdzv_landing_s pub = cache->home_pub_rdzv;
-  cache->home_pub_rdzv = ARTS_RDZV_NO_LANDING;
+  struct arts_rdzv_landing_s pub = ARTS_RDZV_NO_LANDING;
+  pub.txid = atomic_exchange_explicit(&cache->home_pub_rdzv.txid, 0u,
+                                      memory_order_acquire);
+  if (pub.txid != 0) {
+    pub.addr =
+        atomic_load_explicit(&cache->home_pub_rdzv.addr, memory_order_relaxed);
+    pub.key =
+        atomic_load_explicit(&cache->home_pub_rdzv.key, memory_order_relaxed);
+  }
   if (ds > 0u && pub.txid == 0) {
     /* Dirty release from a hold that never received a grant (the
      * creator-seeded RW grant): no landing in the home's copy yet.  The

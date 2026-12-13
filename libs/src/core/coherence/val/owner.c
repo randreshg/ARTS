@@ -268,27 +268,31 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
   arts_db_home_destroy_now(db);
 }
 
-/* The teardown, run by the destroy: the slot return, then, when that return
- * detached the block, the destroy round (coherence.h) over the roster, so its
- * CACHE_DESTROYs leave once however many destroys arrive; the roster is read
- * after the detach, under the count the destroy runs under, and each rank is
- * charged before its notice leaves.  A waiter left parked at the destroy (outside the destroy contract) is never
- * woken.  The roster is the cached-ranks bit-set: a creator on another rank
- * that holds the block joins it at home init and every requester when its
- * request arrives, so it names every other rank rw_holder can be and, during
- * a transfer, pending_install_owner too.  The request FIFO is not read: its one consumer
- * is the baton holder, and every queued requester is already on the bit-set.
- * Nothing else is waited for: no release on this arm sends the home anything,
- * and a transfer's CONFIRM is answered before the new owner's writers run, so
- * under the destroy contract nothing owed to the home arrives after the
- * destroy.  The home rank's own read window can be out, and the home sends
- * its own rank no notice: before the first notice leaves, the frame charges
- * one more unit and defers it to that window's closer, or gives it back at
- * once when no window is out. */
+/* The teardown, run by the destroy: the destroy round's begin, which one
+ * destroy of the block wins, then the winner's retire (the slot return) and
+ * the round (coherence.h) over the roster, so its CACHE_DESTROYs leave once
+ * however many destroys arrive; the roster is read after the retire, under
+ * the count the destroy runs under, and each rank is charged before its
+ * notice leaves.  A waiter left parked at the destroy (outside the destroy
+ * contract) is never woken.  The roster is the cached-ranks bit-set: a creator
+ * on another rank that holds the block joins it at home init and every
+ * requester when its request arrives, so it names every other rank rw_holder
+ * can be and, during a transfer, pending_install_owner too.  The request FIFO
+ * is not read: its one consumer is the baton holder, and every queued requester
+ * is already on the bit-set.  Nothing else is waited for: no release on this
+ * arm sends the home anything, and a transfer's CONFIRM is answered before the
+ * new owner's writers run, so under the destroy contract nothing owed to the
+ * home arrives after the destroy.  The home rank's own read window can be out,
+ * and the home sends its own rank no notice: before the first notice leaves,
+ * the frame charges one more unit and defers it to that window's closer, or
+ * gives it back at once when no window is out. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
-  if (!arts_db_destroy_begin(db)) {
+  if (!arts_db_destroy_begin(db, 1u)) {
     return;
   }
+  bool detached = arts_db_destroy_retire(db);
+  assert(detached && "the round's one retire found its home installed");
+  (void)detached;
   uint64_t own_token = arts_db_destroy_charge(db);
   if (!arts_db_notice_defer(db, own_token)) {
     arts_db_destroy_finish(db);

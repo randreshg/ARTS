@@ -77,8 +77,8 @@
  *     keeps its counts, and the step that takes the marked word to zero
  *     counts retires the home.  On a live word it takes the live row; on the
  *     marked word its counting step alone.  CACHE_DESTROY_ACK answers the
- *     destroy round the home starts on every arm, FLUSH's included (once its
- *     retire detached the block; on EXCL·RETAIN before its mark): it takes
+ *     destroy round the home starts on every arm, FLUSH's included (its one
+ *     begin comes before the home's retire, on every arm): it takes
  *     the home's descriptor from the home token under the unit it consumes
  *     and takes that counting step; under EXCL·RETAIN an answer that reports
  *     a read grant its notice cancelled first takes that grant's step on r.
@@ -365,10 +365,10 @@ void arts_handler_db_publish(void *item_v, void *args_v);
  * (arts_send_db_destroy); args_v is an arts_db_destroy_args_s.  A GPU kind is
  * retired here; a coherent block goes to arts_db_destroy_arrived. */
 void arts_handler_db_destroy(void *item_v, void *args_v);
-/* A coherent block's destroy at its home (each arm's own): the retire of
- * `db`, at once or at the edge the arm waits for, and the destroy round over
- * its roster, begun by the frame whose retire detached it or, on EXCL·RETAIN,
- * before the mark (coherence.h).  The caller holds `db`. */
+/* A coherent block's destroy at its home (each arm's own): the round's one
+ * begin, then the retire of `db`, both at once (EXCL·PURGE: at the marked
+ * word's zero edge; EXCL·RETAIN: the begin before the mark, the retire at
+ * the marked word's zero counts).  The caller holds `db`. */
 void arts_db_destroy_arrived(struct arts_db_s *db);
 /* A create's request body and its answer body are declared in db.h. */
 

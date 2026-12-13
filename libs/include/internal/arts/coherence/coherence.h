@@ -731,20 +731,28 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
 #endif
 
 /*--- The home's destroy round ----------------------------------------------
- * The frame whose retire detaches a home (arts_db_destroy_begin, under the
- * count that frame runs under; on EXCL·RETAIN the destroy's frame before its
- * mark, arts_db_destroy_round_begin, below) starts one round on it: it takes
- * one count of the descriptor for the round, owes one unit for itself
- * (destroy_round.due := 1; on EXCL·RETAIN one more for the home's retire,
- * which the counting step that takes the marked word to zero counts consumes
- * after it), and, for each remote rank of the arm's own roster, charges one
- * unit (arts_db_destroy_charge) before it sends that rank its CACHE_DESTROY,
- * which carries the home's token; its own finish (arts_db_destroy_finish)
- * consumes its unit.  Each rank answers its notice once, whether its lookup
- * hit or missed, and the answer consumes one unit through the token, after
- * the arm's step for what the notice cancelled (EXCL·RETAIN's read grant: its
- * step on the marked word's r, which the home's own cancelled grant takes in
- * the frame).  A rank whose read request for the block is out answers only
+ * A destroy's frame, under the count it runs under, begins one round on the
+ * home (arts_db_destroy_begin): one CAS of destroy_round.due that sets begun
+ * with the units the frame owes from the start, its own (on EXCL·RETAIN also
+ * one for the home's retire, which the counting step that takes the marked
+ * word to zero counts consumes after that retire).  A begin that finds begun
+ * set, the round open or ended, fails and starts nothing, so one destroy of a
+ * block begins its round; the frame of a failed begin does nothing on VAL,
+ * INV and FLUSH, never has one on EXCL·PURGE (its teardown has one claimant,
+ * the step that reaches the marked word's zero edge) and ends the run on
+ * EXCL·RETAIN (arts_db_destroy_second).  The winner takes one count of the
+ * descriptor for the round and lists the home in the retired-home registry.
+ * The home's retire is a step of its own (arts_db_destroy_retire), taken by
+ * the frame right after its begin and on EXCL·RETAIN by the counting step
+ * that takes the marked word to zero counts.  For each remote rank of the
+ * arm's own roster the frame charges one unit (arts_db_destroy_charge) before
+ * it sends that rank its CACHE_DESTROY, which carries the home's token; its
+ * own finish (arts_db_destroy_finish) consumes its unit.  Each rank answers
+ * its notice once, whether its lookup hit or missed, and the answer consumes
+ * one unit through the token, after the arm's step for what the notice
+ * cancelled (EXCL·RETAIN's read grant: its step on the marked word's r, which
+ * the home's own cancelled grant takes in the frame).  A rank whose read
+ * request for the block is out answers only
  * when that request closes (arts_db_notice_defer; EXCL·RETAIN's
  * arts_excl_notice_step).  Under the OWNER read source (VAL, INV and
  * EXCL·RETAIN) the home rank's own read request can be out too, and the home
@@ -754,15 +762,15 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
  * its read request inline from its opener's frame, and the home counts it
  * until its read grant is returned, so none is out at its teardown.)  Only
  * these steps write due while the runtime runs; each but the begin is an
- * acq_rel RMW, so the one that takes it from 1 to 0 reads every earlier one,
- * and that step alone drops the round's count, the descriptor's last use
- * through the round.  A step that leaves due above zero does not touch the
- * descriptor again: an answer may consume the last unit at once, on another
- * thread.  A frame that loses the retire starts no round.  The descriptor's
- * last count, the round's or another's (a dispatch pin, a home round's), runs
- * its destructor, which releases its buffer.  A run cut with a round open
- * keeps the descriptor: the teardown's retired-home sweep closes it once the
- * writes are shut out, and nothing else does.
+ * acq_rel RMW, so the one that takes the units from 1 to 0 reads every
+ * earlier one, and that step alone ends the round: it drops the round's
+ * count, the descriptor's last use through the round, and leaves begun set.
+ * A step that leaves units above zero does not touch the descriptor again: an
+ * answer may consume the last unit at once, on another thread.  The
+ * descriptor's last count, the round's or another's (a dispatch pin, a home
+ * round's), runs its destructor, which releases its buffer.  A run cut with a
+ * round open keeps the descriptor: the teardown's retired-home sweep closes
+ * it once the writes are shut out, and nothing else does.
  *
  * Settle counts (ARTS_DEBUG_LANDING_BALANCE): the rounds this rank started,
  * monotone, and those not yet ended.  A winning begin adds one to the
@@ -771,18 +779,13 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
  * count (release).  A reader that acquire-loads the started count at a value
  * it expects and then acquire-loads the outstanding count at zero has seen
  * those rounds end. */
-bool arts_db_destroy_begin(struct arts_db_s *db);
+bool arts_db_destroy_begin(struct arts_db_s *db, uint32_t units);
+/* The home's retire through its self_cb, under a count the caller holds:
+ * whether this call detached the home from its route slot. */
+bool arts_db_destroy_retire(struct arts_db_s *db);
 uint64_t arts_db_destroy_charge(struct arts_db_s *db);
 void arts_db_destroy_finish(struct arts_db_s *db);
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-/* EXCL·RETAIN's begin, before the mark: one CAS of due from 0 to the frame's
- * unit and the retire's; a round already open fails it, a second destroy,
- * which ends the run (arts_db_destroy_second).  It takes the round's count
- * and lists the home in the retired-home registry, which so lists a marked
- * home still installed.  The home is retired later, by the counting step
- * that takes its marked word to zero counts, which then consumes the
- * retire's unit. */
-void arts_db_destroy_round_begin(struct arts_db_s *db);
 /* A second destroy of one block ends the run naming the block. */
 #ifdef __cplusplus
 [[noreturn]]
@@ -800,8 +803,9 @@ int64_t arts_db_destroy_rounds_outstanding(void);
 
 /* The retired-home sweep's per-home step, once every other thread stopped and
  * the writes are shut out: it reads due, the home's rows and its cb first,
- * then closes a round left open (due > 0: one round, `due` cut units, the
- * round's count dropped and the outstanding count debited once) and drops
+ * then closes a round left open (units > 0: one round, its units cut, the
+ * units cleared with begun kept, the round's count dropped and the
+ * outstanding count debited once) and drops
  * one count for each home row still armed (tenure pins).  Any of those drops
  * can be the descriptor's last.  Its counts are added to *acc; cut_units sums
  * the units of every round the rank's sweep closed, each up to the rank
@@ -1030,9 +1034,9 @@ void arts_db_rw_req_commit(struct arts_db_cache_s *cache);
 void arts_db_rw_req_giveback(struct arts_db_cache_s *cache);
 void arts_db_rw_req_clear(struct arts_db_cache_s *cache);
 
-/* The home's teardown, run by the destroy: the slot return, then, when that
- * return detached the block, the destroy round over the roster, so the
- * block's CACHE_DESTROYs leave once. */
+/* The home's teardown, run by the destroy: the destroy round's begin, then,
+ * when that begin opened the round, the home's retire (the slot return) and
+ * the round over the roster, so the block's CACHE_DESTROYs leave once. */
 void arts_db_home_destroy_now(struct arts_db_s *db);
 
 /* The parked-reader pool (struct arts_db_reader_pool_s, reader_pool.c).

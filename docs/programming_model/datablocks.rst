@@ -305,24 +305,29 @@ complete, and one issued after the destroy finds no block, or, once the
 name names a later block, finds that block.  A block is destroyed once: a
 second destroy of it is a program error too, and one that finds the block gone
 ends the run with an error naming the block (under EXCL with ``RETAIN`` so does
-one that finds the home still installed, marked), or, once the name names a
-later block, destroys that block.  After a block's destroy every word of it
-names nothing defined (see :doc:`guids`, "Reuse and generations").
+one that finds the home still installed after the first destroy began the
+block's round), or, once the name names a later block, destroys that block.
+After a block's destroy every word of it names nothing defined (see
+:doc:`guids`, "Reuse and generations").
 
 The destroy is fire-and-forget for its caller: the call returns without
 waiting for the block's teardown, and nothing the caller does afterwards
 depends on it.  The home tears the block down and runs a round of its own:
-it retires its descriptor, which returns the block's route slot, and notifies
-every rank on the block's roster, and a rank's copy is retired when its notice
-lands.  Under EXCL the home marks its lock word at the destroy and retires its
-descriptor only once nothing the word counts is still owed (under PURGE the
-releases of the turns it granted; under RETAIN the confirmations of its
-migrations and the returns of its read grants, where the round also begins
-before the mark and notifies the roster while the word is marked).  Each
-notified rank answers its notice once, whether or not it still holds a
-descriptor of the block, so a notice that finds the slot empty (a copy retired
-some other way) is answered all the same.  The round ends when the home has
-consumed every answer (under RETAIN also after the retire), and the block's
+it begins the round (a second destroy of the block opens none), retires its
+descriptor, which returns the block's route slot, and notifies every rank on
+the block's roster, and a rank's copy is retired when its notice lands.  Under
+VAL, INV and FLUSH the destroy runs these three steps in that order.  Under
+EXCL the home marks its lock word at the destroy.  Under PURGE the step that
+finds the marked word with nothing counted on it, the destroy or the last
+release of the turns the home granted, runs the three in that order.  Under
+RETAIN the destroy begins the round before the mark and notifies the roster
+while the word is marked, and the descriptor is retired once nothing the word
+counts is still owed (the confirmations of its migrations and the returns of
+its read grants).  Each notified rank answers its notice once, whether or not
+it still holds a descriptor of the block, so a notice that finds the slot
+empty (a copy retired some other way) is answered all the same.  The round
+ends when the home has consumed every answer (under RETAIN also after the
+retire), and the block's
 name then returns to its size class, which may issue it for a later block (a
 GPU kind's name is never returned); every arm runs this one round.  The home's
 descriptor is freed at its last reference: the round holds one until it ends,

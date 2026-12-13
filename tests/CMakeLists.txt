@@ -1740,9 +1740,9 @@ endif()
 # its own rank's invalidation round closes, on the call when that rank served
 # no copy and at the round's last ack otherwise, the release's hold and a
 # revocation's ship behind it.  The home's
-# teardown, which tells the roster only once its retire detached the block,
-# and the destroy round it starts, which ends with the last of its frame's
-# finish and the roster's answers, run here too, with the per-home step of the
+# teardown, which begins the destroy round, retires the block and only then
+# tells the roster, its round ending with the last of its frame's finish and
+# the roster's answers, runs here too, with the per-home step of the
 # retired-home sweep beside a RETAIN·HOME tenure.  So does the destroy's answer
 # at a rank whose read request is out, which the request's closer sends
 # (deferred, the arms' closers differing, and under OWNER the home rank's own
@@ -1820,8 +1820,8 @@ endif()
 # DIRECT one.
 # The home's destroy runs here too, in each retention's shape.  PURGE's
 # teardown, at its destroy or last counted release, whichever reaches the
-# marked word with nothing counted: the retire first, then the roster's
-# notices, once, and the destroy round they start, which ends with the last
+# marked word with nothing counted: the round's begin first, then the
+# retire, then the roster's notices, once, the round ending with the last
 # answer; the notice defers its answer to a covered read request, whose GONE
 # sends it, and a read request at the torn-down word is answered GONE.
 # RETAIN's mark: the round begins first, with a unit for the home's retire,
@@ -1832,7 +1832,8 @@ endif()
 # after it; the notice retires a cache before it cancels a read grant or
 # defers its answer to the read request out, whose closer sends it, and
 # answers the reads on ro_serve GONE; a read request at the mark is answered
-# GONE and a write request or a second destroy there ends the run.  Under
+# GONE and a write request there ends the run, and a second destroy ends it
+# at its begin, before the mark.  Under
 # RETAIN every send is checked against what keeps a read's payload from
 # meeting a migration: a read leaves the home only from its read phase, and
 # no read DELIVER returns to its own rank.
@@ -1909,10 +1910,11 @@ if(ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "OWNER")
     arts_grant_home_unit(inv_owner_list 30)
 endif()
 # FLUSH's home teardown through the arm's own source, the route table's retire
-# and the notices' sender stubbed: the destroy returns the slot first, only
-# the destroy whose return detached the block tells the sharers, each once,
-# and a second destroy tells no rank again; the destroy round it starts keeps
-# the descriptor and its home line until the last answer.  Only this arm
+# and the notices' sender stubbed: the destroy begins its round first, and
+# only the destroy whose begin won returns the slot and tells the sharers,
+# each once, while a second destroy finds the round begun and tells no rank
+# again; the round keeps the descriptor and its home line until the last
+# answer.  Only this arm
 # compiles that teardown, so the test is built and registered in the FLUSH
 # tree alone.  flush_write_back_chain: the arm's write-back, through the
 # arm's source, the queue's and the cut record's, with the wire stubbed: every
@@ -1987,11 +1989,20 @@ endif()
 # frames racing their own answers for the last one.  A decrement that leaves
 # units owed is its frame's last use of the descriptor, which only a
 # ThreadSanitizer tree sees broken whatever the order the threads ran in.
-# Every cell compiles the round's own steps the same (the answer's arm step
-# acts only under EXCL·RETAIN, which token_pairing_excl drives), so the
-# reference tree and its Release and sanitizer twins run it.
+# destroy_round_units: the round's word, [begun | units], through the same
+# source with the begin's hold point: one begin wins, a begin that finds the
+# round begun (open or ended) takes nothing, two begins held between their
+# load and their CAS leave one winner, a begin held there across a whole
+# round fails; the retire as its own step and its result; the units charged
+# and consumed, the end at begun with one unit, which leaves begun set, a
+# finish that finds no unit owed; the retired-home sweep's reading of an open
+# and of an ended round.  Every cell compiles the round's own steps the same
+# (the answer's arm step acts only under EXCL·RETAIN, which token_pairing_excl
+# drives, and the units a frame begins with are each arm's), so the reference
+# tree and its Release and sanitizer twins run them.
 if(ARTS_TEST_REFERENCE_TREE)
     arts_grant_home_unit(destroy_round_mt 120)
+    arts_grant_home_unit(destroy_round_units 60)
 endif()
 
 # --- OoO defer/replay engine (ooo.c) ---

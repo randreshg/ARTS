@@ -490,28 +490,32 @@ void arts_db_destroy_arrived(struct arts_db_s *db) {
   arts_db_home_destroy_now(db);
 }
 
-/* The teardown, run by the destroy: the slot return, then, when that return
- * detached the block, the destroy round (coherence.h) over the roster
- * (cached_ranks), so its CACHE_DESTROYs leave once however many destroys
- * arrive.  The roster is read after the detach, under the count the destroy
- * runs under, and each rank is charged before its notice leaves.  A waiter left parked at the destroy (outside the destroy
- * contract) is never woken, and the cb deleter frees the cache once every
- * count drains.  The queued ownership requesters are NOT drained for the
- * roster: the FIFO has exactly one consumer — the rank holding the transfer
- * baton — and the roster is complete without them.  No release is waited
- * for: every release that sends the home anything (a publish, a hand-back)
- * keeps its EDT's destroy of the block, and the events that order another
- * EDT's destroy after it, behind the home's ACK — by its record in the EDT's
- * queue — so under the destroy contract none arrives after the destroy.
+/* The teardown, run by the destroy: the destroy round's begin, which one
+ * destroy of the block wins, then the winner's retire (the slot return) and
+ * the round (coherence.h) over the roster (cached_ranks), so its
+ * CACHE_DESTROYs leave once however many destroys arrive.  The roster is read
+ * after the retire, under the count the destroy runs under, and each rank is
+ * charged before its notice leaves.  A waiter left parked at the destroy
+ * (outside the destroy contract) is never woken, and the cb deleter frees the
+ * cache once every count drains.  The queued ownership requesters are NOT
+ * drained for the roster: the FIFO has exactly one consumer — the rank holding
+ * the transfer baton — and the roster is complete without them.  No release is
+ * waited for: every release that sends the home anything (a publish, a
+ * hand-back) keeps its EDT's destroy of the block, and the events that order
+ * another EDT's destroy after it, behind the home's ACK — by its record in the
+ * EDT's queue — so under the destroy contract none arrives after the destroy.
  * Where the home
  * revokes, a transfer's CONFIRM can: nothing gates on it, so the new owner's
  * writers may run, release, and be followed by the destroy before it lands.
  * It reaches the retired descriptor through its home token, which the baton
  * tenure's count keeps, and only ends the tenure. */
 void arts_db_home_destroy_now(struct arts_db_s *db) {
-  if (!arts_db_destroy_begin(db)) {
+  if (!arts_db_destroy_begin(db, 1u)) {
     return;
   }
+  bool detached = arts_db_destroy_retire(db);
+  assert(detached && "the round's one retire found its home installed");
+  (void)detached;
   arts_guid_t guid = db->cache.db_guid;
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);

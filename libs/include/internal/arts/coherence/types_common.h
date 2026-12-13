@@ -107,15 +107,19 @@ struct arts_db_retired_home_s; /* coherence/destroy.c */
 /* The home's destroy round (coherence.h), embedded in every arm's home after
  * its own home fields, so a cache-only stub never carries it.
  *
- * due: the units the round still owes: the frame that begins it, until its
+ * due: [begun:1 | units:31], 0 from construction.  begun is set by the one
+ * begin that opens the round, a CAS from a word without it, and never
+ * cleared, so every later begin fails, after the round's end as well.  units
+ * are the units the round still owes: the frame that begins it, until its
  * finish (under EXCL·RETAIN also the home's retire, until the counting step
  * that retires the marked home), plus every unit charged and not yet
- * consumed (a notice's, the home rank's own read request's).  0 until that
- * frame writes it, before anything names the round (a store; under
- * EXCL·RETAIN a CAS from 0, which a round already open fails); afterwards
- * every write is an acq_rel RMW (a charge, a finish, an answer), so the one
- * that takes it from 1 to 0 reads every earlier one and is the round's end;
- * the teardown sweep reads and closes it once every other thread stopped.
+ * consumed (a notice's, the home rank's own read request's).  The begin's
+ * CAS is relaxed on both halves (its site states why); every other write
+ * while the runtime runs is an acq_rel RMW (a charge, a finish, an
+ * answer's finish), so the one that takes the units from 1 to 0 reads every
+ * earlier one and is the round's end, which leaves begun set.  The
+ * teardown's sweep reads it, and closes a round left open, once every other
+ * thread stopped.
  *
  * registry: the retired-home registry's node listing this home, written by
  * the frame that begins the round before its first notice, NULL from
@@ -127,6 +131,8 @@ struct arts_db_destroy_round_s {
   struct arts_db_retired_home_s *registry;
 #endif
 };
+#define ARTS_DB_ROUND_BEGUN 0x80000000u
+#define ARTS_DB_ROUND_UNITS 0x7fffffffu
 
 /* Sentinel for arts_db_cache_s.incoming_new_owner meaning "no ownership
  * transfer pending".  A real rank is always < rank_count, so UINT_MAX is a safe

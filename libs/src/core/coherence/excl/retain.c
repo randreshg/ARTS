@@ -1595,7 +1595,7 @@ void arts_db_join_read(struct arts_db_cache_s *cache) {
  * unit.  The caller touches the descriptor no more unless it holds a count
  * of its own. */
 static void lock_retire_at_zero(struct arts_db_s *db) {
-  bool detached = arts_ooo_retire(db->cache.db_guid, db->self_cb);
+  bool detached = arts_db_destroy_retire(db);
   assert(detached && "the marked home's one retire found it installed");
   (void)detached;
   arts_db_destroy_finish(db);
@@ -1644,26 +1644,28 @@ static void lock_gone_held(struct arts_db_s *db, arts_lf_link_t *node) {
  * marked home its token names, which its unit in w or r keeps installed.
  *
  * The frame, on the descriptor it runs under the count of: the destroy round
- * begins (its count, the frame's unit and the unit of the retire; a round
- * already open is a second destroy and ends the run), then the mark's CAS;
- * then the home rank's own cache, under one more unit of the round, which
- * goes back unless the home rank's read request is out (its closer consumes
- * it); then one notice per roster rank but this one, each charged before it
- * leaves; then every read request held on ro_waiters is answered GONE with
- * its counting step; then the counting step of the read grant the home
- * rank's own step cancelled; then, when the mark's CAS found zero counts, the
- * retire; then the frame's unit. */
+ * begins (its count, the frame's unit and the unit of the retire; a begin
+ * that finds the round begun, open or ended, is a second destroy and ends
+ * the run), then the mark's CAS, which so always marks a word no destroy
+ * marked; then the home rank's own cache, under one more unit of the round,
+ * which goes back unless the home rank's read request is out (its closer
+ * consumes it); then one notice per roster rank but this one, each charged
+ * before it leaves; then every read request held on ro_waiters is answered
+ * GONE with its counting step; then the counting step of the read grant the
+ * home rank's own step cancelled; then, when the mark's CAS found zero
+ * counts, the retire; then the frame's unit. */
 void arts_db_destroy_arrived(struct arts_db_s *db) {
   arts_guid_t guid = db->cache.db_guid;
-  arts_db_destroy_round_begin(db);
+  if (!arts_db_destroy_begin(db, 2u)) {
+    arts_db_destroy_second(guid);
+  }
   arts_sched_fuzz_point();
   uint32_t action;
   uint64_t cur, next;
   do {
     cur = atomic_load_explicit(&db->lock_state, memory_order_acquire);
-    if (LOCK_PHASE(cur) == EXCL_PHASE_MARKED) {
-      arts_db_destroy_second(guid);
-    }
+    assert(LOCK_PHASE(cur) != EXCL_PHASE_MARKED &&
+           "only the frame whose round's begin won marks the home's word");
     next = lock_owner_compute_next(cur, EXCL_OP_TEARDOWN, /*new_owner=*/0u,
                                    &action);
   } while (!atomic_compare_exchange_weak_explicit(

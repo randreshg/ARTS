@@ -2,17 +2,19 @@
  *
  * The home's destroy round under real threads (coherence.h).  Every unit a
  * round owes is consumed by one decrement of its due word, made by the frame
- * that started the round or by the frame of an answer.  The decrement that
- * takes the word from 1 to 0 ends the round and drops its count of the
- * descriptor, which can be the descriptor's last; a decrement that leaves the
- * word above zero is its frame's last use of the descriptor, because the
- * last unit can be consumed at once on another thread.
+ * that began the round or by the frame of an answer.  The decrement that
+ * takes the units from one to none ends the round, leaving begun set, and
+ * drops its count of the descriptor, which can be the descriptor's last; a
+ * decrement that leaves units owed is its frame's last use of the
+ * descriptor, because the last unit can be consumed at once on another
+ * thread.
  *
  * The round's own source is compiled in (its begin, charge and finish, the
  * answer's body, the settle counts and, where the tree keeps one, the
- * retired-home registry), with the control block's.  The retire is the route
- * table's single flight on one descriptor.  A home's deleter does what a full
- * home's destructor does for the registry, then fills the descriptor.
+ * retired-home registry), with the control block's.  A frame begins the
+ * round, then retires the home, the route table's single flight on one
+ * descriptor.  A home's deleter does what a full home's destructor does for
+ * the registry, then fills the descriptor.
  *
  * Rendezvous.  The frame thread starts a round with two notices, consumes its
  * own unit and lets go of the descriptor, so the round's count is the only
@@ -44,6 +46,10 @@
  */
 #include "coherence/destroy.c"
 #include "utils/shared.c"
+#ifdef ARTS_DEBUG_INJECTION
+/* The begin's hold point, a no-op here. */
+void arts_sched_fuzz_point(void) {}
+#endif
 
 #include <pthread.h>
 #include <sched.h>
@@ -177,9 +183,14 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 }
 #endif
 
-/* The route table's single flight on one descriptor: the first retire clears
- * the control block's tag and drops the install's reference. */
+/* The route table's single flight on one descriptor: the control block it is
+ * handed holds the block its key names; the first retire clears the control
+ * block's tag and drops the install's reference. */
 bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
+  const struct arts_db_s *db = (const struct arts_db_s *)arts_shared_get(cb);
+  if (db == NULL || db->cache.db_guid != key) {
+    fail("a retire of another object than the block its key names");
+  }
   if (arts_shared_tag(cb) != (uint64_t)key) {
     return false;
   }
@@ -304,8 +315,8 @@ static void rendezvous(unsigned int rounds) {
     arts_shared_ptr_t pin;
     struct arts_db_s *db = home_make(guid, rendezvous_deleter, &pin);
     atomic_store_explicit(&g_rv_open, 1u, memory_order_relaxed);
-    if (!arts_db_destroy_begin(db)) {
-      fail("rendezvous: the only retire lost");
+    if (!arts_db_destroy_begin(db, 1u) || !arts_db_destroy_retire(db)) {
+      fail("rendezvous: the only begin or its retire lost");
     }
     uint64_t token = arts_db_destroy_charge(db);
     if (arts_db_destroy_charge(db) != token) {
@@ -314,8 +325,10 @@ static void rendezvous(unsigned int rounds) {
     arts_db_destroy_finish(db);
     arts_shared_release(&pin);
     /* The round's count keeps the descriptor: two answers are owed. */
-    if (atomic_load_explicit(&db->destroy_round.due, memory_order_relaxed) !=
-            2u ||
+    uint32_t due =
+        atomic_load_explicit(&db->destroy_round.due, memory_order_relaxed);
+    if ((due & ARTS_DB_ROUND_BEGUN) == 0u ||
+        (due & ARTS_DB_ROUND_UNITS) != 2u ||
         atomic_load_explicit(&g_deleted, memory_order_relaxed) != n - 1u) {
       fail("rendezvous: the frame's finish did not leave the two answers' "
            "units");
@@ -463,8 +476,8 @@ static void *stress_framer(void *arg) {
     /* The frame's own count, held across its finish. */
     arts_shared_ptr_t pin;
     struct arts_db_s *db = home_make(guid, stress_deleter, &pin);
-    if (!arts_db_destroy_begin(db)) {
-      fail("stress: the only retire lost");
+    if (!arts_db_destroy_begin(db, 1u) || !arts_db_destroy_retire(db)) {
+      fail("stress: the only begin or its retire lost");
     }
     for (unsigned int r = 0; r < i % 4u; r++) {
       wire_send(arts_db_destroy_charge(db), guid);
@@ -538,7 +551,7 @@ static void gpu_kind_gives_nothing(void) {
         home_make(arts_db_name_make(0u, 1u, 1u), stress_deleter, &pin);
     db->db_type = ARTS_DB_GPU;
     g_gpu_child = true;
-    if (!arts_db_destroy_begin(db)) {
+    if (!arts_db_destroy_begin(db, 1u) || !arts_db_destroy_retire(db)) {
       _exit(1);
     }
     arts_db_destroy_finish(db);

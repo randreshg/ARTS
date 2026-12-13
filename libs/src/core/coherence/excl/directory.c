@@ -98,20 +98,22 @@ void arts_db_home_teardown(struct arts_db_s *db) {
 }
 
 #ifdef ARTS_RETENTION_PURGE
-/* Tear the home down: return the route slot, then notify every rank that
- * ever cached this DB.  The fan-out sits INSIDE the retire's single flight
- * rather than before it: only the caller whose retire detaches the object
- * starts the destroy round (coherence.h) and puts CACHE_DESTROY on the wire,
- * so each roster rank is told once whatever the number of destroys (a second
- * one is a program error). */
+/* Tear the home down: begin the destroy round (coherence.h), return the route
+ * slot, then notify every rank that ever cached this DB.  The caller is the
+ * one step that reached the marked word's zero edge, so its begin opens the
+ * round and its retire detaches the object, and each roster rank is told
+ * once whatever the number of destroys (a second one is a program error,
+ * whose mark claims no teardown). */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid) {
-  /* Retire first: only the caller that detaches the object fans out.
-   * Reading db below stays safe after the detach — the caller's count on the
+  /* Reading db below stays safe after the retire — the caller's count on the
    * object (its dispatch pin, or the hold a release returns), which self_cb
    * is borrowed under, keeps it across the call. */
-  if (!arts_db_destroy_begin(db)) {
-    return;
-  }
+  bool began = arts_db_destroy_begin(db, 1u);
+  assert(began && "the marked word's one teardown began the round");
+  (void)began;
+  bool detached = arts_db_destroy_retire(db);
+  assert(detached && "the round's one retire found its home installed");
+  (void)detached;
   struct arts_rank_bitset_cursor_s c =
       arts_rank_bitset_cursor(&db->cached_ranks);
   unsigned int rank;

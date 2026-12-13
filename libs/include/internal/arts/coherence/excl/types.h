@@ -327,8 +327,9 @@ static_assert(EXCL_STATE_R_MASK >= ARTS_RANK_LIMIT &&
  * for a grant the notice cancelled or a read request held at the home that a
  * frame answers GONE, and EXCL_OP_CONFIRM takes one from w and writes the
  * owner.  An acquire leaves it unchanged, neither counted nor
- * served: a read request there is answered GONE, and a write request or a
- * second destroy there ends the run.  No row raises a marked word's counts,
+ * served: a read request there is answered GONE, and a write request there
+ * ends the run; a second destroy ends it at its round's begin, before any
+ * row of the word.  No row raises a marked word's counts,
  * so at most one counting step takes it to w == 0 && r == 0
  * (lock_owner_zero_counts, arbiters.c), and that step retires the home: the
  * home stays installed, and every message by token that a count names finds
@@ -589,6 +590,17 @@ struct arts_lock_ro_node_s {
   uint64_t token;                  /* the requester's answer token */
 };
 
+#if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
+/* A landing whose txid word decides it, carrying addr and key to the thread
+ * whose acquire on txid reads the release that stored them (its protocol is
+ * the member's, below). */
+struct arts_excl_pub_landing_s {
+  _Atomic(uint64_t) addr;
+  _Atomic(uint64_t) key;
+  _Atomic(uint64_t) txid;
+};
+#endif
+
 /* Per-rank DB cache for the EXCL protocol.  PURGE and RETAIN share every
  * member but these: RETAIN adds ro_serve (the reader ranks the owner serves
  * during the RO phase), the migration landing and tokens and the read
@@ -598,8 +610,8 @@ struct arts_lock_ro_node_s {
 struct arts_db_cache_s {
   /* This rank's coherence word (CACHE_* above).  After its init every write
    * is a CAS, and every RMW is acq_rel: it releases what its thread wrote
-   * before it (installed or fetched bytes, home_pub_rdzv, migrate_rdzv, the
-   * descriptor's notice_home_token, a holder's accesses to the block) to the
+   * before it (installed or fetched bytes, migrate_rdzv, the descriptor's
+   * notice_home_token, a holder's accesses to the block) to the
    * thread whose later RMW or acquire load of the word reads it.  An acquirer
    * that serves itself on the word sees the bytes, and the zero-edge actor
    * that ships, purges or returns them is ordered after every holder. */
@@ -654,10 +666,14 @@ struct arts_db_cache_s {
    * this race is defined. */
   _Atomic(uint64_t) ro_home_token;
 #elif !defined(ARTS_USE_CXL)
-  /* Home's publish landing for THIS grant's release (advertised in the
-   * grant, 1:1 with the eventual RW release).  Written by the grant handler
-   * before any local writer runs; consumed by the single RW releaser. */
-  struct arts_rdzv_landing_s home_pub_rdzv;
+  /* The home's publish landing for this rank's write turn (advertised in
+   * the write grant, 1:1 with the release that ends the turn), the txid
+   * deciding: 0 is no landing (a turn that never received a grant).  The
+   * grant's commit stores addr and key relaxed and then txid with release,
+   * before the CAS that admits the turn's writers; the release at the turn's
+   * zero edge takes txid by an acquire exchange for 0 and, on a landing,
+   * reads addr and key relaxed after it. */
+  struct arts_excl_pub_landing_s home_pub_rdzv;
 #endif
   arts_guid_t db_guid;
   /* The block's exact size once learned, 0 until then; relaxed throughout
@@ -759,10 +775,10 @@ struct arts_db_s {
 } ARTS_ALIGNED_MAX;
 
 #ifdef ARTS_RETENTION_PURGE
-/* The home teardown (return the route slot, then, when that return detached
- * the block, start the destroy round over every rank that ever cached it,
- * coherence.h), called by the transition that leaves lock_state marked with
- * nothing counted (the destroy or the last release). */
+/* The home teardown (the destroy round's begin, then the home's retire, the
+ * route slot's return, then the round over every rank that ever cached it,
+ * coherence.h), called by the one transition that leaves lock_state marked
+ * with nothing counted (the destroy or the last release). */
 void arts_excl_home_teardown(struct arts_db_s *db, arts_guid_t db_guid);
 #endif
 

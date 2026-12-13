@@ -323,6 +323,16 @@ void arts_db_miss(arts_guid_t db_guid, const char *what);
  * the miss (arts_db_miss), which does not return. */
 arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what);
 
+/* The body of a wire message that names a data block it finds here, on `db`,
+ * the descriptor the caller resolved and holds across the call: the packet
+ * decoded into the message's arguments and its handler run on `db`.  The
+ * packet is read during the call alone, and the body is all the message does
+ * to the block (the wire dispatcher's case before it decodes only what its
+ * resolve needs).  A type with no such body on this build ends the run. */
+struct arts_msg_header_s;
+void arts_db_packet_body(const struct arts_msg_header_s *packet,
+                         struct arts_db_s *db);
+
 /* User-visible payload pointer for a DB: a coherent DB's installed coherence
  * buffer, and the inline payload after the wrapping struct for every other
  * subtype.  Defined in the per-protocol-compiled runtime so the inline offset

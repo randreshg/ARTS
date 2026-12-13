@@ -1,10 +1,19 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * The home's destroy round (coherence.h): its begin, charge and finish (whose
- * last unit gives the block's name back), the answer's body, the per-home
- * step of the retired-home sweep, the settle counts and the retired-home
- * registry.  One implementation for every arm: each arm walks its own roster
- * between the begin and the finish, charging each notice before it sends it.
+ * The home's destroy round (coherence.h): its begin, the home's retire, its
+ * charge and finish (whose last unit gives the block's name back), the
+ * answer's body, the per-home step of the retired-home sweep, the settle
+ * counts and the retired-home registry.  One implementation for every arm:
+ * each arm walks its own roster between the begin and the finish, charging
+ * each notice before it sends it.
+ *
+ * Seams a whitebox unit may define before it includes destroy.c:
+ * ARTS_DB_DESTROY_POINT(site, db) is called where a round's thread has
+ * decided and has not yet committed the decision by its RMW, site an enum
+ * arts_db_destroy_site_e below and db the home; by default it is
+ * arts_sched_fuzz_point(), its arguments not evaluated, which may delay the
+ * calling thread: no begin is called under a completion-queue token or from a
+ * signal handler.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -17,7 +26,17 @@
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
+#include "arts/system/schedfuzz.h"
 #include "arts/utils/malloc.h"
+
+enum arts_db_destroy_site_e {
+  /* A begin that read the round word without begun, before its CAS. */
+  ARTS_DB_DESTROY_BEGIN_CAS,
+};
+
+#ifndef ARTS_DB_DESTROY_POINT
+#define ARTS_DB_DESTROY_POINT(site, db) arts_sched_fuzz_point()
+#endif
 
 #ifdef ARTS_DEBUG_LANDING_BALANCE
 /* The rounds this rank started: a winning begin's release increment, after
@@ -201,14 +220,30 @@ void arts_db_destroy_round_init(struct arts_db_s *db) {
 #endif
 }
 
-bool arts_db_destroy_begin(struct arts_db_s *db) {
-  if (!arts_ooo_retire(db->cache.db_guid, db->self_cb)) {
-    return false;
-  }
-  /* The round's count, under the count the frame runs under; the frame owns
-   * due alone until its first notice leaves. */
+bool arts_db_destroy_begin(struct arts_db_s *db, uint32_t units) {
+  assert(units != 0u && units <= ARTS_DB_ROUND_UNITS);
+  /* Relaxed on both halves.  Every other write of due is an acq_rel RMW that
+   * happens after this CAS through an edge of its own, so it reads this
+   * CAS's value or a later one: the frame's own finish and its charges,
+   * sequenced after it; a notice's answer, through the notice's delivery,
+   * sent after its charge; the home rank's own closer, through owed on its
+   * cache word, which the frame sets after it; EXCL·RETAIN's zero-count step,
+   * through the mark's CAS on lock_state, sequenced after it.  A begin that
+   * fails acts on nothing it read but its failure. */
+  uint32_t cur =
+      atomic_load_explicit(&db->destroy_round.due, memory_order_relaxed);
+  do {
+    if ((cur & ARTS_DB_ROUND_BEGUN) != 0u) {
+      return false;
+    }
+    /* No unit is charged before the round begins. */
+    assert(cur == 0u);
+    ARTS_DB_DESTROY_POINT(ARTS_DB_DESTROY_BEGIN_CAS, db);
+  } while (!atomic_compare_exchange_weak_explicit(
+      &db->destroy_round.due, &cur, cur + ARTS_DB_ROUND_BEGUN + units,
+      memory_order_relaxed, memory_order_relaxed));
+  /* The round's count, under the count the frame runs under. */
   arts_db_axis_take(db);
-  atomic_store_explicit(&db->destroy_round.due, 1u, memory_order_relaxed);
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   retired_home_register(db);
 #endif
@@ -219,6 +254,10 @@ bool arts_db_destroy_begin(struct arts_db_s *db) {
                                   memory_order_release);
 #endif
   return true;
+}
+
+bool arts_db_destroy_retire(struct arts_db_s *db) {
+  return arts_ooo_retire(db->cache.db_guid, db->self_cb);
 }
 
 uint64_t arts_db_destroy_charge(struct arts_db_s *db) {
@@ -243,8 +282,8 @@ static inline void destroy_end_arm_step(struct arts_db_s *db) {
 void arts_db_destroy_finish(struct arts_db_s *db) {
   uint32_t was = atomic_fetch_sub_explicit(&db->destroy_round.due, 1u,
                                            memory_order_acq_rel);
-  if (was != 1u) {
-    if (was == 0u) {
+  if (was != ARTS_DB_ROUND_BEGUN + 1u) {
+    if ((was & ARTS_DB_ROUND_UNITS) == 0u) {
       ARTS_ERROR("the destroy round of the home at %p consumed a unit it did "
                  "not owe",
                  (void *)db);
@@ -252,9 +291,9 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
     return;
   }
   /* The round's end gives the block's name back.  This step read every
-   * earlier unit, and each rank retired its copy before a unit of its own
-   * (the home before due's first unit or, where the retire has a unit,
-   * before that one; a roster rank before its answer), so every retire
+   * earlier unit, and each rank retired its copy before a unit of its own was
+   * consumed (the home before the frame's unit or, where the retire has a
+   * unit, before that one; a roster rank before its answer), so every retire
    * under the name happens-before the give and, through the allocator, the
    * name's next issue.  The name is read before the drop, which can be the
    * descriptor's last use, and given before destroy_round_ended, which
@@ -308,14 +347,16 @@ void arts_db_retired_home_sweep(struct arts_db_s *db,
   arts_shared_ptr_t cb = db->self_cb;
   uint32_t due =
       atomic_load_explicit(&db->destroy_round.due, memory_order_relaxed);
+  uint32_t units = due & ARTS_DB_ROUND_UNITS;
   unsigned int rows = 0u;
 #if !defined(ARTS_VALIDITY_FLUSH)
   rows = arts_db_home_open_rows(db);
 #endif
-  if (due != 0u) {
-    atomic_store_explicit(&db->destroy_round.due, 0u, memory_order_relaxed);
+  if (units != 0u) {
+    atomic_store_explicit(&db->destroy_round.due, due & ARTS_DB_ROUND_BEGUN,
+                          memory_order_relaxed);
     acc->rounds++;
-    acc->cut_units += due;
+    acc->cut_units += units;
     arts_shared_ptr_t h = cb;
     arts_shared_release(&h);
     destroy_round_ended();
@@ -328,35 +369,10 @@ void arts_db_retired_home_sweep(struct arts_db_s *db,
 }
 
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
-/* ===== EXCL·RETAIN's round, begun before the mark ======================
- * The home is retired by the counting step that takes its marked word to
- * zero counts, so the round begins before the mark's CAS with a unit for the
- * frame and one for that retire.  The begin is the one CAS of due from 0: a
- * round already open (a second destroy, which a live descriptor still
- * resolves) fails it and ends the run. */
+/* A destroy whose begin finds the round begun, open or ended: a second
+ * destroy, which a descriptor it still holds or resolves reaches. */
 void arts_db_destroy_second(arts_guid_t db_guid) {
   ARTS_ERROR("data block %lu: a second destroy of the block, on rank %u",
              (unsigned long)db_guid, arts_global_rank_id);
-}
-
-void arts_db_destroy_round_begin(struct arts_db_s *db) {
-  uint32_t none = 0u;
-  /* Relaxed on both halves: every other write of due is an acq_rel RMW that
-   * follows the begin through the mark, a notice's delivery or the owed bit. */
-  if (!atomic_compare_exchange_strong_explicit(&db->destroy_round.due, &none,
-                                               2u, memory_order_relaxed,
-                                               memory_order_relaxed)) {
-    arts_db_destroy_second(db->cache.db_guid);
-  }
-  /* The round's count, under the count the frame runs under. */
-  arts_db_axis_take(db);
-#ifdef ARTS_RETIRED_HOME_REGISTRY
-  retired_home_register(db);
-#endif
-#ifdef ARTS_DEBUG_LANDING_BALANCE
-  (void)atomic_fetch_add_explicit(&g_rounds_outstanding, 1,
-                                  memory_order_relaxed);
-  (void)atomic_fetch_add_explicit(&g_rounds_started, 1u, memory_order_release);
-#endif
 }
 #endif

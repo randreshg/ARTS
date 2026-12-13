@@ -8,14 +8,14 @@
  * one, ends it.
  *
  * One rank.  An EDT creates a block with a nonempty buffer, releases it and,
- * through the descriptor it looks up, begins the home's round as the arms'
- * destroy does: the retire wins, the round owes the frame's unit, one
- * synthetic peer is charged (no packet is sent, so no answer ever comes) and
- * the frame finishes.  The round is left owing the peer's unit, and every
- * pin the fixture took is dropped.  A DB-free EDT then checks, before the
- * end, that the home is still listed on the registering thread's list, that
- * its round is the one outstanding and that no descriptor has ended, and
- * takes the real end.
+ * through the descriptor it looks up, runs the home's round as the arms'
+ * destroy does: the begin wins, the round owing the frame's unit, the retire
+ * detaches the home, one synthetic peer is charged (no packet is sent, so no
+ * answer ever comes) and the frame finishes.  The round is left owing the
+ * peer's unit, and every pin the fixture took is dropped.  A DB-free EDT then
+ * checks, before the end, that the home is still listed on the registering
+ * thread's list, that its round is the one outstanding and that no
+ * descriptor has ended, and takes the real end.
  *
  * With the teardown the oracle's retired-home sweep closes the round and the
  * descriptor ends with its buffer; the test's registration judges that line
@@ -113,8 +113,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
-  if (!arts_db_destroy_begin(db)) {
-    fail("the retire of the only frame lost");
+  if (!arts_db_destroy_begin(db, 1u) || !arts_db_destroy_retire(db)) {
+    fail("the begin or the retire of the only frame lost");
   }
   uint64_t token = arts_db_destroy_charge(db);
   (void)token;

@@ -77,6 +77,289 @@ static arts_shared_ptr_t resolve_read(arts_guid_t db_guid,
 }
 #endif
 
+void arts_db_packet_body(const struct arts_msg_header_s *packet,
+                         struct arts_db_s *db) {
+  switch (packet->message_type) {
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  case MSG_DB_GRANT_REQUEST: {
+    const struct arts_msg_grant_request_packet_s *pack =
+        (const struct arts_msg_grant_request_packet_s *)(packet);
+    struct arts_db_grant_request_args_s args = {
+        .requester = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid,
+                 .cookie = pack->rdzv.cookie},
+        .have_version = pack->have_version,
+        .token = pack->token,
+    };
+    arts_handler_db_grant_request(db, &args);
+    break;
+  }
+#endif
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_RETENTION_PURGE)
+  case MSG_DB_GRANT_RETURN: {
+    const struct arts_msg_grant_return_packet_s *pack =
+        (const struct arts_msg_grant_return_packet_s *)(packet);
+    struct arts_db_grant_return_args_s args = {
+        .returner = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .cut = pack->cut,
+    };
+    arts_handler_db_grant_return(db, &args);
+    break;
+  }
+#endif
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_RETENTION_RETAIN)
+  case MSG_DB_GRANT_INVALIDATE: {
+    const struct arts_msg_grant_invalidate_packet_s *pack =
+        (const struct arts_msg_grant_invalidate_packet_s *)(packet);
+    struct arts_db_grant_invalidate_args_s args = {
+        .db_guid = pack->db_guid,
+        .new_owner_rank = pack->new_owner_rank,
+        .new_owner_rdzv = {.addr = pack->new_owner_rdzv.addr,
+                           .key = pack->new_owner_rdzv.key,
+                           .txid = pack->new_owner_rdzv.txid,
+                           .cookie = pack->new_owner_rdzv.cookie},
+        .new_owner_have = pack->new_owner_have,
+        .new_owner_token = pack->new_owner_token,
+        .home_token = pack->home_token,
+    };
+    arts_handler_db_grant_invalidate(db, &args);
+    break;
+  }
+#endif
+#ifdef ARTS_VALIDITY_VAL
+  case MSG_DB_SNAPSHOT_REQUEST: {
+    const struct arts_msg_snapshot_request_packet_s *pack =
+        (const struct arts_msg_snapshot_request_packet_s *)(packet);
+    struct arts_db_snapshot_request_args_s args = {
+        .requester = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid,
+                 .cookie = pack->rdzv.cookie},
+        .token = pack->token,
+    };
+    arts_handler_db_snapshot_request(db, &args);
+    break;
+  }
+#endif
+  case MSG_DB_DESTROY: {
+    const struct arts_msg_destroy_packet_s *pack =
+        (const struct arts_msg_destroy_packet_s *)(packet);
+    struct arts_db_destroy_args_s args = {
+        .requester = pack->header.rank,
+        .db_guid = pack->db_guid,
+    };
+    arts_handler_db_destroy(db, &args);
+    break;
+  }
+#if defined(ARTS_VALIDITY_FLUSH)
+  case MSG_DB_FETCH_REQUEST: {
+    const struct arts_msg_fetch_request_packet_s *pack =
+        (const struct arts_msg_fetch_request_packet_s *)(packet);
+    struct arts_db_fetch_request_args_s args = {
+        .requester = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .edt_cookie = pack->edt_cookie,
+        .slot = pack->slot,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid,
+                 .cookie = pack->rdzv.cookie},
+    };
+    ARTS_DEP_WAITER_COPY(&args, pack);
+    arts_handler_db_fetch_request(db, &args);
+    break;
+  }
+  case MSG_DB_FLUSH_COMMIT: {
+    const struct arts_msg_flush_commit_packet_s *pack =
+        (const struct arts_msg_flush_commit_packet_s *)(packet);
+    struct arts_db_flush_commit_args_s args = {.releaser = pack->header.rank,
+                                               .db_guid = pack->db_guid,
+                                               .txid = pack->txid,
+                                               .cut = pack->cut};
+    arts_handler_db_flush_commit(db, &args);
+    break;
+  }
+  case MSG_DB_FLUSH_ANNOUNCE: {
+    const struct arts_msg_flush_announce_packet_s *pack =
+        (const struct arts_msg_flush_announce_packet_s *)(packet);
+    struct arts_db_flush_announce_args_s args = {.releaser = pack->header.rank,
+                                                 .db_guid = pack->db_guid,
+                                                 .cut = pack->cut};
+    arts_handler_db_flush_announce(db, &args);
+    break;
+  }
+#endif /* ARTS_VALIDITY_FLUSH */
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_READ_SOURCE_HOME)
+  case MSG_DB_PUBLISH: {
+    const struct arts_msg_publish_packet_s *pack =
+        (const struct arts_msg_publish_packet_s *)(packet);
+    /* Control-only in every phase (announce / commit / data-less) — the dirty
+     * payload travels one-sided and pairs by rdzv_txid inside the handler. */
+    struct arts_db_publish_args_s args = {
+        .releaser = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .version = pack->version,
+        .cut = pack->cut,
+        .data_size = pack->data_size,
+        .rdzv_txid = pack->rdzv_txid,
+        .rdzv_cookie = pack->rdzv_cookie,
+        .returns_grant =
+            (pack->flags & ARTS_PUBLISH_FLAG_GRANT_RETURN) ? 1u : 0u,
+        .token = pack->token,
+    };
+    arts_handler_db_publish(db, &args);
+    break;
+  }
+#endif
+#if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)
+  case MSG_DB_SNAPSHOT_REDIRECT: {
+    const struct arts_msg_snapshot_redirect_packet_s *pack =
+        (const struct arts_msg_snapshot_redirect_packet_s *)(packet);
+    struct arts_db_snapshot_redirect_args_s args = {
+        .db_guid = pack->db_guid,
+        .requester_rank = pack->requester_rank,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid,
+                 .cookie = pack->rdzv.cookie},
+        .token = pack->token,
+    };
+    arts_handler_db_snapshot_redirect(db, &args);
+    break;
+  }
+#endif
+#ifdef ARTS_VALIDITY_EXCL
+  case MSG_DB_EXCL_REQUEST: {
+    const struct arts_msg_excl_request_packet_s *pack =
+        (const struct arts_msg_excl_request_packet_s *)(packet);
+    struct arts_db_excl_request_args_s args = {
+        .requester = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .mode = pack->mode,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid},
+        .token = pack->token,
+    };
+    arts_handler_db_excl_request(db, &args);
+    break;
+  }
+#ifdef ARTS_RETENTION_PURGE
+  case MSG_DB_EXCL_RELEASE: {
+    const struct arts_msg_excl_release_packet_s *pack =
+        (const struct arts_msg_excl_release_packet_s *)(packet);
+    /* Control-only: a dirty RW release PUT its bytes into the grant's home
+     * landing and pairs by rdzv_txid inside the handler. */
+    struct arts_db_excl_release_args_s args = {
+        .releaser = pack->header.rank,
+        .db_guid = pack->db_guid,
+        .mode = pack->mode,
+        .data_size = pack->data_size,
+        .token = pack->token,
+        .rdzv_txid = pack->rdzv_txid,
+    };
+    arts_handler_db_excl_release(db, &args);
+    break;
+  }
+#endif /* ARTS_RETENTION_PURGE */
+#endif /* ARTS_VALIDITY_EXCL */
+#ifdef ARTS_VALIDITY_INV
+  case MSG_DB_INV_REQUEST: {
+    const struct arts_msg_inv_request_packet_s *pack =
+        (const struct arts_msg_inv_request_packet_s *)(packet);
+    struct arts_db_inv_request_args_s args = {
+#ifdef ARTS_READ_SOURCE_OWNER
+        /* The subject, not the sender: a holder that cannot serve re-sends a
+         * read request on the reader's behalf. */
+        .requester = pack->requester,
+        .bounce = (pack->flags & ARTS_INV_REQ_BOUNCE) != 0u,
+        /* A bounce's sender is the holder that returned it, and its flags
+         * echo the number of the redirect that holder answered. */
+        .bouncer = pack->header.rank,
+        .number = ARTS_INV_REQ_NUMBER(pack->flags),
+#else
+        .requester = pack->header.rank,
+#endif
+        .db_guid = pack->db_guid,
+        .mode = (arts_db_access_mode_t)pack->mode,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid,
+                 .cookie = pack->rdzv.cookie},
+        .token = pack->token,
+    };
+    arts_handler_db_inv_request(db, &args);
+    break;
+  }
+  case MSG_DB_INV_INVALIDATE: {
+    const struct arts_msg_inv_invalidate_packet_s *pack =
+        (const struct arts_msg_inv_invalidate_packet_s *)(packet);
+    arts_handler_db_inv_invalidate(db, pack->header.rank, pack->round_token);
+    break;
+  }
+#ifdef ARTS_READ_SOURCE_OWNER
+  case MSG_DB_INV_REDIRECT: {
+    const struct arts_msg_inv_redirect_packet_s *pack =
+        (const struct arts_msg_inv_redirect_packet_s *)(packet);
+    struct arts_db_inv_redirect_args_s args = {
+        .requester = pack->requester,
+        .number = pack->number,
+        .db_guid = pack->db_guid,
+        .rdzv = {.addr = pack->rdzv.addr,
+                 .key = pack->rdzv.key,
+                 .txid = pack->rdzv.txid,
+                 .cookie = pack->rdzv.cookie},
+        .token = pack->token,
+    };
+    arts_handler_db_inv_redirect(db, &args);
+    break;
+  }
+#endif /* ARTS_READ_SOURCE_OWNER */
+#endif /* ARTS_VALIDITY_INV */
+  default: {
+    ARTS_ERROR("a data-block message of type %u from rank %u has no body on "
+               "this build",
+               packet->message_type, packet->rank);
+    break;
+  }
+  }
+}
+
+/* The wire half of a data-block message that names its block: the block
+ * resolved by name, whose miss ends the run naming `what` (arts_db_resolve),
+ * then the body on it, under the resolution's count. */
+static void db_packet_resolved(const struct arts_msg_header_s *packet,
+                               arts_guid_t db_guid, const char *what) {
+  arts_shared_ptr_t h = arts_db_resolve(db_guid, what);
+  arts_db_packet_body(packet, (struct arts_db_s *)arts_shared_get(h));
+  arts_shared_release(&h);
+}
+
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV) ||                \
+    defined(ARTS_VALIDITY_EXCL)
+/* The wire half of a read request or a hop of one: the block resolved by
+ * name, whose miss is answered GONE (resolve_read) and runs no body, then
+ * the body on it, under the resolution's count. */
+static void db_packet_read(const struct arts_msg_header_s *packet,
+                           arts_guid_t db_guid, unsigned int requester,
+                           uint64_t token, uint64_t cookie) {
+  arts_shared_ptr_t h = resolve_read(db_guid, requester, token, cookie);
+  if (h != NULL) {
+    arts_db_packet_body(packet, (struct arts_db_s *)arts_shared_get(h));
+    arts_shared_release(&h);
+  }
+}
+#endif
+
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   switch (packet->message_type) {
   case MSG_SHUTDOWN:
@@ -180,8 +463,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * A message that names a block finds it installed here: the home installs
    * a block before any rank learns its name, and every other rank installs
    * its descriptor before the request that makes the home name it.  Each
-   * such entry resolves the block once (arts_db_resolve) and runs the body on
-   * the descriptor, held across the call; a block found gone is a message
+   * such entry reads from the packet only what its resolve needs, resolves
+   * the block once (arts_db_resolve) and runs the message's body
+   * (arts_db_packet_body, which decodes the packet) on the descriptor, held
+   * across the call; a block found gone is a message
    * the program sent for a block it had destroyed, and arts_db_miss ends the
    * run naming the block and the message.  Three keep a miss of their own:
    * CACHE_DESTROY answers it, EXCL·RETAIN's RECALL drops it, and a read
@@ -207,22 +492,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #else  /* VAL, INV: full handlers */
   case MSG_DB_GRANT_REQUEST: {
     ARTS_DEBUG("Coh GRANT_REQUEST Received");
-    struct arts_msg_grant_request_packet_s *pack =
-        (struct arts_msg_grant_request_packet_s *)(packet);
-    struct arts_db_grant_request_args_s args = {
-        .requester = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .rdzv = {.addr = pack->rdzv.addr,
-                 .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid,
-                 .cookie = pack->rdzv.cookie},
-        .have_version = pack->have_version,
-        .token = pack->token,
-    };
-    arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_REQUEST");
-    arts_handler_db_grant_request(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    const struct arts_msg_grant_request_packet_s *pack =
+        (const struct arts_msg_grant_request_packet_s *)(packet);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_GRANT_REQUEST");
     break;
   }
 #endif /* model dispatch for MSG_DB_GRANT_REQUEST */
@@ -236,16 +508,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     defined(ARTS_RETENTION_PURGE)
   case MSG_DB_GRANT_RETURN: {
     ARTS_DEBUG("Coh GRANT_RETURN Received");
-    struct arts_msg_grant_return_packet_s *pack =
-        (struct arts_msg_grant_return_packet_s *)(packet);
-    struct arts_db_grant_return_args_s args = {
-        .returner = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .cut = pack->cut,
-    };
-    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_RETURN");
-    arts_handler_db_grant_return(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    const struct arts_msg_grant_return_packet_s *pack =
+        (const struct arts_msg_grant_return_packet_s *)(packet);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_GRANT_RETURN");
     break;
   }
 #else
@@ -290,19 +555,8 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #else /* VAL and INV under RETAIN share the direct-call body */
   case MSG_DB_GRANT_INVALIDATE: {
     ARTS_DEBUG("Coh GRANT_INVALIDATE Received");
-    struct arts_msg_grant_invalidate_packet_s *pack =
-        (struct arts_msg_grant_invalidate_packet_s *)(packet);
-    struct arts_db_grant_invalidate_args_s args = {
-        .db_guid = pack->db_guid,
-        .new_owner_rank = pack->new_owner_rank,
-        .new_owner_rdzv = {.addr = pack->new_owner_rdzv.addr,
-                           .key = pack->new_owner_rdzv.key,
-                           .txid = pack->new_owner_rdzv.txid,
-                           .cookie = pack->new_owner_rdzv.cookie},
-        .new_owner_have = pack->new_owner_have,
-        .new_owner_token = pack->new_owner_token,
-        .home_token = pack->home_token,
-    };
+    const struct arts_msg_grant_invalidate_packet_s *pack =
+        (const struct arts_msg_grant_invalidate_packet_s *)(packet);
     /* The resolution pins the db_s for the handler's duration (the embedded
      * cache is its FIRST member, offset 0) so a concurrent DESTROY on another
      * progress thread cannot free it mid-handler.  The home sends an
@@ -311,10 +565,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
      * program within the destroy contract; a holder retired since was
      * destroyed while the requester's acquire was pending, and the miss ends
      * the run. */
-    arts_shared_ptr_t db_h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_GRANT_INVALIDATE");
-    arts_handler_db_grant_invalidate(arts_shared_get(db_h), &args);
-    arts_shared_release(&db_h);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_GRANT_INVALIDATE");
     break;
   }
 #endif /* model dispatch for MSG_DB_GRANT_INVALIDATE */
@@ -331,24 +582,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #else  /* VAL: snapshot handlers */
   case MSG_DB_SNAPSHOT_REQUEST: {
     ARTS_DEBUG("Coh SNAPSHOT_REQUEST Received");
-    struct arts_msg_snapshot_request_packet_s *pack =
-        (struct arts_msg_snapshot_request_packet_s *)(packet);
-    struct arts_db_snapshot_request_args_s args = {
-        .requester = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .rdzv = {.addr = pack->rdzv.addr,
-                 .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid,
-                 .cookie = pack->rdzv.cookie},
-        .token = pack->token,
-    };
-    arts_shared_ptr_t h =
-        resolve_read(pack->db_guid, args.requester, args.token,
-                     args.rdzv.cookie);
-    if (h != NULL) {
-      arts_handler_db_snapshot_request(arts_shared_get(h), &args);
-      arts_shared_release(&h);
-    }
+    const struct arts_msg_snapshot_request_packet_s *pack =
+        (const struct arts_msg_snapshot_request_packet_s *)(packet);
+    db_packet_read(packet, pack->db_guid, pack->header.rank, pack->token,
+                   pack->rdzv.cookie);
     break;
   }
   case MSG_DB_SNAPSHOT_RESPONSE: {
@@ -393,17 +630,11 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
   case MSG_DB_DESTROY: {
     ARTS_DEBUG("Coh DESTROY_REQ Received");
-    struct arts_msg_destroy_packet_s *pack =
-        (struct arts_msg_destroy_packet_s *)(packet);
-    struct arts_db_destroy_args_s args = {
-        .requester = pack->header.rank,
-        .db_guid = pack->db_guid,
-    };
+    const struct arts_msg_destroy_packet_s *pack =
+        (const struct arts_msg_destroy_packet_s *)(packet);
     /* A block is destroyed once: a destroy that finds it gone is a second
      * destroy, and the miss ends the run. */
-    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_DESTROY");
-    arts_handler_db_destroy(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_DESTROY");
     break;
   }
   case MSG_DB_CACHE_DESTROY: {
@@ -461,21 +692,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * write-back round that serves an RW release. */
 #if defined(ARTS_VALIDITY_FLUSH)
   case MSG_DB_FETCH_REQUEST: {
-    struct arts_msg_fetch_request_packet_s *pack =
-        (struct arts_msg_fetch_request_packet_s *)(packet);
-    struct arts_db_fetch_request_args_s args = {
-        .requester = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .edt_cookie = pack->edt_cookie,
-        .slot = pack->slot,
-        .rdzv = {.addr = pack->rdzv.addr, .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid, .cookie = pack->rdzv.cookie},
-    };
-    ARTS_DEP_WAITER_COPY(&args, pack);
-    arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_FETCH_REQUEST");
-    arts_handler_db_fetch_request(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    const struct arts_msg_fetch_request_packet_s *pack =
+        (const struct arts_msg_fetch_request_packet_s *)(packet);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_FETCH_REQUEST");
     break;
   }
   case MSG_DB_FETCH_RESPONSE: {
@@ -492,14 +711,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     break;
   }
   case MSG_DB_FLUSH_COMMIT: {
-    struct arts_msg_flush_commit_packet_s *pack =
-        (struct arts_msg_flush_commit_packet_s *)(packet);
-    struct arts_db_flush_commit_args_s args = {
-        .releaser = pack->header.rank, .db_guid = pack->db_guid,
-        .txid = pack->txid, .cut = pack->cut};
-    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_FLUSH_COMMIT");
-    arts_handler_db_flush_commit(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    const struct arts_msg_flush_commit_packet_s *pack =
+        (const struct arts_msg_flush_commit_packet_s *)(packet);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_FLUSH_COMMIT");
     break;
   }
   case MSG_DB_FLUSH_ACK: {
@@ -511,18 +725,13 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     break;
   }
   case MSG_DB_FLUSH_ANNOUNCE: {
-    struct arts_msg_flush_announce_packet_s *pack =
-        (struct arts_msg_flush_announce_packet_s *)(packet);
-    struct arts_db_flush_announce_args_s args = {
-        .releaser = pack->header.rank, .db_guid = pack->db_guid, .cut = pack->cut};
+    const struct arts_msg_flush_announce_packet_s *pack =
+        (const struct arts_msg_flush_announce_packet_s *)(packet);
     /* The leg of a write-back that found no credit.  Its sender holds the
      * block, whose home installed it before any rank learned its name, and
      * every destroy inside the contract waits for the write-back's cut, so it
      * finds the installed block. */
-    arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_FLUSH_ANNOUNCE");
-    arts_handler_db_flush_announce(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_FLUSH_ANNOUNCE");
     break;
   }
   case MSG_DB_FLUSH_CTS: {
@@ -641,25 +850,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
 #else  /* full handlers */
   case MSG_DB_PUBLISH: {
     ARTS_DEBUG("Coh PUBLISH Received");
-    struct arts_msg_publish_packet_s *pack =
-        (struct arts_msg_publish_packet_s *)(packet);
-    /* Control-only in every phase (announce / commit / data-less) — the dirty
-     * payload travels one-sided and pairs by rdzv_txid inside the handler. */
-    struct arts_db_publish_args_s args = {
-        .releaser = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .version = pack->version,
-        .cut = pack->cut,
-        .data_size = pack->data_size,
-        .rdzv_txid = pack->rdzv_txid,
-        .rdzv_cookie = pack->rdzv_cookie,
-        .returns_grant =
-            (pack->flags & ARTS_PUBLISH_FLAG_GRANT_RETURN) ? 1u : 0u,
-        .token = pack->token,
-    };
-    arts_shared_ptr_t h = arts_db_resolve(pack->db_guid, "MSG_DB_PUBLISH");
-    arts_handler_db_publish(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    const struct arts_msg_publish_packet_s *pack =
+        (const struct arts_msg_publish_packet_s *)(packet);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_PUBLISH");
     break;
   }
   case MSG_DB_PUBLISH_ACK: {
@@ -717,27 +910,13 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     !defined(ARTS_VALIDITY_INV)
   case MSG_DB_SNAPSHOT_REDIRECT: {
     ARTS_DEBUG("Coh SNAPSHOT_REDIRECT Received");
-    struct arts_msg_snapshot_redirect_packet_s *pack =
-        (struct arts_msg_snapshot_redirect_packet_s *)(packet);
+    const struct arts_msg_snapshot_redirect_packet_s *pack =
+        (const struct arts_msg_snapshot_redirect_packet_s *)(packet);
     /* Serves SNAPSHOT_RESPONSE from the resolved owner-side db_s.  The home
      * names only an installed owner, so a miss is a block torn down after the
      * home took the read in, answered GONE to the reader. */
-    struct arts_db_snapshot_redirect_args_s args = {
-        .db_guid = pack->db_guid,
-        .requester_rank = pack->requester_rank,
-        .rdzv = {.addr = pack->rdzv.addr,
-                 .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid,
-                 .cookie = pack->rdzv.cookie},
-        .token = pack->token,
-    };
-    arts_shared_ptr_t h =
-        resolve_read(pack->db_guid, args.requester_rank, args.token,
-                     args.rdzv.cookie);
-    if (h != NULL) {
-      arts_handler_db_snapshot_redirect(arts_shared_get(h), &args);
-      arts_shared_release(&h);
-    }
+    db_packet_read(packet, pack->db_guid, pack->requester_rank, pack->token,
+                   pack->rdzv.cookie);
     break;
   }
 #else
@@ -814,26 +993,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * home. */
   case MSG_DB_EXCL_REQUEST: {
     ARTS_DEBUG("Coh EXCL_REQUEST Received");
-    struct arts_msg_excl_request_packet_s *pack =
-        (struct arts_msg_excl_request_packet_s *)(packet);
-    struct arts_db_excl_request_args_s args = {
-        .requester = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .mode = pack->mode,
-        .rdzv = {.addr = pack->rdzv.addr,
-                 .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid},
-        .token = pack->token,
-    };
+    const struct arts_msg_excl_request_packet_s *pack =
+        (const struct arts_msg_excl_request_packet_s *)(packet);
     /* A read request that finds no block is answered GONE to its requester,
      * echoing its token; a write request's miss ends the run. */
-    arts_shared_ptr_t h =
-        args.mode == DB_MODE_RW
-            ? arts_db_resolve(pack->db_guid, "MSG_DB_EXCL_REQUEST")
-            : resolve_read(pack->db_guid, args.requester, args.token, 0u);
-    if (h != NULL) {
-      arts_handler_db_excl_request(arts_shared_get(h), &args);
-      arts_shared_release(&h);
+    if ((arts_db_access_mode_t)pack->mode == DB_MODE_RW) {
+      db_packet_resolved(packet, pack->db_guid, "MSG_DB_EXCL_REQUEST");
+    } else {
+      db_packet_read(packet, pack->db_guid, pack->header.rank, pack->token, 0u);
     }
     break;
   }
@@ -849,18 +1016,8 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
   case MSG_DB_EXCL_RELEASE: {
     ARTS_DEBUG("Coh EXCL_RELEASE Received");
-    struct arts_msg_excl_release_packet_s *pack =
-        (struct arts_msg_excl_release_packet_s *)(packet);
-    /* Control-only: a dirty RW release PUT its bytes into the grant's home
-     * landing and pairs by rdzv_txid inside the handler. */
-    struct arts_db_excl_release_args_s args = {
-        .releaser = pack->header.rank,
-        .db_guid = pack->db_guid,
-        .mode = pack->mode,
-        .data_size = pack->data_size,
-        .token = pack->token,
-        .rdzv_txid = pack->rdzv_txid,
-    };
+    const struct arts_msg_excl_release_packet_s *pack =
+        (const struct arts_msg_excl_release_packet_s *)(packet);
     /* A release's sender holds the block, whose home installed it before any
      * rank learned its name, and a release cannot outlive its DB: every
      * release still owed is counted in the home's lock_state, and a destroy
@@ -869,10 +1026,7 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
      * a release message that arrives after the destroy (the program released
      * first, but nothing orders the two deliveries) still finds the marked
      * home, and the release runs on the resolved db_s. */
-    arts_shared_ptr_t db_h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_EXCL_RELEASE");
-    arts_handler_db_excl_release(arts_shared_get(db_h), &args);
-    arts_shared_release(&db_h);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_EXCL_RELEASE");
     break;
   }
 
@@ -922,38 +1076,17 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * answers on the descriptor their token names. */
   case MSG_DB_INV_REQUEST: {
     ARTS_DEBUG("Coh INV_REQUEST Received");
-    struct arts_msg_inv_request_packet_s *pack =
-        (struct arts_msg_inv_request_packet_s *)(packet);
-    struct arts_db_inv_request_args_s args = {
-#ifdef ARTS_READ_SOURCE_OWNER
-        /* The subject, not the sender: a holder that cannot serve re-sends a
-         * read request on the reader's behalf. */
-        .requester = pack->requester,
-        .bounce = (pack->flags & ARTS_INV_REQ_BOUNCE) != 0u,
-        /* A bounce's sender is the holder that returned it, and its flags
-         * echo the number of the redirect that holder answered. */
-        .bouncer = pack->header.rank,
-        .number = ARTS_INV_REQ_NUMBER(pack->flags),
-#else
-        .requester = pack->header.rank,
-#endif
-        .db_guid = pack->db_guid,
-        .mode = (arts_db_access_mode_t)pack->mode,
-        .rdzv = {.addr = pack->rdzv.addr,
-                 .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid,
-                 .cookie = pack->rdzv.cookie},
-        .token = pack->token,
-    };
+    const struct arts_msg_inv_request_packet_s *pack =
+        (const struct arts_msg_inv_request_packet_s *)(packet);
     /* A read request, or a holder's bounce of one, that finds the block
      * torn down is answered GONE to its subject, like any read request. */
-    arts_shared_ptr_t h =
-        resolve_read(pack->db_guid, args.requester, args.token,
-                     args.rdzv.cookie);
-    if (h != NULL) {
-      arts_handler_db_inv_request(arts_shared_get(h), &args);
-      arts_shared_release(&h);
-    }
+#ifdef ARTS_READ_SOURCE_OWNER
+    unsigned int subject = pack->requester;
+#else
+    unsigned int subject = pack->header.rank;
+#endif
+    db_packet_read(packet, pack->db_guid, subject, pack->token,
+                   pack->rdzv.cookie);
     break;
   }
   case MSG_DB_INV_DELIVER: {
@@ -966,18 +1099,14 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   }
   case MSG_DB_INV_INVALIDATE: {
     ARTS_DEBUG("Coh INV_INVALIDATE Received");
-    struct arts_msg_inv_invalidate_packet_s *pack =
-        (struct arts_msg_inv_invalidate_packet_s *)(packet);
+    const struct arts_msg_inv_invalidate_packet_s *pack =
+        (const struct arts_msg_inv_invalidate_packet_s *)(packet);
     /* The round runs for a release whose EDT's later operations wait in a
      * record of the EDT's queue for the round's end, and every rank the
      * round targets installed its descriptor before the read that put it on
      * the round's list, so inside the destroy contract the sharer's cache is
      * installed; a miss ends the run. */
-    arts_shared_ptr_t h =
-        arts_db_resolve(pack->db_guid, "MSG_DB_INV_INVALIDATE");
-    arts_handler_db_inv_invalidate((struct arts_db_s *)arts_shared_get(h),
-                                   pack->header.rank, pack->round_token);
-    arts_shared_release(&h);
+    db_packet_resolved(packet, pack->db_guid, "MSG_DB_INV_INVALIDATE");
     break;
   }
   case MSG_DB_INV_INVALIDATE_ACK: {
@@ -996,30 +1125,15 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
    * to the rank the directory names. */
   case MSG_DB_INV_REDIRECT: {
     ARTS_DEBUG("Coh INV_REDIRECT Received");
-    struct arts_msg_inv_redirect_packet_s *pack =
-        (struct arts_msg_inv_redirect_packet_s *)(packet);
-    struct arts_db_inv_redirect_args_s args = {
-        .requester = pack->requester,
-        .number = pack->number,
-        .db_guid = pack->db_guid,
-        .rdzv = {.addr = pack->rdzv.addr,
-                 .key = pack->rdzv.key,
-                 .txid = pack->rdzv.txid,
-                 .cookie = pack->rdzv.cookie},
-        .token = pack->token,
-    };
+    const struct arts_msg_inv_redirect_packet_s *pack =
+        (const struct arts_msg_inv_redirect_packet_s *)(packet);
     /* The home names a holder after that holder's install (its CONFIRM), or
      * names the creator before it installs, and a redirect follows a request
      * that names the block, which reaches no reader before the creator
      * installed its descriptor, so a miss is a cache destroyed since,
      * answered GONE to the reader. */
-    arts_shared_ptr_t h =
-        resolve_read(pack->db_guid, args.requester, args.token,
-                     args.rdzv.cookie);
-    if (h != NULL) {
-      arts_handler_db_inv_redirect(arts_shared_get(h), &args);
-      arts_shared_release(&h);
-    }
+    db_packet_read(packet, pack->db_guid, pack->requester, pack->token,
+                   pack->rdzv.cookie);
     break;
   }
 #else

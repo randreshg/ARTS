@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * FLUSH's home teardown and its destroy round.  A destroy at a block's home
- * returns the route slot first, and only the destroy whose return detached
- * the block starts the round: it takes one count on the home's descriptor
- * for the round, owes one unit for its own frame, and for each sharer charges
- * one unit before it sends that sharer its notice, which carries the home's
- * token.  Each answer echoes the token and consumes one unit, the frame's
- * finish consumes its own, and only the step that consumes the last unit
- * drops the round's count.  A second destroy of the same home (a program
- * error) detaches nothing, starts no round and tells no rank again.  The
+ * begins the round first, and only the destroy whose begin won it goes on:
+ * the round's word reads begun with one unit, its frame's, and the round
+ * holds one count on the home's descriptor; then the frame returns the route
+ * slot, and for each sharer charges one unit before it sends that sharer its
+ * notice, which carries the home's token.  Each answer echoes the token and
+ * consumes one unit, the frame's finish consumes its own, and only the step
+ * that consumes the last unit drops the round's count, begun staying set.  A
+ * second destroy of the same home (a program error) finds begun at its begin:
+ * it reaches no retire, starts no round and tells no rank again.  The
  * descriptor, and the home line it owns, stay until every frame that entered
  * a destroy on it has let go and every notice has been answered; its deleter
  * then runs once and frees the roster.
@@ -36,6 +37,10 @@
 #include "coherence/destroy.c"
 #include "coherence/flush/flush.c"
 #include "utils/shared.c"
+#ifdef ARTS_DEBUG_INJECTION
+/* The begin's hold point, a no-op here. */
+void arts_sched_fuzz_point(void) {}
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -277,6 +282,9 @@ static struct home_s *home_of_guid(arts_guid_t g) {
 static uint32_t due_of(const struct home_s *h) {
   return atomic_load_explicit(&h->db->destroy_round.due, memory_order_relaxed);
 }
+/* The units a round word owes, and whether a begin set its begun bit. */
+static uint32_t units_in(uint32_t due) { return due & ARTS_DB_ROUND_UNITS; }
+static bool begun_in(uint32_t due) { return (due & ARTS_DB_ROUND_BEGUN) != 0u; }
 
 static void line_deleter(void *p) {
   for (int i = 0; i < 2; i++) {
@@ -305,11 +313,15 @@ static void db_deleter(void *p) {
 /* The route table's single flight: the first retire clears the control
  * block's tag and drops the install's reference, which the test's stands
  * for; a retire that finds the tag cleared detaches nothing, releases nothing
- * and answers false. */
+ * and answers false.  The home is retired only after its round began, with
+ * its frame's unit still owed. */
 bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
   struct home_s *h = home_of_guid(key);
   if (cb != h->db->self_cb) {
     fail("a retire of another object");
+  }
+  if (!begun_in(due_of(h)) || units_in(due_of(h)) < 1u) {
+    fail("the home was retired outside its destroy round");
   }
   if (arts_shared_tag(cb) != (uint64_t)key) {
     h->retire_misses++;
@@ -322,8 +334,8 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
   return true;
 }
 
-/* A notice as the wire sender would build it, with the unit count the home
- * owed at the moment it left. */
+/* A notice as the wire sender would build it, with the round's word as the
+ * home held it at the moment the notice left. */
 #define MAXN 8
 static struct {
   unsigned int rank;
@@ -338,14 +350,17 @@ static int g_nnotices;
  * walk. */
 static void (*g_send_hook)(int idx);
 
-/* A sharer is told of the destroy only by the frame whose retire detached
- * the block, so no notice precedes that retire, and its home is listed
- * before the first notice leaves. */
+/* A sharer is told of the destroy only by the frame whose begin won the
+ * block's round, after that frame's retire, so no notice precedes the begin
+ * or the retire, and its home is listed before the first notice leaves. */
 void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid,
                                 uint64_t home_token) {
   struct home_s *h = home_of_guid(db_guid);
   if (!h->retired) {
     fail("a destroy notice left before the block's retire");
+  }
+  if (!begun_in(due_of(h))) {
+    fail("a destroy notice left outside its round");
   }
   if (rank >= arts_global_rank_count || rank == HOME) {
     fail("a destroy notice names no sharer");
@@ -447,8 +462,8 @@ static void begin(const char *name, unsigned int nranks) {
 }
 
 /* The notices sent so far are exactly one per rank of `ranks`, in that
- * order, each naming its block and the home's token, each leaving with
- * `due[i]` units owed. */
+ * order, each naming its block and the home's token, each leaving with the
+ * round begun and `due[i]` units owed. */
 static void check_notices(const struct home_s *h, int first, int n,
                           const unsigned int *ranks, const uint32_t *due) {
   if (g_nnotices < first + n) {
@@ -462,17 +477,22 @@ static void check_notices(const struct home_s *h, int first, int n,
         g_notice[first + i].token != arts_db_token(h->db)) {
       fail("a notice did not carry its block and the home's token");
     }
-    if (g_notice[first + i].due != due[i]) {
-      char m[128];
-      snprintf(m, sizeof(m), "notice %d left with %u units owed, expected %u",
-               i, g_notice[first + i].due, due[i]);
+    if (!begun_in(g_notice[first + i].due) ||
+        units_in(g_notice[first + i].due) != due[i]) {
+      char m[160];
+      snprintf(m, sizeof(m),
+               "notice %d left with begun %u and %u units owed, "
+               "expected begun and %u",
+               i, begun_in(g_notice[first + i].due),
+               units_in(g_notice[first + i].due), due[i]);
       fail(m);
     }
   }
 }
 
 /* The descriptor is still held: no deleter ran, the home line is still the
- * descriptor's, and its list entry still names it. */
+ * descriptor's, its round is begun and owes `due` units, and its list entry
+ * still names it. */
 static void check_held(const struct home_s *h, uint32_t due) {
   if (h->deleted != 0 || h->line_deleted != 0) {
     fail("the descriptor or its home line went with an answer still owed");
@@ -485,9 +505,10 @@ static void check_held(const struct home_s *h, uint32_t due) {
       fail("the home line left its descriptor with an answer still owed");
     }
   }
-  if (due_of(h) != due) {
-    char m[96];
-    snprintf(m, sizeof(m), "%u units owed, expected %u", due_of(h), due);
+  if (!begun_in(due_of(h)) || units_in(due_of(h)) != due) {
+    char m[128];
+    snprintf(m, sizeof(m), "begun %u and %u units owed, expected begun and %u",
+             begun_in(due_of(h)), units_in(due_of(h)), due);
     fail(m);
   }
 #ifdef ARTS_RETIRED_HOME_REGISTRY
@@ -537,9 +558,10 @@ static void end(long allocs, unsigned int homes) {
 }
 
 /* Two destroys reach the home while it is installed, each dispatched on its
- * own pin; the second is a program error.  The creator's answer arrives
- * inside its own notice's send, before the walk reaches the reader; the
- * reader's after both frames let go, and only it ends the round. */
+ * own pin; the second is a program error, whose begin finds the round begun
+ * and which so reaches no retire.  The creator's answer arrives inside its
+ * own notice's send, before the walk reaches the reader; the reader's after
+ * both frames let go, and only it ends the round. */
 static void two_destroys(long allocs) {
   begin("two destroys; one answer inside its send, the other after", 4u);
   struct home_s *h = make_home(0, GUID_A, SIZE, CREATOR);
@@ -564,8 +586,11 @@ static void two_destroys(long allocs) {
   destroy_on(h, &second);
   printf("     notices 2 then %d, retires that found the block retired %d\n",
          g_nnotices - 2, h->retire_misses);
-  if (g_nnotices != 2 || h->retire_misses != 1) {
+  if (g_nnotices != 2) {
     fail("a second destroy told the sharers again");
+  }
+  if (h->retire_misses != 0) {
+    fail("a second destroy went past its begin to the retire");
   }
   check_held(h, 1u);
   answer(1);
@@ -586,8 +611,8 @@ static void every_answer_inline(long allocs) {
   g_send_hook = NULL;
   check_notices(h, 0, 2, (const unsigned int[]){CREATOR, READER},
                 (const uint32_t[]){2u, 2u});
-  if (due_of(h) != 0u || h->deleted != 0) {
-    fail("the frame's finish did not end the round");
+  if (!begun_in(due_of(h)) || units_in(due_of(h)) != 0u || h->deleted != 0) {
+    fail("the frame's finish did not end the round, begun kept");
   }
   arts_shared_release(&held);
   check_gone(h);
@@ -610,8 +635,8 @@ static void no_sharer(long allocs) {
     fail("a home with no sharer was not listed");
   }
 #endif
-  if (due_of(h) != 0u || h->deleted != 0) {
-    fail("the frame's finish did not end the round");
+  if (!begun_in(due_of(h)) || units_in(due_of(h)) != 0u || h->deleted != 0) {
+    fail("the frame's finish did not end the round, begun kept");
   }
   arts_shared_release(&held);
   check_gone(h);

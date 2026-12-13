@@ -133,12 +133,12 @@
  * frame holds.  The storage kind decides.  A GPU kind lives on its creating
  * rank alone and keeps no home protocol: it is retired here, its storage going
  * once the last reference drops.  A coherent block goes to its arm
- * (arts_db_destroy_arrived), which retires the descriptor through its self_cb
- * once nothing it counts is owed (at once, at EXCL·PURGE's last counted
- * release or, on EXCL·RETAIN, at the step that empties the marked word) and
- * starts the destroy round over its own exact roster (the creator, the
- * readers, every write requester) when that retire detached it, on EXCL·RETAIN
- * first: the descriptor stays until the round's last unit and every other
+ * (arts_db_destroy_arrived): one begin per block opens the destroy round over
+ * its own exact roster (the creator, the readers, every write requester), then
+ * the descriptor is retired through its self_cb: both at once, on EXCL·PURGE
+ * at the marked word's zero edge (by the destroy or the last counted release),
+ * on EXCL·RETAIN the begin before the mark, the retire at the step emptying the
+ * marked word; the descriptor stays until the round's last unit and every other
  * count are gone.  Any waiter left parked at destroy time (UB per OCR) is
  * never woken, and its slot's descriptor pin keeps the descriptor, and so the
  * waiter, until the process ends.  The caller is not held for the round. */

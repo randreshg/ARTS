@@ -708,17 +708,20 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db) { (void)db; }
 /* The teardown is immediate: a read release sends nothing, and a write-back's
  * cut holds its EDT's later synchronizing operations and its destroy of the
  * block until the home ACKs the write-back, so under the destroy contract
- * nothing a release sends can arrive after the destroy.  The slot return
- * comes first, and only the destroy whose return detached the block starts
- * the destroy round (coherence.h) and tells the sharers, so its
+ * nothing a release sends can arrive after the destroy.  The destroy round's
+ * begin comes first, and only the destroy that wins it retires the block (the
+ * slot return), runs the round (coherence.h) and tells the sharers, so its
  * CACHE_DESTROYs leave once however many destroys arrive; the roster is read
- * after the detach, under the count the destroy runs under, and each sharer
+ * after the retire, under the count the destroy runs under, and each sharer
  * is charged before its notice leaves.  The home line stays in the
  * descriptor until its destructor. */
 void arts_db_destroy_arrived(struct arts_db_s *db) {
-  if (!arts_db_destroy_begin(db)) {
+  if (!arts_db_destroy_begin(db, 1u)) {
     return;
   }
+  bool detached = arts_db_destroy_retire(db);
+  assert(detached && "the round's one retire found its home installed");
+  (void)detached;
   arts_guid_t db_guid = db->cache.db_guid;
   unsigned int n = arts_global_rank_count;
   for (unsigned int r = 0; r < n; r++) {

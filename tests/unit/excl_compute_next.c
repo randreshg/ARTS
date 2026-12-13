@@ -1129,8 +1129,9 @@ static void mark_rows(void) {
  * whole word compared: a counting step takes its unit and decides no action
  * (a return or a cancel at r >= 1, a CONFIRM at w >= 1, the callers'
  * precondition); the step that leaves w == 0 && r == 0 is the zero-count
- * step; a read request, a write request and a second destroy leave the word
- * as it is (their callers answer GONE, end the run, end the run). */
+ * step; a read request and a write request leave the word as it is (their
+ * callers answer GONE and end the run), and so does the teardown, a row of
+ * the table that no run reaches (only the destroy whose begin won marks). */
 static void marked_rows(void) {
   static const unsigned int owners[2] = {3u,
                                          (unsigned int)EXCL_STATE_OWNER_MASK};
@@ -1176,7 +1177,7 @@ static void marked_rows(void) {
                        own, w, r);
         chk_lock_z(name, t, EXCL_OP_RO_ACQ, other, t, EXCL_ACTION_NONE, false);
         (void)snprintf(name, sizeof(name),
-                       "marked: a second destroy leaves it (owner %u w %u r "
+                       "marked: the teardown row leaves it (owner %u w %u r "
                        "%u)",
                        own, w, r);
         chk_lock_z(name, t, EXCL_OP_TEARDOWN, other, t, EXCL_ACTION_NONE,
@@ -1291,7 +1292,7 @@ static void lock_walk(void) {
         lop = EXCL_OP_RO_CANCEL;
         nx.r--;
         break;
-      case 5: /* the mark; at the marked word a second destroy */
+      case 5: /* the mark; at the marked word the table's row alone */
         lop = EXCL_OP_TEARDOWN;
         break;
       default: /* a cancel on a live word: no step */

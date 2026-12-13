@@ -17,7 +17,9 @@
 /// 1 and its line: `data block <guid>: a second destroy of the block, on rank
 /// 0`, or `lock: data block <guid>: a write request from rank 0 reached its
 /// home after the block's destroy`.  A use that is served fails the program; a
-/// use that ends nothing is the test's time-out.
+/// second destroy that ends nothing fails it once a watcher on its rank has
+/// waited 20 s after it; a write request that ends nothing is the test's
+/// time-out.
 ///
 /// The main task on rank 0, the home, creates B, fills it and releases it.  A
 /// reader {B: RO} on rank 1 reads it, so rank 1 holds a read grant B's home
@@ -26,7 +28,8 @@
 /// (ARTS_CACHE_DESTROY_ACK_HOLD=1), so rank 1's answer, which reports the
 /// read grant its notice cancelled, never reaches the home and the home keeps
 /// that count, and the home, until the end.  Then:
-///   destroy_twice  the destroyer, on rank 1, destroys B again;
+///   destroy_twice  the destroyer, on rank 1, destroys B again, and starts the
+///                  watcher;
 ///   write_at_mark  the destroyer, on rank 0, readies a writer {B: RW} on
 ///                  rank 0, which acquires B after its destroy.
 ///
@@ -36,6 +39,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #include "../test_failure_status.h"
 
@@ -47,6 +51,13 @@ static const char *const k_shape_name[SHAPE_COUNT] = {"destroy_twice",
 #define HOME_RANK 0u
 #define PEER_RANK 1u
 #define WORDS 8u
+#define WATCH_MS 20000L
+
+static long now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
 
 static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           const uint64_t *paramv, uint32_t depc,
@@ -85,6 +96,20 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   fail_and_end("a write acquire of the destroyed block was served");
 }
 
+/* rank 1, after the second destroy: the run ends at the home before the
+ * bound.  paramv: the clock when it started */
+static void watcher(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                    arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  if (now_ms() - (long)paramv[0] < WATCH_MS) {
+    (void)edt_on(watcher, PEER_RANK, 1, paramv, 0, NULL_GUID);
+    return;
+  }
+  fail_and_end("the second destroy did not end the run");
+}
+
 /* After the reader's completion.  paramv: B, the shape */
 static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
@@ -95,6 +120,8 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_destroy(b);
   if (paramv[1] == SHAPE_DESTROY_TWICE) {
     arts_db_destroy(b);
+    uint64_t start = (uint64_t)now_ms();
+    (void)edt_on(watcher, PEER_RANK, 1, &start, 0, NULL_GUID);
     return;
   }
   /* The writer's acquire runs inside this call: its write request reaches

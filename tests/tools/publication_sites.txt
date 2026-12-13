@@ -653,20 +653,24 @@ reference  arts_cut_open            init   due   -/1  -
 reference  arts_cut_open            init   cts   -/1  -
 reference  arts_cut_open            init   done  -/1  -
 
-# The destroy round's count shares the name `due`.  The finish's acq_rel
-# read-modify-write is the round's end.  The others carry nothing: the init and
-# the begin's store run before the count is shared, each charge precedes the
-# notice that exposes the answer it counts, or (the home rank's own unit) the
-# release exchange on the read word that defers it to the closer whose
-# acquire exchange finds it, while the frame's own unit keeps the count above
-# zero, and the sweep runs after every other thread has stopped.
+# The destroy round's word shares the name `due`.  The finish's acq_rel
+# read-modify-write is the round's end.  The others carry nothing: the init
+# runs before the descriptor is shared; the begin's load and its CAS, which
+# sets begun, are relaxed on both halves, every other write of the word being
+# an acq_rel read-modify-write that follows the begin through an edge of its
+# own (the frame's sequence, a notice's delivery, the owed bit the frame sets
+# after it, the mark's CAS), and a failed begin acting on nothing it read; each
+# charge precedes the notice that exposes the answer it counts, or (the home
+# rank's own unit) the release exchange on the read word that defers it to
+# the closer whose acquire exchange finds it, while the frame's own unit keeps
+# units owed; and the sweep runs after every other thread has stopped.
 reference  arts_db_destroy_finish         rmw    due  1/1  acq_rel
 reference  arts_db_destroy_charge         rmw    due  -/1  -
 reference  arts_db_destroy_round_init     init   due  -/1  -
-reference  arts_db_destroy_begin          store  due  -/1  -
+reference  arts_db_destroy_begin          load   due  -/1  -
+reference  arts_db_destroy_begin          rmw    due  -/1  -
 reference  arts_db_retired_home_sweep     load   due  -/1  -
 reference  arts_db_retired_home_sweep     store  due  -/1  -
-EXCL.RETAIN.*  arts_db_destroy_round_begin  rmw  due  -/1  -
 
 # The regpool's round words are named `done` as well: the open's store runs
 # before the round is shared; the work's acq_rel read-modify-write is the
@@ -692,6 +696,18 @@ EXCL.PURGE.*  arts_db_cache_init        store  announce_source  -/1  -
 EXCL.PURGE.*  arts_db_cache_destructor  load   announce_source  -/1  -
 EXCL.PURGE.*  lock_send_release_rw      load   announce_source  -/1  -
 EXCL.PURGE.*  arts_db_sweep_open_items  rmw    announce_source  -/1  -
+
+# ---- A write grant's landing in the home's copy (EXCL·PURGE in rank memory) --
+#
+# The grant's commit stores the landing's address and key, then its txid with
+# a release, before the CAS that admits the turn's writers; the release at the
+# turn's zero edge takes the txid with an acquire exchange and reads the
+# address and key only when it took one.  The txid alone is registered: the
+# address and key are relaxed and read only behind that exchange.  The init
+# runs before the descriptor is shared.
+EXCL.PURGE.*  lock_grant_commit         store  txid  1/1  release
+EXCL.PURGE.*  lock_send_release_rw      rmw    txid  1/1  acquire
+EXCL.PURGE.*  arts_db_cache_init        store  txid  -/1  -
 
 # ---- The per-EDT queue (libs/src/core/edt_queue.c) ------------------------
 #

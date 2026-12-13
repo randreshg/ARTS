@@ -196,7 +196,8 @@ UNREACHED(void arts_db_acquire_resolved(struct arts_edt_s *edt,
                                         unsigned int slot))
 UNREACHED(void *arts_db_acquire_local(struct arts_db_cache_s *cache))
 UNREACHED(void arts_db_destroy_round_init(struct arts_db_s *db))
-UNREACHED(bool arts_db_destroy_begin(struct arts_db_s *db))
+UNREACHED(bool arts_db_destroy_begin(struct arts_db_s *db, uint32_t units))
+UNREACHED(bool arts_db_destroy_retire(struct arts_db_s *db))
 UNREACHED(uint64_t arts_db_destroy_charge(struct arts_db_s *db))
 UNREACHED(void arts_db_destroy_finish(struct arts_db_s *db))
 UNREACHED(void arts_send_db_cache_destroy(unsigned int sharer_rank,

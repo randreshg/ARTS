@@ -82,22 +82,23 @@
  *   back before the drain and its writer released after it) and a recall's
  *   early token.
  *   The home's destroy: the round begins first, with the frame's unit and the
- *   retire's, which lists the home, and a second begin ends the run; the mark
- *   keeps the word's counts; the home rank's own step charges one more unit,
- *   given back unless its read request is out, whose closer (the marking
- *   frame's GONE, or its own answer's retry) consumes it, and cancels the home
- *   rank's own read grant, whose count it takes after the notices; each notice
- *   leaves charged after the mark; the reads held at the home are answered
- *   GONE, each with its counting step; the step that takes the marked word to
- *   zero counts (the mark itself, a return, a CONFIRM, a cancelled answer, a
- *   held read's GONE) retires the home inside the open round and consumes the
- *   retire's unit, and the round ends only after it.  A read request at the
- *   mark is answered GONE uncounted; a write request there and a second destroy
- *   end the run.  A CONFIRM at the mark takes its counting step and forwards
- *   nothing; the retired-home sweep cuts an open round and leaves the marked
- *   home installed.  Where the teardown's walk is compiled: a request out with
- *   its reader parked is a violation, a covered one none; a marked home
- *   installed with nothing counted is one, with a count left none.
+ *   retire's, which lists the home, and a second begin, the round open or
+ *   ended, ends the run before the mark; the mark keeps the word's counts; the
+ *   home rank's own step charges one more unit, given back unless its read
+ *   request is out, whose closer (the marking frame's GONE, or its own answer's
+ *   retry) consumes it, and cancels the home rank's own read grant, whose count
+ *   it takes after the notices; each notice leaves charged after the mark; the
+ *   reads held at the home are answered GONE, each with its counting step; the
+ *   step that takes the marked word to zero counts (the mark itself, a return,
+ *   a CONFIRM, a cancelled answer, a held read's GONE) retires the home inside
+ *   the open round and consumes the retire's unit, and the round ends only
+ *   after it.  A read request at the mark is answered GONE uncounted; a write
+ *   request there ends the run, and a second destroy ends it at its begin,
+ *   before the mark.  A CONFIRM at the mark takes its counting step and
+ *   forwards nothing; the retired-home sweep cuts an open round and leaves the
+ *   marked home installed.  Where the teardown's walk is compiled: a request
+ *   out with its reader parked is a violation, a covered one none; a marked
+ *   home installed with nothing counted is one, with a count left none.
  *   db_read_held_at_mark, a scenario set of its own: a read counted before the
  *   mark and pushed after the marking frame's drain, and one a serve-all pushed
  *   back after it, answered GONE by the re-check's and the re-load's drains; a
@@ -146,13 +147,13 @@
  *   turn and granted when the turn comes back, with no other answer; a read
  *   request that reaches the torn-down home is answered GONE, its node freed.
  *   The home's teardown, at the edge where its word is marked with nothing
- *   counted: a destroy that finds a release still counted only marks the
- *   word, and that release retires the block and only then tells each rank of
- *   the roster, once; a destroy that finds nothing counted does both at once;
- *   a second destroy claims no teardown; a request on either axis that
- *   reaches the torn-down word is not counted, a read request answered GONE
- *   and a write request answered nothing, its node staying queued until the
- *   descriptor goes.
+ *   counted: a destroy that finds a release still counted only marks the word,
+ *   and that release begins the round, retires the block and only then tells
+ *   each rank of the roster, once; a destroy that finds nothing counted does
+ *   all three at once; a second destroy claims no teardown; a request on either
+ *   axis that reaches the torn-down word is not counted, a read request
+ *   answered GONE and a write request answered nothing, its node staying queued
+ *   until the descriptor goes.
  * PURGE in rank memory, a creator's release on another rank than the home
  * whose hold never received a grant (the turn its create seeded, with no
  * landing in the home's copy): before its announce leaves, naming the
@@ -176,11 +177,13 @@
  * that finds no registration ends the run.
  *
  * The home's destroy round, at either retention's teardown: the frame that
- * begins the round owes one unit (under RETAIN two, the retire's too), charges
- * each notice before it leaves (the home's token in it), and each answer
- * consumes one unit through that token; only the last unit drops the round's
- * count, so the descriptor and the buffer it owns go with the last of the
- * frame's finish and the answers:
+ * begins the round sets its word's begun bit with one unit (under RETAIN two,
+ * the retire's too), the home is retired only inside its round (under PURGE
+ * right after the begin, under RETAIN at its marked word's zero counts),
+ * each notice is charged before it leaves (the home's token in it), and each
+ * answer consumes one unit through that token; only the last unit drops the
+ * round's count, begun staying set, so the descriptor and the buffer it owns
+ * go with the last of the frame's finish and the answers:
  * every answer inside its send, no remote bit, a roster bit beyond the first
  * word set after the first notice, two homes answered in the opposite order;
  * (RETAIN) a CONFIRM beside the round in each order with the answers, and an
@@ -227,6 +230,18 @@ static uint64_t g_n_remote, g_n_local;
 #define INCREMENT_NUM_DB_ACQUIRE_REMOTE_BY(v) ((void)(g_n_remote += (v)))
 #undef INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY
 #define INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(v) ((void)(g_n_local += (v)))
+
+#ifdef ARTS_DEBUG_INJECTION
+/* The destroy round's hold point is a fuzz point here, as in a run, and names
+ * its site to a fuzz hook that waits for another point. */
+static int g_destroy_site = -1;
+#define ARTS_DB_DESTROY_POINT(site, db)                                        \
+  do {                                                                         \
+    g_destroy_site = (int)(site);                                              \
+    arts_sched_fuzz_point();                                                   \
+    g_destroy_site = -1;                                                       \
+  } while (0)
+#endif
 
 #include "coherence/coherence.c"
 #include "coherence/cut.c"
@@ -299,11 +314,13 @@ static void fail(const char *what) {
 /* Set in a child a scenario forks to see a fatal check fire. */
 static bool g_expect_abort;
 #define EXPECTED_ABORT 42
+/* Where set, what the child must still hold when the check fires. */
+static bool (*g_at_abort)(void);
 
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   (void)origin;
   if (g_expect_abort) {
-    _exit(rc == 1 ? EXPECTED_ABORT : 1);
+    _exit(rc == 1 && (g_at_abort == NULL || g_at_abort()) ? EXPECTED_ABORT : 1);
   }
   printf("FAIL token_pairing_excl: %s: the runtime aborted\n", g_scenario);
   fflush(stdout);
@@ -515,7 +532,7 @@ static struct {
   int rank;
   unsigned int type;
   unsigned int len;
-  /* A destroy notice: the units its home owed when it left. */
+  /* A destroy notice: its home's round word when it left. */
   uint32_t due;
   _Alignas(8) char buf[256];
 } g_sent[MAXSENT];
@@ -954,6 +971,14 @@ static int g_retire_misses;
 /* The runtime's live allocations when the scenario began. */
 static long g_allocs_at_begin;
 
+/* The home's round is begun and owes at least `units` units. */
+static bool round_open(struct arts_db_s *home, uint32_t units) {
+  uint32_t due =
+      atomic_load_explicit(&home->destroy_round.due, memory_order_relaxed);
+  return (due & ARTS_DB_ROUND_BEGUN) != 0u &&
+         (due & ARTS_DB_ROUND_UNITS) >= units;
+}
+
 /* The home's teardown retires the descriptor as the route table's single
  * flight does: the first retire clears the tag and drops the install's
  * reference, which the test's stands for; a retire that finds the object's
@@ -1003,11 +1028,16 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
         LOCK_R(ls) != 0u) {
       fail("the home retired other than at its marked word's zero counts");
     }
-    if (atomic_load_explicit(&g_db->destroy_round.due, memory_order_relaxed) <
-        1u) {
+    if (!round_open(g_db, 1u)) {
       fail("the home retired outside its destroy round");
     }
     g_sends_before_retire = g_nsent;
+  }
+#else
+  /* The teardown begins the round, then retires the home, with the frame's
+   * unit owed. */
+  if (g_home && !round_open(g_db, 1u)) {
+    fail("the home retired outside its destroy round");
   }
 #endif
   g_word_at_retire =
@@ -1034,13 +1064,13 @@ static struct arts_db_s *home_named(arts_guid_t guid) {
  * walk. */
 static void (*g_notice_hook)(void);
 
-/* A roster rank is told of the destroy only by the frame that began the
- * block's round, after the retire that detached the block or, under RETAIN,
- * after the mark (the home stays installed until its marked word's zero
- * counts, which a step of another thread can reach between two notices), and
- * the winning frame's thread lists the home before its first notice.  The
- * notice is recorded with the messages the wire captured, as its sender
- * builds it, beside the units the home owed when it left. */
+/* A roster rank is told of the destroy only by the frame whose begin won the
+ * block's round: under PURGE after that frame's retire, under RETAIN after
+ * the mark (the home stays installed until its marked word's zero counts,
+ * which a step of another thread can reach between two notices), and the
+ * winning frame's thread lists the home before its first notice.  The notice
+ * is recorded with the messages the wire captured, as its sender builds it,
+ * beside the home's round word when it left. */
 void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid,
                                 uint64_t home_token) {
   if (!g_teardown) {
@@ -1055,13 +1085,15 @@ void arts_send_db_cache_destroy(unsigned int rank, arts_guid_t db_guid,
           &home->lock_state, memory_order_relaxed)) != EXCL_PHASE_MARKED) {
     fail("a destroy notice left before the home's mark");
   }
-  if (atomic_load_explicit(&home->destroy_round.due, memory_order_relaxed) <
-      2u) {
+  if (!round_open(home, 2u)) {
     fail("a destroy notice left outside its round, or uncharged");
   }
 #else
   if (!(home == g_db2 ? g_retired2 : g_retired)) {
     fail("a destroy notice left before the block's retire");
+  }
+  if (!round_open(home, 2u)) {
+    fail("a destroy notice left outside its round, or uncharged");
   }
 #endif
 #ifdef ARTS_RETIRED_HOME_REGISTRY
@@ -1221,6 +1253,7 @@ static void begin(const char *name, arts_guid_t guid, bool home,
 #ifdef ARTS_DEBUG_INJECTION
   g_fuzz_hook = NULL;
 #endif
+  g_at_abort = NULL;
   g_self_gones = 0;
   g_owed_answers = 0;
   g_n_covered = 0u;
@@ -1838,13 +1871,20 @@ static void answer_each(void) {
   g_notice_hook = answer_each;
 }
 
-static uint32_t due_now(struct arts_db_s *home) {
-  return atomic_load_explicit(&home->destroy_round.due, memory_order_relaxed);
+/* The units the home's round owes; its begin set begun, which no step
+ * clears. */
+static uint32_t units_now(struct arts_db_s *home) {
+  uint32_t due =
+      atomic_load_explicit(&home->destroy_round.due, memory_order_relaxed);
+  if ((due & ARTS_DB_ROUND_BEGUN) == 0u) {
+    fail("the home's round word does not read begun");
+  }
+  return due & ARTS_DB_ROUND_UNITS;
 }
 
 /* The notices sent so far for `home`, from the `first`th on: exactly one per
  * rank of `ranks`, in that order, each naming the block and the home's token
- * and leaving with `due[i]` units owed. */
+ * and leaving with the round begun and `due[i]` units owed. */
 static void check_notices(struct arts_db_s *home, int first, int n,
                           const unsigned int *ranks, const uint32_t *due) {
   if (count_notices() < first + n) {
@@ -1859,10 +1899,14 @@ static void check_notices(struct arts_db_s *home, int first, int n,
       fail("the notices did not reach exactly the roster with the home's "
            "token");
     }
-    if (g_sent[i].due != due[k]) {
-      char m[128];
-      snprintf(m, sizeof(m), "notice %d left with %u units owed, expected %u",
-               k, g_sent[i].due, due[k]);
+    if ((g_sent[i].due & ARTS_DB_ROUND_BEGUN) == 0u ||
+        (g_sent[i].due & ARTS_DB_ROUND_UNITS) != due[k]) {
+      char m[160];
+      snprintf(m, sizeof(m),
+               "notice %d left with begun %u and %u units owed, "
+               "expected begun and %u",
+               k, (g_sent[i].due & ARTS_DB_ROUND_BEGUN) != 0u,
+               (unsigned)(g_sent[i].due & ARTS_DB_ROUND_UNITS), due[k]);
       fail(m);
     }
   }
@@ -1923,7 +1967,8 @@ static void end_torn_down_woken(arts_shared_ptr_t *held, int wakes) {
    * also owes the retire's unit, and the install keeps the descriptor. */
   owed += g_retired ? 0u : 1u;
 #endif
-  if (owed == 0u ? g_deleted != 1 : (g_deleted != 0 || due_now(g_db) != owed)) {
+  if (owed == 0u ? g_deleted != 1
+                 : (g_deleted != 0 || units_now(g_db) != owed)) {
     fail("the descriptor's end does not follow its round's last unit");
   }
   if (g_buf_counted && owed != 0u && g_buf_deleted != 0) {
@@ -3992,19 +4037,41 @@ static void stamp_from_fresh_load(void) {
 }
 #endif
 
-/* The round's begin, alone: a CAS of the round's units from 0 to two, the
- * frame's and the retire's, which lists the home; a second begin while the
- * round is open fails its CAS and ends the run naming the block, moving
+/* The round's begin, alone: a CAS that sets begun with two units, the
+ * frame's and the retire's, and lists the home; a second begin while the
+ * round is open finds begun and ends the run naming the block, moving
  * nothing.  The round then ends as its frame and its retire end it. */
-static void begin_again(void) { arts_db_destroy_round_begin(g_db); }
+static void begin_again(void) {
+  if (!arts_db_destroy_begin(g_db, 2u)) {
+    arts_db_destroy_second(g_db->cache.db_guid);
+  }
+}
+/* What a second destroy finds when it ends the run, recorded before it
+ * starts: the round's word, the home's word and the messages sent.  It ends
+ * the run at its begin, so it has moved none of them. */
+static uint32_t g_due_before;
+static uint64_t g_word_before;
+static int g_sent_before;
+static void second_destroy_baseline(void) {
+  g_due_before =
+      atomic_load_explicit(&g_db->destroy_round.due, memory_order_relaxed);
+  g_word_before = home_word();
+  g_sent_before = g_nsent;
+}
+static bool second_ends_at_begin(void) {
+  return atomic_load_explicit(&g_db->destroy_round.due, memory_order_relaxed) ==
+             g_due_before &&
+         home_word() == g_word_before && g_nsent == g_sent_before;
+}
 static void begin_twice(void) {
   begin_teardown("a second begin of one round ends the run; the round ends "
                  "with its two units");
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
-  arts_db_destroy_round_begin(g_db);
-  if (due_now(g_db) != 2u) {
+  begin_again();
+  if (units_now(g_db) != 2u) {
     fail("the begin did not charge the frame's and the retire's units");
   }
+  second_destroy_baseline();
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   if (arts_db_retired_home_probe(0u, g_db->cache.db_guid).named != 1u) {
     fail("the begin did not list the home");
@@ -4014,16 +4081,19 @@ static void begin_twice(void) {
   (void)snprintf(line, sizeof(line),
                  "data block %lu: a second destroy of the block, on rank %u",
                  (unsigned long)GUID_SIZED, HOME);
+  g_at_abort = second_ends_at_begin;
   expect_fatal_line(begin_again, line,
-                    "a second begin of one round did not end the run");
-  if (due_now(g_db) != 2u) {
+                    "a second begin of one round did not end the run, or not "
+                    "before it moved anything");
+  g_at_abort = NULL;
+  if (units_now(g_db) != 2u) {
     fail("a failed begin moved the round's units");
   }
   atomic_store_explicit(&g_db->lock_state,
                         LOCK_MAKE(EXCL_PHASE_MARKED, OTHER, 0u, 0u),
                         memory_order_relaxed);
   lock_retire_at_zero(g_db);
-  if (!g_retired || due_now(g_db) != 1u) {
+  if (!g_retired || units_now(g_db) != 1u) {
     fail("the zero-count retire did not consume the retire's unit");
   }
   arts_db_destroy_finish(g_db);
@@ -4069,7 +4139,8 @@ static void check_reader_gone(void) {
  * and the round open when each leaves), marks the word with nothing counted,
  * tells each roster rank once, each notice charged as it leaves (REQ answers
  * inside its own send), retires the home at once and drops its frame's unit.
- * The second fails its round's begin and ends the run naming the block. */
+ * The second finds the round begun at its begin and ends the run naming the
+ * block, before the mark: it moves neither word and sends nothing. */
 static void destroy_again(void) { destroy_arrives(); }
 static void destroy_marks_and_tells(void) {
   begin_teardown("the destroy begins its round, marks the word, tells each "
@@ -4084,21 +4155,26 @@ static void destroy_marks_and_tells(void) {
          "not retire the home at its zero counts");
   }
   check_marked(0u, 0u, OTHER, "the destroy did not mark the idle word");
-  if (due_now(g_db) != 1u) {
+  if (units_now(g_db) != 1u) {
     fail("the round does not owe exactly OTHER's answer");
   }
   char line[128];
   (void)snprintf(line, sizeof(line),
                  "data block %lu: a second destroy of the block, on rank %u",
                  (unsigned long)GUID_SIZED, HOME);
+  second_destroy_baseline();
+  g_at_abort = second_ends_at_begin;
   expect_fatal_line(destroy_again, line,
-                    "a second destroy inside the round did not end the run");
+                    "a second destroy inside the round did not end the run "
+                    "at its begin");
+  g_at_abort = NULL;
   end_torn_down(&held);
 }
 
 /* A destroy that reaches the home's descriptor after its round ended (a
- * frame still holds it): the round's begin succeeds on the idle round, and
- * the mark's CAS finds the word marked and ends the run. */
+ * frame still holds it): its begin finds begun, which the round's end left
+ * set, and ends the run before the mark, moving neither word and sending
+ * nothing. */
 static void destroy_after_round(void) {
   begin_teardown("a destroy after the round ended on the retired home ends "
                  "the run");
@@ -4106,15 +4182,19 @@ static void destroy_after_round(void) {
   g_notice_hook = answer_each;
   destroy_arrives();
   g_notice_hook = NULL;
-  if (due_now(g_db) != 0u || !g_retired) {
+  if (units_now(g_db) != 0u || !g_retired) {
     fail("setup: the round did not end with the home retired");
   }
   char line[128];
   (void)snprintf(line, sizeof(line),
                  "data block %lu: a second destroy of the block, on rank %u",
                  (unsigned long)GUID_SIZED, HOME);
+  second_destroy_baseline();
+  g_at_abort = second_ends_at_begin;
   expect_fatal_line(destroy_again, line,
-                    "a destroy after the round's end did not end the run");
+                    "a destroy after the round's end did not end the run at "
+                    "its begin");
+  g_at_abort = NULL;
   end_torn_down(&held);
 }
 
@@ -4202,7 +4282,7 @@ static void return_trails_destroy(void) {
   }
   answer_notice(1);
   check_reader_gone();
-  if (due_now(g_db) != 1u || g_retired) {
+  if (units_now(g_db) != 1u || g_retired) {
     fail("the round did not wait for the marked home's retire");
   }
   uint64_t gives = g_gives;
@@ -4266,7 +4346,7 @@ static void own_return_hook(arts_guid_t guid) {
   check_marked(0u, 1u, HOME,
                "the destroy before the own return did not mark the word with "
                "the own read counted");
-  if (due_now(g_db) != 1u || g_retired) {
+  if (units_now(g_db) != 1u || g_retired) {
     fail("the round does not wait for the own read's return alone");
   }
 }
@@ -4466,7 +4546,7 @@ static void homeunit_destroy(void) {
     fail("the held home read was not answered GONE inline after its owed "
          "was recorded");
   }
-  if (due_now(g_db) != 1u) {
+  if (units_now(g_db) != 1u) {
     fail("the home rank's closer did not consume its unit");
   }
 }
@@ -4521,7 +4601,7 @@ static bool destroy_in_own_answer(void) {
   check_marked(0u, 1u, HOME,
                "the destroy inside the own answer did not mark the word with "
                "the read counted");
-  if (g_n_deferred != 1u || due_now(g_db) != 2u) {
+  if (g_n_deferred != 1u || units_now(g_db) != 2u) {
     fail("the destroy did not record owed and keep the home rank's unit");
   }
   return true;
@@ -4623,7 +4703,7 @@ static void tenure_beside_round(int how) {
   if (how == 0) {
     answer_notice(0);
     answer_notice(1);
-    if (due_now(g_db) != 1u || g_retired) {
+    if (units_now(g_db) != 1u || g_retired) {
       fail("the round did not wait for the marked home's retire");
     }
     confirm_from(REQ);
@@ -4635,7 +4715,7 @@ static void tenure_beside_round(int how) {
   }
   if (how == 1) {
     confirm_from(REQ);
-    if (!g_retired || due_now(g_db) != 2u) {
+    if (!g_retired || units_now(g_db) != 2u) {
       fail("the CONFIRM did not retire the home and take the retire unit");
     }
     end_torn_down(&held);
@@ -4807,10 +4887,19 @@ static void held_read_pushed_back_at_mark(void) {
  * there takes the live row (w to zero, no retire), and the mark then finds
  * nothing counted and the frame retires the home itself.  Begun after the
  * mark, the CONFIRM's step would take the marked word to zero counts with no
- * round to consume the retire's unit. */
+ * round to consume the retire's unit.  The begin's own hold point, before its
+ * CAS, comes first and is let pass. */
+static int g_begin_points;
 static bool confirm_at_begin(void) {
+  if (g_destroy_site == (int)ARTS_DB_DESTROY_BEGIN_CAS) {
+    g_begin_points++;
+    return false;
+  }
   g_fuzz_hook = NULL;
-  if (due_now(g_db) != 2u || LOCK_PHASE(home_word()) == EXCL_PHASE_MARKED) {
+  if (g_begin_points < 1) {
+    fail("the destroy did not pass its begin's hold point before");
+  }
+  if (units_now(g_db) != 2u || LOCK_PHASE(home_word()) == EXCL_PHASE_MARKED) {
     fail("the round was not begun, with its two units, before the mark");
   }
 #ifdef ARTS_RETIRED_HOME_REGISTRY
@@ -4832,6 +4921,7 @@ static void confirm_before_mark(void) {
   struct arts_db_excl_request_args_s w = far_request(REQ, DB_MODE_RW);
   arts_handler_db_excl_request(g_db, &w);
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
+  g_begin_points = 0;
   g_fuzz_hook = confirm_at_begin;
   destroy_arrives();
   if (g_fuzz_hook != NULL) {
@@ -4859,7 +4949,7 @@ static bool destroy_in_confirm(void) {
   g_notice_hook = answer_each;
   destroy_arrives();
   g_notice_hook = NULL;
-  if (!g_retired || due_now(g_db) != 0u || g_deleted != 0) {
+  if (!g_retired || units_now(g_db) != 0u || g_deleted != 0) {
     fail("the drain's step did not retire the home and end the round, or "
          "the CONFIRM held no count");
   }
@@ -5101,16 +5191,16 @@ static void refused_read(void) {
 
 /* The home's teardown runs where its word reaches "marked, nothing counted".
  * A destroy that finds a write turn still out (the creator's, whose release
- * is on its way) only marks the word: it retires nothing and tells no rank;
- * the release that brings the count to zero retires the block and only then
- * tells each roster rank, once.  A destroy that finds nothing counted does
- * both at once.  A second destroy, a program error, claims no teardown.  A
- * request whose frame took the descriptor before the retire and reaches the
- * torn-down word is not counted: a read request, which its rank's write
- * permission may have covered before the destroy, is answered GONE and its
- * node freed by its handler; a write request was pending at the destroy and
- * is answered nothing, its node left on the queue, which goes with the
- * descriptor. */
+ * is on its way) only marks the word: it begins no round, retires nothing
+ * and tells no rank; the release that brings the count to zero begins the
+ * round, retires the block and only then tells each roster rank, once.  A
+ * destroy that finds nothing counted does all three at once.  A second
+ * destroy, a program error, claims no teardown.  A request whose frame took
+ * the descriptor before the retire and reaches the torn-down word is not
+ * counted: a read request, which its rank's write permission may have
+ * covered before the destroy, is answered GONE and its node freed by its
+ * handler; a write request was pending at the destroy and is answered
+ * nothing, its node left on the queue, which goes with the descriptor. */
 static void home_teardown(bool release_out) {
   begin_teardown(release_out
                      ? "a destroy with a release out marks the home; the "
@@ -6661,7 +6751,8 @@ static void turn_at_commit_send(void) {
   land_at_creator(1);
   check_wakes(1);
   g_edt_buf = true;
-  if (g_rdb->cache.home_pub_rdzv.txid != g.pub.txid) {
+  if (atomic_load_explicit(&g_rdb->cache.home_pub_rdzv.txid,
+                           memory_order_relaxed) != g.pub.txid) {
     fail("the grant's landing was not kept for its turn's release");
   }
   check_refs(g_rdb->self_cb, 2,
@@ -6669,6 +6760,10 @@ static void turn_at_commit_send(void) {
   creator_ends_turn(BY_WRITER);
   if (slot_now() != NULL) {
     fail("a release whose hold received a grant registered a continuation");
+  }
+  if (atomic_load_explicit(&g_rdb->cache.home_pub_rdzv.txid,
+                           memory_order_relaxed) != 0u) {
+    fail("the release that used its grant's landing left the landing's txid");
   }
   if (count_sent(MSG_DB_EXCL_RELEASE) != 3 || g_nputs != 3) {
     fail("the second turn's release did not PUT and release once");
@@ -6678,9 +6773,10 @@ static void turn_at_commit_send(void) {
                                                               MSG_DB_EXCL_RELEASE,
                                                               2)]
           .buf;
-  if (r->token != 0u || r->data_size != BYTES ||
-      r->rdzv_txid != g.pub.txid || g_puts[2].rank != (int)HOME ||
-      g_puts[2].txid != g.pub.txid || g_puts[2].src != g_cbuf->data ||
+  if (r->token != 0u || r->data_size != BYTES || r->rdzv_txid != g.pub.txid ||
+      g_puts[2].rank != (int)HOME || g_puts[2].addr != g.pub.addr ||
+      g_puts[2].key != g.pub.key || g_puts[2].txid != g.pub.txid ||
+      g_puts[2].src != g_cbuf->data ||
       sent_at(MSG_PUT, 2) > sent_at(MSG_DB_EXCL_RELEASE, 2)) {
     fail("the second turn's release did not PUT under its grant's landing "
          "ahead of its release");
@@ -6850,7 +6946,7 @@ static void home_round_inline(void) {
   g_notice_hook = NULL;
   check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
                 (const uint32_t[]){2u + RU, 2u + RU});
-  if (due_now(g_db) != 0u || g_deleted != 0) {
+  if (units_now(g_db) != 0u || g_deleted != 0) {
     fail("the frame's finish did not end the round");
   }
   end_torn_down(&held);
@@ -6879,7 +6975,7 @@ static void home_round_empty(void) {
     fail("a home with no remote bit was not listed");
   }
 #endif
-  if (due_now(g_db) != 0u) {
+  if (units_now(g_db) != 0u) {
     fail("the frame's finish did not end the round");
   }
   end_torn_down(&held);

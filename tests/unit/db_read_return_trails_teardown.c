@@ -30,11 +30,11 @@
  * its cache and, its read axis closed, answers at once with no read grant
  * cancelled.  The settle task on H, through a transient pin of the marked
  * home, waits until its round owes one unit, the retire's: it then requires
- * the round open, the word marked with O's read still counted and the count
- * of descriptors ended unchanged, the home kept by that count.  It releases
- * the pin, sets the flag through a task on O, and the return leaves; the
- * settle task requires the round ended and the count up by exactly one, the
- * home retired by the return.
+ * the round begun and open, the word marked with O's read still counted and
+ * the count of descriptors ended unchanged, the home kept by that count.  It
+ * releases the pin, sets the flag through a task on O, and the return leaves;
+ * the settle task requires the round ended and the count up by exactly one,
+ * the home retired by the return.
  *
  * Every wait is bounded at 20 s and fails the run at its bound.  Needs two
  * ranks, and two progress threads on O: the hook holds one, and the other
@@ -233,23 +233,26 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     uint32_t due =
         atomic_load_explicit(&db->destroy_round.due, memory_order_acquire);
+    bool begun = (due & ARTS_DB_ROUND_BEGUN) != 0u;
+    uint32_t units = due & ARTS_DB_ROUND_UNITS;
     uint64_t word = atomic_load_explicit(&db->lock_state, memory_order_acquire);
     uint64_t started = arts_db_destroy_rounds_started();
     int64_t open = arts_db_destroy_rounds_outstanding();
     uint64_t ended = arts_db_descriptors_ended() - pv[S_ENDED];
     arts_shared_release(&h);
-    if (due > 1u && !late) {
+    if (units > 1u && !late) {
       (void)edt_on(settle, RANK_H, S_COUNT, pv, 0, NULL_GUID);
       return;
     }
-    if (due != 1u || started != 1u || open != 1 || ended != 0u ||
+    if (!begun || units != 1u || started != 1u || open != 1 || ended != 0u ||
         word != LOCK_MAKE(EXCL_PHASE_MARKED, RANK_O, 0u, 1u)) {
       arts_printf("FAIL: db_read_return_trails_teardown before the read "
-                  "request's return left, the home's round owes %u unit(s) "
-                  "(expected 1, the retire's), %lu round(s) started and %lld "
-                  "outstanding (expected 1 and 1), %lu descriptor(s) ended "
-                  "(expected 0), word %llx (expected marked, r = 1)\n",
-                  due, (unsigned long)started, (long long)open,
+                  "request's return left, the home's round reads begun %u "
+                  "and owes %u unit(s) (expected begun and 1, the "
+                  "retire's), %lu round(s) started and %lld outstanding "
+                  "(expected 1 and 1), %lu descriptor(s) ended (expected 0), "
+                  "word %llx (expected marked, r = 1)\n",
+                  begun, units, (unsigned long)started, (long long)open,
                   (unsigned long)ended, (unsigned long long)word);
       arts_test_fail();
       arts_shutdown();

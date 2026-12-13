@@ -514,22 +514,32 @@ counted on the word, and ends the run under EXCL·RETAIN, whatever the word
 counts; one that arrives after the retire finds no block and ends the run.
 
 Every arm answers a destroy the same way.  The home owes one answer round,
-which the frame that wins the retire begins (under EXCL·RETAIN the frame that
-wins the begin, which comes before the mark and before the retire): it takes
-one count of its descriptor for the round, charges one unit for each remote
-rank it notifies before it sends that rank its notice, and owes one unit for
-its own frame (under EXCL·RETAIN one more, for the retire).  The notice
-carries the home's token, which only the home interprets; each notified rank
-echoes it in one answer, whether its lookup of the block hit or missed, and
-the answer, or the frame's own last step, consumes one unit.  The unit that
-takes the count to zero ends the round and drops its descriptor count, and no
-step that leaves it above zero touches the descriptor again.  The round's
+which one destroy of the block begins: the begin is one atomic step on the
+word that holds the round's owed units, and it fails once a round has begun,
+open or ended, so a second destroy never opens a round again and charges no
+unit.  The frame that wins the begin takes one count of its descriptor for the
+round, owes one unit for its own frame (under EXCL·RETAIN one more, for the
+retire) and charges one unit for each remote rank it notifies before it sends
+that rank its notice.  The home's route slot is returned by a step of its own,
+the retire, and where that step falls depends on the arm.  Under VAL, INV and
+FLUSH the destroy's frame begins the round, retires the home and then
+notifies, in that order.  Under EXCL·PURGE the frame that reaches the marked
+word's zero edge, the destroy or the last release, does the same three in the
+same order.  Under EXCL·RETAIN the destroy's frame begins the round first,
+before the mark and before any notice, and the retire is the step that empties
+the marked word, which can fall while that frame is still sending its notices.
+The notice carries the home's token, which only the home interprets; each
+notified rank echoes it in one answer, whether its lookup of the block hit or
+missed, and the answer, or the frame's own last step, consumes one unit.  The
+unit that takes the owed units to zero ends the round and drops its descriptor
+count, and no step that leaves them above zero touches the descriptor again;
+the begin stays spent once the round has ended.  The round's
 count is independent of the arm's other counted items (an invalidation
 round's acknowledgments, a baton, or on VAL and INV a write grant's
 confirmation), which keep their own counts and can end before or after it.
-Under EXCL·RETAIN the round's last unit is the retire's, which waits for what
-the lock word still counts: the round ends after every migration's
-confirmation and every read grant's return.
+Under EXCL·RETAIN the retire's unit is consumed by the step that retires the
+home, which waits for what the lock word still counts: the round ends after
+every migration's confirmation and every read grant's return.
 
 Under EXCL·RETAIN the home's lock word counts what the home still owes: ``w``,
 each write request whose migration the new owner has not yet confirmed, and
@@ -538,16 +548,18 @@ it (or the owner's own answer to a request of its own node) is returned, a
 return that names the home by the token the serve carried.  The destroy
 begins the round and then marks the lock word, which keeps both counts, and
 the home stays installed, still found by name, until every count has been
-answered: the step that takes the marked word to zero counts, a confirmation
-or a return, or the destroy's own frame when the mark found none counted,
-returns the home's route slot and consumes the round's retire unit, so a
-confirmation or a return that trails the destroy still finds the home.  The
-marked word counts no request that reaches it.  A read request that reaches it
-is answered GONE, and so is each read request the home counted before the mark
-and holds through a write phase, with its count taken from ``r`` in the step
-before the answer.
-A write request that reaches the marked word, and a second destroy of the
-block, end the run.
+answered: the step that takes the marked word to zero counts (a confirmation,
+a return, the cancel of a read grant that a notified node's answer or the
+home's own step reports, the answer GONE of a read request the home held, or
+the destroy's own frame when the mark found none counted) returns the home's
+route slot and consumes the round's retire unit, so a confirmation or a return
+that trails the destroy still finds the home.  The marked word counts no
+request that reaches it.  A read request that reaches it is answered GONE, and
+so is each read request the home counted before the mark and holds through a
+write phase, with its count taken from ``r`` in the step before the answer.
+A write request that reaches the marked word ends the run, and so does a
+second destroy of the block, at its own begin of the round, before it reaches
+the word.
 
 The destroy closes each read grant counted in ``r`` once, by that return or by
 its notice's cancel: the node that holds the grant with its return still owed
