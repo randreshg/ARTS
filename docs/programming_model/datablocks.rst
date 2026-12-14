@@ -170,14 +170,18 @@ the home installs when the message arrives, and installs the creator's own
 descriptor on its rank (under ``ARTS_DB_PROP_NO_ACQUIRE`` it installs nothing
 there).  A rank's supply of a home's names of a size class holds first its
 share, fixed by the run's rank count, and then the batches the home hands it
-on request; only a create that finds the supply empty waits, its worker
-sleeping until the home's batch arrives.  A create waits in every case in a
-size class too large for the run to give every rank a share (fewer than 64
-names per rank of the run).  A create whose home is the creator's own rank
-waits for nothing.  A size class with no name left at its home ends the run
-when a create needs one, with an error that states the class's counts.  A hint
-whose ``rank`` names no rank of the run ends the run with an error that names
-the rank and the run's rank count.
+on request; only a create that finds the supply empty waits for a name, its
+worker sleeping until the home's batch arrives.  A create waits for a name in
+every case in a size class too large for the run to give every rank a share
+(fewer than 64 names per rank of the run).  A create whose home is the
+creator's own rank waits for nothing, but in a build that keeps payloads in a
+CXL store (``ARTS_USE_CXL``) every create of an ``ARTS_DB`` block with bytes,
+whatever its home and with or without the flag, takes the block's slot in the
+store under a lock the ranks share, and waits while another rank holds it.  A
+size class with no name left at its home ends the run when a create needs one,
+with an error that states the class's counts.  A hint whose ``rank`` names no
+rank of the run ends the run with an error that names the rank and the run's
+rank count.
 
 With or without the flag, a new DB's payload is uninitialized: its contents
 are unspecified until a holder writes them, so a program must not rely on

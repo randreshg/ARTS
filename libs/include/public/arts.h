@@ -1157,11 +1157,14 @@ static inline unsigned int arts_db_home(arts_guid_t word) {
  * size class and returns at once too, with or without
  * @c ARTS_DB_PROP_NO_ACQUIRE, but for one that finds the supply empty, whose
  * calling worker sleeps until the home's batch of names brings it one (the EDT
- * does not switch).  A home that is no rank of the run ends the run
- * with an error before anything is sent, for every @p db_type, the GPU kinds
- * included; a GPU kind (ARTS_DB_GPU_PIN, ARTS_DB_GPU) lives on its creating
- * rank, so one hinted at another rank of the run gets @c NULL_GUID with a
- * warning.
+ * does not switch).  In a build that keeps payloads in a CXL store
+ * (ARTS_USE_CXL), a create of an @c ARTS_DB block with bytes, whatever its
+ * home, also takes the block's slot in the store under a lock the ranks share,
+ * and waits while another rank holds it.  A home that is no rank of the run
+ * ends the run with an error before anything is sent, for every @p db_type,
+ * the GPU kinds included; a GPU kind (ARTS_DB_GPU_PIN, ARTS_DB_GPU) lives on
+ * its creating rank, so one hinted at another rank of the run gets
+ * @c NULL_GUID with a warning.
  *
  * @param[out] addr    Receives a pointer to the DB payload's first byte
  *                     (uninitialized), 64-byte aligned on every rank.  Set to

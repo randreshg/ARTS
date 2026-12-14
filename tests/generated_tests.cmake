@@ -1233,7 +1233,7 @@ register_single_node_test(threads_pin_affinity TIMEOUT 60)
 add_arts_test(signals_sigterm_status)
 register_single_node_test(signals_sigterm_status TIMEOUT 60 STATUS 143)
 set_tests_properties(signals_sigterm_status PROPERTIES PASS_REGULAR_EXPRESSION
-    "\\[ARTS\\] Received SIGTERM \\(rank 0\\); ending the run")
+    "\\[ARTS\\] Received SIGTERM \\(rank 0\\). ending the run")
 
 # main_rank_overflow_abort: success is the overflow guard's own abort: exit
 # code 1, with the guard's message (any other fatal error exits 1 too).  A

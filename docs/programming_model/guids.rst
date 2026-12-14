@@ -321,16 +321,17 @@ run's rank count, then the batches the home hands out when asked), installs
 its own descriptor on its rank (a create under ``ARTS_DB_PROP_NO_ACQUIRE``
 makes none), sends the home one message that names the block, and returns: the
 home installs the block when the message arrives.  Only a create that finds
-the supply empty waits, its worker sleeping until the home's batch of names
-arrives.  The creator names the block when its create returns, so a message
-that names it can reach the home before the home has installed it: such a
-message waits on the home's out-of-order queue, as an EDT's or an event's does
-before its object, and runs when the block is installed.  On the arms where a
-creator's first publish goes back to the home ({VAL,INV}·HOME, FLUSH, and
-EXCL·PURGE with its payload in rank memory), the home answers an acquiring
-create of a block with bytes with the credit for that publish; the creator
-does not wait for the answer, and a publish that finds no credit announces
-instead.  A hint that names no rank of the run ends the run at the create.
+the supply empty waits for a name, its worker sleeping until the home's batch
+of names arrives.  The creator names the block when its create returns, so a
+message that names it can reach the home before the home has installed it:
+such a message waits on the home's out-of-order queue, as an EDT's or an
+event's does before its object, and runs when the block is installed.  On the
+arms where a creator's first publish goes back to the home ({VAL,INV}·HOME,
+FLUSH, and EXCL·PURGE with its payload in rank memory), the home answers an
+acquiring create of a block with bytes with the credit for that publish; the
+creator does not wait for the answer, and a publish that finds no credit
+announces instead.  A hint that names no rank of the run ends the run at the
+create.
 
 Reuse and generations
 ~~~~~~~~~~~~~~~~~~~~~
@@ -348,8 +349,11 @@ another rank, and what the release awaits holds the EDT's later synchronizing
 operations and its later operations on the block in the EDT's own queue; a
 data-block create whose home is another rank returns without waiting too, but
 for one that finds its rank's supply of that home's names empty, which waits
-for the home's batch of names, the one point where a worker waits for another
-rank, so no task's time includes a round trip it does not need; a message for
+for the home's batch of names, and, in a build that keeps payloads in a CXL
+store, for a create of an ``ARTS_DB`` block with bytes, whatever its home,
+which waits for the lock the ranks share while another rank holds it as it
+takes the block's slot: the only points where a worker waits for another rank,
+so no task's time includes a round trip it does not need; a message for
 an EDT or an event that arrives before the object exists waits on the home's
 out-of-order queue until the object is installed, and so does a message that
 names a data block and reaches the block's home before the home has installed
