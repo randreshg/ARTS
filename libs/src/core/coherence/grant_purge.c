@@ -358,9 +358,9 @@ done:
 void arts_db_grant_return_arrived(
     struct arts_db_s *db, unsigned int returner,
     const struct arts_db_grant_return_reply_s *reply) {
-  /* The latch is a home field, past the size of a cache-only stub.  The
-   * returner held the block, whose home installed it before any rank learned
-   * its name, so the descriptor here is the home's. */
+  /* The latch is a home field, past the size of a cache-only stub.  A
+   * return reaches the block's home only (a returner's write grant came from
+   * it), so the descriptor here is the home's. */
   assert(db->home_initialized &&
          "a return reaches the block's home, which owns the directory");
 

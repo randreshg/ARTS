@@ -1,19 +1,18 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
  * The home's destroy round (coherence.h): its begin, the home's retire, its
- * charge and finish (whose last unit gives the block's name back), the
- * answer's body, the per-home step of the retired-home sweep, the settle
- * counts and the retired-home registry.  One implementation for every arm:
- * each arm walks its own roster between the begin and the finish, charging
- * each notice before it sends it.
+ * charge and finish (whose last unit removes the home from its route slot and
+ * gives the block's name back), the answer's body, the per-home step of the
+ * retired-home sweep, the settle counts and the retired-home registry.  One
+ * implementation for every arm: each arm walks its own roster between the
+ * begin and the finish, charging each notice before it sends it.
  *
  * Seams a whitebox unit may define before it includes destroy.c:
- * ARTS_DB_DESTROY_POINT(site, db) is called where a round's thread has
- * decided and has not yet committed the decision by its RMW, site an enum
- * arts_db_destroy_site_e below and db the home; by default it is
+ * ARTS_DB_DESTROY_POINT(site, db) is called at a site of the enum
+ * arts_db_destroy_site_e below, db the home; by default it is
  * arts_sched_fuzz_point(), its arguments not evaluated, which may delay the
- * calling thread: no begin is called under a completion-queue token or from a
- * signal handler.
+ * calling thread: no begin or finish is called under a completion-queue
+ * token or from a signal handler.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -22,7 +21,7 @@
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/handlers.h"
 #include "arts/gas/db_names.h"
-#include "arts/ooo.h"
+#include "arts/gas/route_table.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -32,6 +31,9 @@
 enum arts_db_destroy_site_e {
   /* A begin that read the round word without begun, before its CAS. */
   ARTS_DB_DESTROY_BEGIN_CAS,
+  /* The round's end, between the home's removal from its route slot and the
+   * give of its name. */
+  ARTS_DB_DESTROY_END_BETWEEN,
 };
 
 #ifndef ARTS_DB_DESTROY_POINT
@@ -257,7 +259,15 @@ bool arts_db_destroy_begin(struct arts_db_s *db, uint32_t units) {
 }
 
 bool arts_db_destroy_retire(struct arts_db_s *db) {
-  return arts_ooo_retire(db->cache.db_guid, db->self_cb);
+  arts_shared_ptr_t cb = db->self_cb;
+  arts_route_item_t *slot = (arts_route_item_t *)arts_shared_home(cb);
+  bool live = arts_shared_tag(cb) == (uint64_t)db->cache.db_guid &&
+              (slot == NULL || arts_shared_slot_holds(&slot->value, cb));
+  /* Relaxed: every reader loads the tag after the acquire that pinned the
+   * control block, and either value it reads is one the protocol copes
+   * with. */
+  arts_shared_set_tag(cb, arts_route_window_tag(db->cache.db_guid));
+  return live;
 }
 
 uint64_t arts_db_destroy_charge(struct arts_db_s *db) {
@@ -290,17 +300,28 @@ void arts_db_destroy_finish(struct arts_db_s *db) {
     }
     return;
   }
-  /* The round's end gives the block's name back.  This step read every
-   * earlier unit, and each rank retired its copy before a unit of its own was
-   * consumed (the home before the frame's unit or, where the retire has a
-   * unit, before that one; a roster rank before its answer), so every retire
-   * under the name happens-before the give and, through the allocator, the
-   * name's next issue.  The name is read before the drop, which can be the
-   * descriptor's last use, and given before destroy_round_ended, which
-   * publishes the end where ARTS_DEBUG_LANDING_BALANCE counts the rounds. */
+  /* The round's end removes the home from its route slot, which it kept
+   * from its retire on, and then gives the block's name back.  This step read
+   * every earlier unit, and each rank retired its copy before a unit of its
+   * own was consumed (the home before the frame's unit or, where the retire
+   * has a unit, before that one; a roster rank before its answer), so every
+   * retire under the name happens-before the removal and the give and,
+   * through the allocator, the name's next issue; and every message of the
+   * block a legal run can still send its home, a covered read request, was
+   * answered before its rank's unit.  The removal's re-drive sends on what
+   * parked on the slot by its own name.  The name is read before the drop,
+   * which can be the descriptor's last use, and given before
+   * destroy_round_ended, which publishes the end where
+   * ARTS_DEBUG_LANDING_BALANCE counts the rounds. */
   assert(db->db_type == ARTS_DB && "a destroy round is a coherent block's");
   destroy_end_arm_step(db);
   arts_guid_t name = db->cache.db_guid;
+  if (!arts_route_table_set_destroyed_if(name, db->self_cb)) {
+    ARTS_ERROR("data block %lu: a destroyed block left its route slot before "
+               "its round's end",
+               (unsigned long)name);
+  }
+  ARTS_DB_DESTROY_POINT(ARTS_DB_DESTROY_END_BETWEEN, db);
   arts_db_axis_drop(db, 1u);
   arts_db_name_give(name);
   destroy_round_ended();
@@ -343,8 +364,12 @@ void arts_handler_db_cache_destroy_ack(
 void arts_db_retired_home_sweep(struct arts_db_s *db,
                                 struct arts_db_retired_sweep_s *acc) {
   /* Every other thread stopped: the loads are relaxed.  Everything is read
-   * before the first drop, which can be the descriptor's last. */
+   * before the first drop, which can be the descriptor's last.  A home whose
+   * round is open is still in its route slot, which only the round's end
+   * leaves: the sweep takes it out, with the install's count, and drops that
+   * count with the round's. */
   arts_shared_ptr_t cb = db->self_cb;
+  arts_guid_t name = db->cache.db_guid;
   uint32_t due =
       atomic_load_explicit(&db->destroy_round.due, memory_order_relaxed);
   uint32_t units = due & ARTS_DB_ROUND_UNITS;
@@ -353,10 +378,17 @@ void arts_db_retired_home_sweep(struct arts_db_s *db,
   rows = arts_db_home_open_rows(db);
 #endif
   if (units != 0u) {
+    if (!arts_route_table_sweep_take(cb)) {
+      ARTS_ERROR("data block %lu: the retired-home walk found its destroy "
+                 "round open and its route slot not holding it",
+                 (unsigned long)name);
+    }
     atomic_store_explicit(&db->destroy_round.due, due & ARTS_DB_ROUND_BEGUN,
                           memory_order_relaxed);
     acc->rounds++;
     acc->cut_units += units;
+    arts_shared_ptr_t install = cb;
+    arts_shared_release(&install);
     arts_shared_ptr_t h = cb;
     arts_shared_release(&h);
     destroy_round_ended();

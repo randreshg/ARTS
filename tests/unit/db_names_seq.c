@@ -109,6 +109,7 @@ static unsigned g_ring = 0; /* its ring size */
 #include "../../libs/src/core/gas/db_names.c"
 
 struct arts_runtime_shared_s arts_node_info;
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #define FAIL(...)                                                              \
@@ -154,6 +155,33 @@ static void names_down(void) {
   }
 }
 
+/* ── The shares by rule ───────────────────────────────────────────────────
+ *
+ * Of a class's slots on this rank h, every other rank r holds the share
+ * [r k, (r + 1) k), k = floor(slots / (64 R)); the frontier counts the rest,
+ * slots' = slots - (R - 1) k, by a fresh index f that names slot h k + f while
+ * f < k and (R - 1) k + f after, so no take returns another rank's share. */
+#define SHARE_F 64u
+static uint64_t share_of(uint64_t slots) {
+  return slots / ((uint64_t)SHARE_F * arts_global_rank_count);
+}
+static uint64_t home_slots(uint64_t slots) {
+  return slots - (uint64_t)(arts_global_rank_count - 1u) * share_of(slots);
+}
+static uint64_t fresh_slot(uint64_t slots, uint64_t f) {
+  uint64_t k = share_of(slots);
+  return f < k ? (uint64_t)arts_global_rank_id * k + f
+               : (uint64_t)(arts_global_rank_count - 1u) * k + f;
+}
+/* Slot s's fresh index, or UINT64_MAX for another rank's share. */
+static uint64_t slot_fresh(uint64_t slots, uint64_t s) {
+  uint64_t k = share_of(slots), own = (uint64_t)arts_global_rank_id * k;
+  if (s >= (uint64_t)arts_global_rank_count * k) {
+    return s - (uint64_t)(arts_global_rank_count - 1u) * k;
+  }
+  return s >= own && s < own + k ? s - own : UINT64_MAX;
+}
+
 /* ── A model of the class under test ─────────────────────────────────────── */
 
 struct model_s {
@@ -161,6 +189,7 @@ struct model_s {
   uint64_t *list;  /* the issued slots, unordered */
   uint64_t count;
   uint64_t slots;
+  uint64_t home; /* slots': the names this rank's allocator holds */
   unsigned cls;
 };
 
@@ -169,6 +198,7 @@ static void model_init(struct model_s *m, unsigned cls, uint64_t slots) {
   m->list = (uint64_t *)calloc(slots + 1, sizeof(uint64_t));
   m->count = 0;
   m->slots = slots;
+  m->home = home_slots(slots);
   m->cls = cls;
 }
 
@@ -182,6 +212,10 @@ static uint64_t m_take(struct model_s *m) {
   if (s >= m->slots) {
     FAIL("class %u: a take returned slot %lu of %lu\n", m->cls, LU(s),
          LU(m->slots));
+  }
+  if (slot_fresh(m->slots, s) == UINT64_MAX) {
+    FAIL("class %u: a take returned slot %lu, in another rank's share\n",
+         m->cls, LU(s));
   }
   if (m->issued[s]) {
     FAIL("class %u: slot %lu issued twice\n", m->cls, LU(s));
@@ -213,8 +247,9 @@ static void m_give(struct model_s *m, uint64_t s) {
 }
 
 /* The count identity and conservation of the class at a quiescent point:
- * every name is issued, in a magazine, or free (avail), and avail is what
- * the frontier, the depot and the bitmap show. */
+ * every name is issued, in a magazine, free (avail), or another rank's share,
+ * handed out and not created (leased: every share, with no create arrived);
+ * and avail is what the frontier, the depot and the bitmap show. */
 static struct arts_db_names_census_s check_class(struct model_s *m,
                                                  const char *where) {
   struct arts_db_names_census_s c;
@@ -238,11 +273,17 @@ static struct arts_db_names_census_s check_class(struct model_s *m,
          where, m->cls, LU(c.issued), LU(m->count));
   }
 #endif
-  if (c.avail + c.magazines + rings + m->count != m->slots) {
-    FAIL("%s: class %u: avail %lu + magazines %lu + rings %lu + issued %lu != "
-         "%lu slots\n",
+  if (c.leased !=
+      (uint64_t)(arts_global_rank_count - 1u) * share_of(m->slots)) {
+    FAIL("%s: class %u: leased %lu, not the other ranks' shares %lu\n", where,
+         m->cls, LU(c.leased),
+         LU((uint64_t)(arts_global_rank_count - 1u) * share_of(m->slots)));
+  }
+  if (c.avail + c.magazines + rings + m->count + c.leased != m->slots) {
+    FAIL("%s: class %u: avail %lu + magazines %lu + rings %lu + issued %lu + "
+         "leased %lu != %lu slots\n",
          where, m->cls, LU(c.avail), LU(c.magazines), LU(rings), LU(m->count),
-         LU(m->slots));
+         LU(c.leased), LU(m->slots));
   }
   return c;
 }
@@ -334,10 +375,19 @@ static void expect_shape(unsigned cls, uint64_t slots, unsigned mag,
     FAIL("%s: class %u opens with ring %u\n", where, cls, sh.ring);
   }
 #endif
-  if (arts_db_names_frontier(cls) != 0 || arts_db_names_avail(cls) != slots) {
-    FAIL("%s: class %u opens with next %lu avail %lu, expected 0 and %lu\n",
+  if (arts_db_names_share(cls) != share_of(slots) ||
+      arts_db_names_home_slots(cls) != home_slots(slots)) {
+    FAIL("%s: class %u has share %lu and slots' %lu, expected %lu and %lu\n",
+         where, cls, LU(arts_db_names_share(cls)),
+         LU(arts_db_names_home_slots(cls)), LU(share_of(slots)),
+         LU(home_slots(slots)));
+  }
+  if (arts_db_names_frontier(cls) != 0 ||
+      arts_db_names_avail(cls) != home_slots(slots)) {
+    FAIL("%s: class %u opens with next %lu avail %lu, expected 0 and slots' "
+         "%lu\n",
          where, cls, LU(arts_db_names_frontier(cls)),
-         LU(arts_db_names_avail(cls)), LU(slots));
+         LU(arts_db_names_avail(cls)), LU(home_slots(slots)));
   }
 }
 
@@ -375,7 +425,7 @@ static void child_full_take(void) {
   struct model_s m;
   names_up(g_child_slots, g_child_mag, g_child_runtime);
   model_init(&m, TCLS, g_child_slots);
-  for (uint64_t i = 0; i < g_child_slots; i++) {
+  for (uint64_t i = 0; i < m.home; i++) {
     (void)m_take(&m);
   }
   (void)arts_db_names_take(TCLS);
@@ -386,7 +436,7 @@ static void child_full_issue(void) {
   /* The same through the length-keyed entry: the class of a length. */
   names_up(g_child_slots, g_child_mag, g_child_runtime);
   uint64_t len = ARTS_DB_BOUND_OF_HINT(TCLS);
-  for (uint64_t i = 0; i < g_child_slots; i++) {
+  for (uint64_t i = 0; i < home_slots(g_child_slots); i++) {
     (void)arts_db_name_issue(len);
   }
   (void)arts_db_name_issue(len);
@@ -397,10 +447,11 @@ static void expect_refusal(child_fn fn, uint64_t slots, unsigned mag,
                            bool runtime_thread, const char *what) {
   char text[200];
   (void)snprintf(text, sizeof(text),
-                 "arts_db_create: no name of size class %u (stride %lu bytes, "
-                 "%lu names) is free on rank %u",
-                 TCLS, LU(ARTS_DB_STRIDE_OF_HINT(TCLS)), LU(slots),
-                 arts_global_rank_id);
+                 "arts_db_create: no name of size class %u (blocks of %lu..%lu "
+                 "bytes, stride %lu) is free on rank %u",
+                 TCLS, LU(ARTS_DB_BOUND_OF_HINT(TCLS - 1u) + 1u),
+                 LU(ARTS_DB_BOUND_OF_HINT(TCLS)),
+                 LU(ARTS_DB_STRIDE_OF_HINT(TCLS)), arts_global_rank_id);
   g_child_slots = slots;
   g_child_mag = mag;
   g_child_runtime = runtime_thread;
@@ -460,9 +511,9 @@ static int shape_exact(void) {
     struct model_s m;
     names_up(slots, mag, runtime_thread);
     model_init(&m, TCLS, slots);
-    walk(&m, slots, 40, where);
-    /* Full: every name issued, none free. */
-    while (m.count < slots) {
+    walk(&m, m.home, 40, where);
+    /* Full: every name of this rank's allocator issued, none free. */
+    while (m.count < m.home) {
       (void)m_take(&m);
     }
     struct arts_db_names_census_s c = check_class(&m, where);
@@ -568,7 +619,7 @@ static int order_returned_first(unsigned mag, bool runtime_thread) {
   arts_db_names_shape(TCLS, &sh);
   for (unsigned i = 0; i < back; i++) {
     uint64_t s = m_take(&m);
-    if (mag == 0 && s >= next) {
+    if (mag == 0 && slot_fresh(slots, s) >= next) {
       FAIL("order: take %u of %u returned names was fresh slot %lu (frontier "
            "%lu)\n",
            i, back, LU(s), LU(next));
@@ -618,16 +669,16 @@ static int end_variant(uint64_t slots, unsigned mag, bool runtime_thread) {
                  mag, runtime_thread ? "runtime" : "foreign");
   names_up(slots, mag, runtime_thread);
   model_init(&m, TCLS, slots);
-  for (uint64_t i = 0; i < slots; i++) {
+  for (uint64_t i = 0; i < m.home; i++) {
     uint64_t s = m_take(&m);
-    if (mag == 0 && s != i) {
-      FAIL("%s: take %lu returned slot %lu (the frontier hands out in "
-           "order)\n",
-           where, LU(i), LU(s));
+    if (mag == 0 && s != fresh_slot(slots, i)) {
+      FAIL("%s: take %lu returned slot %lu, not %lu (the frontier hands out "
+           "in its fresh order)\n",
+           where, LU(i), LU(s), LU(fresh_slot(slots, i)));
     }
   }
   struct arts_db_names_census_s c = check_class(&m, where);
-  if (c.avail != 0 || arts_db_names_frontier(TCLS) < slots) {
+  if (c.avail != 0 || arts_db_names_frontier(TCLS) < m.home) {
     FAIL("%s: after the last name avail %lu next %lu\n", where, LU(c.avail),
          LU(arts_db_names_frontier(TCLS)));
   }
@@ -636,11 +687,11 @@ static int end_variant(uint64_t slots, unsigned mag, bool runtime_thread) {
     (void)m_give_random(&m);
   }
   c = check_class(&m, where);
-  if (c.avail + c.magazines != slots) {
+  if (c.avail + c.magazines != m.home) {
     FAIL("%s: after every give avail %lu magazines %lu\n", where, LU(c.avail),
          LU(c.magazines));
   }
-  for (uint64_t i = 0; i < slots; i++) {
+  for (uint64_t i = 0; i < m.home; i++) {
     (void)m_take(&m);
   }
   c = check_class(&m, where);
@@ -704,10 +755,11 @@ static int end_real(unsigned cls, uint64_t slots) {
   names_down();
   char text[200];
   (void)snprintf(text, sizeof(text),
-                 "arts_db_create: no name of size class %u (stride %lu bytes, "
-                 "%lu names) is free on rank %u",
-                 cls, LU(ARTS_DB_STRIDE_OF_HINT(cls)), LU(slots),
-                 arts_global_rank_id);
+                 "arts_db_create: no name of size class %u (blocks of %lu..%lu "
+                 "bytes, stride %lu) is free on rank %u",
+                 cls, LU(ARTS_DB_BOUND_OF_HINT(cls - 1u) + 1u),
+                 LU(ARTS_DB_BOUND_OF_HINT(cls)),
+                 LU(ARTS_DB_STRIDE_OF_HINT(cls)), arts_global_rank_id);
   g_real_class = cls;
   expect_end(child_real_full, "frontier_end real class", text);
   return 0;
@@ -779,7 +831,7 @@ static int shape_teardown(void) {
         arts_db_names_give_slot(c, s);
       }
     }
-    walk(&m, 300, 24, "teardown");
+    walk(&m, m.home, 24, "teardown");
     struct arts_db_names_census_s c = check_class(&m, "teardown");
     if (c.next == 0) {
       FAIL("teardown: the walk left the frontier at 0\n");

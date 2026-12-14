@@ -635,15 +635,16 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
         .rdzv = ARTS_RDZV_NO_LANDING,
         .token = token,
     };
-    /* The requester's cache is the home's descriptor, installed before any
-     * rank learned the block's name, on which the request body runs inline.
+    /* The requester's cache is the home's descriptor, which an acquire on the
+     * home rank reaches only once installed and live, and on which the request
+     * body runs inline.
      * The body can answer the request inline (the write turn this rank grants
      * itself as the owner, the answer it gives its own read request as the
      * owner, or GONE at the mark), dropping the request's count, and run on
      * after it: it runs under a count of its own.  A descriptor no longer
      * live was retired, outside the contract: a write request ends the run,
-     * as a message would, and a read request is answered GONE to this rank's
-     * own request, as on the wire. */
+     * and a read request is answered GONE to this rank's own request, as on
+     * the wire. */
     if (mode == DB_MODE_RW) {
       arts_db_on_self(arts_db_of_cache(cache), "MSG_DB_EXCL_REQUEST",
                       arts_handler_db_excl_request, &args);
@@ -1595,9 +1596,10 @@ void arts_db_join_read(struct arts_db_cache_s *cache) {
  * unit.  The caller touches the descriptor no more unless it holds a count
  * of its own. */
 static void lock_retire_at_zero(struct arts_db_s *db) {
-  bool detached = arts_db_destroy_retire(db);
-  assert(detached && "the marked home's one retire found it installed");
-  (void)detached;
+  bool live = arts_db_destroy_retire(db);
+  assert(live && "the marked home's one retire found it live in its route "
+                 "slot, which keeps it until the round's end");
+  (void)live;
   arts_db_destroy_finish(db);
 }
 

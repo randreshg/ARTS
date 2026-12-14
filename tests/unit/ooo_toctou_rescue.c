@@ -147,6 +147,19 @@ void arts_free(void *p) { free(p); }
 /* Pull in the engine under test (compiles g_ooo_table + the bodies). */
 #include "../../libs/src/core/ooo.c"
 
+/* The data block's kinds: never parked here. */
+void arts_handler_db_packet(void *i, void *a) { recorder(i, a); }
+void arts_handler_db_read(void *i, void *a) { recorder(i, a); }
+void arts_db_acquire_refire(void *i, void *a) { recorder(i, a); }
+void arts_handler_db_destroy(void *i, void *a) { recorder(i, a); }
+void arts_db_read_gone(const struct arts_msg_header_s *packet) { (void)packet; }
+#ifdef ARTS_DEBUG_INJECTION
+arts_route_item_t *arts_route_table_debug_slot(arts_guid_t key) {
+  (void)key;
+  return NULL;
+}
+#endif
+
 /* The running EDT, read by the engine's Debug force-defer check: none. */
 ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 

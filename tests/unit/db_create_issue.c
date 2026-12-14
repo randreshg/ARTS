@@ -9,12 +9,20 @@
  *
  * A scenario is a creating rank c, a home h in {c, c+1, c+2} (mod the rank
  * count; c+2 only where there are three ranks or more), a mode (the creator's
- * hold, or ARTS_DB_PROP_NO_ACQUIRE) and a size (0, 64, 65536 bytes).  Its
- * creator EDT runs on c and creates the block homed on h; with the hold it
- * writes pattern P0 and releases.  Where the home's answer carries a credit
- * ({VAL,INV}·HOME and FLUSH), the creator's own descriptor of a non-empty
- * block homed elsewhere holds a non-zero credit txid when the create returns,
- * read before the release.  The creator then makes, in order:
+ * hold, or ARTS_DB_PROP_NO_ACQUIRE) and a size (0, 64, 65536 bytes, and, but
+ * where the build keeps payloads in the CXL store, 16 GiB, whose two
+ * scenarios per creator and home both take no hold).  Its creator EDT runs on
+ * c and creates the block homed on h.  A create homed on another rank names
+ * the block from c's supply of h's names of its class, and takes the
+ * creator's hold without waiting for anything from h: when it returns, c's
+ * descriptor is installed for a create that takes the hold, and none for one
+ * that takes no hold (a create homed on c installs h's).  The 16 GiB class
+ * gives each other rank a share of at most one name, so a second create of
+ * it from c homed on h takes a name of a batch h handed c, or waits for one.
+ * With the hold the creator writes pattern P0 and releases.  The creator of a
+ * 16 GiB block then makes a DB-free EDT on h that waits until h installed the
+ * block and finds no creator on its roster, and a destroyer on c after it;
+ * every other creator makes, in order:
  *   - a reader on h holding the block RO, before any other rank touches it:
  *     it checks P0 (with the hold) and reads the home's roster, which must
  *     name an acquiring creator other than h and no NO_ACQUIRE creator;
@@ -22,9 +30,10 @@
  *     w being another rank than h for a NO_ACQUIRE block, whose first writer
  *     it is;
  *   - readers on c and on h, which read P1;
- *   - a destroyer on c, after both readers and after every creator's
- *     completion (a latch the creators' completions count down), so the end,
- *     which follows the destroys, follows every operation a creator issued.
+ *   - a destroyer on c, after both readers.
+ * Every destroyer also waits for every creator's completion (a latch the
+ * creators' completions count down), so the end, which follows the destroys,
+ * follows every operation a creator issued.
  * Every name is a start of the class of its block's length.  All the blocks
  * are alive at once, so the names, which a destroy hands back for the next
  * create, are pairwise distinct.
@@ -33,12 +42,16 @@
  * the names must be pairwise distinct.  After all destroys every rank's route
  * table holds none of the blocks; where the build counts the descriptors a
  * rank ended (ARTS_DEBUG_DB_QUARANTINE) a rank ended exactly one per block it
- * held a descriptor of (the ranks c, h and w), and where it counts destroy
+ * held a descriptor of (the ranks c, h and w; h alone for a 16 GiB block),
+ * and where it counts destroy
  * rounds (ARTS_DEBUG_LANDING_BALANCE) a rank started one round per block it
  * homes and has none outstanding; where it also counts the names issued and
  * not handed back (ARTS_DEBUG_DB_NAME_QUARANTINE) that count is, once the
- * rounds ended, the count the rank had before the first create.  A DB-free
- * EDT then ends the run.
+ * rounds ended, the count the rank had before the first create.  Every EDT
+ * but main_edt and the one that ends the run is in one group (what a member
+ * creates joins it), and a DB-free EDT that waits for the group and for every
+ * rank's verdict ends the run, so the end follows the completion of every EDT
+ * but main_edt.
  *
  * Every wait is bounded at 20 s and fails the run at its bound.
  */
@@ -59,12 +72,20 @@
 #include "arts/utils/shared.h"
 #include "arts/utils/stdatomic_compat.h"
 
-#define NSIZES 3u
 #define WAIT_MS 20000L
 #define TAG_P0 0xA5u
 #define TAG_P1 0x5Au
+/* A class with a share of at most one name per other rank on two ranks and
+ * none on four; its blocks take no hold, so no payload is ever allocated. */
+#define BIG ((uint64_t)16u << 30)
 
+#if defined(ARTS_USE_CXL)
+#define NSIZES 3u
 static const uint64_t k_sizes[NSIZES] = {0u, 64u, 65536u};
+#else
+#define NSIZES 4u
+static const uint64_t k_sizes[NSIZES] = {0u, 64u, 65536u, BIG};
+#endif
 
 #if defined(ARTS_DEBUG_DB_QUARANTINE)
 static _Atomic(uint64_t) g_base_ended;
@@ -92,7 +113,7 @@ static struct scen_s scen_of(unsigned int s, unsigned int n) {
   struct scen_s sc;
   sc.size = k_sizes[s % NSIZES];
   s /= NSIZES;
-  sc.hold = (s % 2u) == 0u;
+  sc.hold = (s % 2u) == 0u && sc.size != BIG;
   s /= 2u;
   unsigned int off = s % offsets(n);
   sc.c = s / offsets(n);
@@ -113,13 +134,21 @@ static void fail(const char *what, unsigned int s) {
   arts_test_fail();
 }
 
-static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
+/* An EDT in `group` (NULL_GUID: the creator's current group). */
+static arts_guid_t edt_in(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           const uint64_t *paramv, uint32_t depc,
-                          arts_guid_t completion_event) {
+                          arts_guid_t completion_event, arts_guid_t group) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.completion_event = completion_event;
+  h.group = group;
   return arts_edt_create(fn, paramc, paramv, depc, &h);
+}
+
+static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
+                          const uint64_t *paramv, uint32_t depc,
+                          arts_guid_t completion_event) {
+  return edt_in(fn, rank, paramc, paramv, depc, completion_event, NULL_GUID);
 }
 
 static arts_guid_t latch_on(unsigned int rank, int32_t n) {
@@ -178,36 +207,6 @@ static bool on_roster(struct arts_db_s *db, unsigned int rank) {
 #endif
 }
 
-/* The cells whose answer to a create carries the home buffer as the creator's
- * first credit: VAL and INV under HOME, and FLUSH. */
-#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
-    defined(ARTS_VALIDITY_FLUSH)
-#define CREATE_ANSWER_CREDIT 1
-#else
-#define CREATE_ANSWER_CREDIT 0
-#endif
-
-#if CREATE_ANSWER_CREDIT
-/* The txid of the credit in the creator's own descriptor: the presence flag
- * of the triple the answer carried, which the creator stored before its create
- * returned and which the first payload flight or write-back takes, so it is
- * read before the hold's first release. */
-static uint64_t creator_credit_txid(arts_guid_t g) {
-  arts_shared_ptr_t h = arts_route_table_lookup_db(g);
-  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
-  uint64_t txid = 0u;
-  if (db != NULL) {
-#if defined(ARTS_VALIDITY_FLUSH)
-    txid = atomic_load_explicit(&db->cache.flush_txid, memory_order_acquire);
-#else
-    txid = atomic_load_explicit(&db->cache.home_pub_txid, memory_order_acquire);
-#endif
-  }
-  arts_shared_release(&h);
-  return txid;
-}
-#endif
-
 /* runs on the home. depv: B (RO). paramv: s */
 static void home_reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
@@ -257,6 +256,39 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   fill(depv[0].ptr, sc.size, TAG_P1, s);
 }
 
+/* runs on h, DB-free, re-creating itself until h installed a block that
+ * takes no hold, which it holds as no creator's.  paramv: s, B, the event the
+ * destroyer waits on, the clock at the first poll */
+static void big_home_check(uint32_t paramc, const uint64_t *paramv,
+                           uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  unsigned int s = (unsigned int)paramv[0];
+  struct scen_s sc = scen_of(s, arts_get_total_ranks());
+  uint64_t since = paramv[3] != 0u ? paramv[3] : (uint64_t)now_ms();
+  arts_shared_ptr_t h = arts_route_table_lookup_db((arts_guid_t)paramv[1]);
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h);
+  if (db == NULL) {
+    arts_shared_release(&h);
+    if (now_ms() - (long)since > WAIT_MS) {
+      fail("the home never installed the block", s);
+      arts_event_satisfy((arts_guid_t)paramv[2], NULL_GUID);
+      return;
+    }
+    uint64_t pv[4] = {paramv[0], paramv[1], paramv[2], since};
+    (void)edt_on(big_home_check, sc.h, 4, pv, 0, NULL_GUID);
+    return;
+  }
+  if (!db->home_initialized) {
+    fail("the home holds no directory for the block", s);
+  } else if (sc.c != sc.h && on_roster(db, sc.c)) {
+    fail("a NO_ACQUIRE creator is on the home's roster", s);
+  }
+  arts_shared_release(&h);
+  arts_event_satisfy((arts_guid_t)paramv[2], NULL_GUID);
+}
+
 /* runs on c and on h. depv: B (RO), the writer's completion. paramv: s */
 static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
@@ -271,7 +303,8 @@ static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* runs on c. depv: the readers' completion. paramv: B */
+/* runs on c. depv: the readers' completion (for a 16 GiB block the home's
+ * check), the creators' latch. paramv: B */
 static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -326,20 +359,34 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else if (p != NULL) {
     fail("a create with no hold or no bytes returned storage", s);
   }
-#if CREATE_ANSWER_CREDIT
-  /* An acquiring create of a non-empty block homed on another rank holds the
-   * credit the home's answer carried (the home's buffer lies in the registered
-   * pool on every multinode build). */
-  if (sc.hold && sc.size > 0u && sc.c != sc.h && creator_credit_txid(g) == 0u) {
-    fail("the creator holds no credit from the home's answer", s);
+  /* The create waits for nothing from the home: a creator that takes the hold
+   * installed its own descriptor before the create left, one that takes none
+   * built nothing, and a create homed here installed the home's. */
+  arts_shared_ptr_t ih = arts_route_table_lookup_db(g);
+  bool installed = arts_shared_get(ih) != NULL;
+  arts_shared_release(&ih);
+  if (installed != (sc.hold || sc.c == sc.h)) {
+    fail(installed ? "a create that took no hold installed a descriptor on "
+                     "its rank"
+                   : "the create returned with no descriptor installed",
+         s);
   }
-#endif
   if (sc.hold) {
     arts_db_release(g);
   }
   arts_edt_satisfy_slot(collector, s, g, DB_MODE_NULL);
 
   uint64_t pv[1] = {s};
+  if (sc.size == BIG) {
+    arts_guid_t checked = latch_on(sc.c, 1);
+    uint64_t dpv[1] = {(uint64_t)g};
+    arts_guid_t d = edt_on(destroyer, sc.c, 1, dpv, 2, destroyed);
+    arts_add_dependence(checked, d, 0, DB_MODE_NULL);
+    arts_add_dependence(created, d, 1, DB_MODE_NULL);
+    uint64_t bpv[4] = {s, (uint64_t)g, (uint64_t)checked, 0u};
+    (void)edt_on(big_home_check, sc.h, 4, bpv, 0, NULL_GUID);
+    return;
+  }
   arts_guid_t home_done = latch_on(sc.c, 1);
   arts_guid_t write_done = latch_on(sc.c, 1);
   arts_guid_t reads_done = latch_on(sc.c, 2);
@@ -411,7 +458,9 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t held = 0u, homed = 0u;
   for (unsigned int s = 0; s < ns; s++) {
     struct scen_s sc = scen_of(s, n);
-    held += (me == sc.c || me == sc.h || me == sc.w) ? 1u : 0u;
+    held += sc.size == BIG                             ? (me == sc.h ? 1u : 0u)
+            : (me == sc.c || me == sc.h || me == sc.w) ? 1u
+                                                       : 0u;
     homed += me == sc.h ? 1u : 0u;
   }
 #endif
@@ -508,7 +557,8 @@ static void collector(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* runs on rank 0, DB-free, once every rank settled */
+/* runs on rank 0, DB-free, once every rank settled and every EDT of the test
+ * completed */
 static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -541,22 +591,28 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t start = latch_on(0u, (int32_t)n);
   arts_guid_t destroyed = latch_on(0u, (int32_t)ns);
   arts_guid_t created = latch_on(0u, (int32_t)ns);
+  /* The test's group: every EDT below and every EDT they create; the end
+   * waits for it as well as for the settled ranks. */
+  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+  arts_guid_t group = arts_event_create(&gh);
 
   uint64_t fpv[1] = {(uint64_t)final_latch};
-  arts_guid_t col = edt_on(collector, 0u, 1, fpv, ns + 1u, NULL_GUID);
+  arts_guid_t col = edt_in(collector, 0u, 1, fpv, ns + 1u, NULL_GUID, group);
   arts_add_dependence(destroyed, col, ns, DB_MODE_NULL);
-  arts_guid_t fin = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
+  arts_guid_t fin = edt_on(finish, 0u, 0, NULL, 2, NULL_GUID);
   arts_add_dependence(final_latch, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 1, DB_MODE_NULL);
 
   for (unsigned int r = 0; r < n; r++) {
-    (void)edt_on(baseline, r, 0, NULL, 0, start);
+    (void)edt_in(baseline, r, 0, NULL, 0, start, group);
   }
   for (unsigned int s = 0; s < ns; s++) {
     uint64_t pv[4] = {s, (uint64_t)col, (uint64_t)destroyed,
                       (uint64_t)created};
-    arts_guid_t c = edt_on(creator, scen_of(s, n).c, 4, pv, 1, created);
+    arts_guid_t c = edt_in(creator, scen_of(s, n).c, 4, pv, 1, created, group);
     arts_add_dependence(start, c, 0, DB_MODE_NULL);
   }
+  arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

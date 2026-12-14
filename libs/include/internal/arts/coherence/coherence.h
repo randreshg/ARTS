@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#include "arts/coherence/cut.h" /* struct arts_cut_s — arts_db_await_ack */
+#include "arts/coherence/cut.h" /* struct arts_cut_s */
 #include "arts/utils/stdatomic_compat.h"
 
 #include <stdbool.h>
@@ -99,7 +99,8 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * The request names the descriptor as its token (protocol.h) and the answer
  * acts on it.  The count keeps the descriptor's memory, so the one question
  * is whether it was retired since, which its control block's tag answers: a
- * retire clears it, and nothing restamps it.  An answer that finds the
+ * retire changes it (a cache's clears it, a home's stores its window tag),
+ * and nothing restamps it to its key.  An answer that finds the
  * descriptor retired only ends its landing and drops the count, since a
  * teardown resumes nothing.  A rendezvous pairing context of an answer
  * borrows the count; its callback decides "retired" the same way, and its
@@ -303,16 +304,17 @@ void arts_pending_rw_queue_destroy(arts_lf_stack_t *q);
  * initialized; the create that builds the descriptor installs its buffer. */
 typedef enum {
   /* Home side, the home as the block's holder: a create on its home rank
-   * (writer_count = the right plus the creator EDT's hold), or the home's
-   * body of a request from another rank's create that takes no hold, whose
-   * seeded hold is then collapsed to the idle owner.  Home struct with self
-   * as the initial holder. */
+   * (writer_count = the right plus the creator EDT's hold), or the arrival at
+   * the home of another rank's create that takes no hold, whose seeded hold
+   * is then collapsed to the idle owner.  Home struct with self as the
+   * initial holder. */
   ARTS_DB_INIT_CREATOR_HOME = 0,
-  /* Creator side, home != self, built from the home's answer:
-   * writer_count = the right plus the creator EDT's hold, no home struct. */
+  /* Creator side, home != self, built by the create before it leaves for the
+   * home: writer_count = the right plus the creator EDT's hold, no home
+   * struct. */
   ARTS_DB_INIT_CREATOR_REMOTE,
-  /* Home side, an acquiring creator on another rank (the home's body of its
-   * request): writer_count = 0, home struct with creator_rank as the initial
+  /* Home side, the arrival of an acquiring creator's create from another
+   * rank: writer_count = 0, home struct with creator_rank as the initial
    * holder, on the roster. */
   ARTS_DB_INIT_HOME_RECV,
   /* Stub install by a dependence's first touch on a rank that is not the
@@ -670,13 +672,6 @@ extern void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
 #endif
 #endif
 
-/* Sleep on the record's semaphore until the unit that takes one of its
- * counters to zero posts it; returns only then, whatever the shutdown does.
- * Called by the record's frame after its own drop on that counter left an
- * answer owed (cut.h): the one blocking wait left, that of a create whose
- * home is another rank, for the home's answer. */
-void arts_db_await_ack(struct arts_cut_s *cut);
-
 #ifdef ARTS_DEBUG_TEARDOWN
 /* What the walk below exempts: the EDTs that called the rank's end, which
  * never return, and the descriptors they hold.  An exempt EDT is not counted
@@ -763,14 +758,17 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
  * until its read grant is returned, so none is out at its teardown.)  Only
  * these steps write due while the runtime runs; each but the begin is an
  * acq_rel RMW, so the one that takes the units from 1 to 0 reads every
- * earlier one, and that step alone ends the round: it drops the round's
- * count, the descriptor's last use through the round, and leaves begun set.
- * A step that leaves units above zero does not touch the descriptor again: an
- * answer may consume the last unit at once, on another thread.  The
- * descriptor's last count, the round's or another's (a dispatch pin, a home
- * round's), runs its destructor, which releases its buffer.  A run cut with a
- * round open keeps the descriptor: the teardown's retired-home sweep closes
- * it once the writes are shut out, and nothing else does.
+ * earlier one, and that step alone ends the round: it removes the home from
+ * its route slot (the install's count goes with it, and what parked on the
+ * slot is sent on by its own name), drops the round's count, the
+ * descriptor's last use through the round, gives the name back and leaves
+ * begun set.  A step that leaves units above zero does not touch the
+ * descriptor again: an answer may consume the last unit at once, on another
+ * thread.  The descriptor's last count, the round's or another's (a dispatch
+ * pin, a home round's), runs its destructor, which releases its buffer.  A
+ * run cut with a round open keeps the descriptor, in its route slot: the
+ * teardown's retired-home sweep takes it from the slot and closes the round
+ * once the writes are shut out, and nothing else does.
  *
  * Settle counts (ARTS_DEBUG_LANDING_BALANCE): the rounds this rank started,
  * monotone, and those not yet ended.  A winning begin adds one to the
@@ -780,8 +778,11 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db);
  * it expects and then acquire-loads the outstanding count at zero has seen
  * those rounds end. */
 bool arts_db_destroy_begin(struct arts_db_s *db, uint32_t units);
-/* The home's retire through its self_cb, under a count the caller holds:
- * whether this call detached the home from its route slot. */
+/* The home's retire, under a count the caller holds: its control block's tag
+ * set to its window tag (arts_route_window_tag), so no lookup finds it, no
+ * handle of it is live and every answer on it reads it retired, while it stays
+ * the value of its route slot until the round's end removes it.  Returns
+ * whether the home was live in its slot until this call. */
 bool arts_db_destroy_retire(struct arts_db_s *db);
 uint64_t arts_db_destroy_charge(struct arts_db_s *db);
 void arts_db_destroy_finish(struct arts_db_s *db);
@@ -803,13 +804,14 @@ int64_t arts_db_destroy_rounds_outstanding(void);
 
 /* The retired-home sweep's per-home step, once every other thread stopped and
  * the writes are shut out: it reads due, the home's rows and its cb first,
- * then closes a round left open (units > 0: one round, its units cut, the
- * units cleared with begun kept, the round's count dropped and the
- * outstanding count debited once) and drops
- * one count for each home row still armed (tenure pins).  Any of those drops
- * can be the descriptor's last.  Its counts are added to *acc; cut_units sums
- * the units of every round the rank's sweep closed, each up to the rank
- * count, so it is 64 bits wide. */
+ * then closes a round left open (units > 0: the home taken out of its route
+ * slot, which keeps it until the round's end, and a failed take ends the run;
+ * one round, its units cut, the units cleared with begun kept, the slot's
+ * count and the round's count dropped and the outstanding count debited
+ * once) and drops one count for each home row still armed (tenure pins).
+ * Any of those drops can be the descriptor's last.  Its counts are added to
+ * *acc; cut_units sums the units of every round the rank's sweep closed, each
+ * up to the rank count, so it is 64 bits wide. */
 struct arts_db_retired_sweep_s {
   unsigned int rounds;
   uint64_t cut_units;
@@ -980,8 +982,8 @@ void arts_db_cache_common_destroy_post(struct arts_db_cache_s *cache);
 #ifdef ARTS_USE_CXL
 /* Record this block's slot in a cache that has none; a cache that already
  * names a slot keeps it.  Every slot has one origin: the block's creator mints
- * it from the arena (before its request when the home is another rank), and
- * every other rank learns it from the create's request or a grant.  True
+ * it from the arena (before its create leaves when the home is another rank),
+ * and every other rank learns it from the create or a grant.  True
  * when this call installed addr; false when the cache already named a slot or
  * addr is 0. */
 bool arts_db_cxl_slot_record(struct arts_db_cache_s *cache, uint64_t addr);
@@ -1007,8 +1009,8 @@ arts_db_cxl_slot_addr(const struct arts_db_cache_s *cache) {
 }
 #endif /* ARTS_USE_CXL */
 
-/* The arm's decision, in the home's body of an acquiring creator's request
- * from another rank (arts_handler_db_create), whether the home holds a
+/* The arm's decision, at the arrival at the home of an acquiring creator's
+ * create from another rank (arts_handler_db_create), whether the home holds a
  * buffer from the create: one the creator's first release lands in where the
  * home holds the canonical copy, none where the payload lives with its owner.
  * Defined once per protocol TU. */

@@ -41,8 +41,6 @@
  *      destructor and releases the descriptor's storage.
  */
 
-#include <errno.h>
-#include <semaphore.h>
 #include <stdbool.h>
 #include <assert.h>
 #include <stddef.h>
@@ -559,22 +557,6 @@ void arts_db_grant_cover(struct arts_db_cache_s *cache) {
 /* ===== Release path =============================================== */
 /* ================================================================== */
 
-/* ===== reply wait (shared coherence service) =======================
- *
- * A create whose home is another rank sleeps on its cut record's semaphore
- * until the home's answer brings the block's name: the answer's unit, which
- * takes the record's counter to zero, posts it.  No release sleeps: its
- * records lie in its EDT's queue.  Compiled for every arm; declared in
- * coherence/coherence.h so the create can invoke it. */
-void arts_db_await_ack(struct arts_cut_s *cut) {
-  assert(!cut->queued && "a queued record has no semaphore to sleep on");
-  while (sem_wait(&cut->sem) != 0) {
-    if (errno != EINTR) {
-      ARTS_ERROR("coherence: a reply wait failed: %s", strerror(errno));
-    }
-  }
-}
-
 /* ===== self-sends (shared coherence service) ========================
  *
  * The ways a message this rank sends itself reaches its body (coherence.h,
@@ -952,10 +934,10 @@ void arts_handler_db_publish_ack(const struct arts_db_publish_ack_args_s *a) {
   struct arts_db_cache_s *cache = &db->cache;
   PUB_STEP(a->db_guid, ACK, a->version, false);
   if (a->credit_txid != 0) {
-    /* Relaxed stores: every teacher (this ACK refill, the create's answer
-     * written before the creator's install) writes the same {addr, rkey} —
-     * one DB has ONE stable buffer — so the only ordering that matters is the
-     * txid release-store publishing the triple to the consuming exchange. */
+    /* Relaxed stores: every teacher (this ACK refill, the create's credit
+     * answer) writes the same {addr, rkey} — one DB has ONE stable buffer —
+     * so the only ordering that matters is the txid's release publishing the
+     * triple to the consuming exchange. */
     atomic_store_explicit(&cache->home_pub_addr, a->credit_addr,
                           memory_order_relaxed);
     atomic_store_explicit(&cache->home_pub_rkey, a->credit_rkey,
@@ -1298,13 +1280,18 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
     arts_route_table_iterator_reset(&iter, arts_node_info.route_table[t]);
     for (arts_route_item_t *item = arts_route_table_iterate(&iter);
          item != NULL; item = arts_route_table_iterate(&iter)) {
-      if (arts_guid_get_kind(atomic_load_explicit(
-              &item->key, memory_order_relaxed)) != ARTS_GUID_DB) {
+      arts_guid_t key = atomic_load_explicit(&item->key, memory_order_relaxed);
+      if (arts_guid_get_kind(key) != ARTS_GUID_DB) {
         continue;
       }
       arts_shared_ptr_t h = arts_shared_slot_load(&item->value);
-      struct arts_db_s *db = (struct arts_db_s *)(h ? arts_shared_get(h)
-                                                    : NULL);
+      /* A home whose retire stored its window tag stays in its slot until its
+       * round's end: the retired-home walk reports it, and these rules are
+       * for installed blocks. */
+      struct arts_db_s *db =
+          (struct arts_db_s *)(h != NULL && arts_shared_tag(h) == (uint64_t)key
+                                   ? arts_shared_get(h)
+                                   : NULL);
       if (db != NULL && db->db_type == ARTS_DB) {
         const bool exempt = walk_exempt_db(ex, db);
         caller_held += exempt ? 1u : 0u;
@@ -1830,12 +1817,18 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 
 /* After every other thread stopped, the words read relaxed.  Each item below
  * is an open request axis, an open round (coherence.h: the home's, or on
- * INV·OWNER the one of the rank that held the write grant) or, on
- * EXCL·PURGE in rank memory, a landing-less release's continuation: its count
- * is the one its cut answer would have dropped.  A queued record's counts (a
- * write-back's pin and source, a publish record's pin and flight buffer) are
- * the record's, which the queue's sweep releases (edt_queue.h), so FLUSH
- * counts no item here and a publish flight counts its own alone. */
+ * INV·OWNER the one of the rank that held the write grant), on EXCL·PURGE in
+ * rank memory a landing-less release's continuation, or, where a create is
+ * answered (ARTS_DB_CREATE_ANSWERS), the creator's credit answer still owed:
+ * its count is the one its cut answer would have dropped.  Only an installed
+ * descriptor reaches this sweep: a creator's descriptor that a destroy
+ * notice retired before its credit answer arrived, the answer then cut by
+ * the end or held, keeps that count in no walker, and its memory is left to
+ * the process exit, which no verdict reads.  A queued record's
+ * counts (a write-back's pin and source, a publish record's pin and flight
+ * buffer) are the record's, which the queue's sweep releases (edt_queue.h),
+ * so FLUSH counts no other item here and a publish flight counts its own
+ * alone. */
 void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
   unsigned int open = 0u;
 #if defined(ARTS_VALIDITY_VAL)
@@ -1881,6 +1874,11 @@ void arts_db_sweep_open_items(struct arts_db_s *db, arts_shared_ptr_t cb) {
 #endif
 #else
   (void)db;
+#endif
+#if ARTS_DB_CREATE_ANSWERS
+  /* A create's credit answer the end cut, on a descriptor still installed:
+   * the count the creator took for it. */
+  open += atomic_load_explicit(&db->cache.credit_owed, memory_order_relaxed);
 #endif
 #if !defined(ARTS_VALIDITY_FLUSH)
   open += arts_db_home_open_rows(db);

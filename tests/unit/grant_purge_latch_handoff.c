@@ -95,7 +95,6 @@ void arts_sched_fuzz_point(void) {
   }
 }
 #endif
-void arts_db_await_ack(struct arts_cut_s *cut) { (void)cut; }
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { (void)b; }
 /* The drained writers stay live when a scenario asks: the drain adds the
  * hold a woken home writer would take. */

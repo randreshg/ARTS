@@ -81,8 +81,9 @@ extern "C" {
  * absence is value == NULL, and a retire exchanges the value to NULL.  No
  * generation is kept: a lookup acquires a caller-owned ref via
  * arts_shared_slot_load and accepts the object only while the pinned cb's
- * tag names the key looked up, and a retire clears that tag.  A retire
- * returns the slot and re-drives its OoO chain by each payload's own GUID. */
+ * tag names the key looked up, and a retire clears that tag (a data block's
+ * home stores its window tag instead, below).  A retire returns the slot and
+ * re-drives its OoO chain by each payload's own GUID. */
 struct arts_route_item_s {
   /* Written only by a CAS on the exact word it leaves, or by a store out of a
    * state its writer alone holds:
@@ -106,14 +107,18 @@ struct arts_route_item_s {
   _Atomic(arts_guid_t) key;
   /* value == NULL means "absent" — deliberately NOT distinguishing
    * "never created" from "destroyed".  The OoO engine treats both
-   * uniformly for EDTs and events and resolves by kind: a create parks while
-   * the slot is occupied and runs while it is empty; any other message parks
-   * while it is empty until the next install.  A data block's message never
-   * enters the engine: its block is installed at its home before any rank
-   * learns its name, so a message that finds the slot absent ends the run
-   * (arts_db_miss), the destroy notice (answered), a read request of VAL, INV
-   * or EXCL, or on VAL, INV and EXCL·RETAIN a hop of one (answered GONE), and
-   * EXCL·RETAIN's recall (dropped) excepted.
+   * uniformly and resolves by kind: a create parks while the slot is
+   * occupied and runs while it is empty; any other message parks while it is
+   * empty until the next install.  A data block's message enters the engine
+   * at the block's home alone, where a create homed on another rank may
+   * arrive after messages that name its block; there a destroyed home stays
+   * the value of its slot, under its window tag (arts_route_window_tag),
+   * until its destroy round ends, and the engine answers a read request GONE
+   * in that window.  On every
+   * other rank a data block's message that finds the slot absent ends the
+   * run (arts_db_miss), the destroy notice (answered), a read request of
+   * VAL, INV or EXCL, or on VAL, INV and EXCL·RETAIN a hop of one (answered
+   * GONE), and EXCL·RETAIN's recall (dropped) excepted.
    *
    * key == 0 means the slot is FREE.  A destroy returns the slot by zeroing
    * the key, so occupancy tracks live objects rather than every object the
@@ -239,6 +244,16 @@ arts_shared_ptr_t arts_route_table_make_handle(void *obj, arts_guid_t key,
                                                arts_guid_kind_t kind);
 
 /* Install a control block made by arts_route_table_make_handle into the slot
+ * of `key` that arts_route_table_reserve_or_lookup reserves (the one messages
+ * of `key` parked on, or a new one), retried while the slot names `key` no
+ * longer: a data block's arrival at its home.  On a win the slot takes over
+ * the passed ref and its OoO list is drained on `cb`, and the caller holds a
+ * ref of its own across the call, as for install_handle_fresh.  False when
+ * the slot that names `key` holds an object: then nothing changes and the
+ * passed ref stays the caller's. */
+bool arts_route_table_install_reserved(arts_shared_ptr_t cb, arts_guid_t key);
+
+/* Install a control block made by arts_route_table_make_handle into the slot
  * of `key`, a GUID that arts_route_table_reserve_fresh may reserve.  On a win
  * the slot takes over the ref the caller passed and the slot's OoO list is
  * drained.  The caller holds a ref of its own across the call (the install
@@ -276,17 +291,29 @@ arts_shared_ptr_t arts_route_table_install_or_get(arts_route_item_t *slot,
 /* The one liveness predicate: `h`'s install has recorded its home (an acquire
  * load, which orders that install before the caller's later reads, for a
  * holder whose count predates the install too) and its tag still names
- * `key`.  Live means the install happened before and no retire's tag clear
+ * `key`.  Live means the install happened before and no retire's tag store
  * happened before the read: the object a resolution would return, or one a
  * retire is taking at that instant.  Not live does not mean retired: a cb
  * pinned from its slot between the install's CAS and its home store is
- * installed but not yet live.  For an EDT or an event a handle that is not
- * live (NULL included) takes the GUID path; for a data block it ends the run
- * (arts_db_on_self, arts_db_self_live), but for a read request this rank
- * sends itself (arts_db_read_on_self) and VAL·OWNER's redirect of one to the
- * home's own rank, which are answered GONE.  The caller holds a ref on
- * `h`. */
+ * installed but not yet live, and a data block's home its destroy retired
+ * is not live while it stays in its slot.  For an EDT or an event a handle
+ * that is not live (NULL included) takes the GUID path; for a data block it
+ * ends the run (arts_db_on_self, arts_db_self_live), but for a read request
+ * this rank sends itself (arts_db_read_on_self) and VAL·OWNER's redirect of
+ * one to the home's own rank, which are answered GONE.  The caller holds a
+ * ref on `h`. */
 bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t key);
+
+/* The tag a data block's home carries from its retire to its destroy round's
+ * end, while it stays the value of its route slot: its start with bit 1 set.
+ * It equals no key: a data block's start has its six low bits clear, every
+ * other GUID its lowest bit set, and every key marker a zero rank field.  So
+ * no lookup, live check or key search matches it, and a control block pinned
+ * from a slot is `start`'s home in its window exactly when its tag is this
+ * value, whatever kind of object the slot held when it was keyed. */
+static inline uint64_t arts_route_window_tag(arts_guid_t start) {
+  return (uint64_t)start | 2u;
+}
 
 /* Retires, one teardown.  Each detaches an object, drops the install ref, and
  * RETURNS the slot: the key is zeroed and the slot's parked payloads are
@@ -295,6 +322,10 @@ bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t key);
  * A retire clears the retired cb's tag, so a holder of a stale handle can tell
  * a retired object from a live one.  An installed object is never moved
  * between slots, so a live object is always in the one slot its key names.
+ * A data block's home is the one object whose retire stores a window tag in
+ * its cb instead (arts_db_destroy_retire, arts_route_window_tag) and leaves it
+ * in its slot: its destroy round's end detaches it with the identity form,
+ * whose store of 0 replaces the window tag.
  *
  * Both forms retire one OBJECT, named by its cb, never "whatever the slot
  * holds".  The dispatched-item form waits out another retire holding the slot
@@ -384,8 +415,8 @@ void arts_route_table_reserve_or_lookup(arts_guid_t key,
 
 /* Reserve the slot of a GUID that nothing has named to another thread of this
  * rank: one this thread minted for this rank inside a create that has not
- * returned (the home's body of another rank's create request included), or a
- * data block's GUID that answered this thread's own create request.  No other
+ * returned, or a data block's name this thread's create took from its lease
+ * of another home's names.  No other
  * reservation of it can exist on this rank, so the first free slot of its
  * probe sequence publishes it at once, with no claim, fence or settle, and the
  * reservation never waits.  The caller must not name the GUID anywhere (a
@@ -398,15 +429,28 @@ void arts_route_table_iterator_reset(arts_route_table_iterator_t *iter,
                                      arts_route_table_t *table);
 arts_route_item_t *arts_route_table_iterate(arts_route_table_iterator_t *iter);
 
-/* Retire every object installed in `route_table` for which `keep` (NULL:
- * none) answers false, free every slot's parked payloads, and return how many
- * objects stayed installed.  Each object it retires is handed to `detach`
+/* Retire every object installed in `route_table` for which `leave` and `keep`
+ * (each NULL: none) answer false, free every slot's parked payloads, and
+ * return how many objects `keep` kept installed.  An object `leave` answers
+ * true for stays in its slot untouched and uncounted: another walker owns it,
+ * the slot's count included.  Each object it retires is handed to `detach`
  * (NULL: none) once, after its cb's tag is cleared and before the install's
  * count is dropped, so the object outlives the call.  Only meaningful once no
  * thread can reach the table. */
 uint64_t arts_route_table_sweep(arts_route_table_t *route_table,
+                                bool (*leave)(arts_shared_ptr_t),
                                 bool (*keep)(arts_shared_ptr_t),
                                 void (*detach)(arts_shared_ptr_t));
+/* Takes `cb` out of the slot its install recorded as its home, once no thread
+ * can reach the table: true, the slot's count now the caller's, when the slot
+ * held `cb`, whatever its tag; false, and nothing changes, otherwise.  No
+ * re-drive and no key store. */
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb);
+#ifdef ARTS_DEBUG_INJECTION
+/* The slot that names `key` now, NULL when none does; reserves nothing.  For
+ * a test's read of a slot's state. */
+arts_route_item_t *arts_route_table_debug_slot(arts_guid_t key);
+#endif
 /* Payloads parked on the OoO lists of every slot of `route_table` (its whole
  * segment chain), read in place without consuming them.  Only meaningful once
  * no thread can push or drain. */
@@ -415,7 +459,8 @@ unsigned int arts_route_table_parked_count(arts_route_table_t *route_table);
 void arts_route_table_delete(arts_route_table_t *route_table);
 #ifdef ARTS_DEBUG_TEARDOWN
 /* arts_route_table_sweep over every route table of this rank. */
-uint64_t arts_route_table_node_sweep(bool (*keep)(arts_shared_ptr_t),
+uint64_t arts_route_table_node_sweep(bool (*leave)(arts_shared_ptr_t),
+                                     bool (*keep)(arts_shared_ptr_t),
                                      void (*detach)(arts_shared_ptr_t));
 #endif
 

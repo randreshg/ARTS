@@ -997,11 +997,13 @@ arts_guid_t arts_current_group(void);
  *                              (@p mode is not used).
  * A source whose lowest bit is clear (NULL_GUID, a DataBlock's start or any
  * other even word) is delivered at once as a value, whether or not it names a
- * block; @p mode says what it is, and a read or write slot whose word names
- * no block ends the run when the EDT acquires it.  A DataBlock is passed here
- * by its start: a word inside a block at an odd offset has its lowest bit set
- * and is read as an event's GUID.  Any other pair is a program
- * error: a @p destination that is neither an EDT nor an event, or a
+ * block; @p mode says what it is, and a read or write slot whose word's home
+ * is no rank of the run ends the run when the EDT acquires it, while one
+ * whose word names no block of its home waits there for that block's create.
+ * A DataBlock is passed here by its start: a word inside a block at an odd
+ * offset has its lowest bit set and is read as an event's GUID.  Any other
+ * pair is a program error: a @p destination that is neither an EDT nor an
+ * event, or a
  * @p source whose lowest bit is set and that names no event (an EDT's GUID
  * among them), ends the run with a fatal error naming both GUIDs.
  * The dep mode rides on the satisfy at fire time (stored in the event's
@@ -1149,11 +1151,13 @@ static inline unsigned int arts_db_home(arts_guid_t word) {
  * between tasks.  Access mode is specified at dependency time via
  * arts_add_dependence(), not at creation.
  *
- * The block's name is issued at its home rank.  A create whose home is the
- * calling rank returns at once; one whose home is another rank sends that
- * rank a request and the calling worker sleeps until the home's answer brings
- * the name (the EDT does not switch), with or without
- * @c ARTS_DB_PROP_NO_ACQUIRE.  A home that is no rank of the run ends the run
+ * The block's name is one of its home rank's.  A create whose home is the
+ * calling rank returns at once; one whose home is another rank takes the
+ * name from the calling rank's supply of that rank's names of the block's
+ * size class and returns at once too, with or without
+ * @c ARTS_DB_PROP_NO_ACQUIRE, but for one that finds the supply empty, whose
+ * calling worker sleeps until the home's batch of names brings it one (the EDT
+ * does not switch).  A home that is no rank of the run ends the run
  * with an error before anything is sent, for every @p db_type, the GPU kinds
  * included; a GPU kind (ARTS_DB_GPU_PIN, ARTS_DB_GPU) lives on its creating
  * rank, so one hinted at another rank of the run gets @c NULL_GUID with a
@@ -1176,7 +1180,7 @@ static inline unsigned int arts_db_home(arts_guid_t word) {
  *                     no-hint DB home policy picks the rank
  *                     (ARTS_NOHINT_DB_HOME: CREATOR default — first-touch —
  *                     or ROUNDROBIN).
- * @return The block's start: its name, issued by its home, a word of the size
+ * @return The block's start: its name, one of its home's, a word of the size
  *         class of @p len whose position is a multiple of the class's stride
  *         (see the words of a DataBlock).
  * @see arts_db_destroy
@@ -1316,9 +1320,13 @@ void arts_db_publish(arts_guid_t guid);
  * holds the call finds.  A hold released after the destroy is a program error,
  * and so is an acquire still pending when the destroy is issued: the runtime
  * need not serve it, and it may never complete.  A block is destroyed once: a
- * second destroy of it is a program error too; one that finds the block gone
- * ends the run with an error naming the block, and one issued once the name
- * names a later block destroys that block.
+ * second destroy of it is a program error too.  One issued on the block's
+ * home rank by an EDT that still holds the block, once the block is retired,
+ * ends the run with an error naming the block.  Any other reaches the home:
+ * there, while the block is not yet retired, it does nothing more or, under
+ * some coherence protocols, ends the run with that error; once the block is
+ * retired it waits at the home and destroys the next block created under the
+ * name, as one issued once the name names a later block does.
  *
  * The destroy is fire-and-forget for its caller: the call returns without
  * waiting for the teardown.  The block's home tears the block down and tells
@@ -1333,7 +1341,8 @@ void arts_db_publish(arts_guid_t guid);
  * other word whose home is no rank of this run names no block either, and
  * ends the run with an error naming it before anything is sent; any other
  * word goes to its home as its start (arts_db_start), and a start that names
- * no block of that home ends the run there.
+ * no block of that home waits there for that block's create, whose arrival
+ * runs it.
  *
  * @param guid Any word of the DataBlock: the call destroys the block its start
  *             names, and its own hold is found as arts_db_release() finds it.

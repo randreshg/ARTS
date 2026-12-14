@@ -273,7 +273,9 @@ UNREACHED(arts_guid_kind_t arts_guid_get_kind(arts_guid_t g))
 UNREACHED(void arts_db_free(void *ptr))
 UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
                                    uint64_t *k))
-UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
+                                            ooo_kind_t k, const void *a,
+                                            uint32_t s))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -307,6 +309,9 @@ UNREACHED(void arts_net_rdzv_expect(uint64_t txid, uint64_t len,
                                     void (*on_discard)(void *), void *arg))
 UNREACHED(uint64_t arts_net_rdzv_txid_next(void))
 UNREACHED(bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb))
+UNREACHED(bool arts_route_table_set_destroyed_if(arts_guid_t key,
+                                                 arts_shared_ptr_t cb))
+UNREACHED(bool arts_route_table_sweep_take(arts_shared_ptr_t cb))
 UNREACHED(void arts_db_name_give(arts_guid_t start))
 UNREACHED(arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
                                                        arts_guid_t g))
@@ -346,6 +351,10 @@ UNREACHED(
     void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p))
 UNREACHED(void arts_handler_db_create_return(
     const struct arts_msg_db_create_return_packet_s *p))
+UNREACHED(void arts_handler_db_name_refill(
+    const struct arts_msg_name_refill_packet_s *p))
+UNREACHED(void arts_handler_db_name_batch(
+    const struct arts_msg_name_batch_packet_s *p))
 UNREACHED(void arts_handler_time_sync_request(void *p))
 UNREACHED(void arts_handler_time_sync_response(void *p))
 UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
@@ -1039,8 +1048,7 @@ static struct arts_cut_s *last_record(int e, enum arts_cut_site_e site) {
   CHECK(q != NULL && q->tail_link != &q->first);
   struct arts_edt_queue_entry_s *last =
       (struct arts_edt_queue_entry_s *)q->tail_link;
-  CHECK(last->obj == g_db->cache.db_guid && last->u.cut.queued == 1u &&
-        last->u.cut.site == site);
+  CHECK(last->obj == g_db->cache.db_guid && last->u.cut.site == site);
   return &last->u.cut;
 }
 static struct arts_cut_s *last_pub(int e) {
@@ -1233,7 +1241,7 @@ static void finish(void) {
  * the block, its pin on the descriptor, its edge and what it owes. */
 static void expect_record(int e, struct arts_cut_s *c, bool edge,
                           enum arts_cut_hand_back_e hb) {
-  CHECK(c->queued == 1u && c->site == ARTS_CUT_PUBLISH);
+  CHECK(c->site == ARTS_CUT_PUBLISH);
   struct arts_edt_queue_entry_s *en = entry_of(c);
   CHECK(en->q == g_edt[e]->q && en->obj == GUID_X);
   CHECK(c->q.held.pin == g_db->self_cb);

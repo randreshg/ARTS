@@ -15,11 +15,15 @@
  * object lives, on the rank whose slot holds it, by an EDT the creator hands
  * it to (an EDT checks its own slot):
  *   - fresh: EDTs, events and data blocks (acquiring and NO_ACQUIRE) created
- *     for this rank with minted GUIDs, and both installs of a data block
- *     homed on another rank: the home's, made for the creator's request, and
- *     the creator's own descriptor, made from the home's answer;
- *   - general: creates of reserved EDT and event GUIDs, and each EDT and
- *     event a create on another rank homed here.
+ *     for this rank with minted GUIDs, and the creator's own descriptor of a
+ *     data block homed on another rank, installed under the name the creator
+ *     took before its create left;
+ *   - general: creates of reserved EDT and event GUIDs, each EDT and event a
+ *     create on another rank homed here, and the home's install of a data
+ *     block a create from another rank names (acquiring or NO_ACQUIRE): a
+ *     message of the block can reach its home before the create and reserve
+ *     the name's slot, so the arrival installs into the slot the engine's
+ *     reservation names, which a fresh publication would find taken.
  * Only GUIDs the program made are judged, so the runtime's own creates do
  * not enter the oracle.
  *
@@ -202,7 +206,7 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t fh = ARTS_EVENT_HINT_LATCH(1);
   fh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&fh);
-  uint64_t blocks[2u + MAX_REMOTE];
+  uint64_t blocks[2u + 2u * MAX_REMOTE];
   unsigned int nblocks = 0;
   if (n - 1u > MAX_REMOTE) {
     arts_printf("FAIL: route_fresh_path_taken supports %u ranks at most\n",
@@ -271,12 +275,22 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_hint_t ah = ARTS_EVENT_HINT_DEFAULTS;
     ah.rank = r;
     arts_guid_t after = arts_event_create(&ah);
-    uint64_t hpv[5] = {(uint64_t)dr, FRESH, 2u, 0u, (uint64_t)NULL_GUID};
+    uint64_t hpv[5] = {(uint64_t)dr, GENERAL, 2u, 0u, (uint64_t)NULL_GUID};
     arts_guid_t home = edt_on(check_other, r, 5, hpv, 2, NULL_GUID, group);
     arts_add_dependence(after, home, 0, DB_MODE_NULL);
     arts_add_dependence(dr, home, 1, DB_MODE_RO);
     uint64_t cpv[5] = {(uint64_t)dr, FRESH, 2u, 0u, (uint64_t)after};
     (void)edt_on(check_other, here, 5, cpv, 0, NULL_GUID, group);
+
+    /* A block homed there that takes no hold: the create leaves no descriptor
+     * here, and the home's install is the one to judge.  Its checker holds
+     * the block, so it runs once the create's arrival installed it. */
+    arts_guid_t dn =
+        arts_db_create(&p, 64, ARTS_DB, ARTS_DB_PROP_NO_ACQUIRE, &xh);
+    blocks[nblocks++] = (uint64_t)dn;
+    uint64_t npv[5] = {(uint64_t)dn, GENERAL, 2u, 0u, (uint64_t)NULL_GUID};
+    arts_guid_t nhome = edt_on(check_other, r, 5, npv, 1, NULL_GUID, group);
+    arts_add_dependence(dn, nhome, 0, DB_MODE_RO);
   }
 
   /* Once every checker completed, each rank reaps its blocks. */
@@ -284,7 +298,7 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t fin = edt_on(finish, here, 0, NULL, 2, NULL_GUID, NULL_GUID);
   arts_add_dependence(reaped, fin, 0, DB_MODE_NULL);
   arts_add_dependence(setup_done, fin, 1, DB_MODE_NULL);
-  uint64_t rpv[3u + 2u + MAX_REMOTE];
+  uint64_t rpv[3u + 2u + 2u * MAX_REMOTE];
   rpv[0] = (uint64_t)reaped;
   rpv[1] = 0u;
   rpv[2] = nblocks;

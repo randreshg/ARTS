@@ -61,6 +61,7 @@
 #include "arts/edt_context.h" /* ctx tls */
 #include "arts/edt_queue.h"   /* the teardown's sweep of open records */
 #include "arts/event.h"       /* the teardown's channel view */
+#include "arts/gas/db_lease.h"
 #include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
@@ -113,10 +114,12 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   /* A hook's variable set where the hooks are not compiled would leave the
    * run unchanged, and the run would read as one that exercised the hook. */
   static const char *const hook_vars[] = {
-      "ARTS_SCHED_FUZZ", "ARTS_WRITE_COMPLETION_DELAY_MS", "ARTS_NET_MAX_MSG",
-      "ARTS_REGPOOL_FORCE_FULL_NODES", "ARTS_REQUEST_DELAY_MS",
-      "ARTS_NET_RDZV_CUT", "ARTS_NET_REFUSE_EP_CLOSE",
-      "ARTS_CACHE_DESTROY_ACK_HOLD"};
+      "ARTS_SCHED_FUZZ",          "ARTS_WRITE_COMPLETION_DELAY_MS",
+      "ARTS_NET_MAX_MSG",         "ARTS_REGPOOL_FORCE_FULL_NODES",
+      "ARTS_REQUEST_DELAY_MS",    "ARTS_NET_RDZV_CUT",
+      "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD",
+      "ARTS_DB_CREATE_HOLD",      "ARTS_DB_CREATE_RETURN_HOLD",
+      "ARTS_DB_NAME_BATCH_HOLD"};
   for (size_t i = 0; i < sizeof(hook_vars) / sizeof(hook_vars[0]); i++) {
     const char *v = getenv(hook_vars[i]);
     if (v != NULL && v[0] != '\0') {
@@ -189,9 +192,11 @@ void arts_runtime_node_init(struct arts_config_s *config) {
     /* A one-rank run brings no fabric up, so a fabric hook it asks for would
      * leave the run unchanged. */
     static const char *const fabric_hook_vars[] = {
-        "ARTS_NET_MAX_MSG", "ARTS_WRITE_COMPLETION_DELAY_MS",
-        "ARTS_REQUEST_DELAY_MS", "ARTS_NET_RDZV_CUT",
-        "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD"};
+        "ARTS_NET_MAX_MSG",         "ARTS_WRITE_COMPLETION_DELAY_MS",
+        "ARTS_REQUEST_DELAY_MS",    "ARTS_NET_RDZV_CUT",
+        "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD",
+        "ARTS_DB_CREATE_HOLD",      "ARTS_DB_CREATE_RETURN_HOLD",
+        "ARTS_DB_NAME_BATCH_HOLD"};
     for (size_t i = 0;
          i < sizeof(fabric_hook_vars) / sizeof(fabric_hook_vars[0]); i++) {
       const char *v = getenv(fabric_hook_vars[i]);
@@ -498,18 +503,22 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * when one stays, every route table is kept and the residue stays reachable
    * through them; the open records of its queue release their counts first
    * (runtime_sweep_keeps).  Before a coherent descriptor's install count goes,
-   * the sweep hands it to its arm's rows (arts_db_sweep_open_items). */
+   * the sweep hands it to its arm's rows (arts_db_sweep_open_items).  A home
+   * whose destroy round has begun is left in its slot, untouched: the
+   * retired-home walk below owns it whole, its slot's count included
+   * (arts_db_sweep_leaves). */
   uint64_t abandoned_edts = 0;
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) ||           \
     __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-  abandoned_edts =
-      arts_route_table_node_sweep(runtime_sweep_keeps, arts_db_sweep_detach);
+  abandoned_edts = arts_route_table_node_sweep(
+      arts_db_sweep_leaves, runtime_sweep_keeps, arts_db_sweep_detach);
 #endif
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   /* The homes retired with a destroy round or a home round still open, in
    * every teardown tree: once the close shut the writes out, each one's open
-   * rounds lose their counts; otherwise each stays with everything it holds,
-   * since a peer may still write. */
+   * rounds lose their counts, and a home whose destroy round is open leaves
+   * its route slot with the slot's count; otherwise each stays with
+   * everything it holds, its slot included, since a peer may still write. */
   {
     uint64_t ended = 0;
 #ifdef ARTS_DEBUG_DB_QUARANTINE
@@ -527,8 +536,11 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
   /* Every runtime thread has stopped outside a take or a give, and nothing
    * gives in the sweep or the walk above.  A GPU build's callback thread is
    * stopped by nobody and may reach the allocator, so there the names' oracle
-   * and frees are skipped. */
+   * and frees are skipped.  No create waits on a lease here: a worker asleep
+   * in a create never stops, and a run with a thread still running skips its
+   * teardown. */
   arts_db_names_teardown();
+  arts_db_lease_teardown();
 #endif
 
   /* Counter cleanup (reverse of arts_runtime_node_init allocation). */

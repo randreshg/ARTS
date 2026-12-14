@@ -571,7 +571,7 @@ static int run_e(void) {
     FAIL("E: a mirror slot's install_data recorded a home\n");
   }
   arts_shared_release(&hm);
-  (void)arts_route_table_sweep(mirror, NULL, NULL);
+  (void)arts_route_table_sweep(mirror, NULL, NULL, NULL);
   arts_route_table_delete(mirror);
 
   if (!arts_route_table_set_destroyed_if(g1, h1) ||
@@ -832,7 +832,7 @@ static int run_j(void) {
       !arts_route_table_live(holder, g)) {
     FAIL("J: the install into the swept table's slot failed\n");
   }
-  if (arts_route_table_sweep(table, NULL, NULL) != 0) {
+  if (arts_route_table_sweep(table, NULL, NULL, NULL) != 0) {
     FAIL("J: the sweep kept an object\n");
   }
   if (arts_route_table_live(holder, g)) {
@@ -892,7 +892,7 @@ static int run_k(void) {
       arts_shared_release(&mine); /* the install's count alone */
     }
   }
-  if (arts_route_table_sweep(table, k_keep, k_detach) != 1) {
+  if (arts_route_table_sweep(table, NULL, k_keep, k_detach) != 1) {
     FAIL("K: the sweep did not keep exactly the kept object\n");
   }
   if (k_bad != 0) {
@@ -912,7 +912,7 @@ static int run_k(void) {
   }
   atomic_store_explicit(&g_deletes, 0, memory_order_relaxed);
   k_frees_owed = 0;
-  if (arts_route_table_sweep(table, NULL, k_detach) != 0 || k_bad != 0 ||
+  if (arts_route_table_sweep(table, NULL, NULL, k_detach) != 0 || k_bad != 0 ||
       k_calls != 3 || k_seen[2] != K_KEPT || deletes() != 1) {
     FAIL("K: a second sweep did not hand over and free the kept object\n");
   }

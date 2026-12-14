@@ -80,12 +80,13 @@
 ///     under {VAL,INV}·HOME its first payload flight asks the home for one and
 ///     waits for the clear-to-send, which the shutdown may overtake;
 ///   - creators on the other ranks, each creating a block homed on rank 0,
-///     writing it and releasing it: where the create's answer carries a credit
-///     ({VAL,INV}·HOME, FLUSH) the release flies on it; elsewhere the create's
-///     hold has no landing in the home's copy, so a release that carries its
-///     payload to the home (EXCL·PURGE·HOME in rank memory) asks for one and
-///     returns, and its PUT and commit wait for the clear-to-send, which the
-///     shutdown may overtake.
+///     writing it and releasing it: where the home answers the create with the
+///     creator's first credit ({VAL,INV}·HOME, FLUSH, EXCL·PURGE·HOME in rank
+///     memory) a release that finds the credit flies on it, and one that comes
+///     before the answer asks the home for a landing and returns, its PUT and
+///     commit then waiting for the clear-to-send, which the shutdown may
+///     overtake; under INV·OWNER, where the home holds no buffer and answers
+///     no create, the release moves no bytes and joins its rank's round.
 /// Every write is ordered before the next write of its block, so the program
 /// is valid under CDAG as well.
 ///
@@ -97,9 +98,9 @@
 /// where the OCR model holds.
 ///
 /// With the argument "nocreate" the burst leaves the away creators out, so
-/// the end leaves no create homed on another rank pending, the one runtime
-/// call a worker still sleeps in: no thread of any rank is still in a runtime
-/// call when the end stops it.
+/// the end leaves no create homed on another rank waiting for a name, the one
+/// runtime call a worker still sleeps in: no thread of any rank is still in a
+/// runtime call when the end stops it.
 ///
 /// Correct behavior is every rank ending with status 0, a release still
 /// unanswered when the shutdown comes included.

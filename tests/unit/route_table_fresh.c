@@ -13,12 +13,16 @@
  *       the general reserver, released, publishes its own.
  *   (c) A fresh reservation of a GUID already published (the first slot of
  *       its window, which the walk meets before any free one): a Debug build
- *       ends the process with "already published" (checked in a forked
- *       child); a Release build returns the published slot.
+ *       ends the process (checked in a forked child); a Release build returns
+ *       the published slot.  For an event's key the error blames the runtime
+ *       ("is already published"); for a data block's name, whose reservation
+ *       a message of an earlier block can hold, it names the program's error:
+ *       a message sent after that block's destroy, or a second destroy.
  *   (d) Debug only: a general reservation of the same GUID is held after its
  *       claim, which the test sees before it starts the fresh reservation;
- *       the fresh reservation's check ends the process with "another
- *       reservation holds it" (in a forked child).
+ *       the fresh reservation's check ends the process, with "another
+ *       reservation holds it" for an event's key and the same program's-error
+ *       line for a data block's name (in a forked child).
  * Each child is forked before the test creates any thread, ends through
  * arts_abort's _exit and has its output forwarded to stderr.
  *
@@ -310,56 +314,66 @@ static void case_b(void) {
 
 /* ── (c), (d) ──────────────────────────────────────────────────────────── */
 
+/* An event's key: the fresh path's premise is the runtime's alone, so a
+ * second holder of it is the runtime's defect. */
+#define EVENT_KEY(n) ARTS_GUID_MAKE_FLAT(ARTS_GUID_EVENT, 0u, (n))
+
 #ifdef NDEBUG
-static void case_c_release(void) {
-  arts_guid_t k[1];
-  same_window(k, 1);
-  arts_route_item_t *s0 = window(k[0]);
+static void case_c_release(arts_guid_t key) {
   arts_route_item_t *first = NULL;
-  arts_route_table_reserve_or_lookup(k[0], &first);
-  CHECK(first == s0, "c: the general reservation is not in the first slot\n");
+  arts_route_table_reserve_or_lookup(key, &first);
+  CHECK(first == window(key), "c: the general reservation is not in the first "
+                              "slot\n");
   arts_route_item_t *got = NULL;
-  arts_route_table_reserve_fresh(k[0], &got);
-  CHECK(got == s0 && word(s0 + 1) == 0,
+  arts_route_table_reserve_fresh(key, &got);
+  CHECK(got == first && word(first + 1) == 0,
         "c: Release did not return the published slot\n");
 }
 #else
+static const char k_program_error[] =
+    "created on its home while a message for an earlier block of its name "
+    "waits there";
+static const char k_runtime_blame[] = "took the fresh path but";
+
+/* The key a child works on: a data block's name in its own window, or an
+ * event's key. */
+static arts_guid_t g_child_key;
+
 static void child_published(void) {
   table_init();
-  arts_guid_t k[1];
-  same_window(k, 1);
+  arts_guid_t key = g_child_key;
   arts_route_item_t *first = NULL;
-  arts_route_table_reserve_or_lookup(k[0], &first);
-  if (first != window(k[0])) {
+  arts_route_table_reserve_or_lookup(key, &first);
+  if (first != window(key)) {
     (void)fprintf(stderr, "child: the published slot is not the first\n");
     _exit(2);
   }
   arts_route_item_t *got = NULL;
-  arts_route_table_reserve_fresh(k[0], &got);
+  arts_route_table_reserve_fresh(key, &got);
   (void)fprintf(stderr, "child: the fresh reservation returned\n");
   _exit(3);
 }
 
 static void child_claimed(void) {
   table_init();
-  arts_guid_t k[1];
-  same_window(k, 1);
+  arts_guid_t key = g_child_key;
   gate_t gc;
   gate_init(&gc);
-  reserver_t c = {k[0], &gc, NULL, 0};
+  reserver_t c = {key, &gc, NULL, 0};
   pthread_create(&c.tid, NULL, reserve_body, &c);
-  if (!gate_await(&gc) || !ROUTE_KEY_IS_CLAIM(word(window(k[0])))) {
+  if (!gate_await(&gc) || !ROUTE_KEY_IS_CLAIM(word(window(key)))) {
     (void)fprintf(stderr, "child: the general claim was not seen\n");
     _exit(2);
   }
   arts_route_item_t *got = NULL;
-  arts_route_table_reserve_fresh(k[0], &got);
+  arts_route_table_reserve_fresh(key, &got);
   (void)fprintf(stderr, "child: the fresh reservation returned\n");
   _exit(3);
 }
 
-static const char *run_child(void (*body)(void), const char *want, char *out,
-                             size_t cap) {
+/* `want` must appear in the child's output and `unwant` must not. */
+static const char *run_child(void (*body)(void), const char *want,
+                             const char *unwant, char *out, size_t cap) {
   int fds[2];
   if (pipe(fds) != 0) {
     return "pipe failed";
@@ -397,7 +411,24 @@ static const char *run_child(void (*body)(void), const char *want, char *out,
   if (strstr(out, want) == NULL) {
     return "the child's error does not name the misuse";
   }
+  if (unwant != NULL && strstr(out, unwant) != NULL) {
+    return "the child's error blames the wrong party";
+  }
   return NULL;
+}
+
+/* One misuse, for a data block's name (the program's error) and for an event's
+ * key (the runtime's). */
+static void misuse(const char *tag, void (*body)(void),
+                   const char *runtime_says, char *out, size_t cap) {
+  arts_guid_t keys[1];
+  same_window(keys, 1);
+  g_child_key = keys[0];
+  const char *why = run_child(body, k_program_error, k_runtime_blame, out, cap);
+  CHECK(why == NULL, "%s, a data block's name: %s\n", tag, why);
+  g_child_key = EVENT_KEY(g_slot++);
+  why = run_child(body, runtime_says, k_program_error, out, cap);
+  CHECK(why == NULL, "%s, an event's key: %s\n", tag, why);
 }
 #endif
 
@@ -405,18 +436,17 @@ int main(void) {
 #ifndef NDEBUG
   /* The children first, while this process has no thread of its own. */
   static char out[8192];
-  const char *why =
-      run_child(child_published, "is already published", out, sizeof(out));
-  CHECK(why == NULL, "c: %s\n", why);
-  why = run_child(child_claimed, "another reservation holds it", out,
-                  sizeof(out));
-  CHECK(why == NULL, "d: %s\n", why);
+  misuse("c", child_published, "is already published", out, sizeof(out));
+  misuse("d", child_claimed, "another reservation holds it", out, sizeof(out));
 #endif
   table_init();
   case_a();
   case_b();
 #ifdef NDEBUG
-  case_c_release();
+  arts_guid_t keys[1];
+  same_window(keys, 1);
+  case_c_release(keys[0]);
+  case_c_release(EVENT_KEY(g_slot++));
 #endif
   table_fini();
   if (g_failed) {
@@ -424,6 +454,7 @@ int main(void) {
   }
   (void)printf("PASS route_table_fresh: the fresh walk passed claims and a "
                "held retire without waiting and took the first free word; a "
-               "fresh reservation of a named GUID is caught in Debug\n");
+               "fresh reservation of a named GUID is caught in Debug, as the "
+               "program's error for a data block's name\n");
   return 0;
 }

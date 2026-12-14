@@ -179,7 +179,7 @@ static void step_hook(arts_guid_t db, unsigned int step, uint64_t version,
                             &cache->pub_waiters.head, memory_order_acquire)
                       : NULL;
     if (k >= 2u || w == NULL || w->version != version || w->cut == NULL ||
-        &w->cut->q.waiter != w || w->cut->queued != 1u ||
+        &w->cut->q.waiter != w ||
         atomic_load_explicit(&g_edt_cb[k], memory_order_acquire) == NULL) {
       printf("FAIL: " HNAME ": a write half's record is not the waiter it "
              "pushed\n");

@@ -7,16 +7,21 @@
  * rank field is zero can equal a route-table marker, so the acquire and the
  * destroy end the run with a line naming the word before any table is
  * touched.  A word whose home is a rank of the run is sent to its home, where
- * a word that names no block there is a miss.  NULL_GUID names nothing and a
- * destroy of it warns and returns.
+ * a word that finds no block there is an early message of a block that may
+ * yet be created: the acquire or the destroy parks on the route slot of the
+ * word's start, the call returns, and nothing runs until a block is installed
+ * under that name, which this program never creates.  NULL_GUID names nothing
+ * and a destroy of it warns and returns.
  *
  * argv[1] names the shape, one per run:
  *   slot_value_ro <v>    an RO slot satisfied with the value v (1, 2, 42);
  *   slot_past_run_rw     an RW slot satisfied with the name of a block homed
  *                        on the first rank past the run;
- *   slot_event_home_rw   an RW slot satisfied with an event's GUID, homed here;
+ *   slot_event_home_rw   an RW slot satisfied with an event's GUID, homed here:
+ *                        the acquire parks, the EDT does not run;
  *   destroy_value        arts_db_destroy of the value 42;
- *   destroy_event_home   arts_db_destroy of an event's GUID, homed here;
+ *   destroy_event_home   arts_db_destroy of an event's GUID, homed here: the
+ *                        destroy parks and the call returns;
  *   destroy_null         arts_db_destroy(NULL_GUID): the run goes on;
  *   hold_null_slot_release, hold_null_slot_downgrade, hold_null_slot_publish
  *                        an EDT whose one RW slot holds NULL_GUID, which holds
@@ -27,15 +32,28 @@
  *                        as it was.
  * A shape the run ends on prints no pass line; an EDT body that runs, or a
  * destroy that returns, in such a shape prints FAIL: and the run ends.  The
- * shapes that go on print their pass line.
+ * shapes that go on print their pass line.  The two that park read the
+ * parked message through arts_ooo_debug_parked from an EDT that re-creates
+ * itself, within a bound, in a group (what a member creates joins it), and
+ * the run ends with status 0 from an EDT that waits for the group; the EDT
+ * whose acquire parks is created outside it.  The parked message and, in the
+ * acquire's shape, the admitted EDT are work the end leaves undone, which
+ * the teardown's count line reports (one parked message, and one admitted
+ * EDT in the acquire's shape), with no violation.
  */
 #include "arts.h"
 
 #include "arts/gas/guid.h"
+#include "arts/ooo.h"
+#include "arts/transport/protocol.h"
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#define PARK_BOUND_MS 20000L
 
 static void never_acquired(uint32_t paramc, const uint64_t *paramv,
                            uint32_t depc, arts_edt_dep_t depv[]) {
@@ -102,6 +120,103 @@ static void let_through(const char *shape) {
   arts_shutdown();
 }
 
+#ifdef ARTS_DEBUG_INJECTION
+/* Set by the poll that saw the message parked, read by the EDT that ends the
+ * run once the group completed. */
+static _Atomic(unsigned int) g_judged;
+
+static long now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* paramv: the start of the word, the engine kind (OOO_DB_ACQUIRE or
+ * OOO_DB_DESTROY), the clock at the first poll (0 before it), the shape's
+ * name. */
+static void watch_parked(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                         arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_guid_t word = (arts_guid_t)paramv[0];
+  ooo_kind_t kind = (ooo_kind_t)paramv[1];
+  uint64_t since = paramv[2] != 0u ? paramv[2] : (uint64_t)now_ms();
+  const char *shape = (const char *)paramv[3];
+  unsigned int parked = arts_ooo_debug_parked(word, kind, MSG_COUNT);
+  if (parked > 1u) {
+    arts_printf("FAIL: db_word_names_no_block %s: %u messages parked on the "
+                "one word\n",
+                shape, parked);
+    arts_shutdown();
+    return;
+  }
+  if (parked == 1u) {
+    atomic_store_explicit(&g_judged, 1u, memory_order_relaxed);
+    return;
+  }
+  if (now_ms() - (long)since > PARK_BOUND_MS) {
+    arts_printf("FAIL: db_word_names_no_block %s: window not reached: nothing "
+                "parked\n",
+                shape);
+    arts_shutdown();
+    return;
+  }
+  uint64_t pv[4] = {(uint64_t)word, (uint64_t)kind, since, paramv[3]};
+  arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+  h.rank = arts_get_current_rank();
+  (void)arts_edt_create(watch_parked, 4, pv, 0, &h);
+}
+
+/* Once every EDT of the group completed: the verdict and the end.  paramv:
+ * the shape's name. */
+static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                   arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  const char *shape = (const char *)paramv[0];
+  if (atomic_load_explicit(&g_judged, memory_order_relaxed) == 0u) {
+    arts_printf("FAIL: db_word_names_no_block %s: every EDT completed before "
+                "the poll's verdict\n",
+                shape);
+  } else {
+    arts_printf("PASS: db_word_names_no_block %s\n", shape);
+  }
+  arts_shutdown();
+}
+#endif
+
+/* The message `kind` names `word`, whose start is the name at its home that
+ * the message parks on and no install of this program will ever drain: the run
+ * ends once it is seen parked.  main_edt belongs to no group, so the EDT
+ * whose acquire parks, which main_edt creates, is outside the group opened
+ * here. */
+static void expect_parked(arts_guid_t word, ooo_kind_t kind,
+                          const char *shape) {
+#ifdef ARTS_DEBUG_INJECTION
+  uint64_t pv[4] = {(uint64_t)arts_db_start(word), (uint64_t)kind, 0u,
+                    (uint64_t)shape};
+  arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+  h.rank = arts_get_current_rank();
+  arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+  arts_guid_t group = arts_event_create(&gh);
+  arts_edt_hint_t wh = h;
+  wh.group = group;
+  (void)arts_edt_create(watch_parked, 4, pv, 0, &wh);
+  uint64_t fpv[1] = {(uint64_t)shape};
+  arts_guid_t f = arts_edt_create(finish, 1, fpv, 1, &h);
+  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+#else
+  (void)word;
+  (void)kind;
+  arts_printf("FAIL: db_word_names_no_block: %s needs the injection hooks\n",
+              shape);
+  arts_shutdown();
+#endif
+}
+
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -117,13 +232,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     satisfy_one_slot(arts_db_name_make(arts_get_total_ranks(), 1, 1),
                      DB_MODE_RW);
   } else if (strcmp(shape, "slot_event_home_rw") == 0) {
-    satisfy_one_slot(arts_event_create(NULL), DB_MODE_RW);
+    arts_guid_t ev = arts_event_create(NULL);
+    satisfy_one_slot(ev, DB_MODE_RW);
+    expect_parked(ev, OOO_DB_ACQUIRE, "slot_event_home_rw");
   } else if (strcmp(shape, "destroy_value") == 0) {
     arts_db_destroy((arts_guid_t)42);
     let_through(shape);
   } else if (strcmp(shape, "destroy_event_home") == 0) {
-    arts_db_destroy(arts_event_create(NULL));
-    let_through(shape);
+    arts_guid_t ev = arts_event_create(NULL);
+    arts_db_destroy(ev);
+    expect_parked(ev, OOO_DB_DESTROY, "destroy_event_home");
   } else if (strcmp(shape, "hold_null_slot_release") == 0) {
     hold_null_slot(HOLD_RELEASE);
   } else if (strcmp(shape, "hold_null_slot_downgrade") == 0) {

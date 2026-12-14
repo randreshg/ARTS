@@ -474,44 +474,55 @@ this rule means for each retention of EXCL:
   write turn moving the DB to another node waits for that reader's release is
   held behind that turn.
 
-No write request can trail a legal destroy: its writers are still parked
-until its grant, and a destroy issued while an acquire is pending is a
-program error.  Nor can a fetch on FLUSH, whose one acquirer is.  On VAL, on
-INV and on EXCL a read request can: a read request whose readers the arrival
-of the node's write permission served is still out, with nobody parked on it,
-and stays out until its own answer closes it; the node's answer to the destroy
+No write request can trail a legal destroy: its writers are still parked until
+its grant, and a destroy issued while an acquire is pending is a program
+error.  Nor can a fetch on FLUSH, whose one acquirer is.  On VAL, on INV and
+on EXCL a read request can: a read request whose readers the arrival of the
+node's write permission served is still out, with nobody parked on it, and
+stays out until its own answer closes it; the node's answer to the destroy
 waits for that close.  Under INV with ``OWNER`` a read request can also be one
-the home holds,
-when a holder returned it after it shipped the write right: it waits at the
-home for the confirmation of the shipment under way.  The node's answer to the
-destroy waits for it as for any such request, so the destroy's round ends only
-after the read was answered, and none is held when the round ends.  Under EXCL
-with ``RETAIN`` a read request can also be one the home holds through a write
-phase, or one an owner holds until its writers release: the destroy answers
-the first and, at a notified owner, the second (below), and the node's answer
-to the destroy waits for it as for any such request.
-On VAL, INV and EXCL a read request that reaches the home after the retire
-(the home node's own request included), or a hop of one the home took in
-(under ``OWNER`` a redirect, on INV a holder's bounce, on EXCL·RETAIN the
-home's forward to the owner) that finds the DB torn down is answered with a
-message that names the block, and the requester judges it.  Under EXCL·PURGE
-the block is also torn down, before the retire, once the destroy has marked
-the home's lock word and nothing is counted on it: a read request that reaches
-the word then is answered the same way.  Under EXCL·RETAIN the destroy marks
-the word before anything is retired, and the home stays installed until the
-word's counts have been answered (below): a read request that reaches the
-marked word is answered the same way, whatever the word counts.  A request
-that readers are parked on, which only a program outside the destroy contract
-produces, ends the run there, with an error naming the block.  A request that
-nobody is parked on, which a legal destroy leaves on VAL, on INV and on EXCL
-as above, is closed with no error, and the node's answer to the destroy
-follows.  Every other request or hop of the three arms that finds no block
-ends the run at the rank that meets it, with an error naming the block, as a
-write request does and, under EXCL·RETAIN, a forward of a migration to the
-owner.  A write request that reaches the home's lock word once the destroy has
+the home holds, when a holder returned it after it shipped the write right: it
+waits at the home for the confirmation of the shipment under way.  The node's
+answer to the destroy waits for it as for any such request, so the destroy's
+round ends only after the read was answered, and none is held when the round
+ends.  Under EXCL with ``RETAIN`` a read request can also be one the home
+holds through a write phase, or one an owner holds until its writers release:
+the destroy answers the first and, at a notified owner, the second (below),
+and the node's answer to the destroy waits for it as for any such request.  On
+VAL, INV and EXCL a read request that reaches the home after the retire (the
+home node's own request included), or a hop of one the home took in (under
+``OWNER`` a redirect, on INV a holder's bounce, on EXCL·RETAIN the home's
+forward to the owner) that finds the DB retired is answered with a message
+that names the block, and the requester judges it.  The retire marks the block
+with a tag that names no key, so no lookup finds it, but the block stays in
+its route slot until the round ends, and a read request that reaches the home
+in that window finds it there, retired; one from another rank that reaches the
+home after the round has ended finds no block and waits there like any other
+message (see below); a legal program sends none, since the node's answer to
+the destroy, on which the round waits, follows the close of its read request.
+Under EXCL·PURGE the block is also torn down, before the retire, once the
+destroy has marked the home's lock word and nothing is counted on it: a read
+request that reaches the word then is answered the same way.  Under
+EXCL·RETAIN the destroy marks the word before anything is retired, and the
+home stays installed until the word's counts have been answered (below): a
+read request that reaches the marked word is answered the same way, whatever
+the word counts.  A request that readers are parked on, which only a program
+outside the destroy contract produces, ends the run there, with an error
+naming the block.  A request that nobody is parked on, which a legal destroy
+leaves on VAL, on INV and on EXCL as above, is closed with no error, and the
+node's answer to the destroy follows.  Every other request or hop of the three
+arms that finds no block at a rank other than the block's home ends the run at
+the rank that meets it, with an error naming the block, as a write request
+does and, under EXCL·RETAIN, a forward of a migration to the owner.  At the
+block's home a request or hop that finds no block waits instead: for the
+install of the block when it reached the home before the block's create did,
+or, once the block is retired, for the round's end, which sends it on by the
+name, and then for the next block installed under the name or the end of the
+run.  A write request that reaches the home's lock word once the destroy has
 marked it is refused and answered nothing under EXCL·PURGE, once nothing is
 counted on the word, and ends the run under EXCL·RETAIN, whatever the word
-counts; one that arrives after the retire finds no block and ends the run.
+counts; one that arrives after the retire finds no block and waits at the
+home.
 
 Every arm answers a destroy the same way.  The home owes one answer round,
 which one destroy of the block begins: the begin is one atomic step on the
@@ -520,26 +531,30 @@ open or ended, so a second destroy never opens a round again and charges no
 unit.  The frame that wins the begin takes one count of its descriptor for the
 round, owes one unit for its own frame (under EXCL·RETAIN one more, for the
 retire) and charges one unit for each remote rank it notifies before it sends
-that rank its notice.  The home's route slot is returned by a step of its own,
-the retire, and where that step falls depends on the arm.  Under VAL, INV and
-FLUSH the destroy's frame begins the round, retires the home and then
-notifies, in that order.  Under EXCL·PURGE the frame that reaches the marked
-word's zero edge, the destroy or the last release, does the same three in the
-same order.  Under EXCL·RETAIN the destroy's frame begins the round first,
-before the mark and before any notice, and the retire is the step that empties
-the marked word, which can fall while that frame is still sending its notices.
-The notice carries the home's token, which only the home interprets; each
-notified rank echoes it in one answer, whether its lookup of the block hit or
-missed, and the answer, or the frame's own last step, consumes one unit.  The
-unit that takes the owed units to zero ends the round and drops its descriptor
-count, and no step that leaves them above zero touches the descriptor again;
-the begin stays spent once the round has ended.  The round's
-count is independent of the arm's other counted items (an invalidation
-round's acknowledgments, a baton, or on VAL and INV a write grant's
-confirmation), which keep their own counts and can end before or after it.
-Under EXCL·RETAIN the retire's unit is consumed by the step that retires the
-home, which waits for what the lock word still counts: the round ends after
-every migration's confirmation and every read grant's return.
+that rank its notice.  The home's retire is a step of its own: it marks the
+block with a tag that names no key, so no lookup finds the block and no handle
+of it is live, and the block stays the value of its route slot until the round
+ends; where the step falls depends on the arm.  Under VAL, INV and FLUSH the
+destroy's frame begins the round, retires the home and then notifies, in that
+order.  Under EXCL·PURGE the frame that reaches the marked word's zero edge,
+the destroy or the last release, does the same three in the same order.  Under
+EXCL·RETAIN the destroy's frame begins the round first, before the mark and
+before any notice, and the retire is the step that empties the marked word,
+which can fall while that frame is still sending its notices.  The notice
+carries the home's token, which only the home interprets; each notified rank
+echoes it in one answer, whether its lookup of the block hit or missed, and
+the answer, or the frame's own last step, consumes one unit.  The unit that
+takes the owed units to zero ends the round: it takes the block out of its
+route slot, sends on what waits on the slot by the block's name, drops its
+descriptor count and gives the block's name back, in that order, and no step
+that leaves them above zero touches the descriptor again; the begin stays
+spent once the round has ended.  The round's count is independent of the arm's
+other counted items (an invalidation round's acknowledgments, a baton, or on
+VAL and INV a write grant's confirmation), which keep their own counts and can
+end before or after it.  Under EXCL·RETAIN the retire's unit is consumed by
+the step that retires the home, which waits for what the lock word still
+counts: the round ends after every migration's confirmation and every read
+grant's return.
 
 Under EXCL·RETAIN the home's lock word counts what the home still owes: ``w``,
 each write request whose migration the new owner has not yet confirmed, and
@@ -551,15 +566,15 @@ the home stays installed, still found by name, until every count has been
 answered: the step that takes the marked word to zero counts (a confirmation,
 a return, the cancel of a read grant that a notified node's answer or the
 home's own step reports, the answer GONE of a read request the home held, or
-the destroy's own frame when the mark found none counted) returns the home's
-route slot and consumes the round's retire unit, so a confirmation or a return
-that trails the destroy still finds the home.  The marked word counts no
+the destroy's own frame when the mark found none counted) retires the home and
+consumes the round's retire unit, so a confirmation or a return that trails the
+destroy still finds the home.  The marked word counts no
 request that reaches it.  A read request that reaches it is answered GONE, and
 so is each read request the home counted before the mark and holds through a
 write phase, with its count taken from ``r`` in the step before the answer.
 A write request that reaches the marked word ends the run, and so does a
-second destroy of the block, at its own begin of the round, before it reaches
-the word.
+second destroy of the block that finds the home live, at its own begin of the
+round, before it reaches the word.
 
 The destroy closes each read grant counted in ``r`` once, by that return or by
 its notice's cancel: the node that holds the grant with its return still owed
@@ -892,16 +907,18 @@ and returns the grant, making the home canonical; the next turn re-requests
 and re-fetches. The call does not wait for the home. A hold whose grant named
 a landing in the home's copy PUTs the payload there and sends the commit that
 returns the grant; a hold that never received a grant (the turn a create on
-another node than the home seeds) has no landing, so the call announces the
-release, and the payload and the commit follow the home's answer, which names
-one. The home counts the releasing node's turn until the commit has arrived
-and its payload has landed, and admits no other access to the block, its own
-node's included, before then. Where the payload rests in a CXL store the
-release flushes the turn's bytes to the store before the right leaves
-(:ref:`cxl_edge_flushes`) and sends no payload. Under ``RETAIN`` a release with
-nothing pending sends nothing: the home stays a pure directory naming the
-holder (callback-locking style — it recalls the grant when another node
-asks), and a second local write turn costs no traffic.
+another node than the home seeds) has a landing in the home's copy only when
+the home's answer to the create has brought one (it carries the home's buffer
+as the creator's first credit, and nothing waits for it), so a call that finds
+none announces the release, and the payload and the commit follow the home's
+answer, which names one. The home counts the releasing node's turn until the
+commit has arrived and its payload has landed, and admits no other access to
+the block, its own node's included, before then. Where the payload rests in a
+CXL store the release flushes the turn's bytes to the store before the right
+leaves (:ref:`cxl_edge_flushes`) and sends no payload. Under ``RETAIN`` a
+release with nothing pending sends nothing: the home stays a pure directory
+naming the holder (callback-locking style — it recalls the grant when another
+node asks), and a second local write turn costs no traffic.
 
 A downgraded hold is a reader of its node's write turn: the downgrade
 counts the EDT as a reader of the turn before its write release, and
@@ -970,11 +987,13 @@ A write-back writes through a credential for the home's line that its rank
 holds, which the home's ACK of the previous write-back refills.  A write-back
 that finds no credit first sends the home an announce and does not wait for the
 home's CTS, which always carries one: the PUT and the commit follow it.  The
-announce's sender holds the block, so its home is installed, and a home that
-cannot name its line ends the run rather than answer without a credit.  A
-write-back whose CTS arrives with no credit is a runtime defect and ends the
-run.  An ACK whose refill is 0 (a home not live, or a line it cannot name)
-leaves no credit, so the rank's next write-back sends the announce.
+announce's sender holds the block, so its home has installed it or, when the
+create that made the block has not yet arrived there, holds the announce until
+it does, and a home that cannot name its line ends the run rather than answer
+without a credit.  A write-back whose CTS arrives with no credit is a runtime
+defect and ends the run.  An ACK whose refill is 0 (a home not live, or a line
+it cannot name) leaves no credit, so the rank's next write-back sends the
+announce.
 
 No worker waits for the home during a write-back: the call sends the PUT and
 the commit, or the announce when the rank holds no credit, and returns without

@@ -368,8 +368,8 @@ void arts_handler_db_snapshot_request(void *item_v, void *args_v) {
 /* The home's PUBLISH body, on the home db_s the dispatcher resolved or a
  * self-send's count holds, held across this call (cache is its FIRST member).
  * A PUBLISH carries no payload: the bytes travel one-sided into the stable
- * buffer.  Its releaser holds the block, whose home installed it before any
- * rank learned its name, so it finds the block installed.
+ * buffer.  Its releaser holds the block, so it finds the block installed,
+ * or, sent by the creator before its create arrived, parks until it is.
  *
  * ACK-exactly-once: the body answers each leg once — the announce with its
  * PUBLISH_CTS, every other leg with its PUBLISH_ACK.  It stamps the version

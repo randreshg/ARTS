@@ -284,14 +284,16 @@ share factors the diagonal-tile tasks land on a strict subset of the ranks
 dominate the balance.
 
 **What the DB plane costs up front.** Homing every tile away from its creator
-turns all `t(t+1)/2` = 25,200 tile creates into *remote* creates, each a round
-trip to the tile's home that sleeps the creating worker until the home's answer
-arrives, issued serially from `mainEdt` on rank 0. That is the whole preamble term, on every
-arm:
+turns all `t(t+1)/2` = 25,200 tile creates into *remote* creates, each of
+which takes the tile's name from rank 0's supply of that home's names and sends
+the home one message, `MSG_DB_CREATE`, without waiting for an answer (the
+creating worker waits only where the supply is empty, for the home's batch of
+names), issued serially from `mainEdt` on rank 0. That is the whole preamble
+term, on every arm:
 
 | term | {VAL,INV}·HOME arms | {VAL,INV}·OWNER arms |
 |---|---|---|
-| remote create round trips (`MSG_DB_CREATE` + `MSG_DB_CREATE_RETURN`) | 25,200 | 25,200 |
+| remote creates (`MSG_DB_CREATE`; no answer, no tile held) | 25,200 | 25,200 |
 | creator-side publish payload | none | none |
 
 There is no payload term because the creating task never holds a tile: the

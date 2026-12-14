@@ -148,9 +148,11 @@ DataBlock Lifecycle — Time
      - Wall time of ``arts_db_create()`` on the creating thread:
        placement, then, for a block homed on the creating rank, name issue,
        descriptor and payload allocation and the install; for a block homed
-       on another rank, the request, the wait for the home's answer and the
-       creator's descriptor and payload allocation and install (the home
-       issues the name and installs the block).  No payload is copied: a
+       on another rank, taking the name from the rank's supply of that home's
+       names (a create that finds the supply empty also waits for the home's
+       batch of names), the creator's descriptor and payload allocation and
+       install, and the send of the message that names the block (the home
+       installs the block when the message arrives).  No payload is copied: a
        created block's payload is uninitialized.
 
 DataBlock Lifecycle — Count
@@ -176,6 +178,11 @@ a write acquisition of its own.
    * - ``NUM_DB_CREATE_NO_ACQUIRE``
      - The creates ``NUM_DB_CREATE`` counts that passed
        ``ARTS_DB_PROP_NO_ACQUIRE`` (no creator hold).
+   * - ``NUM_DB_NAME_REFILL``
+     - Requests for names this rank sent another rank's home, one per
+       request: each refill of its supply of that home's names of a size
+       class, sent ahead once the supply runs low and when a create finds it
+       empty and no request is out.
    * - ``NUM_DB_DESTROY``
      - ``arts_db_destroy()`` calls on a DataBlock GUID, counted on the
        calling rank.
@@ -411,7 +418,11 @@ Out-of-Order
    * - ``NUM_OO_ENQUEUE``
      - Number of pushes onto a route slot's OoO list, one per park or re-
        park of a payload: a non-create operation whose target is not
-       installed, or a create whose GUID is still occupied.
+       installed (at a data block's home, a message, an acquisition or a
+       destroy that finds no live block: before the create's message
+       installed it, from its retire to its destroy round's end for anything
+       but a read request, and after the round), or a create whose GUID is
+       still occupied.
    * - ``NUM_ROUTE_PROBE``
      - Route-table probes: one per key search (every pass of a retry loop
        counts) and one per fresh-GUID reservation (a reservation's claim and
@@ -602,9 +613,11 @@ Destroy Meeting a Read Request
 On the validation, invalidation and exclusion arms a read request, or a hop
 of one, that finds no block is answered ``GONE`` and judged at the requester
 (on the exclusion arm so is one that finds the block's lock word at its home
-torn down, under ``PURGE``, or marked, under ``RETAIN``), and a rank told of a
-block's destroy while its read request for that block is out answers only once
-that request has closed.
+torn down, under ``PURGE``, or marked, under ``RETAIN``; at the block's home
+a destroyed block is found retired from its retire to its destroy round's
+end, and a read request that reaches the home after the round waits there
+instead), and a rank told of a block's destroy while its read request for
+that block is out answers only once that request has closed.
 
 .. list-table::
    :header-rows: 1
@@ -614,8 +627,10 @@ that request has closed.
      - Description
    * - ``NUM_DB_GONE``
      - ``GONE`` answers this rank sent, one per read request or hop of one
-       that found no block here or, on the exclusion arm, the block's lock
-       word torn down or marked (one to this rank's own request included).
+       that found no block here (a destroyed block's home counts as one from
+       its retire to its destroy round's end) or, on the exclusion arm, the
+       block's lock word torn down or marked (one to this rank's own request
+       included).
    * - ``NUM_DB_NOTICE_DEFERRED``
      - Destroy answers this rank deferred to the close of its read request
        out at the time; under the ``OWNER`` read source the home rank's own

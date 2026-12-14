@@ -12,9 +12,10 @@
  * The round's own source is compiled in (its begin, charge and finish, the
  * answer's body, the settle counts and, where the tree keeps one, the
  * retired-home registry), with the control block's.  A frame begins the
- * round, then retires the home, the route table's single flight on one
- * descriptor.  A home's deleter does what a full home's destructor does for
- * the registry, then fills the descriptor.
+ * round, then retires the home, which marks it with its window tag and leaves
+ * it in its route slot; the round's end takes it out (a stub: the install's
+ * reference leaves there).  A home's deleter does what a full home's destructor
+ * does for the registry, then fills the descriptor.
  *
  * Rendezvous.  The frame thread starts a round with two notices, consumes its
  * own unit and lets go of the descriptor, so the round's count is the only
@@ -183,21 +184,26 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 }
 #endif
 
-/* The route table's single flight on one descriptor: the control block it is
- * handed holds the block its key names; the first retire clears the control
- * block's tag and drops the install's reference. */
-bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
+/* The route slot's removal at the round's end: the control block it is
+ * handed holds the block its key names, retired (its window tag); the
+ * install's reference, which the test's stands for, leaves with it.  The
+ * teardown's take is not reached: every round here ends. */
+bool arts_route_table_set_destroyed_if(arts_guid_t key, arts_shared_ptr_t cb) {
   const struct arts_db_s *db = (const struct arts_db_s *)arts_shared_get(cb);
   if (db == NULL || db->cache.db_guid != key) {
-    fail("a retire of another object than the block its key names");
+    fail("a removal of another object than the block its key names");
   }
-  if (arts_shared_tag(cb) != (uint64_t)key) {
-    return false;
+  if (arts_shared_tag(cb) != arts_route_window_tag(key)) {
+    fail("a home left its route slot before its retire");
   }
-  arts_shared_set_tag(cb, 0u);
   arts_shared_ptr_t r = cb;
   arts_shared_release(&r);
   return true;
+}
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
+  (void)cb;
+  fail("the teardown's take reached");
+  return false;
 }
 
 /* Thread ids.  A frame thread lists the homes whose round it started on its

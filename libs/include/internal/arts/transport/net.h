@@ -127,21 +127,36 @@ void arts_net_held_edt_returned(void);
 #define arts_net_held_edt_returned() ((void)0)
 #endif
 
-/* ARTS_CACHE_DESTROY_ACK_HOLD=1 (an ARTS_DEBUG_INJECTION hook): every
- * CACHE_DESTROY_ACK this rank sends is copied and held instead of sent, until
- * the rank's hold is opened; any other non-empty value is refused.  Its two
- * test entries, which read 0 and do nothing while the hook is off:
- *   arts_net_destroy_acks_held()     — the answers this rank has held so far
- *       (monotone).  A caller that reads n is ordered after n holds, each
- *       made by a notice's handler after that handler retired the rank's
- *       copy, if it had one.
- *   arts_net_destroy_ack_hold_open() — opens this rank's hold for good: the
- *       held answers leave in the order they were held, each through the send
- *       gate, and every later answer leaves at once.  A second open does
- *       nothing.  Never called by the thread that owns the rank's end. */
+/* The sender-side holds (ARTS_DEBUG_INJECTION hooks), one per message type,
+ * each turned on by its variable set to 1 (any other non-empty value is
+ * refused): every message of the type this rank sends is copied and held,
+ * after the send gate's check and before the send is counted, instead of
+ * sent, until the rank's hold of the type is opened.
+ *   ARTS_CACHE_DESTROY_ACK_HOLD — each CACHE_DESTROY_ACK; a reader of n is
+ *       ordered after n holds, each made by a notice's handler after that
+ *       handler retired the rank's copy, if it had one.
+ *   ARTS_DB_CREATE_HOLD — each MSG_DB_CREATE: the create returns at once,
+ *       and the home's arrival runs when the copy leaves.
+ *   ARTS_DB_CREATE_RETURN_HOLD — each credit answer of a create, sent after
+ *       the arrival's install and drain: a reader of n is ordered after n
+ *       arrivals' installs and drains.
+ *   ARTS_DB_NAME_BATCH_HOLD — each refill answer, sent after its names were
+ *       counted against the asking rank.
+ * Each hold's two test entries read 0 and do nothing while it is off: the
+ * count (`..._held`, monotone, an acquire load ordered after the pushes it
+ * counts) and the open (`..._hold_open`), which is one-way: the held
+ * messages leave in the order they were held, each through the send gate,
+ * every later message of the type leaves at once, and a second open does
+ * nothing.  Never called by the thread that owns the rank's end. */
 #ifdef ARTS_DEBUG_INJECTION
 uint64_t arts_net_destroy_acks_held(void);
 void arts_net_destroy_ack_hold_open(void);
+uint64_t arts_net_db_creates_held(void);
+void arts_net_db_create_hold_open(void);
+uint64_t arts_net_db_create_returns_held(void);
+void arts_net_db_create_return_hold_open(void);
+uint64_t arts_net_db_name_batches_held(void);
+void arts_net_db_name_batch_hold_open(void);
 #endif
 void arts_transport_send_payload_async_free(int rank, char *message,
                                             unsigned int length, char *payload,

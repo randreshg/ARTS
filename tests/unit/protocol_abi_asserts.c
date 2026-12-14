@@ -25,8 +25,8 @@
  * which echoes one, whose cookie no EXCL build carries, the destroy notice's
  * answer, which carries the read
  * grants the notice cancelled under EXCL·RETAIN alone, and the create's
- * answer, which carries the creator's credit on the cells whose home mints
- * one.  One is frozen per build: the create's request, which carries the
+ * credit answer, which carries the creator's credit on the cells whose home
+ * mints one.  One is frozen per build: the create, which carries the
  * block's CXL slot in a CXL build.  The protocol-gated structs differ in
  * presence: the
  * ARTS_VALIDITY_EXCL block, the ARTS_RETENTION_RETAIN subset nested inside
@@ -142,8 +142,10 @@ _Static_assert(MSG_DB_CACHE_DESTROY_ACK == 45,
 _Static_assert(MSG_EVENT_TRY_DEPENDENCE == 46,
                "ordinal MSG_EVENT_TRY_DEPENDENCE drifted");
 _Static_assert(MSG_DB_GONE == 47, "ordinal MSG_DB_GONE drifted");
-_Static_assert(MSG_COUNT == 48,
-               "MSG_COUNT drifted (wire-compat: must be 48 in all configs)");
+_Static_assert(MSG_DB_NAME_REFILL == 48, "ordinal MSG_DB_NAME_REFILL drifted");
+_Static_assert(MSG_DB_NAME_BATCH == 49, "ordinal MSG_DB_NAME_BATCH drifted");
+_Static_assert(MSG_COUNT == 50,
+               "MSG_COUNT drifted (wire-compat: must be 50 in all configs)");
 
 /* ===== (1b) the bootstrap address frame is wire too, and its header
  * transfer's size is computed from offsetof(addr) on BOTH sides of the
@@ -416,15 +418,14 @@ _Static_assert(sizeof(struct arts_msg_inv_redirect_packet_s) == 72,
 _Static_assert(offsetof(struct arts_msg_inv_redirect_packet_s, token) == 64,
                "inv_redirect token drifted");
 #endif
-/* The create's answer: the name, and on the cells whose home mints the
- * creator's credit, the credit's three words. */
-_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s, cut) == 16,
-               "db_create_return cut drifted");
+/* The create's credit answer: the token echoed, the name, and on the cells
+ * whose home mints the creator's credit, the credit's three words. */
+_Static_assert(offsetof(struct arts_msg_db_create_return_packet_s, token) == 16,
+               "db_create_return token drifted");
 _Static_assert(offsetof(struct arts_msg_db_create_return_packet_s, db_guid) ==
                    24,
                "db_create_return db_guid drifted");
-#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
-    defined(ARTS_VALIDITY_FLUSH)
+#if ARTS_DB_CREATE_ANSWERS
 _Static_assert(sizeof(struct arts_msg_db_create_return_packet_s) == 56,
                "db_create_return sizeof drifted (credit cell)");
 _Static_assert(offsetof(struct arts_msg_db_create_return_packet_s,
@@ -440,28 +441,42 @@ _Static_assert(offsetof(struct arts_msg_db_create_return_packet_s,
 _Static_assert(sizeof(struct arts_msg_db_create_return_packet_s) == 32,
                "db_create_return sizeof drifted (no-credit cell)");
 #endif
-/* The create's request. */
-_Static_assert(offsetof(struct arts_msg_db_create_packet_s, cut) == 16,
-               "db_create cut drifted");
+/* The create: the name the creator took, its size, the creator's token. */
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, db_guid) == 16,
+               "db_create db_guid drifted");
 _Static_assert(offsetof(struct arts_msg_db_create_packet_s, db_size) == 24,
                "db_create db_size drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, token) == 32,
+               "db_create token drifted");
 #ifdef ARTS_USE_CXL
-_Static_assert(sizeof(struct arts_msg_db_create_packet_s) == 48,
+_Static_assert(sizeof(struct arts_msg_db_create_packet_s) == 56,
                "db_create sizeof drifted (CXL build)");
-_Static_assert(offsetof(struct arts_msg_db_create_packet_s, cxl_addr) == 32,
-               "db_create's CXL slot must follow db_size");
-_Static_assert(offsetof(struct arts_msg_db_create_packet_s, flags) == 40,
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, cxl_addr) == 40,
+               "db_create's CXL slot must follow token");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, flags) == 48,
                "db_create flags drifted (CXL build)");
-_Static_assert(offsetof(struct arts_msg_db_create_packet_s, pad) == 42,
-               "db_create pad drifted (CXL build)");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, source) == 50,
+               "db_create source drifted (CXL build)");
 #else
-_Static_assert(sizeof(struct arts_msg_db_create_packet_s) == 40,
+_Static_assert(sizeof(struct arts_msg_db_create_packet_s) == 48,
                "db_create sizeof drifted");
-_Static_assert(offsetof(struct arts_msg_db_create_packet_s, flags) == 32,
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, flags) == 40,
                "db_create flags drifted");
-_Static_assert(offsetof(struct arts_msg_db_create_packet_s, pad) == 34,
-               "db_create pad drifted");
+_Static_assert(offsetof(struct arts_msg_db_create_packet_s, source) == 42,
+               "db_create source drifted");
 #endif
+/* A lease's refill and its batch. */
+_Static_assert(sizeof(struct arts_msg_name_refill_packet_s) == 32,
+               "name_refill sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_name_refill_packet_s, waiting_edt) ==
+                   16,
+               "name_refill waiting_edt drifted");
+_Static_assert(offsetof(struct arts_msg_name_refill_packet_s, cls) == 24,
+               "name_refill cls drifted");
+_Static_assert(sizeof(struct arts_msg_name_batch_packet_s) == 24,
+               "name_batch sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_name_batch_packet_s, count) == 18,
+               "name_batch count drifted");
 _Static_assert(sizeof(struct arts_msg_destroy_packet_s) == 24,
                "destroy sizeof drifted");
 /* The home's destroy round: the notice and its answer carry the block and

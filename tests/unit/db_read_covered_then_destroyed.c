@@ -89,8 +89,33 @@
  * covered request is out at the end on a live descriptor, which rank 1's
  * teardown walk must accept.
  *
- * Arguments: [gone|answer|rejoin|recover|end|live] [bound ms] (gone,
- * 20000).  Needs two ranks.
+ * remote: gone on a block whose home installed it at the arrival of another
+ * rank's create.  Rank 1 creates B homed on rank 0, taking no hold, so rank 1
+ * holds nothing of it; a writer X {B: RW} on rank 0 fills it, and B's name
+ * reaches the rest of the mode through X's completion.  Then as gone, with
+ * the creating EDT and the EDT X's completion readies counted by the end's
+ * latch too.
+ *
+ * park: a read request that reaches B's home before B's create waits there,
+ * parked on B's name, and the create's arrival runs it on the block it
+ * installs.  Run with ARTS_DB_CREATE_HOLD=1 instead of the request hold:
+ * rank 1 creates B homed on rank 0, taking no hold, in the run's only create
+ * homed on another rank, and its MSG_DB_CREATE is held at rank 1.  R on rank
+ * 1, which holds nothing of B, opens a read request that parks at the home.
+ * An EDT on rank 0 re-creates itself until that request is the one node
+ * parked on B's name (arts_ooo_debug_parked), failing the run at once on any
+ * other node, or with "window not reached" at the bound, and then satisfies
+ * an event whose dependent EDT, on rank 1, opens the hold and satisfies the
+ * event W and the destroyer wait for, so nothing else of B parks first.  R is
+ * served once, by its request's answer or by W's permission, whichever
+ * reaches rank 1 first (its bytes are unspecified: B takes no hold and no
+ * writer precedes R); once R and W completed, rank 0 destroys B, and a
+ * checker on rank 1 requires the request closed and, with the landing count,
+ * no landing left, and the destroyer, with the landing count, its one round
+ * ended.  The end follows every EDT's completion.
+ *
+ * Arguments: [gone|answer|rejoin|recover|end|live|remote|park] [bound ms]
+ * (gone, 20000).  Needs two ranks.
  */
 
 #include <stdatomic.h>
@@ -104,6 +129,9 @@
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/coherence.h"
 #include "arts/gas/route_table.h"
+#include "arts/ooo.h"
+#include "arts/transport/net.h"
+#include "arts/transport/protocol.h"
 #include "../test_failure_status.h"
 
 #define HOME_RANK 0u
@@ -117,10 +145,12 @@ enum {
   MODE_RECOVER,
   MODE_END,
   MODE_LIVE,
+  MODE_REMOTE,
+  MODE_PARK,
   MODES
 };
-static const char *const g_mode_names[MODES] = {"gone",    "answer", "rejoin",
-                                                "recover", "end",    "live"};
+static const char *const g_mode_names[MODES] = {
+    "gone", "answer", "rejoin", "recover", "end", "live", "remote", "park"};
 static int g_mode = MODE_GONE;
 static long g_bound_ms = 20000L;
 
@@ -319,13 +349,23 @@ static bool round_ended(void) {
 }
 #endif
 
-/* The creator's bytes, which no EDT of the program overwrites. */
+/* The modes that destroy B once R and W completed. */
+static bool destroys_block(void) {
+  return g_mode == MODE_GONE || g_mode == MODE_END || g_mode == MODE_REMOTE ||
+         g_mode == MODE_PARK;
+}
+
+/* The creator's bytes, which no EDT of the program overwrites (park: no
+ * writer precedes R, whose bytes are unspecified). */
 static void reads_creator_bytes(const arts_edt_dep_t *dep, const char *who) {
   const uint64_t *p = (const uint64_t *)dep->ptr;
   if (p == NULL) {
     arts_printf("FAIL: db_read_covered_then_destroyed %s: %s got no storage\n",
                 g_mode_names[g_mode], who);
     arts_test_fail();
+    return;
+  }
+  if (g_mode == MODE_PARK) {
     return;
   }
   for (unsigned int i = 0; i < WORDS; i++) {
@@ -482,7 +522,7 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t wa = edt_on(watcher, REQ_RANK, 0, NULL, 1, fin);
     arts_add_dependence(w_done, wa, 0, DB_MODE_NULL);
   }
-  bool destroys = g_mode == MODE_GONE || g_mode == MODE_END;
+  bool destroys = destroys_block();
   if (!wait_for(destroys ? reader_ran : both_ran)) {
     stop("the reader was not served while its read request was held");
     return;
@@ -574,7 +614,7 @@ static void destroyer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_db_destroy((arts_guid_t)paramv[0]);
 #ifdef ARTS_DEBUG_LANDING_BALANCE
-  if (g_mode == MODE_GONE && !wait_for(round_ended)) {
+  if (g_mode != MODE_END && !wait_for(round_ended)) {
     failed("the home's destroy round did not end once");
   }
 #endif
@@ -587,7 +627,11 @@ static void final_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  if (arts_test_status() == 0) {
+  if (arts_test_status() == 0 && g_mode == MODE_PARK) {
+    arts_printf("PASS: db_read_covered_then_destroyed park: the read request "
+                "parked at the home before the create ran on the installed "
+                "block, the reader was served once, and the round ended\n");
+  } else if (arts_test_status() == 0) {
     static const char *const how[MODES] = {
         [MODE_GONE] = "GONE closed the request with the destroy's answer "
                       "deferred to it",
@@ -596,12 +640,210 @@ static void final_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         "the right left was served by the request's answer",
         [MODE_RECOVER] = "a second write permission served the reader that "
                          "joined the covered request with its request held",
+        [MODE_REMOTE] = "GONE closed the request on a block another rank "
+                        "created, with the destroy's answer deferred to it",
     };
     arts_printf("PASS: db_read_covered_then_destroyed %s: the reader was "
                 "served by the cover with its request held, and %s\n",
                 g_mode_names[g_mode], how[g_mode]);
   }
   arts_shutdown();
+}
+
+/* ---- park ----------------------------------------------------------------
+ */
+
+/* Rank 1, after R's and W's completions, re-creating itself until R's read
+ * request is closed, then satisfying the event the destroyer waits for.
+ * paramv: B, that event, the clock at the first poll. */
+static void park_checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                         arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  uint64_t since = paramv[2] != 0u ? paramv[2] : (uint64_t)now_ms();
+  g_pin = arts_route_table_lookup_db((arts_guid_t)paramv[0]);
+  if (arts_shared_get(g_pin) == NULL) {
+    failed("rank 1 has no descriptor of the block after its reader ran");
+    arts_shutdown();
+    return;
+  }
+  bool closed = request_closed();
+  arts_shared_release(&g_pin);
+  if (!closed) {
+    if (now_ms() - (long)since > g_bound_ms) {
+      failed("the parked read request was not closed once the create "
+             "arrived, or a landing it drew was left");
+      arts_shutdown();
+      return;
+    }
+    uint64_t pv[3] = {paramv[0], paramv[1], since};
+    arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+    h.rank = REQ_RANK;
+    (void)arts_edt_create(park_checker, 3, pv, 0, &h);
+    return;
+  }
+  if (atomic_load_explicit(&g_reader_ran, memory_order_acquire) != 1) {
+    failed("the reader whose request parked did not run exactly once");
+  }
+  arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+}
+
+/* Rank 1, once the home saw the read request parked.  paramv: the event W
+ * and the destroyer wait for. */
+static void park_opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                        arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  uint64_t held = arts_net_db_creates_held();
+  if (held != 1u) {
+    arts_printf("FAIL: db_read_covered_then_destroyed park: rank 1 held %lu "
+                "creates, expected its one\n",
+                (unsigned long)held);
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+  arts_net_db_create_hold_open();
+  arts_event_satisfy((arts_guid_t)paramv[0], NULL_GUID);
+}
+
+/* Rank 0, re-creating itself until R's read request is the one node parked
+ * on B's name.  paramv: B, the opener's event, the clock at the first
+ * poll. */
+static void park_poll(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_guid_t g = (arts_guid_t)paramv[0];
+  uint64_t since = paramv[2] != 0u ? paramv[2] : (uint64_t)now_ms();
+  unsigned int read = arts_ooo_debug_parked(g, OOO_DB_READ, MSG_COUNT);
+  unsigned int others = arts_ooo_debug_parked(g, OOO_DB_PACKET, MSG_COUNT) +
+                        arts_ooo_debug_parked(g, OOO_DB_ACQUIRE, MSG_COUNT) +
+                        arts_ooo_debug_parked(g, OOO_DB_DESTROY, MSG_COUNT);
+  if (read > 1u || others != 0u ||
+      (read == 0u && now_ms() - (long)since > g_bound_ms)) {
+    arts_printf("FAIL: db_read_covered_then_destroyed park: %s: parked on "
+                "the block's name %u read(s) and %u other node(s), expected "
+                "the one read request\n",
+                read == 0u && others == 0u ? "window not reached"
+                                           : "a node beyond the read",
+                read, others);
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
+  if (read == 0u) {
+    uint64_t pv[3] = {paramv[0], paramv[1], since};
+    (void)edt_on(park_poll, HOME_RANK, 3, pv, 0, NULL_GUID);
+    return;
+  }
+  arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
+}
+
+/* Rank 1: creates B homed on rank 0, its create held, and the EDTs around
+ * the parked read request. */
+static void park_creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                         arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
+  h.rank = HOME_RANK;
+  void *p = NULL;
+  arts_guid_t b = arts_db_create(&p, WORDS * sizeof(uint64_t), ARTS_DB,
+                                 ARTS_DB_PROP_NO_ACQUIRE, &h);
+  if (b == NULL_GUID || arts_guid_get_rank(b) != HOME_RANK || p != NULL ||
+      arts_net_db_creates_held() != 1u) {
+    failed("the create homed on rank 0 did not return its name at once "
+           "with its message held");
+    arts_shutdown();
+    return;
+  }
+  arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
+  arts_guid_t go = arts_event_create(&eh);
+  arts_guid_t opened = arts_event_create(&eh);
+  arts_guid_t checked = arts_event_create(&eh);
+  eh.latch = 2;
+  arts_guid_t rw_done = arts_event_create(&eh);
+  uint64_t opv[1] = {(uint64_t)opened};
+  arts_guid_t o = edt_on(park_opener, REQ_RANK, 1, opv, 1, NULL_GUID);
+  arts_add_dependence(go, o, 0, DB_MODE_NULL);
+  uint64_t ppv[3] = {(uint64_t)b, (uint64_t)go, 0u};
+  (void)edt_on(park_poll, HOME_RANK, 3, ppv, 0, NULL_GUID);
+  /* The checker pins rank 1's descriptor before the destroy can retire it. */
+  uint64_t cpv[3] = {(uint64_t)b, (uint64_t)checked, 0u};
+  arts_guid_t c = edt_on(park_checker, REQ_RANK, 3, cpv, 1, NULL_GUID);
+  arts_add_dependence(rw_done, c, 0, DB_MODE_NULL);
+  uint64_t dpv[1] = {(uint64_t)b};
+  arts_guid_t d = edt_on(destroyer, HOME_RANK, 1, dpv, 2, NULL_GUID);
+  arts_add_dependence(checked, d, 0, DB_MODE_NULL);
+  arts_add_dependence(opened, d, 1, DB_MODE_NULL);
+  arts_guid_t wr = edt_on(writer, REQ_RANK, 0, NULL, 2, rw_done);
+  arts_add_dependence(b, wr, 0, DB_MODE_RW);
+  arts_add_dependence(opened, wr, 1, DB_MODE_NULL);
+  /* R's read request leaves for the home, where it parks. */
+  arts_guid_t r = edt_on(reader, REQ_RANK, 0, NULL, 1, rw_done);
+  arts_add_dependence(b, r, 0, DB_MODE_RO);
+}
+
+/* ---- remote ----------------------------------------------------------------
+ */
+
+/* Rank 0.  paramv: B.  depv[0]: B (RW).  Fills B; its completion carries
+ * B's name. */
+static void remote_filler(uint32_t paramc, const uint64_t *paramv,
+                          uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  uint64_t *p = (uint64_t *)depv[0].ptr;
+  if (p == NULL) {
+    failed("the writer on the home got no storage");
+  } else {
+    for (unsigned int i = 0; i < WORDS; i++) {
+      p[i] = MARK + i;
+    }
+  }
+  arts_edt_set_result((arts_guid_t)paramv[0]);
+}
+
+/* Rank 1: creates B homed on rank 0, holding nothing of it.  paramv: the
+ * event the filler's completion satisfies.  Its completion counts toward the
+ * end's latch. */
+static void remote_creator(uint32_t paramc, const uint64_t *paramv,
+                           uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
+  h.rank = HOME_RANK;
+  void *p = NULL;
+  arts_guid_t b = arts_db_create(&p, WORDS * sizeof(uint64_t), ARTS_DB,
+                                 ARTS_DB_PROP_NO_ACQUIRE, &h);
+  if (b == NULL_GUID || arts_guid_get_rank(b) != HOME_RANK || p != NULL) {
+    failed("the create homed on rank 0 returned no name");
+    arts_shutdown();
+    return;
+  }
+  uint64_t fpv[1] = {(uint64_t)b};
+  arts_guid_t x =
+      edt_on(remote_filler, HOME_RANK, 1, fpv, 1, (arts_guid_t)paramv[0]);
+  arts_add_dependence(b, x, 0, DB_MODE_RW);
+}
+
+static arts_guid_t end_latch(int32_t before);
+static void start(arts_guid_t b, arts_guid_t fin);
+
+/* Rank 0, remote: once the filler completed.  paramv: the end's latch, which
+ * its completion counts toward.  depv[0]: the filler's result, B. */
+static void start_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                      arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  start(depv[0].guid, (arts_guid_t)paramv[0]);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -618,6 +860,28 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   g_rounds_before = arts_db_destroy_rounds_started();
 #endif
+  if (g_mode == MODE_PARK) {
+    arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
+    arts_guid_t group = arts_event_create(&gh);
+    arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
+    ch.rank = REQ_RANK;
+    ch.group = group;
+    (void)arts_edt_create(park_creator, 0, NULL, 0, &ch);
+    arts_guid_t f = edt_on(final_edt, HOME_RANK, 0, NULL, 1, NULL_GUID);
+    arts_add_dependence(group, f, 0, DB_MODE_NULL);
+    arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+    return;
+  }
+  if (g_mode == MODE_REMOTE) {
+    arts_guid_t fin = end_latch(2);
+    arts_guid_t filled = latch_on(HOME_RANK, 1);
+    uint64_t spv[1] = {(uint64_t)fin};
+    arts_guid_t s = edt_on(start_edt, HOME_RANK, 1, spv, 1, fin);
+    arts_add_dependence(filled, s, 0, DB_MODE_NULL);
+    uint64_t rpv[1] = {(uint64_t)filled};
+    (void)edt_on(remote_creator, REQ_RANK, 1, rpv, 0, fin);
+    return;
+  }
   arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
   h.rank = HOME_RANK;
   void *p = NULL;
@@ -632,23 +896,34 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     ((uint64_t *)p)[i] = MARK + i;
   }
   arts_db_release(b);
-  bool destroys = g_mode == MODE_GONE || g_mode == MODE_END;
-  /* The end's latch: E, the pads, the checker, and the destroyer, which
-   * follows R's and W's completions, or with no destroy R, the watcher, which
-   * follows W's completion (and W2's), and under RETAIN in rejoin and recover
-   * X0; the checker follows R2's completion. */
-  arts_guid_t fin = NULL_GUID;
-  arts_guid_t rw_done = NULL_GUID;
-  if (g_mode == MODE_GONE) {
-    fin = latch_on(HOME_RANK, (int32_t)pads() + 3);
-  } else if (watches()) {
+  start(b, end_latch(0));
+}
+
+/* The end's latch, on rank 0 (NULL_GUID in end and live, which the opener
+ * and the pads end): E, the pads, the checker, and the destroyer, which
+ * follows R's and W's completions, or with no destroy R, the watcher, which
+ * follows W's completion (and W2's), and under RETAIN in rejoin and recover
+ * X0; the checker follows R2's completion.  `before`: how many EDTs created
+ * before `start` count toward it too. */
+static arts_guid_t end_latch(int32_t before) {
+  if (g_mode == MODE_GONE || g_mode == MODE_REMOTE) {
+    return latch_on(HOME_RANK, (int32_t)pads() + 3 + before);
+  }
+  if (watches()) {
     int32_t later = 0;
 #ifdef ARTS_RETENTION_RETAIN
     later = g_mode == MODE_ANSWER ? 0 : 1;
 #endif
-    fin = latch_on(HOME_RANK, (int32_t)pads() + 4 + later);
-    rw_done = fin;
+    return latch_on(HOME_RANK, (int32_t)pads() + 4 + later + before);
   }
+  return NULL_GUID;
+}
+
+/* B filled and released, the modes but park go on from here, on rank 0.
+ * fin: the end's latch. */
+static void start(arts_guid_t b, arts_guid_t fin) {
+  bool destroys = destroys_block();
+  arts_guid_t rw_done = watches() ? fin : NULL_GUID;
   if (rw_done == NULL_GUID) {
     rw_done = latch_on(HOME_RANK, 2);
   }

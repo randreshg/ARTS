@@ -8,9 +8,11 @@
  * the descriptor alone.
  *
  * The first block is kept alive across the second create, so no name has
- * returned to the class.  The run ends in the second create with status 1;
- * the program's own FAIL line is printed only when a create returns that the
- * class could not name.
+ * returned to the class.  The run ends in the second create with status 1 and
+ * the class's exhaustion error: the class, its byte range and stride, the
+ * rank and EDT of the create (here the home's own) and the class's census,
+ * one name, in use; the program's own FAIL line is printed only when a create
+ * returns that the class could not name.
  */
 #include "arts.h"
 

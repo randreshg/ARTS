@@ -77,7 +77,9 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
 UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t guid))
 UNREACHED(void *arts_shared_get(arts_shared_ptr_t p))
 UNREACHED(void arts_shared_release(arts_shared_ptr_t *p))
-UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *w))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
+                                            ooo_kind_t k, const void *a,
+                                            uint32_t s))
 UNREACHED(void arts_send_db_gone(unsigned int requester_rank,
                                  arts_guid_t db_guid, uint64_t token,
                                  uint64_t cookie))
@@ -94,6 +96,12 @@ UNREACHED(
     void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p))
 UNREACHED(void arts_handler_db_create_return(
     const struct arts_msg_db_create_return_packet_s *p))
+UNREACHED(void arts_handler_db_name_refill(
+    const struct arts_msg_name_refill_packet_s *p))
+UNREACHED(void arts_handler_db_name_batch(
+    const struct arts_msg_name_batch_packet_s *p))
+UNREACHED(unsigned int arts_guid_get_rank(arts_guid_t guid))
+UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t key))
 UNREACHED(void arts_handler_db_destroy(void *i, void *a))
 UNREACHED(void arts_handler_db_cache_destroy(void *i, void *a))
 UNREACHED(void arts_handler_db_cache_destroy_ack(

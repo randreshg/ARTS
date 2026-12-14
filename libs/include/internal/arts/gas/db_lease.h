@@ -195,7 +195,7 @@ arts_db_lease_serve_next(struct arts_db_lease_s *lease,
                          struct arts_db_lease_out_s *out);
 
 /** Frees every lease and its cells.  Every thread that took or installed has
- *  stopped; a take still waiting is abandoned on its stopped frame. */
+ *  stopped, so no take waits: a worker asleep in a take never stops. */
 void arts_db_lease_teardown(void);
 
 #ifdef ARTS_DEBUG_INJECTION

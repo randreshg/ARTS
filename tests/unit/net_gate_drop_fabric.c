@@ -193,6 +193,18 @@ bool arts_socket_sentinel_check(void) { return false; }
 /* Compile the module under test (its statics: g_net, the rings, the reaps). */
 #include "../../libs/src/core/transport/net.c"
 
+#ifdef ARTS_DEBUG_INJECTION
+/* The answers' hold, and the size of the copy it allocates for one. */
+#define ACK_HOLD (&g_holds[NET_HOLD_CACHE_DESTROY_ACK].head)
+#define ACK_COPY_SIZE                                                          \
+  (sizeof(struct net_held_s) +                                                 \
+   sizeof(struct arts_msg_cache_destroy_ack_packet_s))
+static uint64_t held_token(const struct net_held_s *h) {
+  return ((const struct arts_msg_cache_destroy_ack_packet_s *)h->message)
+      ->home_token;
+}
+#endif
+
 /* ------------------------------------------------------------------------- */
 
 static _Atomic(int) g_entries;
@@ -583,10 +595,8 @@ static void hold_answer(const char *what, uint64_t token, uint64_t held_before,
          (unsigned long long)arts_net_destroy_acks_held(),
          (unsigned long long)(held_before + 1u));
   }
-  struct net_held_ack_s *top =
-      atomic_load_explicit(&g_ack_hold, memory_order_relaxed);
-  if (top == NULL || top == NET_ACK_HOLD_OPEN ||
-      top->packet.home_token != token) {
+  struct net_held_s *top = atomic_load_explicit(ACK_HOLD, memory_order_relaxed);
+  if (top == NULL || top == NET_HOLD_OPEN || held_token(top) != token) {
     FAIL("%s: the hold's top is not a copy of the answer\n", what);
     top = NULL;
   }
@@ -610,7 +620,7 @@ static void expect_copies_freed(const char *what, int n) {
 
 static void hold_rearm(void) {
   setenv("ARTS_CACHE_DESTROY_ACK_HOLD", "1", 1);
-  net_ack_hold_init();
+  net_hold_init();
 }
 
 static void case_g(void) {
@@ -661,7 +671,7 @@ static void case_g(void) {
   uint64_t held1 = arts_net_destroy_acks_held();
   arts_net_close_gate();
   g_tracked_count = 0;
-  g_track_next_size = sizeof(struct net_held_ack_s);
+  g_track_next_size = ACK_COPY_SIZE;
   m = send_mark_now();
   send_answer(59);
   expect_sent_since("(g) an answer after the gate closed, the hold unopened",
@@ -676,7 +686,7 @@ static void case_g(void) {
     FAIL("(g) an answer after the gate closed, the hold unopened: it was "
          "counted held\n");
   }
-  if (atomic_load_explicit(&g_ack_hold, memory_order_relaxed) != NULL) {
+  if (atomic_load_explicit(ACK_HOLD, memory_order_relaxed) != NULL) {
     FAIL("(g) an answer after the gate closed, the hold unopened: the hold "
          "is not empty\n");
   }
@@ -720,7 +730,7 @@ static void h_stop_sender(pthread_t *t, uint64_t token) {
   atomic_store_explicit(&g_fuzz_stopped, false, memory_order_relaxed);
   atomic_store_explicit(&g_fuzz_resume, false, memory_order_relaxed);
   g_tracked_count = 0;
-  g_track_next_size = sizeof(struct net_held_ack_s);
+  g_track_next_size = ACK_COPY_SIZE;
   atomic_store_explicit(&g_fuzz_stop, 1, memory_order_release);
   pthread_create(t, NULL, h_sender, (void *)(uintptr_t)token);
   uint64_t deadline = now_ns() + 5ull * 1000000000ull;
@@ -749,14 +759,14 @@ static void case_h(void) {
   atomic_store_explicit(&g_h_leave, false, memory_order_relaxed);
   pthread_t t;
   pthread_create(&t, NULL, h_holder, NULL);
-  struct net_held_ack_s *copy = NULL;
+  struct net_held_s *copy = NULL;
   uint64_t deadline = now_ns() + 5ull * 1000000000ull;
-  while ((copy = atomic_load_explicit(&g_ack_hold, memory_order_relaxed)) ==
+  while ((copy = atomic_load_explicit(ACK_HOLD, memory_order_relaxed)) ==
              NULL &&
          now_ns() < deadline) {
     sched_yield();
   }
-  if (copy == NULL || copy == NET_ACK_HOLD_OPEN) {
+  if (copy == NULL || copy == NET_HOLD_OPEN) {
     FAIL("(h) the other thread's answer was not held within 5 s\n");
   }
   g_tracked[0] = copy;
@@ -786,8 +796,7 @@ static void case_h(void) {
   if (arts_net_destroy_acks_held() != held0) {
     FAIL("(h) a push that found the hold open was counted held\n");
   }
-  if (atomic_load_explicit(&g_ack_hold, memory_order_relaxed) !=
-      NET_ACK_HOLD_OPEN) {
+  if (atomic_load_explicit(ACK_HOLD, memory_order_relaxed) != NET_HOLD_OPEN) {
     FAIL("(h) a push that found the hold open left its copy on the hold\n");
   }
   expect_answers("(h) a push that finds the hold open", (uint64_t[]){62}, 1);
@@ -810,8 +819,7 @@ static void case_h(void) {
          "2\n",
          (unsigned long long)(arts_net_destroy_acks_held() - held0));
   }
-  struct net_held_ack_s *top =
-      atomic_load_explicit(&g_ack_hold, memory_order_relaxed);
+  struct net_held_s *top = atomic_load_explicit(ACK_HOLD, memory_order_relaxed);
   if (top == NULL || top != g_tracked[0] ||
       atomic_load_explicit(&top->next, memory_order_relaxed) !=
           g_tracked[1]) {
@@ -873,8 +881,7 @@ int main(void) {
     FAIL("(g) the quiesce counted a held answer sent\n");
   }
   expect_copies_freed("(g) the quiesce", 2);
-  if (atomic_load_explicit(&g_ack_hold, memory_order_relaxed) !=
-      NET_ACK_HOLD_OPEN) {
+  if (atomic_load_explicit(ACK_HOLD, memory_order_relaxed) != NET_HOLD_OPEN) {
     FAIL("(g) the quiesce left the hold's head naming a freed copy\n");
   }
 #endif

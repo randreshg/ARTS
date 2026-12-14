@@ -113,6 +113,7 @@ void arts_free(void *p) { free(p); }
 #include "../../libs/src/core/gas/db_names.c"
 
 struct arts_runtime_shared_s arts_node_info;
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #define FAIL(...)                                                              \

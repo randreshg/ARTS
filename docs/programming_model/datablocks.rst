@@ -160,15 +160,24 @@ Pass ``ARTS_DB_PROP_NO_ACQUIRE`` in ``flags`` to skip the creator's
 automatic RW acquire (``*addr`` is then set to ``NULL`` and the first
 consumer EDT performs a normal acquire).
 
-A hint naming a rank other than the creator's makes that rank the block's
-home (an ``ARTS_DB`` block's: a GPU kind lives on its creating rank, and one
-hinted at another rank gets ``NULL_GUID`` with a warning), and the create
-waits for it: the creating worker sleeps until the home's
-answer arrives with the block's GUID, with or without the flag (under
-``ARTS_DB_PROP_NO_ACQUIRE`` the create then installs nothing on the creator's
-rank).  A create whose home is the creator's own rank waits for nothing.  A
-hint whose ``rank`` names no rank of the run ends the run with an error that
-names the rank and the run's rank count.
+A hint naming a rank other than the creator's makes that rank the block's home
+(an ``ARTS_DB`` block's: a GPU kind lives on its creating rank, and one hinted
+at another rank gets ``NULL_GUID`` with a warning).  The block's name is one
+of its home's, and the creating rank takes it from its own supply of that
+home's names of the block's size class, so the create returns at once, with or
+without the flag: it sends the home one message that names the block, which
+the home installs when the message arrives, and installs the creator's own
+descriptor on its rank (under ``ARTS_DB_PROP_NO_ACQUIRE`` it installs nothing
+there).  A rank's supply of a home's names of a size class holds first its
+share, fixed by the run's rank count, and then the batches the home hands it
+on request; only a create that finds the supply empty waits, its worker
+sleeping until the home's batch arrives.  A create waits in every case in a
+size class too large for the run to give every rank a share (fewer than 64
+names per rank of the run).  A create whose home is the creator's own rank
+waits for nothing.  A size class with no name left at its home ends the run
+when a create needs one, with an error that states the class's counts.  A hint
+whose ``rank`` names no rank of the run ends the run with an error that names
+the rank and the run's rank count.
 
 With or without the flag, a new DB's payload is uninitialized: its contents
 are unspecified until a holder writes them, so a program must not rely on
@@ -301,51 +310,67 @@ hands the block only to work whose destroyer is ordered after that hold's
 release, for instance through the EDT's completion event.  A hold released
 after the destroy is a program error, and so is an acquisition still pending
 when the destroy is issued: the runtime need not serve it, and it may never
-complete, and one issued after the destroy finds no block, or, once the
-name names a later block, finds that block.  A block is destroyed once: a
-second destroy of it is a program error too, and one that finds the block gone
-ends the run with an error naming the block (under EXCL with ``RETAIN`` so does
-one that finds the home still installed after the first destroy began the
-block's round), or, once the name names a later block, destroys that block.
-After a block's destroy every word of it names nothing defined (see
-:doc:`guids`, "Reuse and generations").
+complete, and one issued after the destroy finds no block at the block's home,
+where it waits, or, once the name names a later block, finds that block.  A
+block is destroyed once: a second destroy of it is a program error too.  One
+issued on the block's home rank by an EDT that still holds the block ends the
+run with an error naming the block once the block is retired.  Any other
+reaches the home: there, while the block is not yet retired, it does nothing
+more or, under EXCL with ``RETAIN``, ends the run with that error; once the
+block is retired it waits at the home and destroys the next block created
+under the name, as one issued once the name names a later block does.  The
+retire follows the first destroy at once under VAL, INV and FLUSH; under EXCL
+it comes when the marked word has no count left, at the destroy itself when
+none is counted.  After a block's destroy every word of it names nothing
+defined, as does a word that names no block at all (see :doc:`guids`, "Reuse
+and generations"): where its home is a rank of the run, its acquisition and
+its destroy park there and nothing runs.
 
 The destroy is fire-and-forget for its caller: the call returns without
 waiting for the block's teardown, and nothing the caller does afterwards
-depends on it.  The home tears the block down and runs a round of its own:
-it begins the round (a second destroy of the block opens none), retires its
-descriptor, which returns the block's route slot, and notifies every rank on
-the block's roster, and a rank's copy is retired when its notice lands.  Under
-VAL, INV and FLUSH the destroy runs these three steps in that order.  Under
-EXCL the home marks its lock word at the destroy.  Under PURGE the step that
-finds the marked word with nothing counted on it, the destroy or the last
-release of the turns the home granted, runs the three in that order.  Under
-RETAIN the destroy begins the round before the mark and notifies the roster
-while the word is marked, and the descriptor is retired once nothing the word
-counts is still owed (the confirmations of its migrations and the returns of
-its read grants).  Each notified rank answers its notice once, whether or not
-it still holds a descriptor of the block, so a notice that finds the slot
-empty (a copy retired some other way) is answered all the same.  The round
-ends when the home has consumed every answer (under RETAIN also after the
-retire), and the block's
-name then returns to its size class, which may issue it for a later block (a
-GPU kind's name is never returned); every arm runs this one round.  The home's
-descriptor is freed at its last reference: the round holds one until it ends,
-and a dispatch frame or a protocol exchange that outlived the destroy (a
+depends on it.  The home tears the block down and runs a round of its own: it
+begins the round (a second destroy of the block opens none), retires the
+block, and notifies every rank on the block's roster, and a rank's copy is
+retired when its notice lands.  The retire makes the block invisible to every
+lookup, but the block stays in its route slot until the round ends: a read
+request that reaches the home meanwhile is answered GONE, and any other
+message that names the block waits there.  Under VAL, INV and FLUSH the
+destroy runs the three steps in that order.  Under EXCL the home marks its
+lock word at the destroy.  Under PURGE the step that finds the marked word
+with nothing counted on it, the destroy or the last release of the turns the
+home granted, runs the three in that order.  Under RETAIN the destroy begins
+the round before the mark and notifies the roster while the word is marked,
+and the descriptor is retired once nothing the word counts is still owed (the
+confirmations of its migrations and the returns of its read grants).  Each
+notified rank answers its notice once, whether or not it still holds a
+descriptor of the block, so a notice that finds the slot empty (a copy retired
+some other way) is answered all the same.  The round ends when the home has
+consumed every answer (under RETAIN also after the retire).  The block then
+leaves its route slot, what waits on the slot is sent on by the block's name,
+and the name returns to its size class, which may issue it for a later block
+(a GPU kind's name is never returned, and its block leaves its slot at its
+retire); every arm runs this one round.  A message for the destroyed block
+that reaches the home after the round waits there, to the end of the run or
+until a later block is installed under the name, which it then meets.  The
+home's descriptor is freed at its last reference: the round holds one until it
+ends, and a dispatch frame or a protocol exchange that outlived the destroy (a
 grant's confirmation, an invalidation round) can hold one after that.  The
 descriptor then drops its own reference to the block's buffer, and the buffer
 is freed when its last holder drops it, which can be later still: a one-sided
 transfer of the payload holds the buffer until its local completion.  The
-slot's return, the round's end, the descriptor's last reference and the
-buffer's are distinct events, and a run that ends while a round is open keeps
-its home, and its name, to the process exit.  A release message sent before the
-destroy may still reach the home after it, since nothing orders the delivery of
-the two messages; the runtime absorbs it.  No write request can follow a legal
-destroy, under any coherence protocol, and no read request but one of VAL's, of
-INV's and of EXCL's: a write request's writers wait for its grant and a read
-request's readers for its own answer, so either is out only while an
-acquisition is pending.  Under VAL, under INV and under EXCL, the arrival of a
-node's write permission serves the readers parked on the node's read request,
-which then stays out with nobody waiting on it until its own answer closes it,
-so a legal destroy can meet it.  The runtime closes such a request with no
-error, and the node's answer to the destroy follows its close.
+retire, the round's end (which empties the slot and returns the name), the
+descriptor's last reference and the buffer's are distinct events, and a run
+that ends while a round is open keeps its home, and its name, to the process
+exit.  A release message sent before the destroy may still reach the home
+after it, since nothing orders the delivery of the two messages; the runtime
+absorbs it.  No write request can follow a legal destroy, under any coherence
+protocol, and no read request but one of VAL's, of INV's and of EXCL's: a
+write request's writers wait for its grant and a read request's readers for
+its own answer, so either is out only while an acquisition is pending.  Under
+VAL, under INV and under EXCL, the arrival of a node's write permission serves
+the readers parked on the node's read request, which then stays out with
+nobody waiting on it until its own answer closes it, so a legal destroy can
+meet it.  The runtime closes such a request with no error (a home that has
+retired the block, which it keeps in its route slot until the round ends,
+answers it GONE; one that has not yet retired it serves it as any read
+request), and the node's answer to the destroy follows its close.

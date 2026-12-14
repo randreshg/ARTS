@@ -531,6 +531,7 @@ reference  arts_db_names_node_init store top_words   -/1  -
 reference  arts_db_names_node_init store depot       -/1  -
 reference  arts_db_names_node_init store avail       -/1  -
 reference  arts_db_names_census   load  avail        -/1  -
+reference  arts_db_names_exhausted load avail        -/1  -
 reference  arts_db_names_census   load  entry_words  -/1  -
 reference  arts_db_names_census   load  bit_word     -/3  -
 reference  arts_db_names_teardown load  depot        -/1  -
@@ -602,6 +603,8 @@ reference  arts_db_lease_of          load   leases      1/1  acquire
 reference  names_refill_counts       rmw    refill_out  1/1  release/acquire
 reference  names_refill_counts       load   refill_out  1/1  acquire
 reference  arts_db_names_arrive      load   refill_out  1/1  acquire
+reference  names_refilled            load   refill_out  1/1  acquire
+reference  arts_db_names_exhausted   load   refill_out  1/1  acquire
 # A waiting take's node is published by its push (mpsc.h: the head's acq_rel
 # exchange, then the previous node's release link store), which the take
 # calls at once after its registering compare-exchange.
@@ -628,6 +631,7 @@ reference  arts_db_lease_teardown          load   lease_root  -/1  -
 reference  arts_db_lease_teardown          store  lease_root  -/1  -
 reference  arts_db_lease_teardown          load   leases      -/1  -
 reference  arts_db_names_teardown          load   refill_out  -/1  -
+reference  arts_db_names_node_init         store  refill_out  -/1  -
 reference  arts_db_lease_debug_waiters     load   lease_root  -/1  -
 reference  arts_db_lease_debug_waiters     load   leases      -/1  -
 reference  arts_db_lease_debug_waiters     load   ctl         -/1  -
@@ -635,15 +639,13 @@ reference  arts_db_names_debug_refill_out  load   refill_out  -/1  -
 
 # ---- The cut record (libs/src/core/coherence/cut.c) -----------------------
 #
-# An answer's unit publishes the name and landing it wrote to the frame that
-# does not sleep: the frame's own drop reads the last unit with the acquire
-# half of the same word, and a frame that sleeps is woken by the post of the
-# unit that read it.  Only a queued record awaits a CTS, whose unit is the
-# queue's (below); the frame's drop on that counter pairs with it the same
-# way.  The close publishes the record's end.  A charge carries nothing: it
-# precedes the push or send that exposes its answer.  The record's words are
-# initialised before the record is shared.
-reference  arts_cut_unit            rmw    due   1/1  acq_rel
+# An answer's unit, the queue's (below), publishes the landing it wrote to
+# the frame: the frame's own drop reads the last unit with the acquire half of
+# the same word.  A record awaits a CTS, whose unit is the queue's as well;
+# the frame's drop on that counter pairs with it the same way.  The close
+# publishes the record's end.  A charge carries nothing: it precedes the push
+# or send that exposes its answer.  The record's words are initialised before
+# the record is shared.
 reference  arts_cut_frame_drop      rmw    due   1/1  acq_rel
 reference  arts_cut_cts_frame_drop  rmw    cts   1/1  acq_rel
 reference  arts_cut_close           store  done  1/1  release
@@ -671,6 +673,7 @@ reference  arts_db_destroy_begin          load   due  -/1  -
 reference  arts_db_destroy_begin          rmw    due  -/1  -
 reference  arts_db_retired_home_sweep     load   due  -/1  -
 reference  arts_db_retired_home_sweep     store  due  -/1  -
+reference  arts_db_sweep_leaves           load   due  -/1  -
 
 # The regpool's round words are named `done` as well: the open's store runs
 # before the round is shared; the work's acq_rel read-modify-write is the
@@ -708,6 +711,22 @@ EXCL.PURGE.*  arts_db_sweep_open_items  rmw    announce_source  -/1  -
 EXCL.PURGE.*  lock_grant_commit         store  txid  1/1  release
 EXCL.PURGE.*  lock_send_release_rw      rmw    txid  1/1  acquire
 EXCL.PURGE.*  arts_db_cache_init        store  txid  -/1  -
+# A create's credit answer lands the home's buffer the same way, by a
+# compare-exchange from an empty txid whose release publishes the address and
+# key stored before it; a refill already there wins.
+EXCL.PURGE.*  arts_handler_db_create_return  rmw  txid  1/1  release
+
+# ---- The publish credit (VAL and INV with the HOME read source) ------------
+#
+# The credit word of a write half's publish: a txid stored with a release
+# after its landing's address and key, by the publish acknowledgement's refill
+# or by a create's credit answer, a compare-exchange from an empty word whose
+# release publishes the address and key stored before it (a refill already
+# there wins); the flight takes it with an acquire exchange before it reads
+# them.
+VAL.*.HOME,INV.*.HOME  arts_handler_db_publish_ack    store  home_pub_txid  1/1  release
+VAL.*.HOME,INV.*.HOME  arts_handler_db_create_return  rmw    home_pub_txid  1/1  release
+VAL.*.HOME,INV.*.HOME  pub_flight_drive               rmw    home_pub_txid  1/1  acquire
 
 # ---- The per-EDT queue (libs/src/core/edt_queue.c) ------------------------
 #

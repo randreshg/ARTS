@@ -12,11 +12,13 @@
  *      run time (and the per-slot mapping below makes it a build-time
  *      symbol-resolution failure too, since each expected handler is named).
  *
- *  (2) EXACT KIND SET.  The engine gates EDT and event kinds only, in every
- *      build: a data block has no kind.  The test asserts each named enum maps
- *      to its expected handler (the OOO_<NAME> == arts_handler_<name> naming
- *      invariant) and that OOO_KIND_COUNT equals the number of kinds named,
- *      so a kind left in or added to the enum fails here.
+ *  (2) EXACT KIND SET.  The engine gates the EDT and event kinds and, at a
+ *      data block's home, the data block's kinds, in every build.  The test
+ *      asserts each named enum maps to its expected handler (the OOO_<NAME>
+ *      == arts_handler_<name> naming invariant, but for OOO_DB_ACQUIRE, whose
+ *      handler is arts_db_acquire_refire) and that OOO_KIND_COUNT equals the
+ *      number of kinds named, so a kind left in or added to the enum fails
+ *      here.
  *
  * The g_ooo_table initializer references handler symbols by name, so this TU
  * provides each as a distinct, identifiable stub; the test then checks that the
@@ -52,6 +54,10 @@ MK_HANDLER(arts_handler_event_add_dependence)
 MK_HANDLER(arts_handler_event_try_dependence)
 MK_HANDLER(arts_handler_edt_destroy)
 MK_HANDLER(arts_handler_event_destroy)
+MK_HANDLER(arts_handler_db_packet)
+MK_HANDLER(arts_handler_db_read)
+MK_HANDLER(arts_db_acquire_refire)
+MK_HANDLER(arts_handler_db_destroy)
 
 /* route_table + allocator shims (ooo.c needs them at link time even though the
  * completeness test never reserves a slot or allocates a payload). */
@@ -86,6 +92,14 @@ void arts_route_table_delete_unpublished(arts_guid_kind_t kind, void *obj) {
 /* Expose the file-static g_ooo_table by compiling ooo.c into this TU. */
 #include "../../libs/src/core/ooo.c"
 
+void arts_db_read_gone(const struct arts_msg_header_s *packet) { (void)packet; }
+#ifdef ARTS_DEBUG_INJECTION
+arts_route_item_t *arts_route_table_debug_slot(arts_guid_t key) {
+  (void)key;
+  return NULL;
+}
+#endif
+
 /* The running EDT, read by the engine's Debug force-defer check: none. */
 ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 
@@ -109,6 +123,10 @@ static const struct expect_s g_expect[] = {
     E(OOO_EVENT_TRY_DEPENDENCE, arts_handler_event_try_dependence),
     E(OOO_EDT_DESTROY, arts_handler_edt_destroy),
     E(OOO_EVENT_DESTROY, arts_handler_event_destroy),
+    E(OOO_DB_PACKET, arts_handler_db_packet),
+    E(OOO_DB_READ, arts_handler_db_read),
+    E(OOO_DB_ACQUIRE, arts_db_acquire_refire),
+    E(OOO_DB_DESTROY, arts_handler_db_destroy),
 };
 
 #define N_EXPECT ((int)(sizeof(g_expect) / sizeof(g_expect[0])))

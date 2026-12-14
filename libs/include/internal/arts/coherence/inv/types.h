@@ -379,6 +379,13 @@ struct arts_db_cache_s {
   _Atomic(uint8_t) payload_pending;
 
 #ifdef ARTS_READ_SOURCE_HOME
+  /* A create of this block on another rank's home owes this rank's
+   * descriptor its credit answer (MSG_DB_CREATE_RETURN): 1 from the
+   * creator's private build until the answer's exchange to 0, which drops
+   * the count the creator took for it.  Relaxed: the count orders the
+   * descriptor, and the teardown's sweep reads it after every thread
+   * stopped, to drop that count for an answer the end cut. */
+  _Atomic(uint8_t) credit_owed;
   /* Publish write-combining — the write-side twin of VAL's RO combining
    * window.  The flight word, its waiter stack, the parked uncovered
    * waiters and the publish credit follow VAL·HOME's layout protocol exactly

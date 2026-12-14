@@ -75,6 +75,11 @@ arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t guid) {
   g_lookups++;
   return g_found ? HANDLE : NULL;
 }
+/* Every block is homed on another rank: a miss is no early arrival. */
+unsigned int arts_guid_get_rank(arts_guid_t guid) {
+  (void)guid;
+  return 1u;
+}
 void *arts_shared_get(arts_shared_ptr_t p) {
   if (p != HANDLE) {
     fail("a body was given another handle than the lookup's");
@@ -176,7 +181,12 @@ static bool g_resolved_as_invalidate;
 static void *g_inv_db;
 static unsigned int g_inv_rank;
 static uint64_t g_inv_token;
-arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what) {
+arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what,
+                                  ooo_kind_t kind, const void *args,
+                                  uint32_t args_size) {
+  (void)kind;
+  (void)args;
+  (void)args_size;
   if (!g_invalidating) {
     fail("a message other than an INVALIDATE resolved its block");
   }
@@ -205,7 +215,9 @@ void arts_handler_db_inv_invalidate(struct arts_db_s *db,
     _exit(1);                                                                  \
   }
 #ifdef ARTS_VALIDITY_VAL
-UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *w))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
+                                            ooo_kind_t k, const void *a,
+                                            uint32_t s))
 #endif
 UNREACHED(void arts_edt_create_enter(
     const struct arts_msg_object_blob_packet_s *p, const void *e, uint32_t s))
@@ -219,6 +231,11 @@ UNREACHED(void arts_handler_db_create(
     const struct arts_msg_db_create_packet_s *p))
 UNREACHED(void arts_handler_db_create_return(
     const struct arts_msg_db_create_return_packet_s *p))
+UNREACHED(void arts_handler_db_name_refill(
+    const struct arts_msg_name_refill_packet_s *p))
+UNREACHED(void arts_handler_db_name_batch(
+    const struct arts_msg_name_batch_packet_s *p))
+UNREACHED(bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t key))
 UNREACHED(void arts_handler_db_destroy(void *i, void *a))
 UNREACHED(void arts_handler_db_cache_destroy(void *i, void *a))
 UNREACHED(void arts_handler_db_cache_destroy_ack(

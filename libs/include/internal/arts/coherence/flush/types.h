@@ -47,18 +47,26 @@ struct arts_db_cache_s {
    * No other acquisition on that rank reads the slot: each lands a private
    * copy. */
   _Atomic(uint8_t) payload_pending;
+  /* A create of this block on another rank's home owes this rank's
+   * descriptor its credit answer (MSG_DB_CREATE_RETURN): 1 from the
+   * creator's private build until the answer's exchange to 0, which drops
+   * the count the creator took for it.  Relaxed: the count orders the
+   * descriptor, and the teardown's sweep reads it after every thread
+   * stopped, to drop that count for an answer the end cut. */
+  _Atomic(uint8_t) credit_owed;
   /* The home line's wire address, learned from the first response that
-   * names it (a fetch response or the create's return), constant for the
-   * block's life.  flush_txid is the pairing id the home minted for this
+   * names it (a fetch response or the create's credit answer), constant for
+   * the block's life.  flush_txid is the pairing id the home minted for this
    * rank's next PUT into the line: 0 = none, take the announce round.  A
    * write-back (a release's or a publish's) consumes it with one exchange;
    * the ACK refills it.  Whoever learns the line (a fetch response, the
-   * create's return) stores addr and rkey relaxed and then txid with
-   * release; a write-back takes txid with an acquire exchange, which orders
-   * the address and rkey it then loads relaxed.  The ACK's refill of txid is
-   * a release store too.  The 0 the exchange leaves publishes nothing: no
-   * reader acquires it, and the refill follows the exchange through the
-   * round trip it answers. */
+   * create's credit answer) stores addr and rkey relaxed and then txid with
+   * release, the credit answer by a compare-and-swap from 0 that never
+   * overwrites a refill; a write-back takes txid with an acquire exchange,
+   * which orders the address and rkey it then loads relaxed.  The ACK's
+   * refill of txid is a release store too.  The 0 the exchange leaves
+   * publishes nothing: no reader acquires it, and the refill follows the
+   * exchange through the round trip it answers. */
   _Atomic(uint64_t) home_line_addr;
   _Atomic(uint64_t) home_line_rkey;
   _Atomic(uint64_t) flush_txid;

@@ -516,7 +516,7 @@ void arts_handler_db_grant_confirm_ack(
 
 /* Pure (item, args) body.  The invalidate target is always the rw_holder,
  * whose CACHE the requester installs before it ever sends GRANT_REQUEST (the
- * creator: before any rank learns the block's name), so the wire dispatcher's
+ * creator: before its create leaves for the home), so the wire dispatcher's
  * resolution and the self-send find it; a cache destroyed outside the
  * contract ends the run on either path.  cache is the FIRST member of
  * arts_db_s (offset 0), so the item_v handed in IS the cache.

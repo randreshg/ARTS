@@ -298,13 +298,15 @@ void arts_send_db_snapshot_response(unsigned int requester_rank, uint64_t token,
 void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held) {
   unsigned int home_rank = arts_guid_get_rank(db_guid);
   if (home_rank == arts_global_rank_id) {
-    /* The home is this rank, which installed the block before anyone learned
-     * its name.  The destroy body runs on the descriptor `held` names, with no
-     * count of its own: `held` is the caller's own reference, which the body
-     * never drops; one no longer live was retired by an earlier destroy, and
-     * this second destroy ends the run.  With no handle (the destroyer held
-     * nothing) it runs on the descriptor the name resolves to, and a block
-     * found gone was destroyed before: that ends the run too. */
+    /* The home is this rank.  The destroy body runs on the descriptor `held`
+     * names, with no count of its own: `held` is the caller's own reference,
+     * which the body never drops; one no longer live was retired by an
+     * earlier destroy, and this second destroy ends the run.  With no handle
+     * (the destroyer held nothing) it runs on the descriptor the name
+     * resolves to, and a miss parks the destroy on the name's route slot
+     * (arts_db_resolve): the block not yet installed, whose create's arrival
+     * runs it, or destroyed already, a program error the runtime does not
+     * tell from the first. */
     struct arts_db_destroy_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
@@ -315,9 +317,12 @@ void arts_send_db_destroy(arts_guid_t db_guid, arts_shared_ptr_t held) {
       arts_handler_db_destroy(db, &args);
       return;
     }
-    arts_shared_ptr_t h = arts_db_resolve(db_guid, "arts_db_destroy");
-    arts_handler_db_destroy(arts_shared_get(h), &args);
-    arts_shared_release(&h);
+    arts_shared_ptr_t h = arts_db_resolve(db_guid, "arts_db_destroy",
+                                          OOO_DB_DESTROY, &args, sizeof(args));
+    if (h != NULL) {
+      arts_handler_db_destroy(arts_shared_get(h), &args);
+      arts_shared_release(&h);
+    }
     return;
   }
   struct arts_msg_destroy_packet_s p;

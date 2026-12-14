@@ -144,6 +144,7 @@ static void mt_write(unsigned site, unsigned cls);
 #include "../../libs/src/core/gas/db_names.c"
 
 struct arts_runtime_shared_s arts_node_info;
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #define FAIL(...)                                                              \
@@ -422,9 +423,27 @@ struct actor_s {
 static _Atomic(uint8_t) *g_flags;
 static uint64_t g_flag_slots;
 
+/* Of a class's slots on this rank h, every other rank r holds the share
+ * [r k, (r + 1) k), k = floor(slots / (64 R)), which no take returns; the
+ * allocator holds the rest, slots' = slots - (R - 1) k. */
+#define SHARE_F 64u
+static uint64_t share_of(uint64_t slots) {
+  return slots / ((uint64_t)SHARE_F * arts_global_rank_count);
+}
+static uint64_t home_slots(uint64_t slots) {
+  return slots - (uint64_t)(arts_global_rank_count - 1u) * share_of(slots);
+}
+static bool in_share(uint64_t slots, uint64_t s) {
+  uint64_t k = share_of(slots), own = (uint64_t)arts_global_rank_id * k;
+  return s < (uint64_t)arts_global_rank_count * k && !(s >= own && s < own + k);
+}
+
 static void flag_take(uint64_t s) {
   if (s >= g_flag_slots) {
     FAIL("a take returned slot %lu of %lu\n", LU(s), LU(g_flag_slots));
+  }
+  if (in_share(g_flag_slots, s)) {
+    FAIL("a take returned slot %lu, in another rank's share\n", LU(s));
   }
   if (atomic_exchange_explicit(&g_flags[s], 1, memory_order_acq_rel) != 0) {
     FAIL("slot %lu issued twice\n", LU(s));
@@ -551,7 +570,8 @@ static void names_down(void) {
 }
 
 /* The identity and conservation at a quiescent point: every take and give has
- * returned, and every name is issued (a flag), in a magazine, or free. */
+ * returned, and every name is issued (a flag), in a magazine, free, or
+ * another rank's share, handed out and not created (leased). */
 static struct arts_db_names_census_s quiesce(const char *where) {
   struct arts_db_names_census_s c;
   char why[256];
@@ -563,11 +583,16 @@ static struct arts_db_names_census_s quiesce(const char *where) {
     FAIL("%s: avail %lu != fresh %lu + entries %lu + bits %lu\n", where,
          LU(c.avail), LU(c.fresh), LU(c.entries), LU(c.bits));
   }
-  if (c.avail + c.magazines + CENSUS_RINGS(c) + issued != g_flag_slots) {
-    FAIL("%s: avail %lu + magazines %lu + rings %lu + issued %lu != %lu "
-         "slots\n",
+  if (c.leased != g_flag_slots - home_slots(g_flag_slots)) {
+    FAIL("%s: leased %lu, not the other ranks' shares %lu\n", where,
+         LU(c.leased), LU(g_flag_slots - home_slots(g_flag_slots)));
+  }
+  if (c.avail + c.magazines + CENSUS_RINGS(c) + issued + c.leased !=
+      g_flag_slots) {
+    FAIL("%s: avail %lu + magazines %lu + rings %lu + issued %lu + leased %lu "
+         "!= %lu slots\n",
          where, LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)), LU(issued),
-         LU(g_flag_slots));
+         LU(c.leased), LU(g_flag_slots));
   }
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
   if (c.issued != issued || arts_db_names_issued() != issued) {
@@ -591,7 +616,7 @@ static void drain_all(const char *where) {
   }
   c = quiesce(where);
   if (c.avail != 0 ||
-      flags_set() + c.magazines + CENSUS_RINGS(c) != g_flag_slots) {
+      flags_set() + c.magazines + CENSUS_RINGS(c) != home_slots(g_flag_slots)) {
     FAIL("%s: after taking every free name avail %lu, issued %lu, magazines "
          "%lu, rings %lu of %lu\n",
          where, LU(c.avail), LU(flags_set()), LU(c.magazines),
@@ -657,11 +682,13 @@ static void expect_end(child_fn fn, const char *what, const char *text) {
 }
 
 static void refusal_text(char *text, size_t n, uint64_t slots) {
+  (void)slots;
   (void)snprintf(text, n,
-                 "arts_db_create: no name of size class %u (stride %lu bytes, "
-                 "%lu names) is free on rank %u",
-                 TCLS, LU(ARTS_DB_STRIDE_OF_HINT(TCLS)), LU(slots),
-                 arts_global_rank_id);
+                 "arts_db_create: no name of size class %u (blocks of %lu..%lu "
+                 "bytes, stride %lu) is free on rank %u",
+                 TCLS, LU(ARTS_DB_BOUND_OF_HINT(TCLS - 1u) + 1u),
+                 LU(ARTS_DB_BOUND_OF_HINT(TCLS)),
+                 LU(ARTS_DB_STRIDE_OF_HINT(TCLS)), arts_global_rank_id);
 }
 
 /* ── exact_full ───────────────────────────────────────────────────────────── */
@@ -737,7 +764,7 @@ static void exact_full_run(uint64_t slots, unsigned mag, unsigned iters) {
   g_delay_us = 150;
   /* A name a taker may be owed is a token; names sit in magazines out of
    * every other thread's reach, so those are no token's. */
-  int64_t tokens = (int64_t)slots - (int64_t)runtime_threads * mag;
+  int64_t tokens = (int64_t)home_slots(slots) - (int64_t)runtime_threads * mag;
   if (mag != 0) {
     tokens -= 1;
   }
@@ -757,9 +784,10 @@ static void exact_full_run(uint64_t slots, unsigned mag, unsigned iters) {
   if (flags_set() != 0) {
     FAIL("exact_full: %lu names still issued\n", LU(flags_set()));
   }
-  if (c.avail + c.magazines + CENSUS_RINGS(c) != slots) {
-    FAIL("exact_full: avail %lu + magazines %lu + rings %lu != %lu\n",
-         LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)), LU(slots));
+  if (c.avail + c.magazines + CENSUS_RINGS(c) != home_slots(slots)) {
+    FAIL("exact_full: avail %lu + magazines %lu + rings %lu != slots' %lu\n",
+         LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)),
+         LU(home_slots(slots)));
   }
   names_down();
 }
@@ -773,7 +801,8 @@ static void child_truly_full(void) {
   names_up(g_child_slots, g_child_mag);
   struct actor_s act[8];
   uint64_t *buf[8];
-  uint64_t per = g_child_slots / 8, rest = g_child_slots % 8;
+  uint64_t per = home_slots(g_child_slots) / 8,
+           rest = home_slots(g_child_slots) % 8;
   for (unsigned i = 0; i < 8; i++) {
     actor_start(&act[i], (int)(i + 1), i + 1, true);
     uint64_t n = per + (i < rest ? 1 : 0);
@@ -801,7 +830,7 @@ static void child_parked_giver(void) {
   g_wait_ns = 250000000ull;
   names_up(g_child_slots, 0);
   uint64_t slot = 0;
-  for (uint64_t i = 0; i < g_child_slots; i++) {
+  for (uint64_t i = 0; i < home_slots(g_child_slots); i++) {
     uint64_t s = arts_db_names_take(TCLS);
     flag_take(s);
     if (i == 5) {
@@ -963,7 +992,7 @@ static void stress_run(uint64_t slots, unsigned mag, unsigned ring,
   }
   struct arts_db_names_census_s c = quiesce("stress end");
   if (flags_set() != 0 ||
-      c.avail + c.magazines + CENSUS_RINGS(c) != slots) {
+      c.avail + c.magazines + CENSUS_RINGS(c) != home_slots(slots)) {
     FAIL("stress end: %lu issued, avail %lu, magazines %lu, rings %lu of "
          "%lu\n",
          LU(flags_set()), LU(c.avail), LU(c.magazines), LU(CENSUS_RINGS(c)),
@@ -1071,7 +1100,7 @@ static void emp_run(const struct emp_s *e) {
   struct emp_ctx_s c = {emp_under(e->j), e->t2, ~0ull, ~0ull};
   g_wait_ns = 400000000ull;
   names_up(EMP_SLOTS, 0);
-  for (uint64_t i = 0; i < EMP_SLOTS; i++) {
+  for (uint64_t i = 0; i < home_slots(EMP_SLOTS); i++) {
     flag_take(arts_db_names_take(TCLS));
   }
   flag_give(b1);
@@ -1254,7 +1283,7 @@ static int depot_flow(void) {
   depot_up(DEPOT_ENTRIES);
   actor_start(&a, 1, 1, true);
   actor_start(&b, 2, 2, true);
-  actor_do(&a, CMD_TAKE, DEPOT_SLOTS, held);
+  actor_do(&a, CMD_TAKE, home_slots(DEPOT_SLOTS), held);
   /* The magazine fills: nothing reaches the depot. */
   actor_do(&a, CMD_GIVE, DEPOT_MAG, held);
   struct arts_db_names_census_s c = quiesce("depot");
@@ -1329,7 +1358,7 @@ static int depot_partial(void) {
   depot_up(DEPOT_ENTRIES);
   actor_start(&a, 1, 1, true);
   actor_start(&b, 2, 2, true);
-  actor_do(&a, CMD_TAKE, DEPOT_SLOTS, held);
+  actor_do(&a, CMD_TAKE, home_slots(DEPOT_SLOTS), held);
   actor_do(&a, CMD_GIVE, DEPOT_MAG + 1 + half, held); /* entries 0 and 1 */
   uint64_t f = arts_db_names_take(TCLS);              /* foreign: one name */
   flag_take(f);
@@ -1412,7 +1441,7 @@ static int depot_readers(int at_drop) {
   depot_up(DEPOT_ENTRIES);
   actor_start(&a, 1, 1, true);
   actor_start(&b, 2, 2, true);
-  actor_do(&a, CMD_TAKE, DEPOT_SLOTS, held);
+  actor_do(&a, CMD_TAKE, home_slots(DEPOT_SLOTS), held);
   actor_do(&a, CMD_GIVE, DEPOT_MAG + 1, held); /* entry 0 holds 8 */
   uint64_t first[8];
   memcpy(first, depot_room(0), sizeof(first));
@@ -1454,7 +1483,7 @@ static int depot_cas_retry(void) {
   uint64_t m = ~0ull;
   depot_up(DEPOT_ENTRIES);
   actor_start(&a, 1, 1, true);
-  actor_do(&a, CMD_TAKE, DEPOT_SLOTS, held);
+  actor_do(&a, CMD_TAKE, home_slots(DEPOT_SLOTS), held);
   actor_do(&a, CMD_GIVE, DEPOT_MAG + 1, held); /* entry 0 holds held[0..8) */
   inl_arm(0, ARTS_DB_NAMES_AT_CLAIM, 0, cas_other_claim, &m);
   t_maxpass = 0;
@@ -1638,7 +1667,7 @@ static void cost_cycle(uint64_t slots, unsigned levels) {
     FAIL("cost: %lu slots have %u levels, expected %u\n", LU(slots), sh.levels,
          levels);
   }
-  for (uint64_t i = 0; i < slots; i++) {
+  for (uint64_t i = 0; i < home_slots(slots); i++) {
     flag_take(arts_db_names_take(TCLS));
   }
   const uint64_t slot = slots / 2;
@@ -1705,7 +1734,7 @@ static int shape_cost(void) {
    * from the frontier the reservation, the fetch_add and what it installs. */
   depot_up(DEPOT_ENTRIES);
   actor_start(&a, 1, 1, true);
-  actor_do(&a, CMD_TAKE, DEPOT_SLOTS, held);
+  actor_do(&a, CMD_TAKE, home_slots(DEPOT_SLOTS), held);
   uint64_t given = 0;
   /* The magazine fills for free. */
   actor_do(&a, CMD_GIVE, DEPOT_MAG, held);

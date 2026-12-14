@@ -45,6 +45,8 @@
 #include <time.h>
 
 #include "arts.h"
+#include "arts/edt_context.h" /* the EDT a create that finds no name runs */
+#include "arts/gas/db_lease.h"   /* B, the batch bound */
 #include "arts/runtime_state.h"
 #include "arts/system/print.h"
 #include "arts/system/schedfuzz.h"
@@ -250,6 +252,39 @@ static ARTS_THREAD_LOCAL_IE struct db_names_thread_s *names_self;
 /* ── Geometry ───────────────────────────────────────────────────────────── */
 
 static inline uint64_t names_words(uint64_t bits) { return (bits + 63u) >> 6; }
+
+/* ── Shares and the frontier's mapping ────────────────────────────────────
+ *
+ * Of class c's slots on this rank h, rank r != h holds the share [r k, (r+1)
+ * k) by rule, k = floor(slots / (F R)); the frontier counts the others,
+ * slots' = slots - (R - 1) k of them, by a fresh index f: f names slot h k +
+ * f while f < k (h's own slice), and (R - 1) k + f after (the slots past
+ * every share), so a take never issues another rank's share. */
+static inline unsigned int names_ranks(void) {
+  return arts_global_rank_count ? arts_global_rank_count : 1u;
+}
+
+static inline uint64_t names_share_of(const struct db_names_class_s *c) {
+  return c->slots / ((uint64_t)ARTS_DB_NAMES_SHARE_DIVISOR * names_ranks());
+}
+
+static inline uint64_t names_fresh_slots(const struct db_names_class_s *c) {
+  return c->slots - (uint64_t)(names_ranks() - 1u) * names_share_of(c);
+}
+
+static inline uint64_t names_fresh_slot(uint64_t k, uint64_t f) {
+  return f < k ? (uint64_t)arts_global_rank_id * k + f
+               : (uint64_t)(names_ranks() - 1u) * k + f;
+}
+
+/* Slot s's fresh index, or UINT64_MAX for another rank's share. */
+static inline uint64_t names_slot_fresh(uint64_t k, uint64_t s) {
+  uint64_t own = (uint64_t)arts_global_rank_id * k;
+  if (s >= (uint64_t)names_ranks() * k) {
+    return s - (uint64_t)(names_ranks() - 1u) * k;
+  }
+  return s >= own && s < own + k ? s - own : UINT64_MAX;
+}
 
 static inline uint64_t names_line_words(uint64_t words) {
   return (words + 7u) & ~(uint64_t)7u;
@@ -965,26 +1000,35 @@ static void names_bitmap(struct names_take_s *tk, struct names_wait_s *wait) {
   }
 }
 
-/* The frontier's part of a pass: one fetch_add when next is below slots,
- * keeping the part below slots, whose structures it installs first. */
+/* The frontier's part of a pass: one fetch_add of fresh indices when next is
+ * below slots', keeping the part below slots'; each index is mapped to its
+ * slot, in at most two runs of consecutive slots (the indices below the
+ * share k, then the rest), whose structures it installs first. */
 static void names_fresh(struct names_take_s *tk) {
   struct db_names_class_s *c = tk->c;
-  if (atomic_load_explicit(&c->next, memory_order_relaxed) >= c->slots) {
+  uint64_t fresh = names_fresh_slots(c);
+  if (atomic_load_explicit(&c->next, memory_order_relaxed) >= fresh) {
     return;
   }
   ARTS_DB_NAMES_POINT(ARTS_DB_NAMES_AT_FRESH, tk->cls, tk->owed);
   ARTS_DB_NAMES_WRITE(ARTS_DB_NAMES_AT_FRESH, tk->cls);
   uint64_t base =
       atomic_fetch_add_explicit(&c->next, tk->owed, memory_order_relaxed);
-  if (base >= c->slots) {
+  if (base >= fresh) {
     return;
   }
-  uint64_t k = c->slots - base < tk->owed ? c->slots - base : tk->owed;
-  names_install(c, tk->cls, base, base + k);
-  for (uint64_t i = 0; i < k; i++) {
-    *tk->out++ = base + i;
+  uint64_t n = fresh - base < tk->owed ? fresh - base : tk->owed;
+  uint64_t k = names_share_of(c);
+  for (uint64_t f = base; f < base + n;) {
+    uint64_t end = f < k && base + n > k ? k : base + n;
+    uint64_t first = names_fresh_slot(k, f);
+    names_install(c, tk->cls, first, first + (end - f));
+    for (uint64_t i = 0; i < end - f; i++) {
+      *tk->out++ = first + i;
+    }
+    f = end;
   }
-  tk->owed -= k;
+  tk->owed -= n;
 }
 
 static void names_obtain(struct db_names_class_s *c, unsigned int cls,
@@ -1015,10 +1059,10 @@ static void names_obtain(struct db_names_class_s *c, unsigned int cls,
 
 static void names_class_full(const struct db_names_class_s *c,
                              unsigned int cls) {
-  ARTS_ERROR("arts_db_create: no name of size class %u (stride %lu bytes, %lu "
-             "names) is free on rank %u",
-             cls, (unsigned long)c->stride, (unsigned long)c->slots,
-             arts_global_rank_id);
+  (void)c;
+  arts_db_names_exhausted(cls, arts_global_rank_id,
+                          arts_current_edt != NULL ? arts_current_edt->guid
+                                                   : NULL_GUID);
 }
 
 static uint64_t names_reserve_some(struct db_names_class_s *c, unsigned int cls,
@@ -1425,9 +1469,138 @@ void arts_db_names_shape(unsigned int cls, struct arts_db_names_shape_s *out) {
 #endif
 }
 
+/* The names of class c handed to other ranks in batches and not yet
+ * created.  Relaxed loads: exact once every thread stopped, a snapshot
+ * otherwise. */
+static uint64_t names_refilled(struct db_names_class_s *c) {
+  uint64_t n = 0;
+  _Atomic(uint32_t) *refill =
+      atomic_load_explicit(&c->refill_out, memory_order_acquire);
+  for (unsigned int r = 0; refill != NULL && r < names_ranks(); r++) {
+    n += atomic_load_explicit(&refill[r], memory_order_relaxed);
+  }
+  return n;
+}
+
+/* The names of class c handed to other ranks and not yet created: the shares
+ * by rule whose create has not arrived, and the batches' names. */
+static uint64_t names_leased(struct db_names_class_s *c) {
+  uint64_t shares = (uint64_t)(names_ranks() - 1u) * names_share_of(c);
+  uint64_t in = atomic_load_explicit(&c->share_in, memory_order_relaxed);
+  return (shares > in ? shares - in : 0u) + names_refilled(c);
+}
+
+void arts_db_names_exhausted(unsigned int cls, unsigned int rank,
+                             arts_guid_t edt) {
+  struct db_names_class_s *c = &names_class[cls];
+  uint64_t k = names_share_of(c);
+  uint64_t shares = (uint64_t)(names_ranks() - 1u) * k;
+  uint64_t in = atomic_load_explicit(&c->share_in, memory_order_relaxed);
+  uint64_t ls = shares > in ? shares - in : 0u;
+  /* The 16 ranks the batches handed most, then the rest in one sum. */
+  _Atomic(uint32_t) *refill =
+      atomic_load_explicit(&c->refill_out, memory_order_acquire);
+  unsigned int top[16];
+  uint32_t top_n[16];
+  unsigned int shown = 0, more = 0;
+  uint64_t lb = 0, more_n = 0;
+  for (unsigned int r = 0; refill != NULL && r < names_ranks(); r++) {
+    uint32_t n = atomic_load_explicit(&refill[r], memory_order_relaxed);
+    if (n == 0) {
+      continue;
+    }
+    lb += n;
+    if (shown == 16 && n <= top_n[15]) {
+      more++;
+      more_n += n;
+      continue;
+    }
+    if (shown == 16) {
+      more++;
+      more_n += top_n[15];
+      shown--;
+    }
+    unsigned int at = shown++;
+    for (; at > 0 && top_n[at - 1] < n; at--) {
+      top[at] = top[at - 1];
+      top_n[at] = top_n[at - 1];
+    }
+    top[at] = r;
+    top_n[at] = n;
+  }
+  char ranks[16 * 32 + 64];
+  size_t used = 0;
+  ranks[0] = '\0';
+  for (unsigned int j = 0; j < shown; j++) {
+    used +=
+        (size_t)snprintf(ranks + used, sizeof(ranks) - used, "%srank %u: %u",
+                         j == 0 ? "" : ", ", top[j], top_n[j]);
+  }
+  if (more != 0) {
+    (void)snprintf(ranks + used, sizeof(ranks) - used,
+                   "%s+%u more ranks holding %lu", shown == 0 ? "" : ", ", more,
+                   (unsigned long)more_n);
+  }
+  uint64_t avail = atomic_load_explicit(&c->avail, memory_order_relaxed);
+  uint64_t l = ls + lb;
+  uint64_t u = c->slots > l + avail ? c->slots - l - avail : 0u;
+  uint64_t lo = cls == 0 ? 0u : ARTS_DB_BOUND_OF_HINT(cls - 1u) + 1u;
+  uint64_t hi = ARTS_DB_BOUND_OF_HINT(cls);
+  uint32_t ring = 0;
+  char issued[48] = "";
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  ring = names_ring_cap[cls];
+  uint64_t marked = 0;
+  for (uint64_t g = 0; g < c->segments; g++) {
+    names_word_t *seg = names_segment(c, g);
+    if (seg == NULL) {
+      continue;
+    }
+    names_word_t *iw =
+        seg + names_summary_words() + names_segment_chunk_words(c, g);
+    for (uint64_t i = 0; i < names_segment_chunk_words(c, g); i++) {
+      marked += (uint64_t)__builtin_popcountll(
+          atomic_load_explicit(&iw[i], memory_order_relaxed));
+    }
+  }
+  (void)snprintf(issued, sizeof(issued), " (issued: %lu)",
+                 (unsigned long)marked);
+#endif
+  char edt_s[48];
+  if (edt != NULL_GUID) {
+    (void)snprintf(edt_s, sizeof(edt_s), "in EDT %lu", (unsigned long)edt);
+  } else {
+    (void)snprintf(edt_s, sizeof(edt_s), "in an EDT not yet known");
+  }
+  ARTS_ERROR(
+      "arts_db_create: no name of size class %u (blocks of %lu..%lu bytes, "
+      "stride %lu) is free on rank %u\n"
+      "  for a create on rank %u %s: the class has %lu names on rank %u;\n"
+      "  %lu in use or held by rank %u's threads%s (installed blocks, blocks "
+      "awaiting their destroy round,\n"
+      "     names in its threads' magazines and rings - at most %lu of them);\n"
+      "  %lu handed out and not yet created: %lu of the shares by rule never "
+      "begun,\n"
+      "     %lu by refills (%s);\n"
+      "  share per rank k_c = %lu (F = %u, R = %u), batch B = %u "
+      "(a snapshot: counts read while other threads run)",
+      cls, (unsigned long)lo, (unsigned long)hi, (unsigned long)c->stride,
+      arts_global_rank_id, rank, edt_s, (unsigned long)c->slots,
+      arts_global_rank_id, (unsigned long)u, arts_global_rank_id, issued,
+      (unsigned long)((uint64_t)names_thread_count * (c->mag + ring)),
+      (unsigned long)l, (unsigned long)ls, (unsigned long)lb, ranks,
+      (unsigned long)k, ARTS_DB_NAMES_SHARE_DIVISOR, names_ranks(),
+      (unsigned int)ARTS_DB_LEASE_BATCH_MAX);
+}
+
 /* ── Lifetime ─────────────────────────────────────────────────────────── */
 
 void arts_db_names_node_init(void) {
+  if (arts_node_info.worker_thread_count > 0xffffu) {
+    ARTS_ERROR("arts_db_names_node_init: %u worker threads, but a lease "
+               "counts at most 65,535 waiting creates",
+               arts_node_info.worker_thread_count);
+  }
   unsigned int threads = arts_node_info.total_thread_count;
   names_thread_count = threads;
   names_threads = (struct db_names_thread_s **)arts_calloc(
@@ -1457,7 +1630,10 @@ void arts_db_names_node_init(void) {
     atomic_store_explicit(&c->top_words, NULL, memory_order_relaxed);
     atomic_store_explicit(&c->depot, NULL, memory_order_relaxed);
     atomic_store_explicit(&c->next, 0, memory_order_relaxed);
-    atomic_store_explicit(&c->avail, slots, memory_order_relaxed);
+    atomic_store_explicit(&c->avail, names_fresh_slots(c),
+                          memory_order_relaxed);
+    atomic_store_explicit(&c->refill_out, NULL, memory_order_relaxed);
+    atomic_store_explicit(&c->share_in, 0, memory_order_relaxed);
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
     uint32_t ring = ARTS_DB_NAMES_RING_OF(cls, slots, threads);
     assert(ring <= 64 && "a ring holds at most 64");
@@ -1496,8 +1672,13 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
   }
   out->next = atomic_load_explicit(&c->next, memory_order_relaxed);
   out->avail = atomic_load_explicit(&c->avail, memory_order_relaxed);
-  out->fresh = out->next < c->slots ? c->slots - out->next : 0u;
-  uint64_t drawn = out->next < c->slots ? out->next : c->slots;
+  uint64_t fresh_slots = names_fresh_slots(c);
+  uint64_t k = names_share_of(c);
+  out->fresh = out->next < fresh_slots ? fresh_slots - out->next : 0u;
+  /* The fresh indices the frontier issued; a share's slot has none, and
+   * nothing tells one whose first life ended from one never begun. */
+  uint64_t drawn = out->next < fresh_slots ? out->next : fresh_slots;
+  out->leased = names_leased(c);
 
   _Atomic(uint32_t) *entry_words = atomic_load_explicit(&c->depot, memory_order_acquire);
   for (uint32_t e = 0; entry_words != NULL && e < c->entries; e++) {
@@ -1533,10 +1714,11 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
         uint64_t v =
             atomic_load_explicit(&u.w[base + wi], memory_order_relaxed) & mask;
         held += (uint64_t)__builtin_popcountll(v);
-        if (v != 0) {
+        for (uint64_t b = v; b != 0; b &= b - 1u) {
           uint64_t slot = (g << (NAMES_CS + NAMES_SS)) + ((base + wi) << 6) +
-                          (uint64_t)(63 - __builtin_clzll(v));
-          if (slot >= drawn) {
+                          (uint64_t)__builtin_ctzll(b);
+          uint64_t f = names_slot_fresh(k, slot);
+          if (f != UINT64_MAX && f >= drawn) {
             NAMES_FAIL("slot %lu is set in the bitmap but was never issued "
                        "(next %lu)",
                        (unsigned long)slot, (unsigned long)out->next);
@@ -1614,23 +1796,28 @@ bool arts_db_names_census(unsigned int cls, struct arts_db_names_census_s *out,
         NAMES_FAIL("slot %lu is both issued and free",
                    (unsigned long)(first + (uint64_t)__builtin_ctzll(both)));
       }
-      if (v != 0 && first + (uint64_t)(63 - __builtin_clzll(v)) >= drawn) {
-        NAMES_FAIL("slot %lu is issued but never left the frontier (next %lu)",
-                   (unsigned long)(first + (uint64_t)(63 - __builtin_clzll(v))),
-                   (unsigned long)out->next);
+      for (uint64_t b = v; b != 0; b &= b - 1u) {
+        uint64_t slot = first + (uint64_t)__builtin_ctzll(b);
+        uint64_t f = names_slot_fresh(k, slot);
+        if (f != UINT64_MAX && f >= drawn) {
+          NAMES_FAIL("slot %lu is issued but never left the frontier (next "
+                     "%lu)",
+                     (unsigned long)slot, (unsigned long)out->next);
+        }
       }
       out->issued += (uint64_t)__builtin_popcountll(v);
     }
   }
-  uint64_t sum = out->issued + out->magazines + out->rings + out->entries +
-                 out->bits + out->fresh;
+  uint64_t sum = out->issued + out->leased + out->magazines + out->rings +
+                 out->entries + out->bits + out->fresh;
   if (sum != c->slots) {
-    NAMES_FAIL("issued %lu + magazines %lu + rings %lu + entries %lu + bits "
-               "%lu + fresh %lu = %lu, not the class's %lu slots",
-               (unsigned long)out->issued, (unsigned long)out->magazines,
-               (unsigned long)out->rings, (unsigned long)out->entries,
-               (unsigned long)out->bits, (unsigned long)out->fresh,
-               (unsigned long)sum, (unsigned long)c->slots);
+    NAMES_FAIL("issued %lu + leased %lu + magazines %lu + rings %lu + entries "
+               "%lu + bits %lu + fresh %lu = %lu, not the class's %lu slots",
+               (unsigned long)out->issued, (unsigned long)out->leased,
+               (unsigned long)out->magazines, (unsigned long)out->rings,
+               (unsigned long)out->entries, (unsigned long)out->bits,
+               (unsigned long)out->fresh, (unsigned long)sum,
+               (unsigned long)c->slots);
   }
 #endif
   return true;
@@ -1642,6 +1829,7 @@ void arts_db_names_teardown(void) {
   char why[256];
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
   uint64_t marked = 0;
+  uint64_t refilled = 0;
 #endif
   for (unsigned int cls = 0; cls < ARTS_DB_CLASS_COUNT; cls++) {
     struct arts_db_names_census_s census;
@@ -1650,6 +1838,7 @@ void arts_db_names_teardown(void) {
     }
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
     marked += census.issued;
+    refilled += names_refilled(&names_class[cls]);
 #endif
   }
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
@@ -1661,10 +1850,13 @@ void arts_db_names_teardown(void) {
                (unsigned long)counted, (unsigned long)marked);
   }
   /* Information, never a verdict: a block alive at the end, a round the end
-   * cut and a GPU kind's block all keep their names. */
-  if (counted != 0) {
-    ARTS_DEBUG("NAMES-INFO: %lu names issued and not handed back",
-               (unsigned long)counted);
+   * cut and a GPU kind's block all keep their names, and the other ranks'
+   * leases keep the names of this rank their batches carried and no create
+   * of theirs used. */
+  if (counted != 0 || refilled != 0) {
+    ARTS_DEBUG("NAMES-INFO: %lu names issued and not handed back, %lu handed "
+               "out and not created",
+               (unsigned long)counted, (unsigned long)refilled);
   }
 #endif
   for (unsigned int cls = 0; cls < ARTS_DB_CLASS_COUNT; cls++) {

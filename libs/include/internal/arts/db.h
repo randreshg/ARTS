@@ -42,6 +42,7 @@
 extern "C" {
 #endif
 
+#include "arts/ooo.h" /* ooo_kind_t: a home's resolve parks a miss */
 #include "arts/runtime_types.h"
 
 /* Internal-only access modes used by GPU dispatch, in the reserved range
@@ -254,6 +255,10 @@ void arts_db_free(void *ptr);
  * arts_route_table_node_sweep): a coherent descriptor goes to its arm's rows
  * (arts_db_sweep_open_items); any other object is left as it is. */
 void arts_db_sweep_detach(arts_shared_ptr_t h);
+/* The sweep's `leave`: true for a coherent home whose destroy round has
+ * begun, which the retired-home walk owns whole, its route slot included
+ * (arts_db_retired_home_sweep). */
+bool arts_db_sweep_leaves(arts_shared_ptr_t h);
 #endif
 
 /* Free a coherent descriptor's storage.  Under ARTS_DEBUG_DB_QUARANTINE it is
@@ -269,48 +274,68 @@ void arts_db_descriptor_quarantine_drain(void);
 uint64_t arts_db_descriptors_ended(void);
 #endif
 
-/* The two halves of a create whose home is another rank (MSG_DB_CREATE and
- * its answer, MSG_DB_CREATE_RETURN), called by the wire dispatcher on the
- * packet.  The request body runs on the home: it issues the block's name
- * (arts_db_name_issue), builds the home's descriptor for the creator the header
- * names (the creator as first holder and on the roster, or, for a create that
- * takes no hold, the home as the idle owner), installs it, and only then
- * answers with the name and, on the cells that have one, the creator's first
- * credit.  The answer body runs on the creator's rank: it writes the name and
- * the credit into the creating worker's cut record the packet's cut names and
- * takes its unit, looking nothing up.  Neither waits for an EDT. */
+/* A create whose home is another rank, and the names it takes, called by
+ * the wire dispatcher on the packet; none waits for an EDT.
+ *   arts_handler_db_create — the create's arrival at the home
+ *       (MSG_DB_CREATE): the home's descriptor built for the creator the
+ *       header names (the creator as first holder and on the roster, or, for
+ *       a create that takes no hold, the home as the idle owner), the name
+ *       counted with the allocator, the block installed into the name's
+ *       route slot, whose parked messages run on it, and, where a credit
+ *       answer is owed, that answer.
+ *   arts_handler_db_create_return — the credit answer at the creator
+ *       (MSG_DB_CREATE_RETURN, ARTS_DB_CREATE_ANSWERS), on the descriptor its
+ *       token names, looking nothing up.
+ *   arts_handler_db_name_refill — a lease's request at the home
+ *       (MSG_DB_NAME_REFILL): a batch of free names, counted against the
+ *       asking rank before the answer leaves.
+ *   arts_handler_db_name_batch — the answer at the creator
+ *       (MSG_DB_NAME_BATCH): installed into the lease, whose waiting creates
+ *       it serves are posted. */
 struct arts_msg_db_create_packet_s;
 struct arts_msg_db_create_return_packet_s;
+struct arts_msg_name_refill_packet_s;
+struct arts_msg_name_batch_packet_s;
 void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p);
 void arts_handler_db_create_return(
     const struct arts_msg_db_create_return_packet_s *p);
+void arts_handler_db_name_refill(const struct arts_msg_name_refill_packet_s *p);
+void arts_handler_db_name_batch(const struct arts_msg_name_batch_packet_s *p);
 #ifdef ARTS_DEBUG_INJECTION
-/* Called by the home's request body with the block's GUID after its install
- * and before its answer leaves, on the progress thread that dispatched the
- * request, which holds a reference of its own to the installed descriptor
- * and the dispatched packet, no lock and no completion-queue token; the
- * creating worker sleeps until the answer leaves, after the call returns.
- * NULL unless a test sets it, before the runtime starts, to act on the block
- * or the run from that thread in that window: it may hold the thread (the
- * rank's other progress threads keep reaping and dispatching), but nothing it
- * does may wait for the create to return or for this thread's dispatch, and
- * the messages this thread reaped in the same burst after the request are
- * dispatched only once the call returns. */
-extern void (*arts_db_create_answer_hook)(arts_guid_t db_guid);
+/* Recording hooks, NULL unless a test sets them before the runtime starts;
+ * each may read and record, and never holds its thread or calls the
+ * runtime.  arts_db_create_arrival_hook: called by a create's arrival at the
+ * home with the block's GUID at stage 0, before its install, and at stage 1,
+ * after the install and its drain and before the credit answer.
+ * arts_db_name_batch_hook: called by the home's answer to a refill with the
+ * class, the asking rank and the names it carries, at
+ * ARTS_DB_NAME_BATCH_BEFORE_SEND (after the names are counted against the
+ * rank) and ARTS_DB_NAME_BATCH_AFTER_SEND. */
+enum arts_db_name_batch_stage_e {
+  ARTS_DB_NAME_BATCH_BEFORE_SEND,
+  ARTS_DB_NAME_BATCH_AFTER_SEND,
+};
+extern void (*arts_db_create_arrival_hook)(arts_guid_t name, int stage);
+extern void (*arts_db_name_batch_hook)(unsigned int cls, unsigned int rank,
+                                       uint32_t count, int stage);
 #endif
 
-/* A message, a self-send or an acquire on the block's home that names a data
- * block this rank must hold a descriptor of, and finds none.  Inside the
- * destroy contract none does: a block's name exists only once its home
- * installed it, every other rank installs its descriptor before the home can
- * name it in anything it sends, and a destroy follows the release of every
- * hold.  So a miss is a block used after its destroy, and it ends the run in
- * every build (ARTS_ERROR: printed at every log level, status 1, origin
- * RUNTIME_ERROR), naming the block, `what` (the message or operation) and
- * this rank.  It does not return.  A read request of VAL, INV or EXCL, or on
- * VAL, INV and EXCL·RETAIN a hop of one, is not such a message, whether it
- * came over the wire or this rank sent it to itself: one that finds no block
- * is answered GONE and judged at its requester (arts_send_db_gone). */
+/* A message or an acquire on a rank other than the block's home that names a
+ * data block this rank must hold a descriptor of, and finds none, or a
+ * self-send on a descriptor the caller holds that is no longer live.  Inside
+ * the destroy contract none does: every rank but the home installs its
+ * descriptor before the home can name it in anything it sends, the home's
+ * own descriptors are installed before any of its holders knew the name, and
+ * a destroy follows the release of every hold.  So a miss is a block used
+ * after its destroy, and it ends the run in every build (ARTS_ERROR: printed
+ * at every log level, status 1, origin RUNTIME_ERROR), naming the block,
+ * `what` (the message or operation) and this rank.  It does not return.  A
+ * read request of VAL, INV or EXCL, or on VAL, INV and EXCL·RETAIN a hop of
+ * one, is not such a message, whether it came over the wire or this rank sent
+ * it to itself: one that finds no block is answered GONE and judged at its
+ * requester (arts_send_db_gone).  At the block's home a message or an acquire
+ * that finds no block enters the out-of-order engine instead
+ * (arts_db_resolve). */
 #ifdef __cplusplus
 [[noreturn]]
 #else
@@ -319,9 +344,15 @@ _Noreturn
 void arts_db_miss(arts_guid_t db_guid, const char *what);
 
 /* This rank's descriptor of db_guid, for a message or an acquire that names
- * the block: a handle the caller releases, never NULL; a block found gone is
- * the miss (arts_db_miss), which does not return. */
-arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what);
+ * the block: a handle the caller releases.  On a rank other than the block's
+ * home a block found gone is the miss (arts_db_miss), which does not return.
+ * On the home a miss enters the out-of-order engine as `kind` with `args`
+ * (`args_size` bytes, copied when it parks): the block not yet installed, or
+ * destroyed and in its round, whose engine rule answers a read GONE and parks
+ * anything else (ooo.h); NULL then, and the caller runs no body. */
+arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what,
+                                  ooo_kind_t kind, const void *args,
+                                  uint32_t args_size);
 
 /* The body of a wire message that names a data block it finds here, on `db`,
  * the descriptor the caller resolved and holds across the call: the packet
@@ -332,6 +363,21 @@ arts_shared_ptr_t arts_db_resolve(arts_guid_t db_guid, const char *what);
 struct arts_msg_header_s;
 void arts_db_packet_body(const struct arts_msg_header_s *packet,
                          struct arts_db_s *db);
+
+/* The out-of-order engine's data-block handlers (ooo.h), each on the block
+ * the engine pinned, `args` the parked copy:
+ *   arts_handler_db_packet, arts_handler_db_read — a message's body
+ *       (arts_db_packet_body) on the block, the copy its packet;
+ *   arts_db_acquire_refire — a home-rank acquire's slot re-fired on the
+ *       block, the copy a struct arts_ooo_args_db_acquire_s.
+ * arts_db_read_gone answers GONE, from a read request's or hop's parked copy,
+ * to the request's requester, echoing its token and the cookie of its
+ * landing: the engine's answer to a read that meets the block's destroyed
+ * home in its round. */
+void arts_handler_db_packet(void *item, void *args);
+void arts_handler_db_read(void *item, void *args);
+void arts_db_acquire_refire(void *item, void *args);
+void arts_db_read_gone(const struct arts_msg_header_s *packet);
 
 /* User-visible payload pointer for a DB: a coherent DB's installed coherence
  * buffer, and the inline payload after the wrapping struct for every other

@@ -64,8 +64,9 @@ enum arts_msg_type {
   MSG_DB_GRANT_INVALIDATE,
   MSG_DB_SNAPSHOT_REQUEST,
   MSG_DB_SNAPSHOT_RESPONSE,
-  MSG_DB_CREATE, /* creator -> home: a create homed on another rank asks the
-                    home to issue the block's name and install the block */
+  MSG_DB_CREATE, /* creator -> home: a create homed on another rank names the
+                    block the creator gave a name of its lease, for the home
+                    to install */
   MSG_DB_DESTROY,
   MSG_DB_CACHE_DESTROY,
   /* Event subsystem rewrite: cross-rank
@@ -140,11 +141,11 @@ enum arts_msg_type {
                           the bytes stay); the holder's own read is answered
                           from its bytes */
 
-  MSG_DB_CREATE_RETURN, /* home -> creator, after the home's install: the
-                         * create's answer, to the cut record its request
-                         * named (no lookup), with the block's GUID and, on
-                         * the cells whose creator writes into a home buffer,
-                         * that buffer as the creator's first credit. */
+  MSG_DB_CREATE_RETURN, /* home -> creator, after the home's install, on the
+                         * cells whose creator writes into a home buffer
+                         * (ARTS_DB_CREATE_ANSWERS): that buffer as the
+                         * acquiring creator's first credit, on the
+                         * descriptor its token names; it gates nothing. */
   /* EXCL·RETAIN-only: home -> retainer, "give the RO grant back".  Data-less,
    * naming the block alone.  There is no ack: the completion signal is the
    * ordinary RO_RETURN this provokes, and the home's r==0 edge is the
@@ -179,6 +180,13 @@ enum arts_msg_type {
    * EXCL also the home's lock word torn down or marked), echoing the
    * request's token; judged at the requester.  FLUSH refuses it. */
   MSG_DB_GONE,
+
+  /* Every arm: the names a rank gives the blocks it creates homed on another
+   * rank, beyond its share.  REFILL, creator -> home, asks for a batch;
+   * BATCH, home -> creator, answers it with at most ARTS_DB_LEASE_BATCH_MAX
+   * names. */
+  MSG_DB_NAME_REFILL,
+  MSG_DB_NAME_BATCH,
 
   MSG_COUNT, /* sentinel — keep last: the number of message types */
 };
@@ -539,24 +547,50 @@ struct ARTS_PACKED arts_msg_snapshot_response_packet_s {
 #endif
 };
 
-/* DB_CREATE — creator -> home, no trailing payload.  Body:
- *   cut(8) + db_size(8) [+ cxl_addr(8) under ARTS_USE_CXL] + flags(2)
- *   + pad[6]  =  24 bytes, or 32 under ARTS_USE_CXL,
- * 8-aligned either way.  Only ARTS_DB is homed on another rank, so the
- * request names no storage kind.  cut is the address of the creating worker's
- * cut record, valid only at the creator, which the answer echoes verbatim.
- * The block's slot is named by its address alone.  The one conditional
- * member makes the layout build-conditional: every rank in a run must be
- * built alike. */
+/* DB_CREATE — creator -> home, fire-and-forget, no trailing payload: 48
+ * bytes, or 56 under ARTS_USE_CXL.  Only ARTS_DB is homed on another rank, so
+ * the create names no storage kind.  db_guid is the name the creator took
+ * from its lease of the home's names, a start of the class of db_size homed
+ * at the receiver; source says where the lease had it (0 the creator's share,
+ * 1 a batch).  token is the creator's descriptor, owed the credit answer
+ * (MSG_DB_CREATE_RETURN), 0 when none is owed.  The block's slot is named by
+ * its address alone.  The one conditional member makes the layout
+ * build-conditional: every rank in a run must be built alike. */
 struct ARTS_PACKED arts_msg_db_create_packet_s {
   struct arts_msg_header_s header;
-  uint64_t cut;
+  arts_guid_t db_guid;
   uint64_t db_size;
+  uint64_t token;
 #ifdef ARTS_USE_CXL
   uint64_t cxl_addr; /* the block's slot, 0 for a zero-size block */
 #endif
   uint16_t flags; /* ARTS_DB_PROP_NONE or ARTS_DB_PROP_NO_ACQUIRE */
-  uint8_t pad[6]; /* keeps the packet 8-aligned; written 0 */
+  uint8_t source;
+  uint8_t pad[5]; /* keeps the packet 8-aligned; written 0 */
+};
+
+/* NAME_REFILL — creator -> home: want names of size class cls for the
+ * sender's lease; waiting is 1 when a create of the sender waits on the
+ * answer, and waiting_edt then the EDT of the oldest such create, NULL_GUID
+ * while none is known.  32 bytes. */
+struct ARTS_PACKED arts_msg_name_refill_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t waiting_edt;
+  uint16_t cls;
+  uint16_t want; /* 1 to ARTS_DB_LEASE_BATCH_MAX */
+  uint16_t waiting;
+  uint16_t pad; /* written 0 */
+};
+
+/* NAME_BATCH — home -> creator: the answer to one NAME_REFILL, count slots of
+ * class cls trailing the packet (header.size = 24 + 8 count), count 0 only
+ * for a request with waiting 0. */
+struct ARTS_PACKED arts_msg_name_batch_packet_s {
+  struct arts_msg_header_s header;
+  uint16_t cls;
+  uint16_t count;
+  uint32_t pad; /* written 0 */
+  /* count uint64_t slot numbers follow */
 };
 
 struct ARTS_PACKED arts_msg_destroy_packet_s {
@@ -654,19 +688,30 @@ struct ARTS_PACKED arts_msg_grant_confirm_packet_s {
 #endif
 };
 
-/* CREATE_RETURN — home -> creator, the answer to one DB_CREATE, on every
- * cell: cut echoed, the GUID the home issued and, where the creator writes
- * into a buffer the home owns (VAL and INV under HOME, and FLUSH), the
- * credit triple, which mirrors the publish-ACK refill fields (zero when the
- * home minted none: a zero-size block, a create that acquires nothing, a
- * home buffer no registered slab holds).  The conditional members make the
- * layout follow the cell: every rank in a run must be built alike. */
+/* The cells whose acquiring creator on another rank writes into a buffer the
+ * block's home owns (VAL and INV under HOME, FLUSH, and EXCL·PURGE in rank
+ * memory): there the home answers such a create of a block with bytes with
+ * that buffer as the creator's first credit. */
+#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
+    defined(ARTS_VALIDITY_FLUSH) ||                                            \
+    (defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_PURGE) &&           \
+     !defined(ARTS_USE_CXL))
+#define ARTS_DB_CREATE_ANSWERS 1
+#else
+#define ARTS_DB_CREATE_ANSWERS 0
+#endif
+
+/* CREATE_RETURN — home -> creator, the credit answer to one DB_CREATE whose
+ * token is not 0, sent only where ARTS_DB_CREATE_ANSWERS holds: the token
+ * echoed, the block's name, and the credit triple, which mirrors the
+ * publish-ACK refill fields (txid 0 when the home buffer lies in no
+ * registered slab).  The conditional members make the layout follow the
+ * cell: every rank in a run must be built alike. */
 struct ARTS_PACKED arts_msg_db_create_return_packet_s {
   struct arts_msg_header_s header;
-  uint64_t cut;
+  uint64_t token;
   arts_guid_t db_guid;
-#if (!defined(ARTS_VALIDITY_EXCL) && defined(ARTS_READ_SOURCE_HOME)) ||        \
-    defined(ARTS_VALIDITY_FLUSH)
+#if ARTS_DB_CREATE_ANSWERS
   uint64_t credit_addr;
   uint64_t credit_rkey;
   uint64_t credit_txid;

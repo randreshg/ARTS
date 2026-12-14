@@ -230,6 +230,13 @@ void arts_handler_event_add_dependence(void *i, void *a) { unexpected(i, a); }
 void arts_handler_event_try_dependence(void *i, void *a) { unexpected(i, a); }
 void arts_handler_edt_destroy(void *i, void *a) { unexpected(i, a); }
 void arts_handler_event_destroy(void *i, void *a) { unexpected(i, a); }
+void arts_handler_db_packet(void *i, void *a) { unexpected(i, a); }
+void arts_handler_db_read(void *i, void *a) { unexpected(i, a); }
+void arts_db_acquire_refire(void *i, void *a) { unexpected(i, a); }
+void arts_handler_db_destroy(void *i, void *a) { unexpected(i, a); }
+void arts_db_read_gone(const struct arts_msg_header_s *packet) {
+  unexpected(NULL, (void *)packet);
+}
 
 #ifndef __has_feature
 #define __has_feature(x) 0

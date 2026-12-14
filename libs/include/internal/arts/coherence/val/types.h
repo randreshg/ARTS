@@ -203,6 +203,15 @@ struct arts_db_cache_s {
    * live cache — only the destructor puts NULL back — so a 0 can never go
    * stale. */
   _Atomic(uint8_t) payload_pending;
+#ifdef ARTS_READ_SOURCE_HOME
+  /* A create of this block on another rank's home owes this rank's
+   * descriptor its credit answer (MSG_DB_CREATE_RETURN): 1 from the
+   * creator's private build until the answer's exchange to 0, which drops
+   * the count the creator took for it.  Relaxed: the count orders the
+   * descriptor, and the teardown's sweep reads it after every thread
+   * stopped, to drop that count for an answer the end cut. */
+  _Atomic(uint8_t) credit_owed;
+#endif
 #ifndef ARTS_RETENTION_PURGE
   /* New owner rank for the next ownership transfer, published by this round's
    * GRANT_INVALIDATE handler BEFORE it withdraws the sentinel.  Sentinel
@@ -295,10 +304,12 @@ struct arts_db_cache_s {
    * FLYING. */
   _Atomic(arts_lf_link_t *) pub_parked;
   /* The durable publish credit: the home's stable buffer plus a
-   * receiver-minted txid, refilled by a payload flight's ACK and by the
-   * create's return.  txid is the presence flag (0 = none): a teacher stores
-   * addr and rkey relaxed and then txid with release, and the flight's
-   * acquire exchange of txid sees the whole triple. */
+   * receiver-minted txid, refilled by a payload flight's ACK and first taught
+   * by the create's credit answer.  txid is the presence flag (0 = none): a
+   * teacher stores addr and rkey relaxed and then txid with release (the
+   * credit answer by a compare-and-swap from 0, so it never overwrites a
+   * refill), and the flight's acquire exchange of txid sees the whole
+   * triple.  Every teacher names the same buffer. */
   _Atomic(uint64_t) home_pub_addr;
   _Atomic(uint64_t) home_pub_rkey;
   _Atomic(uint64_t) home_pub_txid;

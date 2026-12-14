@@ -7,16 +7,20 @@
  * taking the round's count of the descriptor, listing the home and counting
  * the round started.  A begin that finds begun set, the round open or ended,
  * fails and takes nothing: the word, the descriptor's counts, the lists and
- * the settle counts stay as they were.  The begin leaves the home in its
- * slot; the retire is a step of its own and says whether it detached the
- * home.  A charge adds one unit and returns the home's token; an answer and
- * each of the frame's finishes consume one; the step that reads begun with
- * one unit ends the round: it drops the round's count, gives the name once
- * and leaves begun set, and no other step ends it.  A finish that finds no
- * unit owed, the round ended or never begun, ends the run, and so does a
- * begin that finds a unit charged before it.  The retired-home sweep reads
- * the units: it cuts an open round (its units, the round's count, the round
- * counted ended), keeping begun, and leaves an ended round alone.
+ * the settle counts stay as they were.  The retire is a step of its own: it
+ * marks the home with its window tag, says whether the home was live, and
+ * leaves the home in its route slot with the install's count.  A charge adds
+ * one unit and returns the home's token; an answer and each of the frame's
+ * finishes consume one; the step that reads begun with one unit ends the round:
+ * it takes the home out of its route slot (the install's count goes with it),
+ * then drops the round's count and gives the name once, and leaves begun
+ * set; no other step ends it, and a slot that no longer holds the home ends
+ * the run.  A finish that finds no unit owed, the round ended or never begun,
+ * ends the run, and so does a begin that finds a unit charged before it.  The
+ * retired-home sweep reads the units: it takes an open round's home out of
+ * its slot and cuts the round (its units, the install's and the round's
+ * counts, the round counted ended), keeping begun, ends the run when the slot
+ * no longer holds the home, and leaves an ended round alone.
  *
  * The begin's hold point, between its load and its CAS, holds a begin that
  * read a word without begun: two begins held there, released one after the
@@ -24,10 +28,11 @@
  * retires and charges its notices; a begin held there while another begins
  * and ends the whole round fails once released.
  *
- * The round's own source is compiled in with the control block's; the
- * retire is the route table's single flight on one descriptor.  A home's
- * deleter does what a full home's destructor does for the registry, then
- * fills the descriptor and frees it.
+ * The round's own source is compiled in with the control block's; the route
+ * table's removal and the sweep's take are stubs that check the order they
+ * are called in, and the round's end has a hold point between the removal and
+ * the give.  A home's deleter does what a full home's destructor does for the
+ * registry, then fills the descriptor and frees it.
  *
  * PURE test: no arts_rt, no ports.
  */
@@ -37,8 +42,12 @@ struct arts_db_s;
 static void round_point(int site, struct arts_db_s *db);
 #define ARTS_DB_DESTROY_POINT(site, db) round_point((int)(site), (db))
 
+/* The retire's calls are counted at its entry. */
+#define arts_db_destroy_retire arts_db_destroy_retire_body
 #include "coherence/destroy.c"
+#undef arts_db_destroy_retire
 #include "utils/shared.c"
+bool arts_db_destroy_retire(struct arts_db_s *db);
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -104,9 +113,12 @@ static void nap(void) {
 struct home_s {
   struct arts_db_s *db;
   arts_guid_t guid;
-  /* The gives of its name, and the runs of its deleter. */
+  /* The gives of its name, the runs of its deleter, its removals from its
+   * route slot and the sweep's takes of it. */
   _Atomic(int) gives;
   _Atomic(int) deleted;
+  _Atomic(int) left;
+  _Atomic(int) taken;
 };
 static struct home_s g_homes[HOMES];
 static unsigned int g_nhomes;
@@ -123,6 +135,9 @@ static struct home_s *home_named(arts_guid_t guid) {
 
 void arts_db_name_give(arts_guid_t start) {
   struct home_s *h = home_named(start);
+  if (atomic_load_explicit(&h->left, memory_order_relaxed) != 1) {
+    fail("the name was given before its home left its route slot");
+  }
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   if (arts_db_destroy_rounds_outstanding() < 1) {
     fail("a name was given after its round was counted ended");
@@ -156,24 +171,57 @@ unsigned int arts_db_home_open_rows(struct arts_db_s *db) {
 }
 #endif
 
-/* The route table's single flight on one descriptor: the first retire clears
- * the control block's tag and drops the install's reference; one that finds
- * the tag cleared detaches nothing and answers false.  Every call is
- * counted. */
 static _Atomic(int) g_retires;
-bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
+bool arts_db_destroy_retire(struct arts_db_s *db) {
   (void)atomic_fetch_add_explicit(&g_retires, 1, memory_order_relaxed);
+  return arts_db_destroy_retire_body(db);
+}
+
+/* Where false, the route slot no longer holds the home it is asked for. */
+static bool g_slot_holds = true;
+
+/* The route slot's removal: only the round's end, once, on a home its retire
+ * left in the slot (its window tag), the round begun with no unit left and
+ * its name not yet given; the install's reference, which the test's stands
+ * for, leaves with it. */
+bool arts_route_table_set_destroyed_if(arts_guid_t key, arts_shared_ptr_t cb) {
   struct home_s *h = home_named(key);
   if (cb != h->db->self_cb) {
-    fail("a retire of another object than the home its name names");
+    fail("a removal of another object than the home its name names");
   }
-  if (arts_shared_tag(cb) != (uint64_t)key) {
+  uint32_t w =
+      atomic_load_explicit(&h->db->destroy_round.due, memory_order_relaxed);
+  if ((w & ARTS_DB_ROUND_BEGUN) == 0u || (w & ARTS_DB_ROUND_UNITS) != 0u) {
+    fail("the home left its route slot before its round's end");
+  }
+  if (arts_shared_tag(cb) != arts_route_window_tag(key)) {
+    fail("the home left its route slot before its retire");
+  }
+  if (atomic_load_explicit(&h->gives, memory_order_relaxed) != 0 ||
+      atomic_fetch_add_explicit(&h->left, 1, memory_order_relaxed) != 0) {
+    fail("the home left its route slot twice, or after its name was given");
+  }
+  if (!g_slot_holds) {
     return false;
   }
-  arts_shared_set_tag(cb, 0u);
   arts_shared_ptr_t r = cb;
   arts_shared_release(&r);
   return true;
+}
+
+/* The teardown's take of an open round's home from its slot, every other
+ * thread stopped: it hands the install's reference to the caller. */
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
+  const struct arts_db_s *db = (const struct arts_db_s *)arts_shared_get(cb);
+  if (db == NULL) {
+    fail("the sweep took no object");
+  }
+  struct home_s *h = home_named(db->cache.db_guid);
+  if (atomic_load_explicit(&h->left, memory_order_relaxed) != 0) {
+    fail("the sweep took a home that had left its slot");
+  }
+  (void)atomic_fetch_add_explicit(&h->taken, 1, memory_order_relaxed);
+  return g_slot_holds;
 }
 
 #define FILL 0xA5
@@ -213,6 +261,8 @@ static struct home_s *home_make(arts_shared_ptr_t *pin) {
   h->db = db;
   atomic_init(&h->gives, 0);
   atomic_init(&h->deleted, 0);
+  atomic_init(&h->left, 0);
+  atomic_init(&h->taken, 0);
   g_nhomes++;
   *pin = arts_shared_copy(cb);
   return h;
@@ -380,11 +430,23 @@ static void answer(struct home_s *h, uint64_t token) {
 static _Atomic(int) g_hold[THREADS];
 static _Atomic(int) g_held[THREADS];
 static _Atomic(int) g_go[THREADS];
+/* The round's ends that passed their hold point. */
+static _Atomic(int) g_end_points;
 
 static void round_point(int site, struct arts_db_s *db) {
-  (void)db;
+  if (site == (int)ARTS_DB_DESTROY_END_BETWEEN) {
+    /* Between the removal and the give. */
+    struct home_s *h = home_named(db->cache.db_guid);
+    if (atomic_load_explicit(&h->left, memory_order_relaxed) != 1 ||
+        atomic_load_explicit(&h->gives, memory_order_relaxed) != 0) {
+      fail("the round's end did not take the home out of its slot before it "
+           "gave the name");
+    }
+    (void)atomic_fetch_add_explicit(&g_end_points, 1, memory_order_relaxed);
+    return;
+  }
   if (site != (int)ARTS_DB_DESTROY_BEGIN_CAS) {
-    fail("a hold point of a site the begin does not have");
+    fail("a hold point of a site the round does not have");
   }
   unsigned int t = arts_thread_info.thread_id;
   if (t >= THREADS) {
@@ -484,13 +546,20 @@ static void units_and_end(uint32_t units, unsigned int notices,
   if (!arts_db_destroy_retire(h->db)) {
     fail("the retire after the begin did not detach the home");
   }
-  check_tag(h, false, "the retire left the home in its slot");
-  check_word(h, true, units, "the retire moved the round's word");
-  check_refs(h, 2, "the retire did not drop the install's count");
-  if (arts_db_destroy_retire(h->db)) {
-    fail("a second retire detached the home again");
+  if (arts_shared_tag(h->db->self_cb) != arts_route_window_tag(h->guid)) {
+    fail("the retire did not mark the home with its window tag");
   }
-  check_refs(h, 2, "a retire that detached nothing dropped a count");
+  check_word(h, true, units, "the retire moved the round's word");
+  check_refs(h, 3,
+             "the retire dropped the install's count, which the slot "
+             "keeps to the round's end");
+  if (atomic_load_explicit(&h->left, memory_order_relaxed) != 0) {
+    fail("the retire took the home out of its route slot");
+  }
+  if (arts_db_destroy_retire(h->db)) {
+    fail("a second retire found the home live again");
+  }
+  check_refs(h, 3, "a retire of a home already retired dropped a count");
   check_counts(1u, 1, 2, "the retires");
   uint64_t tokens[MAX_NOTICES];
   for (unsigned int i = 0; i < notices; i++) {
@@ -516,14 +585,23 @@ static void units_and_end(uint32_t units, unsigned int notices,
     if (owed != 0u) {
       check_gives(h, 0, "a step that left units owed ended the round");
       check_counts(1u, 1, 2, "a step that left units owed");
-      check_refs(h, 2, "a step that left units owed dropped the round's count");
+      check_refs(h, 3, "a step that left units owed dropped a count");
+      if (atomic_load_explicit(&h->left, memory_order_relaxed) != 0) {
+        fail("a step that left units owed took the home out of its slot");
+      }
     }
   }
   check_gives(h, 1,
               "the step that took the units from one to none did not "
               "end the round, once");
   check_counts(1u, 0, 2, "the round's end");
-  check_refs(h, 1, "the round's end did not drop the round's count");
+  check_refs(h, 1,
+             "the round's end did not drop the install's and the round's "
+             "counts");
+  if (atomic_load_explicit(&h->left, memory_order_relaxed) != 1 ||
+      atomic_load_explicit(&h->taken, memory_order_relaxed) != 0) {
+    fail("the round's end did not take the home out of its slot, once");
+  }
   let_go(h, &pin, 1);
 }
 
@@ -643,7 +721,13 @@ static void sweep_open_round(void) {
   check_word(h, true, 0u, "the sweep's cut");
   check_gives(h, 0, "the sweep's cut gave the name");
   check_counts(1u, 0, 1, "the sweep's cut");
-  check_refs(h, 1, "the sweep did not drop the round's count");
+  check_refs(h, 1,
+             "the sweep did not drop the install's and the round's "
+             "counts");
+  if (atomic_load_explicit(&h->taken, memory_order_relaxed) != 1 ||
+      atomic_load_explicit(&h->left, memory_order_relaxed) != 0) {
+    fail("the sweep did not take the open round's home from its slot, once");
+  }
   if (arts_db_destroy_begin(h->db, 1u)) {
     fail("a begin after the sweep's cut opened another round");
   }
@@ -673,6 +757,9 @@ static void sweep_ended_round(void) {
   check_gives(h, 1, "the sweep of an ended round gave the name again");
   check_counts(1u, 0, 1, "the sweep of an ended round");
   check_refs(h, 1, "the sweep of an ended round dropped a count");
+  if (atomic_load_explicit(&h->taken, memory_order_relaxed) != 0) {
+    fail("the sweep took an ended round's home");
+  }
   let_go(h, &pin, 1);
 }
 
@@ -725,6 +812,46 @@ static void finish_never_begun(void) {
   arts_shared_ptr_t pin;
   struct home_s *h = home_make(&pin);
   arts_db_destroy_finish(h->db);
+}
+
+static void end_finds_slot_gone(void) {
+  arts_shared_ptr_t pin;
+  struct home_s *h = home_make(&pin);
+  if (!arts_db_destroy_begin(h->db, 1u) || !arts_db_destroy_retire(h->db)) {
+    _exit(1);
+  }
+  g_slot_holds = false;
+  arts_db_destroy_finish(h->db);
+}
+
+static void sweep_finds_slot_gone(void) {
+  arts_shared_ptr_t pin;
+  struct home_s *h = home_make(&pin);
+  if (!arts_db_destroy_begin(h->db, 1u) || !arts_db_destroy_retire(h->db)) {
+    _exit(1);
+  }
+  (void)arts_db_destroy_charge(h->db);
+  g_slot_holds = false;
+  struct arts_db_retired_sweep_s acc = {0u, 0u, 0u};
+  arts_db_retired_home_sweep(h->db, &acc);
+}
+
+/* A round's end, or the sweep's take of an open round, that finds the route
+ * slot no longer holding the home ends the run naming the block. */
+static void slot_gone_ends_run(void) {
+  baseline("a slot that no longer holds the home ends the run at the round's "
+           "end and at the sweep");
+  expect_fatal_line(end_finds_slot_gone,
+                    "left its route slot before its "
+                    "round's end",
+                    "the round's end on a slot that lost its home did not end "
+                    "the run");
+  expect_fatal_line(sweep_finds_slot_gone,
+                    "found its destroy round open and its route slot not "
+                    "holding it",
+                    "the sweep's take of a slot that lost its home did not "
+                    "end the run");
+  printf("ok   %s\n", g_scenario);
 }
 
 /* A finish that finds no unit owed, the round ended or never begun, ends the
@@ -817,8 +944,10 @@ static void two_begins_held(enum release_order order, const char *name) {
   check_counts(1u, 1, 1, "the winner's frame alone retired the home");
   check_listed(w->tid, h, 1u, "the winner's thread did not list the home");
   check_listed(l->tid, h, 0u, "the loser's thread listed the home");
-  check_refs(h, 2, "the round's count was not taken once");
-  check_tag(h, false, "the winner's retire left the home in its slot");
+  check_refs(h, 3, "the round's count was not taken once");
+  if (arts_shared_tag(h->db->self_cb) != arts_route_window_tag(h->guid)) {
+    fail("the winner's retire did not mark the home with its window tag");
+  }
   for (unsigned int i = 0; i < w->notices; i++) {
     if (w->tokens[i] != arts_db_token(h->db)) {
       fail("a charge returned another token than the home's");
@@ -889,6 +1018,7 @@ int main(void) {
   sweep_open_round();
   sweep_ended_round();
   finish_owes_nothing();
+  slot_gone_ends_run();
 #ifndef NDEBUG
   charge_before_begin();
 #endif
@@ -900,6 +1030,10 @@ int main(void) {
                             "together");
   begin_held_across_round();
   g_scenario = "end";
+  if (atomic_load_explicit(&g_end_points, memory_order_relaxed) < 1) {
+    fail("no round's end passed its hold point between the removal and the "
+         "give");
+  }
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   arts_db_retired_home_registry_reclaim();
 #endif

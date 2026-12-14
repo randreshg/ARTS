@@ -145,8 +145,13 @@ UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
 UNREACHED(void arts_db_miss(arts_guid_t g, const char *what))
-UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
+                                            ooo_kind_t k, const void *a,
+                                            uint32_t s))
 UNREACHED(bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb))
+UNREACHED(bool arts_route_table_set_destroyed_if(arts_guid_t key,
+                                                 arts_shared_ptr_t cb))
+UNREACHED(bool arts_route_table_sweep_take(arts_shared_ptr_t cb))
 UNREACHED(arts_shared_ptr_t arts_route_table_copy_live(arts_shared_ptr_t h,
                                                        arts_guid_t g))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,

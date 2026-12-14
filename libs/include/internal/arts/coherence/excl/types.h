@@ -618,8 +618,9 @@ struct arts_db_cache_s {
   _Atomic(uint64_t) cache_state;
 #if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
   /* The continuation of a write release on this rank that found no landing
-   * in the home's copy (its hold never received a grant: the turn a create on
-   * this rank seeded): the buffer reference its PUT is posted from, NULL while
+   * in the home's copy (its hold never received a grant, the turn a create on
+   * this rank seeded, and the create's credit answer had not come): the
+   * buffer reference its PUT is posted from, NULL while
    * none is registered.  Stored with release by that release, after the count
    * on this descriptor it takes for the continuation and before its announce
    * leaves; taken by an acquire exchange by the CTS's handler, which reads the
@@ -668,11 +669,16 @@ struct arts_db_cache_s {
 #elif !defined(ARTS_USE_CXL)
   /* The home's publish landing for this rank's write turn (advertised in
    * the write grant, 1:1 with the release that ends the turn), the txid
-   * deciding: 0 is no landing (a turn that never received a grant).  The
-   * grant's commit stores addr and key relaxed and then txid with release,
-   * before the CAS that admits the turn's writers; the release at the turn's
-   * zero edge takes txid by an acquire exchange for 0 and, on a landing,
-   * reads addr and key relaxed after it. */
+   * deciding: 0 is no landing.  The grant's commit stores addr and key
+   * relaxed and then txid with release, before the CAS that admits the
+   * turn's writers; the turn a create on this rank seeded, which no grant
+   * starts, finds the landing a create's credit answer stored, addr and key
+   * relaxed and then txid by a compare-and-swap from 0 (release), or none.
+   * The release at the turn's zero edge takes txid by an acquire exchange
+   * for 0 and, on a landing, reads addr and key relaxed after it.  Every
+   * writer names the home's one stable buffer, and a credit that lands after
+   * that release is overwritten by the next turn's grant before any writer
+   * of that turn runs. */
   struct arts_excl_pub_landing_s home_pub_rdzv;
 #endif
   arts_guid_t db_guid;
@@ -692,6 +698,15 @@ struct arts_db_cache_s {
    * after the slot's install and read with acquire at the fast exit (see the
    * VAL layout). */
   _Atomic(uint8_t) payload_pending;
+#if defined(ARTS_RETENTION_PURGE) && !defined(ARTS_USE_CXL)
+  /* A create of this block on another rank's home owes this rank's
+   * descriptor its credit answer (MSG_DB_CREATE_RETURN): 1 from the
+   * creator's private build until the answer's exchange to 0, which drops
+   * the count the creator took for it.  Relaxed: the count orders the
+   * descriptor, and the teardown's sweep reads it after every thread
+   * stopped, to drop that count for an answer the end cut. */
+  _Atomic(uint8_t) credit_owed;
+#endif
 };
 
 #ifdef ARTS_USE_CXL

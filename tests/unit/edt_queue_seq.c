@@ -396,7 +396,6 @@ static void fx_frame(struct fx *f, int j, struct arts_edt_queue_entry_s *turn) {
   }
   struct arts_cut_s *cut =
       qt_open_cut(&f->q, f->cb, turn, o->obj, ARTS_CUT_PUBLISH);
-  CHECK(cut->queued == 1);
   f->cut_of[j] = cut;
   f->ph[j] = 0;
   arts_cut_charge(cut, o->n0);

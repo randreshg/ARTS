@@ -228,7 +228,7 @@ struct arts_cut_s *arts_edt_queue_open_cut(struct arts_edt_queue_s **qp,
 #endif
     ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_P3_REF);
     (void)arts_shared_copy(q->cb);
-    arts_cut_open(&turn->u.cut, site, true);
+    arts_cut_open(&turn->u.cut, site);
     ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_P3_CONVERT);
     atomic_store_explicit(&turn->stage, (uint8_t)ARTS_EDT_QUEUE_CUT,
                           memory_order_relaxed);
@@ -244,7 +244,7 @@ struct arts_cut_s *arts_edt_queue_open_cut(struct arts_edt_queue_s **qp,
   struct arts_edt_queue_entry_s *e = entry_take(q);
   atomic_init(&e->stage, (uint8_t)ARTS_EDT_QUEUE_CUT);
   e->obj = obj;
-  arts_cut_open(&e->u.cut, site, true);
+  arts_cut_open(&e->u.cut, site);
   ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_P3_LINK);
   entry_link(q, e);
   return &e->u.cut;
@@ -272,10 +272,7 @@ struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
 }
 
 bool arts_edt_queue_unit(struct arts_cut_s *cut) {
-  /* This unit, not yet taken, keeps due above zero, so the record is open;
-   * `queued` was written before the record was exposed to any answer.  Only
-   * a queued record lies in an entry. */
-  assert(cut->queued && "a record its frame sleeps on takes arts_cut_unit");
+  /* This unit, not yet taken, keeps due above zero, so the record is open. */
   ARTS_EDT_QUEUE_STEP(entry_of(cut)->q, ARTS_EDT_QUEUE_STEP_C1_UNIT);
   uint32_t was = atomic_fetch_sub_explicit(&cut->due, 1u, memory_order_acq_rel);
   assert(was != 0u && "an answer's unit was charged before it could exist");
@@ -284,9 +281,7 @@ bool arts_edt_queue_unit(struct arts_cut_s *cut) {
 
 bool arts_edt_queue_cts_unit(struct arts_cut_s *cut) {
   /* This unit, not yet taken, keeps the CTS counter above zero, and a unit
-   * still owed on due keeps the record open; `queued` was written before the
-   * record was exposed to any answer. */
-  assert(cut->queued && "only a queued record awaits a CTS");
+   * still owed on due keeps the record open. */
   ARTS_EDT_QUEUE_STEP(entry_of(cut)->q, ARTS_EDT_QUEUE_STEP_C1_UNIT);
   uint32_t was = atomic_fetch_sub_explicit(&cut->cts, 1u, memory_order_acq_rel);
   assert(was != 0u && "a CTS's unit was charged before it could exist");

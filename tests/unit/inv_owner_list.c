@@ -26,9 +26,12 @@
  *     is empty, and the thread that finishes a round takes the unit of every
  *     entry of its batch.  An ack owed by a kill-marked fetch goes to the rank
  *     that sent the INVALIDATE.
- *   - A returned read, or a redirect, that finds no block is answered GONE to
- *     the reader, and a destroy's answer waits for a read request that is out
- *     as a returned read.
+ *   - A redirect that finds no block at a rank that is not the block's home
+ *     is answered GONE to the reader; a returned read that reaches the home
+ *     after the block's destroy retired it, while the destroy's round is
+ *     open, finds the home still in its slot under its window tag and is
+ *     answered GONE by the home's engine; and a destroy's answer waits for a
+ *     read request that is out as a returned read.
  *
  * Every rank of a scenario is played in this one process, each with its own
  * descriptor of the block: the home's whole one, every other rank's cache-only
@@ -346,10 +349,12 @@ UNREACHED(
     void arts_handler_db_create(const struct arts_msg_db_create_packet_s *p))
 UNREACHED(void arts_handler_db_create_return(
     const struct arts_msg_db_create_return_packet_s *p))
+UNREACHED(void arts_handler_db_name_refill(
+    const struct arts_msg_name_refill_packet_s *p))
+UNREACHED(void arts_handler_db_name_batch(
+    const struct arts_msg_name_batch_packet_s *p))
 UNREACHED(void arts_handler_time_sync_request(void *p))
 UNREACHED(void arts_handler_time_sync_response(void *p))
-UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
-                                               const void *a, uint32_t n))
 
 /* ---- the descriptors: one per rank that holds the block ---- */
 
@@ -473,9 +478,13 @@ static struct desc *touch(unsigned int rank) {
 
 /* ---- the route table: each rank's one slot for the block ---- */
 
+/* A lookup hits only the block its slot holds tagged with the name: a
+ * destroyed home, which stays in the slot under its window tag until its round
+ * ends, is a miss. */
 arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t guid) {
   struct desc *d = desc_of(arts_global_rank_id);
-  if (guid != g_guid || d == NULL || !d->installed) {
+  if (guid != g_guid || d == NULL || !d->installed ||
+      arts_shared_tag(d->cb) != (uint64_t)guid) {
     return NULL;
   }
   return arts_shared_copy(d->cb);
@@ -495,10 +504,39 @@ _Noreturn void arts_db_miss(arts_guid_t db_guid, const char *what) {
   }
   failf("%s found no block and ended the run", what);
 }
-arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what) {
+/* The engine at the block's home, the only rank where a message parks: a read
+ * that finds the destroyed home in its slot is answered GONE from the copy,
+ * as the window's rule says.  Every other message a scenario sends there
+ * would park, which none expects. */
+static unsigned int g_window_gone;
+void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k, const void *a,
+                                     uint32_t n) {
+  (void)n;
+  struct desc *d = desc_of(arts_global_rank_id);
+  if (arts_global_rank_id == HOME && g == g_guid && d != NULL && d->installed &&
+      arts_shared_tag(d->cb) == arts_route_window_tag(g_guid) &&
+      k == OOO_DB_READ) {
+    g_window_gone++;
+    arts_db_read_gone((const struct arts_msg_header_s *)a);
+    return;
+  }
+  failf("a message of engine kind %d parked on rank %u", (int)k,
+        arts_global_rank_id);
+}
+/* A miss ends the run on a rank that is not the block's home; at the home it
+ * enters the engine. */
+arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what,
+                                  ooo_kind_t kind, const void *args,
+                                  uint32_t args_size) {
   arts_shared_ptr_t h = arts_route_table_lookup_db(guid);
+  if (arts_guid_get_rank(guid) != arts_global_rank_id) {
+    if (h == NULL) {
+      arts_db_miss(guid, what);
+    }
+    return h;
+  }
   if (h == NULL) {
-    arts_db_miss(guid, what);
+    arts_ooo_dispatch_or_defer_guid(guid, kind, args, args_size);
   }
   return h;
 }
@@ -519,6 +557,32 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
     }
   }
   fail("a retire named no descriptor of the scenario");
+}
+/* The home's removal from its rank's slot at its round's end, and the
+ * teardown's take of an open round's home: the install's count leaves the
+ * slot. */
+static bool desc_leaves_slot(arts_shared_ptr_t cb, bool drop) {
+  for (int i = 0; i < g_ndesc; i++) {
+    struct desc *d = &g_desc[i];
+    if (d->cb == cb && d->deleted == 0) {
+      if (!d->installed) {
+        return false;
+      }
+      d->installed = false;
+      if (drop) {
+        arts_shared_ptr_t h = cb;
+        arts_shared_release(&h);
+      }
+      return true;
+    }
+  }
+  fail("a removal named no descriptor of the scenario");
+}
+bool arts_route_table_set_destroyed_if(arts_guid_t key, arts_shared_ptr_t cb) {
+  return key == g_guid && desc_leaves_slot(cb, true);
+}
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
+  return desc_leaves_slot(cb, false);
 }
 void arts_db_name_give(arts_guid_t start) {
   if (start != g_guid) {
@@ -2095,21 +2159,33 @@ static void bounce_finds_no_block_body(void) {
   pass(MSG_DB_CACHE_DESTROY_ACK, (int)X, HOME);
   must(g_names_given == 0, "the destroy round ended with a returned read "
                            "in flight");
+  struct desc *hd = desc_of(HOME);
+  must(hd->installed &&
+           arts_shared_tag(hd->cb) == arts_route_window_tag(g_guid),
+       "the destroyed home is not in its slot under its window tag while its "
+       "round is open");
   g_may_end = true;
   deliver(bn);
   g_may_end = false;
+  must(g_window_gone == 1,
+       "the returned read was not answered from the destroyed home's window "
+       "by the home's engine");
   int gn = find(MSG_DB_GONE, HOME, -1);
   must(gn >= 0 && count_all(MSG_DB_GONE) == 1 && g_msg[gn].to == N,
-       "a returned read that found no block was not answered GONE to its "
-       "reader");
+       "a returned read that found the destroyed home was not answered GONE "
+       "to its reader");
   const struct arts_msg_gone_packet_s *g =
       (const struct arts_msg_gone_packet_s *)g_msg[gn].buf;
   must(g->db_guid == g_guid && g->token == c.token && g->cookie == c.cookie,
        "GONE does not echo the request's token and its landing's cookie");
+  must(g_names_given == 0 && hd->installed,
+       "the destroy round ended, or the home left its slot, before GONE "
+       "closed the request");
   deliver(gn);
   pass(MSG_DB_CACHE_DESTROY_ACK, (int)N, HOME);
-  must(g_names_given == 1, "the destroy round did not end once GONE closed "
-                           "the request");
+  must(g_names_given == 1 && !hd->installed,
+       "the destroy round did not end once GONE closed the request, or the "
+       "home stayed in its slot past it");
   finish();
 }
 
@@ -2173,12 +2249,13 @@ static void in_child(const char *name, void (*body)(void), const char *ended) {
   }
 }
 
-/* A read returned to a home that the block's destroy retired is answered
- * GONE to its reader, the subject it names and not its sender; the run goes
- * on. */
+/* A read returned to a home that the block's destroy retired, whose round is
+ * open, is answered GONE to its reader, the subject it names and not its
+ * sender, by the home's engine from the home still in its slot; the run goes
+ * on and the round ends with the GONE. */
 static void bounce_finds_no_block(void) {
   in_child("bounce_finds_no_block", bounce_finds_no_block_body,
-           "the run ended on a returned read that found no block");
+           "the run ended on a returned read that found the destroyed home");
 }
 
 /* A redirect that reaches a holder whose cache the destroy retired is

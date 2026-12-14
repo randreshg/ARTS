@@ -136,7 +136,6 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     regpool_grow_helpers
     regpool_decline_record
     rdzv_payload_flood
-    await_ack_never_escapes
     cut_record_units
     edt_queue_seq
     edt_queue_mt
@@ -1233,11 +1232,15 @@ endif()
 # db_word_names_no_block: a word that names no data block, in a slot that takes
 # a block's name and as the argument of a destroy.  A word whose home is no
 # rank of the run ends the run at the acquire or the destroy with a line naming
-# the word; a word homed on a rank of the run is a miss there; a destroy of
-# NULL_GUID warns and the run goes on; a release, downgrade or publish of the
-# word 1 by an EDT whose RW slot holds NULL_GUID acts on no hold and leaves the
-# slot as it was.  The shared acquire and destroy code is
-# the same in every cell, so the reference tree runs it.
+# the word; a word homed on a rank of the run finds no block there, which is an
+# early message of a block that may yet be created: the acquire or the destroy
+# parks on the route slot of the word's start and the call returns, the run
+# goes on and nothing runs (the two shapes that read the park register where
+# the injection hooks are compiled, and end with status 0 once they saw it); a
+# destroy of NULL_GUID warns and the run goes on; a release, downgrade or
+# publish of the word 1 by an EDT whose RW slot holds NULL_GUID acts on no hold
+# and leaves the slot as it was.  The shared acquire and destroy code is the
+# same in every cell, so the reference tree runs it.
 if(ARTS_TEST_REFERENCE_TREE)
     add_arts_test(db_word_names_no_block)
     arts_test_cfg(_cfg 1n_20w)
@@ -1247,9 +1250,7 @@ if(ARTS_TEST_REFERENCE_TREE)
         "slot_value_ro_2|1|slot_value_ro 2|EDT [0-9]+ slot 0: 2 in mode 1 ${_no_home}"
         "slot_value_ro_42|1|slot_value_ro 42|EDT [0-9]+ slot 0: 42 in mode 1 ${_no_home}"
         "slot_past_run_rw|1|slot_past_run_rw|EDT [0-9]+ slot 0: [0-9]+ in mode 2 ${_no_home}"
-        "slot_event_home_rw|1|slot_event_home_rw|data block [0-9]+: an acquire found no block on rank 0"
         "destroy_value|1|destroy_value|arts_db_destroy: 42 ${_no_home}"
-        "destroy_event_home|1|destroy_event_home|data block [0-9]+: arts_db_destroy found no block on rank 0"
         "destroy_null|0|destroy_null|arts_db_destroy called with NULL_GUID.*PASS: db_word_names_no_block destroy_null"
         "hold_null_slot_release|0|hold_null_slot_release|PASS: db_word_names_no_block hold_null_slot_release"
         "hold_null_slot_downgrade|0|hold_null_slot_downgrade|PASS: db_word_names_no_block hold_null_slot_downgrade"
@@ -1277,34 +1278,88 @@ if(ARTS_TEST_REFERENCE_TREE)
     endforeach()
     unset(_shapes)
     unset(_no_home)
+    # The two shapes that park: the program reads the parked message with
+    # arts_ooo_debug_parked (the injection hooks), so no Release tree runs
+    # them.  The parked message, and in the acquire's shape the admitted EDT,
+    # are work the end leaves undone, so the end is not quiescent: where the
+    # teardown's walk runs (the teardown at log level 3) its count line, with
+    # no violation, is read beside the program's verdict in either order; a
+    # violation and every skip form fail the run.
+    if(ARTS_DEBUG_INJECTION)
+        foreach(_case slot_event_home_rw destroy_event_home)
+            set(_pass "PASS: db_word_names_no_block ${_case}")
+            if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+                if(_case STREQUAL "slot_event_home_rw")
+                    set(_admitted 1)
+                else()
+                    set(_admitted 0)
+                endif()
+                set(_walk
+                    "QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: queued_edts=0 ooo=1 admitted_edts=${_admitted} queued_ops=0\\)")
+                set(_pass "(${_pass}.*${_walk}|${_walk}.*${_pass})")
+                unset(_walk)
+                unset(_admitted)
+            endif()
+            arts_add_test(db_word_names_no_block_${_case} STATUS 0
+                          COMMAND db_word_names_no_block ${_case})
+            set_tests_properties(db_word_names_no_block_${_case} PROPERTIES
+                LABELS "single_node"
+                TIMEOUT 60
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                PASS_REGULAR_EXPRESSION "${_pass}"
+                FAIL_REGULAR_EXPRESSION
+                "FAIL:;QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+        endforeach()
+        unset(_pass)
+    endif()
 endif()
 
 # db_name_class_full: the largest size class holds one name per rank, so the
 # second create of that length on one rank, whose first block is still alive,
-# ends the run with the class's own error.  Neither block takes a buffer
+# ends the run with the class's own error, which names the class, its byte
+# range and stride, the rank and EDT of the create and the class's census (one
+# name, in use, none handed out).  Neither block takes a buffer
 # (ARTS_DB_PROP_NO_ACQUIRE).  The allocator is the same in every cell.
 if(ARTS_TEST_REFERENCE_TREE)
     add_arts_test(db_name_class_full)
     register_single_node_test(db_name_class_full STATUS 1 TIMEOUT 60)
     set_tests_properties(db_name_class_full PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "arts_db_create: no name of size class 1022 \\(stride 4260607557632 bytes, 1 names\\) is free on rank 0"
+        "arts_db_create: no name of size class 1022 \\(blocks of 4191888080897\\.\\.4260607557632 bytes, stride 4260607557632\\) is free on rank 0.*for a create on rank 0 in EDT [0-9]+: the class has 1 names on rank 0..*1 in use or held by rank 0's threads.*0 handed out and not yet created: 0 of the shares by rule never begun.*share per rank k_c = 0 \\(F = [0-9]+, R = 1\\)"
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endif()
 
 # db_name_quarantine_catches: a block's name, once its destroy ended and the
 # creating thread made another block of the class, is not that block's: a task
-# that names the destroyed block finds none at the block's home, and the run
-# ends there with status 1.  The name is kept out of use by the name
-# quarantine's ring, so a tree with it runs the test (the reference tree and
-# its sanitizer twins).
-if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_DB_NAME_QUARANTINE)
+# that names the destroyed block reaches the block's home, which holds no block
+# under the name, and its acquire parks on the name's route slot instead of
+# being served by the next block of the class.  The name is kept out of use by
+# the name quarantine's ring, so a tree with it runs the test (the reference
+# tree and its sanitizer twins); the program reads the parked acquire with
+# arts_ooo_debug_parked, so the tree has the injection hooks too, and ends the
+# run with status 0 once it saw the park.  The parked acquire and the task it
+# belongs to are work the end leaves undone, so the end is not quiescent:
+# where the teardown's walk runs (the teardown at log level 3) its count line,
+# with no violation, is read beside the program's verdict in either order; a
+# violation and every skip form fail the run.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_DB_NAME_QUARANTINE AND
+   ARTS_DEBUG_INJECTION)
     add_arts_test(db_name_quarantine_catches)
-    register_single_node_test(db_name_quarantine_catches STATUS 1 TIMEOUT 60)
+    register_single_node_test(db_name_quarantine_catches TIMEOUT 60)
+    set(_quarantine_pass "PASS: db_name_quarantine_catches")
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        set(_quarantine_walk
+            "QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: queued_edts=0 ooo=1 admitted_edts=1 queued_ops=0\\)")
+        set(_quarantine_pass
+            "(${_quarantine_pass}.*${_quarantine_walk}|${_quarantine_walk}.*${_quarantine_pass})")
+        unset(_quarantine_walk)
+    endif()
     set_tests_properties(db_name_quarantine_catches PROPERTIES
-        PASS_REGULAR_EXPRESSION
-        "data block [0-9]+: an acquire found no block on rank 0"
-        FAIL_REGULAR_EXPRESSION "FAIL:")
+        PASS_REGULAR_EXPRESSION "${_quarantine_pass}"
+        FAIL_REGULAR_EXPRESSION
+        "FAIL:;QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+    unset(_quarantine_pass)
 endif()
 
 # db_word_past_length: a word that names a byte past its block's length ends
@@ -1417,7 +1472,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT ARTS_DEBUG_INJECTION)
             ARTS_REQUEST_DELAY_MS
             ARTS_NET_RDZV_CUT
             ARTS_NET_REFUSE_EP_CLOSE
-            ARTS_CACHE_DESTROY_ACK_HOLD)
+            ARTS_CACHE_DESTROY_ACK_HOLD
+            ARTS_DB_CREATE_HOLD
+            ARTS_DB_CREATE_RETURN_HOLD
+            ARTS_DB_NAME_BATCH_HOLD)
         arts_add_test(injection_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
         set_tests_properties(injection_hook_refused_${_hook} PROPERTIES
@@ -1521,24 +1579,33 @@ if(ARTS_DEBUG_INJECTION)
         ENVIRONMENT "ARTS_CONFIG=${_mn_cfg};ARTS_NET_REFUSE_EP_CLOSE=2"
         PASS_REGULAR_EXPRESSION
         "ARTS_NET_REFUSE_EP_CLOSE=\"2\" is not a rank of this run \\(0-1\\)")
-    # The destroy-answer hold has one spelling, 1: a zero, a sign, a blank, a
+    # Each sender-side hold has one spelling, 1: a zero, a sign, a blank, a
     # suffix and a number that only wraps to 1 are all refused.
-    foreach(_case "zero:0:0" "sign:+1:[+]1" "blank: 1: 1" "suffix:1x:1x"
-            "wrap:18446744073709551617:18446744073709551617")
-        string(REGEX MATCH "^([^:]*):([^:]*):(.*)$" _m "${_case}")
-        set(_t injection_value_refused_ack_hold_${CMAKE_MATCH_1})
-        set(_value "${CMAKE_MATCH_2}")
-        set(_shown "${CMAKE_MATCH_3}")
-        arts_add_multinode_test(${_t} STATUS 1 COMMAND multinode_edt)
-        arts_test_properties(${_t} PROPERTIES
-            LABELS "multinode"
-            TIMEOUT 30
-            RESOURCE_LOCK "arts_runtime"
-            ENVIRONMENT
-            "ARTS_CONFIG=${_mn_cfg};ARTS_CACHE_DESTROY_ACK_HOLD=${_value}"
-            PASS_REGULAR_EXPRESSION
-            "ARTS_CACHE_DESTROY_ACK_HOLD=\"${_shown}\" is not 1, the one value that turns the hold on")
+    foreach(_hold "ack_hold:ARTS_CACHE_DESTROY_ACK_HOLD"
+            "create_hold:ARTS_DB_CREATE_HOLD"
+            "create_return_hold:ARTS_DB_CREATE_RETURN_HOLD"
+            "name_batch_hold:ARTS_DB_NAME_BATCH_HOLD")
+        string(REGEX MATCH "^([^:]*):(.*)$" _m "${_hold}")
+        set(_hname "${CMAKE_MATCH_1}")
+        set(_hvar "${CMAKE_MATCH_2}")
+        foreach(_case "zero:0:0" "sign:+1:[+]1" "blank: 1: 1" "suffix:1x:1x"
+                "wrap:18446744073709551617:18446744073709551617")
+            string(REGEX MATCH "^([^:]*):([^:]*):(.*)$" _m "${_case}")
+            set(_t injection_value_refused_${_hname}_${CMAKE_MATCH_1})
+            set(_value "${CMAKE_MATCH_2}")
+            set(_shown "${CMAKE_MATCH_3}")
+            arts_add_multinode_test(${_t} STATUS 1 COMMAND multinode_edt)
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT 30
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_mn_cfg};${_hvar}=${_value}"
+                PASS_REGULAR_EXPRESSION
+                "${_hvar}=\"${_shown}\" is not 1, the one value that turns the hold on")
+        endforeach()
     endforeach()
+    unset(_hname)
+    unset(_hvar)
     # Only the teardown's endpoint close acts on this hook, so a tree without
     # the teardown refuses a value that names a rank of the run.
     if(NOT ARTS_DEBUG_TEARDOWN)
@@ -1559,7 +1626,10 @@ if(ARTS_DEBUG_INJECTION)
             ARTS_REQUEST_DELAY_MS
             ARTS_NET_RDZV_CUT
             ARTS_NET_REFUSE_EP_CLOSE
-            ARTS_CACHE_DESTROY_ACK_HOLD)
+            ARTS_CACHE_DESTROY_ACK_HOLD
+            ARTS_DB_CREATE_HOLD
+            ARTS_DB_CREATE_RETURN_HOLD
+            ARTS_DB_NAME_BATCH_HOLD)
         arts_add_test(injection_fabric_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
         set_tests_properties(injection_fabric_hook_refused_${_hook} PROPERTIES
@@ -2051,20 +2121,11 @@ set_tests_properties(config_ports_contract PROPERTIES
 register_pure_unit_test(config_flux_setup TIMEOUT 30)
 set_tests_properties(config_flux_setup PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS config_flux_setup")
-# A remote create's wait for its answer, the one wait a worker still sleeps
-# in, with the rank's shutdown point taken: still blocked seconds later, and
-# back once the answer posts.  Every arm compiles the one wait; it starts no
-# runtime.
-register_pure_unit_test(await_ack_never_escapes TIMEOUT 30)
-set_tests_properties(await_ack_never_escapes PROPERTIES
-    PASS_REGULAR_EXPRESSION "PASS await_ack_never_escapes")
-# A cut record's counters under two and three threads (the answers' counter of
-# a record its frame sleeps on, the CTS counter of a queued record): one zero
-# per counter, the frame's drop at zero meaning every answer came, a second
-# zero an assertion (forked children, where the library is compiled without
-# NDEBUG: this directory unsets it for every test, so the program learns the
-# runtime's flags from here).  It links the runtime library and starts no
-# runtime.
+# A cut record's CTS counter under two threads: one zero, the frame's drop at
+# zero meaning the CTS already came, a second zero an assertion (forked
+# children, where the library is compiled without NDEBUG: this directory unsets
+# it for every test, so the program learns the runtime's flags from here).  It
+# links the runtime library and starts no runtime.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _cut_units_bt)
 if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_cut_units_bt}}" MATCHES "-DNDEBUG")
     target_compile_definitions(cut_record_units PRIVATE
@@ -4264,14 +4325,14 @@ endif()
 #            oracle closes the cut round, which its RETIRED-HOME-INFO line
 #            reports, and the peer's quiesce frees the held copy unsent.
 #            Elsewhere the round's one cut unit is the held answer, and the
-#            walk ends the retired home's descriptor.  Under EXCL·RETAIN the
-#            destroy marked the home's word, whose last count, the peer's
-#            cancelled read grant, only the cut answer would have reported:
-#            the round's two cut units are the held answer and the retire's,
-#            and the marked home, never retired, stays installed, so the walk
-#            retains it and ends none; in a ThreadSanitizer tree the route
-#            sweep, which runs first, drops its install, and the walk's drop
-#            of the round's count ends it.  The walk's line is a DEBUG-level
+#            walk ends the retired home's descriptor, which the home's own
+#            check saw in its route slot under its window tag.  Under
+#            EXCL·RETAIN the destroy marked the home's word, whose last count,
+#            the peer's cancelled read grant, only the cut answer would have
+#            reported: the round's two cut units are the held answer and the
+#            retire's, and the marked home, never retired, stays live in its
+#            slot; the walk takes it from its slot and ends it, in every tree.
+#            The walk's line is a DEBUG-level
 #            message and the peer's an INFO-level one; the walk's count of
 #            descriptors ended needs the quarantine, and the landing count is
 #            what the home's check that its round is open before the end
@@ -4341,11 +4402,7 @@ if(ARTS_DEBUG_INJECTION)
     # only the cut answer would report, keeps the marked home installed and
     # its round owing the retire's unit beside the answer's.
     if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "RETAIN")
-        if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
-            set(_walk "cut units 2, tenure pins 0, retained 0, descriptors ended 1")
-        else()
-            set(_walk "cut units 2, tenure pins 0, retained 1, descriptors ended 0")
-        endif()
+        set(_walk "cut units 2, tenure pins 0, retained 0, descriptors ended 1")
     else()
         set(_walk "cut units 1, tenure pins 0, retained 0, descriptors ended 1")
     endif()
@@ -4444,15 +4501,22 @@ endforeach()
 
 # db_create_issue: every create path (the home on the creator's rank, on the
 # next rank and, from three ranks up, on the one after; the creator's hold or
-# ARTS_DB_PROP_NO_ACQUIRE; sizes 0, 64 and 65536) from EDTs on every rank.  The
-# name carries the home and covers the size, every name is distinct (no block
-# is destroyed before every block was created, so no name is handed out again
+# ARTS_DB_PROP_NO_ACQUIRE; sizes 0, 64 and 65536 and, but in the CXL trees,
+# whose creator mints a slot of the block's size, two creates of the 16 GiB
+# class per creator and home, both taking no hold: the class gives each other
+# rank a share of one name on two ranks and none on four, so a create homed
+# elsewhere takes a name of a batch of the home's, or waits for one) from EDTs
+# on every rank.  A create homed on another rank waits for nothing from the
+# home: an acquiring creator's own descriptor is installed when it returns,
+# and a create that takes no hold installs nothing on its rank.  The name
+# carries the home and covers the size, every name is distinct (no block is
+# destroyed before every block was created, so no name is handed out again
 # inside the program), the home's roster names an acquiring creator and no
-# NO_ACQUIRE one, every rank reads the bytes the writes before it left, and
-# after the destroys no rank holds a block.  Where the quarantine and the
-# landing count compile, the ranks' descriptors ended and destroy rounds are
-# judged too, and with the name quarantine each rank's count of names issued
-# returns to what it was.  Writes are ordered by
+# NO_ACQUIRE one, every rank reads the bytes the writes before it left (no
+# 16 GiB block is acquired), and after the destroys no rank holds a block.
+# Where the quarantine and the landing count compile, the ranks' descriptors
+# ended and destroy rounds are judged too, and with the name quarantine each
+# rank's count of names issued returns to what it was.  Writes are ordered by
 # happens-before, so every cell, FLUSH included, runs it.
 add_arts_test(db_create_issue)
 register_multinode_test(db_create_issue TIMEOUT 120
@@ -4520,28 +4584,291 @@ foreach(_s IN LISTS _any_shapes)
 endforeach()
 unset(_any_shapes)
 
-# shutdown_blocked_create_ends: a create homed on another rank whose answer is
-# held at the home (arts_db_create_answer_hook, after the home's install and
-# before the answer leaves) when the run ends, so the creating worker is asleep
-# in its create at the end.  The held thread is one of the home's two progress
-# threads and the other reaps the end's traffic, so only the variant with two
-# progress threads runs it.  Rank 0 prints the verdict before it posts the end
-# and rank 1's oracle prints its skip after its stop poll, so one pass item
-# spans both lines (run_test joins items with '|'): the creator's rank finds a
-# thread that never stopped.  The shutdown leaves work undone by design, so the
-# fail list names the defect forms of the skip alone.  The hook and the DEBUG
-# line it judges exist only with the injection hooks and the teardown at log
-# level 3: the reference tree and its ThreadSanitizer twin.
+# shutdown_blocked_create_ends: a create homed on another rank whose worker
+# sleeps for a name when the run ends: the home holds its refill answer
+# (ARTS_DB_NAME_BATCH_HOLD=1); an EDT on the creator's rank waits until its
+# lease counts the one waiting create, and an EDT on the home then waits until
+# the home holds the one answer and ends the run, so the creating worker is
+# asleep in its create at the end.  Rank 0 prints the verdict before it posts
+# the end; its teardown then frees the held answer unsent and counts its one
+# name as handed out and not created, while rank 1's oracle prints its skip
+# after its stop poll, at any point after the verdict: the creator's rank
+# finds a thread that never stopped.  The shutdown leaves work undone by
+# design, so the fail list names the defect forms of the skip alone.  The
+# hold, the lease's count and the DEBUG lines it judges exist only with the
+# injection hooks, the name quarantine and the teardown at log level 3: the
+# reference tree and its ThreadSanitizer twin.
 if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION AND ARTS_DEBUG_TEARDOWN AND
-   ARTS_LOG_LEVEL GREATER_EQUAL 3)
+   ARTS_DEBUG_DB_NAME_QUARANTINE AND ARTS_LOG_LEVEL GREATER_EQUAL 3 AND
+   NOT ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
     add_arts_test(shutdown_blocked_create_ends)
-    register_multinode_test(shutdown_blocked_create_ends TIMEOUT 60
-                            VARIANTS 2n_8w_2p)
+    set(_sbc_bound 20000)
+    set(_sbc_timeout 60)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_sbc_bound 50000)
+        set(_sbc_timeout 300)
+    endif()
+    set(_sbc_skip "\\[1:[0-9]+\\] [^\n]*teardown skipped: [0-9]+ thread\\(s\\) still running")
+    set(_sbc_freed "\\[0:[0-9]+\\] [^\n]*ARTS_DB_NAME_BATCH_HOLD freed 1 held batch\\(es\\) unsent")
+    set(_sbc_names "\\[0:[0-9]+\\] [^\n]*NAMES-INFO: 0 names issued and not handed back, 1 handed out and not created")
+    set(_sbc_ends
+        "(${_sbc_skip}.*${_sbc_freed}.*${_sbc_names}|${_sbc_freed}.*${_sbc_skip}.*${_sbc_names}|${_sbc_freed}.*${_sbc_names}.*${_sbc_skip})")
+    arts_test_cfg(_cfg 2n_8w_2p)
+    arts_add_multinode_test(shutdown_blocked_create_ends_2n_8w_2p
+                            COMMAND shutdown_blocked_create_ends ${_sbc_bound})
     arts_test_properties(shutdown_blocked_create_ends_2n_8w_2p PROPERTIES
+        LABELS "multinode"
+        TIMEOUT ${_sbc_timeout}
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_NAME_BATCH_HOLD=1"
         PASS_REGULAR_EXPRESSION
-        "PASS: shutdown_blocked_create_ends reached shutdown.*\\[1:[0-9]+\\] [^\n]*teardown skipped: [0-9]+ thread\\(s\\) still running"
+        "PASS: shutdown_blocked_create_ends reached shutdown.*${_sbc_ends}"
         FAIL_REGULAR_EXPRESSION
         "FAIL:;teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) stopped mid-transition)")
+    unset(_sbc_bound)
+    unset(_sbc_timeout)
+    unset(_sbc_skip)
+    unset(_sbc_freed)
+    unset(_sbc_names)
+    unset(_sbc_ends)
+endif()
+
+# The creator's side of a data block's create homed on another rank, on two
+# ranks, rank 0 the home.  A creating rank names its blocks from its supply of
+# the home's names of the block's size class: its share, then the names the
+# home's batches hand it.  Blocks of a large class take no hold
+# (ARTS_DB_PROP_NO_ACQUIRE), so nothing is allocated for them.  Every wait is
+# an EDT that re-creates itself and fails the run at its bound (the program's
+# last argument), and every end but db_name_class_exhausted's, which is the
+# class's error, follows every EDT's completion.
+#   create_waits_for_name <mode> (2n_8w_2p; the reference tree and its
+#     ThreadSanitizer twin; the injection hooks and the landing count): a
+#     create whose supply holds no name sleeps until a batch of the home
+#     hands it one.  one: eight serial creates of the 32 GiB class, of which
+#     a rank holds no share on two ranks, each answered by a batch of exactly
+#     one name (the batch hook), the names distinct, none left handed out
+#     (no NAMES-INFO line).  burst (ARTS_DB_NAME_BATCH_HOLD=1): the 4 GiB
+#     class, share 7; the fourth of rank 1's seven share creates asks ahead
+#     of need and the home holds the answer; W - 2 creates then sleep, the
+#     lease counts exactly them, none returned, and the home holds that one
+#     answer (a create that finds a request out sends none); once opened,
+#     every waiting create returns once with a distinct name, the home sent
+#     exactly two batches (k - 3 names, then the rest of the waiting creates'
+#     on top of a full share) and, with the name quarantine, its teardown
+#     counts the k names rank 1's lease holds as handed out and not created.
+#     refill (ARTS_DB_CREATE_HOLD=1): W - 2 EDTs each create three blocks of
+#     the 32 GiB class with their messages held at rank 1; after each batch
+#     left, the batch hook finds the home's count of names handed to rank 1
+#     and not created covering every name it handed; once rank 1 opens its
+#     hold the count returns to 0 (no NAMES-INFO line).
+#   db_rule_name_returned (both 2-rank variants; the reference tree and its
+#     Release twin; no debug facility): rank 1 creates and destroys three
+#     blocks of its share of the 4 GiB class, which the home never takes; the
+#     rounds give the names back into the home's allocator over share
+#     positions, which the creates' arrivals covered (its count rises by
+#     three), and the home's next batch hands out those three before one
+#     fresh name (its frontier issued one).  With the name quarantine the
+#     teardown counts the batch's four names as handed out and not created.
+#   db_rule_name_second_life (both 2-rank variants, ARTS_DB_CREATE_HOLD=1;
+#     the reference tree and its ThreadSanitizer twin; the injection hooks
+#     and the landing count): the home creates and destroys a block of the
+#     32 GiB class; rank 1's create of the class, its message held, is handed
+#     that name again by the home's batch, and its destroy, parked at the
+#     home on the name before the create arrived (exactly that node), runs
+#     on the second block once rank 1 opens its hold: one round more begins
+#     and ends, and the name is handed back (no NAMES-INFO line).
+#   db_name_class_exhausted <mode> (2n_9w_1p; the reference tree and its
+#     Release twin; no debug facility; STATUS 1): the run ends at the create
+#     that finds no name and at no earlier point, the home printing the
+#     class's error with the class, its byte range and stride, the rank and
+#     EDT of the create, and its census.  tib: the 1 TiB class (3 names, no
+#     share): rank 1's fourth create, once the home installed the first
+#     three.  spec: the 4 GiB class (1,023 names, share 7): rank 1 creates all
+#     1,023, its requests ahead of need refused without an end, then once
+#     more.  home: the 4 GiB class on rank 0 itself: its 1,016 names, none of
+#     rank 1's share, then once more, the census counting rank 1's 7 as never
+#     begun.
+#   create_credit_races <mode> (both 2-rank variants,
+#     ARTS_DB_CREATE_RETURN_HOLD=1; the cells whose home answers a create with
+#     a credit, VAL and INV under the HOME read source, CDAG·FLUSH and
+#     EXCL·PURGE in rank memory, and their ThreadSanitizer twins; the
+#     injection hooks, the landing count and the descriptor quarantine): rank
+#     1 creates a 64-byte block taking the hold, its descriptor installed and
+#     owing the held answer with no credit, writes and releases (a write-back
+#     with no credit).  first: once the creator completed the home opens its
+#     hold, and the answer lands in the creator's credit word only if it was
+#     empty; a writer then reads the creator's bytes and writes, and a reader
+#     after it reads them.  refill: a writer holding the block with a credit
+#     in the word (an acknowledgement's refill, or EXCL·PURGE's grant) has
+#     the home open its hold and finds the word unchanged once the answer was
+#     handled; a reader after it reads its bytes.  destroy: the creator
+#     destroys the block after its release; with the round ended and the
+#     answer held rank 1's descriptor is retired and not ended, and it ends
+#     once the answer arrives.  land (VAL and INV under HOME, `_2n_8w_2p`: the
+#     second progress thread hands the answer over while the first is held):
+#     the publish flight's step hook holds the acknowledgement of the
+#     creator's write-back before its refill until the answer landed in the
+#     empty word, and the refill then replaces it; FLUSH's write-back has no
+#     such step, and EXCL·PURGE meets the order in first, where the writer's
+#     grant replaces the answer's credit.  No NAMES-INFO line: every name is
+#     handed back.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION AND
+   ARTS_DEBUG_LANDING_BALANCE AND NOT ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+    set(_cw_bound 20000)
+    set(_cw_timeout 90)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_cw_bound 50000)
+        set(_cw_timeout 300)
+    endif()
+    set(_cw_fail "FAIL:" "QUIESCENCE-DEBUG:" "teardown skipped"
+        "ARTS_DB_NAME_BATCH_HOLD freed" "ARTS_DB_CREATE_HOLD freed")
+    add_arts_test(create_waits_for_name)
+    arts_test_cfg(_cfg 2n_8w_2p)
+    foreach(_row "one|-" "burst|ARTS_DB_NAME_BATCH_HOLD=1"
+                 "refill|ARTS_DB_CREATE_HOLD=1")
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _m)
+        list(GET _parts 1 _hold)
+        set(_env "ARTS_CONFIG=${_cfg}")
+        if(NOT _hold STREQUAL "-")
+            list(APPEND _env "${_hold}")
+        endif()
+        set(_pass "PASS: create_waits_for_name ${_m}:")
+        set(_fail ${_cw_fail})
+        if(_m STREQUAL "burst")
+            if(ARTS_DEBUG_DB_NAME_QUARANTINE AND ARTS_DEBUG_TEARDOWN AND
+               ARTS_LOG_LEVEL GREATER_EQUAL 3)
+                set(_pass "${_pass}.*\\[0:[0-9]+\\] [^\n]*NAMES-INFO: 0 names issued and not handed back, 7 handed out and not created")
+            endif()
+        else()
+            list(APPEND _fail "NAMES-INFO")
+        endif()
+        arts_add_multinode_test(create_waits_for_name_${_m}_2n_8w_2p
+            COMMAND create_waits_for_name ${_m} ${_cw_bound})
+        arts_test_properties(create_waits_for_name_${_m}_2n_8w_2p PROPERTIES
+            LABELS "multinode" TIMEOUT ${_cw_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "${_fail}")
+    endforeach()
+    add_arts_test(db_rule_name_second_life)
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(db_rule_name_second_life_${_v}
+            COMMAND db_rule_name_second_life ${_cw_bound})
+        arts_test_properties(db_rule_name_second_life_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT ${_cw_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+            PASS_REGULAR_EXPRESSION "PASS: db_rule_name_second_life:"
+            FAIL_REGULAR_EXPRESSION "${_cw_fail};NAMES-INFO")
+    endforeach()
+    unset(_cw_bound)
+    unset(_cw_timeout)
+    unset(_cw_fail)
+    unset(_row)
+    unset(_parts)
+    unset(_m)
+    unset(_hold)
+    unset(_env)
+    unset(_pass)
+    unset(_fail)
+endif()
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_SANITIZER STREQUAL "OFF")
+    add_arts_test(db_rule_name_returned)
+    set(_rr_pass "PASS: db_rule_name_returned:")
+    if(ARTS_DEBUG_DB_NAME_QUARANTINE AND ARTS_DEBUG_TEARDOWN AND
+       ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        set(_rr_pass "${_rr_pass}.*\\[0:[0-9]+\\] [^\n]*NAMES-INFO: 0 names issued and not handed back, 4 handed out and not created")
+    endif()
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(db_rule_name_returned_${_v}
+            COMMAND db_rule_name_returned 20000)
+        arts_test_properties(db_rule_name_returned_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT 90
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "${_rr_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:;teardown skipped")
+    endforeach()
+    unset(_rr_pass)
+    add_arts_test(db_name_class_exhausted)
+    # A semicolon would split a pass regex into alternatives, so the error's
+    # semicolons are matched by ".".
+    set(_ce_err "\\[0:[0-9]+\\] [^\n]*arts_db_create: no name of size class")
+    set(_ce_4g "704 \\(blocks of 4227858433\\.\\.4294967296 bytes, stride 4294967296\\) is free on rank 0")
+    set(_ce_1t "960 \\(blocks of 1082331758593\\.\\.1099511627776 bytes, stride 1099511627776\\) is free on rank 0")
+    set(_ce_none "0 handed out and not yet created: 0 of the shares by rule never begun,[^\n]*\n[^\n]*0 by refills \\(\\).")
+    set(_ce_tail "\n[^\n]*\n  ")
+    set(_ce_pass_tib
+        "\\[1\\] db_name_class_exhausted tib: 3 creates returned, every block installed at its home.*${_ce_err} ${_ce_1t}\n  for a create on rank 1 in EDT [0-9]+: the class has 3 names on rank 0.\n  3 in use or held by rank 0's threads( \\(issued: 3\\))? \\(installed blocks[^\n]*${_ce_tail}${_ce_none}\n  share per rank k_c = 0 \\(F = 64, R = 2\\), batch B = 1024")
+    set(_ce_pass_spec
+        "\\[1\\] db_name_class_exhausted spec: 1023 creates returned, every block installed at its home.*${_ce_err} ${_ce_4g}\n  for a create on rank 1 in EDT [0-9]+: the class has 1023 names on rank 0.\n  1023 in use or held by rank 0's threads( \\(issued: 1023\\))? \\(installed blocks[^\n]*${_ce_tail}${_ce_none}\n  share per rank k_c = 7 \\(F = 64, R = 2\\), batch B = 1024")
+    set(_ce_pass_home
+        "\\[0\\] db_name_class_exhausted home: 1016 creates returned, every block installed at its home.*${_ce_err} ${_ce_4g}\n  for a create on rank 0 in EDT [0-9]+: the class has 1023 names on rank 0.\n  1016 in use or held by rank 0's threads( \\(issued: 1016\\))? \\(installed blocks[^\n]*${_ce_tail}7 handed out and not yet created: 7 of the shares by rule never begun,[^\n]*\n[^\n]*0 by refills \\(\\).\n  share per rank k_c = 7 \\(F = 64, R = 2\\), batch B = 1024")
+    arts_test_cfg(_cfg 2n_9w_1p)
+    foreach(_m tib spec home)
+        arts_add_multinode_test(db_name_class_exhausted_${_m}_2n_9w_1p STATUS 1
+            COMMAND db_name_class_exhausted ${_m} 20000)
+        arts_test_properties(db_name_class_exhausted_${_m}_2n_9w_1p PROPERTIES
+            LABELS "multinode" TIMEOUT 90
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "${_ce_pass_${_m}}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_ce_err)
+    unset(_ce_4g)
+    unset(_ce_1t)
+    unset(_ce_none)
+    unset(_ce_tail)
+    unset(_ce_pass_tib)
+    unset(_ce_pass_spec)
+    unset(_ce_pass_home)
+endif()
+if((((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
+     ARTS_READ_SOURCE STREQUAL "HOME") OR ARTS_VALIDITY STREQUAL "FLUSH" OR
+    (ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE" AND
+     NOT ARTS_USE_CXL)) AND
+   ARTS_DEBUG_INJECTION AND ARTS_DEBUG_LANDING_BALANCE AND
+   ARTS_DEBUG_DB_QUARANTINE AND NOT ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+    add_arts_test(create_credit_races)
+    set(_cr_bound 20000)
+    set(_cr_timeout 90)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_cr_bound 50000)
+        set(_cr_timeout 300)
+    endif()
+    set(_cr_runs "first|2n_9w_1p" "first|2n_8w_2p" "refill|2n_9w_1p"
+        "refill|2n_8w_2p" "destroy|2n_9w_1p" "destroy|2n_8w_2p")
+    if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
+       ARTS_READ_SOURCE STREQUAL "HOME")
+        list(APPEND _cr_runs "land|2n_8w_2p")
+    endif()
+    foreach(_row IN LISTS _cr_runs)
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _m)
+        list(GET _parts 1 _v)
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(create_credit_races_${_m}_${_v}
+            COMMAND create_credit_races ${_m} ${_cr_bound})
+        arts_test_properties(create_credit_races_${_m}_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT ${_cr_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_RETURN_HOLD=1"
+            PASS_REGULAR_EXPRESSION "PASS: create_credit_races ${_m}:"
+            FAIL_REGULAR_EXPRESSION
+                "FAIL:;QUIESCENCE-DEBUG:;NAMES-INFO;teardown skipped;ARTS_DB_CREATE_RETURN_HOLD freed")
+    endforeach()
+    unset(_cr_bound)
+    unset(_cr_timeout)
+    unset(_cr_runs)
+    unset(_row)
+    unset(_parts)
+    unset(_m)
+    unset(_v)
 endif()
 
 # db_create_refuses_non_rank: a data-block create whose hint names no rank of
@@ -4575,75 +4902,311 @@ if(ARTS_TEST_REFERENCE_TREE)
     endforeach()
 endif()
 
-# db_message_after_destroy: a message for a block already destroyed, which a
-# program outside the destroy contract makes, ends the run on the rank that
-# finds no block, with status 1 and an error naming the message, in every
-# build.  A read request is the exception on VAL, INV and EXCL: the home
-# answers one that finds no block GONE, and the run ends at the requester,
-# rank 1, whose reader is parked on the request, with the error naming the
-# block; the home's miss of the request fails it.  The miss is one shared
-# entry per message, so a shape registers once per message, in a tree whose
-# first touch sends it: the reference tree and its twins (the home's destroy and
-# acquire, the destroys of rank 1, an INV request), and one tree per other
-# request: the exclusion arm's write request under PURGE, and its read request,
-# whose GONE each retention's requester judges in a handler of its own, under
-# RETAIN.  The end is the miss's or the requester's, not a shutdown that left
-# work undone, so the fail list holds no teardown skip.
-function(register_db_message_after_destroy shape message)
-    set(_name db_message_after_destroy_${shape})
-    set(_fail "FAIL:")
-    if(shape STREQUAL "request_ro")
-        set(_pass "data block [0-9]+: a read request found no block, with readers parked on it on rank 1")
-        list(APPEND _fail "data block [0-9]+: ${message} found no block on rank 0")
-    else()
-        set(_pass "data block [0-9]+: ${message} found no block on rank 0")
+# The home's parking of the messages and the acquires that name a data block
+# before its create arrived.  Rank 1's create of a block homed on rank 0, the
+# run's only create homed on another rank, is held at rank 1
+# (ARTS_DB_CREATE_HOLD=1); an EDT on rank 0 reads the nodes parked on the
+# block's name (arts_ooo_debug_parked) of every engine kind until they are
+# exactly the test's, failing the run on a node beyond them or, with "window
+# not reached", at its bound, and then has rank 1 open the hold, so the
+# create's arrival installs the block and runs what was parked on it.  The
+# forced order needs the injection hooks; the destroys read the landing count.
+#   db_early_message_parks <mode>: messages from other ranks.  read (a third
+#     rank's read request, FLUSH's fetch request; the reader runs once) and
+#     write (a third rank's write request; the writer's pattern is read back
+#     after its completion), on four ranks, and destroy (a DESTROY: the round
+#     begins and ends once and the name is handed back, so no NAMES-INFO line
+#     at the end), on every cell; read_after_release (the creator writes,
+#     releases and readies a third rank's reader, which reads the pattern)
+#     only where a release holds nothing of its EDT (the OWNER read source,
+#     and EXCL·PURGE, whose landing-less or data-less EXCL_RELEASE parks
+#     beside the read); release_leg (the creator's release sends the home its
+#     one message, which parks; a reader after the open reads the pattern)
+#     only where a release sends the home a message (not the OWNER read
+#     source); destroy_refill (the destroy on a name of a refill, the 32 GiB
+#     class) not in the CXL trees, whose creator mints a slot of the block's
+#     size.  The ThreadSanitizer twins run the two-rank modes.
+#   home_acquire_before_create: two EDTs on rank 0 acquire the block, RO and
+#     RW (the walk's serialized slot on every cell that has one); each runs
+#     once on the installed block.  Where a release holds a record in its
+#     EDT's queue (VAL and INV under HOME, FLUSH) the create takes no hold;
+#     elsewhere the creator writes, releases and then readies them, its
+#     release's message to the home (EXCL·PURGE's EXCL_RELEASE) parked
+#     beside them, and they read the creator's pattern.  Every cell, and the
+#     ThreadSanitizer twins.
+#   home_destroy_before_create: an EDT on rank 0 that holds nothing of the
+#     block destroys it; the round begins and ends once on the installed
+#     block, and the name is handed back (no NAMES-INFO line).  Every cell.
+# Every end follows every EDT's completion.
+if(ARTS_DEBUG_INJECTION AND ARTS_DEBUG_LANDING_BALANCE AND
+   NOT ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+    set(_hp_bound 20000)
+    set(_hp_timeout 90)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_hp_bound 50000)
+        set(_hp_timeout 300)
     endif()
-    if(shape MATCHES "^home_")
-        arts_test_cfg(_cfg 1n_20w)
-        arts_add_test(${_name} STATUS 1
-                      COMMAND db_message_after_destroy ${shape})
-        set_tests_properties(${_name} PROPERTIES
-            LABELS "single_node"
-            TIMEOUT 30
-            RESOURCE_LOCK "arts_runtime"
-            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
-            PASS_REGULAR_EXPRESSION "${_pass}"
-            FAIL_REGULAR_EXPRESSION "${_fail}")
+    if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
+        ARTS_VALIDITY STREQUAL "EXCL") AND ARTS_READ_SOURCE STREQUAL "OWNER")
+        set(_hp_owner TRUE)
     else()
-        arts_test_cfg(_cfg 2n_9w_1p)
-        arts_add_multinode_test(${_name}_2n_9w_1p STATUS 1
-                                COMMAND db_message_after_destroy ${shape})
-        arts_test_properties(${_name}_2n_9w_1p PROPERTIES
-            LABELS "multinode"
-            TIMEOUT 60
-            RESOURCE_LOCK "arts_runtime"
-            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
-            PASS_REGULAR_EXPRESSION "${_pass}"
-            FAIL_REGULAR_EXPRESSION "${_fail}")
+        set(_hp_owner FALSE)
     endif()
-endfunction()
+    set(_hp_skip "teardown skipped")
+    set(_hp_held "ARTS_DB_CREATE_HOLD freed")
 
-if(ARTS_TEST_REFERENCE_TREE)
-    add_arts_test(db_message_after_destroy)
-    register_db_message_after_destroy(home_destroy_twice "arts_db_destroy")
-    register_db_message_after_destroy(home_acquire "an acquire")
-    register_db_message_after_destroy(remote_destroy_twice "MSG_DB_DESTROY")
-    register_db_message_after_destroy(request_ro "MSG_DB_INV_REQUEST")
-elseif(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
-       ARTS_READ_SOURCE STREQUAL "HOME")
-    add_arts_test(db_message_after_destroy)
-    register_db_message_after_destroy(request_ro "MSG_DB_SNAPSHOT_REQUEST")
-    register_db_message_after_destroy(request_rw "MSG_DB_GRANT_REQUEST")
-elseif(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE" AND
-       NOT ARTS_USE_CXL)
-    add_arts_test(db_message_after_destroy)
-    register_db_message_after_destroy(request_rw "MSG_DB_EXCL_REQUEST")
-elseif(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "RETAIN")
-    add_arts_test(db_message_after_destroy)
-    register_db_message_after_destroy(request_ro "MSG_DB_EXCL_REQUEST")
-elseif(ARTS_VALIDITY STREQUAL "FLUSH")
-    add_arts_test(db_message_after_destroy)
-    register_db_message_after_destroy(request_rw "MSG_DB_FETCH_REQUEST")
+    add_arts_test(db_early_message_parks)
+    set(_hp_modes "destroy|2n_8w_2p")
+    if(NOT ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        list(APPEND _hp_modes "read|4n_4w_1p" "write|4n_4w_1p")
+        if(_hp_owner OR (ARTS_VALIDITY STREQUAL "EXCL" AND
+                         ARTS_RETENTION STREQUAL "PURGE"))
+            list(APPEND _hp_modes "read_after_release|4n_4w_1p")
+        endif()
+    endif()
+    if(NOT _hp_owner)
+        list(APPEND _hp_modes "release_leg|2n_8w_2p")
+    endif()
+    if(NOT ARTS_USE_CXL)
+        list(APPEND _hp_modes "destroy_refill|2n_8w_2p")
+    endif()
+    foreach(_row IN LISTS _hp_modes)
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _m)
+        list(GET _parts 1 _v)
+        arts_test_cfg(_cfg ${_v})
+        set(_fail "FAIL:" "QUIESCENCE-DEBUG:" "${_hp_skip}" "${_hp_held}")
+        if(_m MATCHES "^destroy")
+            list(APPEND _fail "NAMES-INFO")
+        endif()
+        arts_add_multinode_test(db_early_message_parks_${_m}_${_v}
+            COMMAND db_early_message_parks ${_m} ${_hp_bound})
+        arts_test_properties(db_early_message_parks_${_m}_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT ${_hp_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+            PASS_REGULAR_EXPRESSION "PASS: db_early_message_parks ${_m}:"
+            FAIL_REGULAR_EXPRESSION "${_fail}")
+    endforeach()
+
+    add_arts_test(home_acquire_before_create)
+    arts_test_cfg(_cfg 2n_8w_2p)
+    arts_add_multinode_test(home_acquire_before_create_2n_8w_2p
+        COMMAND home_acquire_before_create ${_hp_bound})
+    arts_test_properties(home_acquire_before_create_2n_8w_2p PROPERTIES
+        LABELS "multinode" TIMEOUT ${_hp_timeout}
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+        PASS_REGULAR_EXPRESSION "PASS: home_acquire_before_create:"
+        FAIL_REGULAR_EXPRESSION
+            "FAIL:;QUIESCENCE-DEBUG:;${_hp_skip};${_hp_held}")
+
+    if(NOT ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        add_arts_test(home_destroy_before_create)
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            arts_add_multinode_test(home_destroy_before_create_${_v}
+                COMMAND home_destroy_before_create ${_hp_bound})
+            arts_test_properties(home_destroy_before_create_${_v} PROPERTIES
+                LABELS "multinode" TIMEOUT ${_hp_timeout}
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+                PASS_REGULAR_EXPRESSION "PASS: home_destroy_before_create:"
+                FAIL_REGULAR_EXPRESSION
+                    "FAIL:;QUIESCENCE-DEBUG:;NAMES-INFO;${_hp_skip};${_hp_held}")
+        endforeach()
+    endif()
+    unset(_hp_bound)
+    unset(_hp_timeout)
+    unset(_hp_owner)
+    unset(_hp_skip)
+    unset(_hp_held)
+    unset(_hp_modes)
+endif()
+
+# db_destroy_during_install: on two ranks rank 1 creates blocks homed on rank
+# 0, each destroyed at once after its create, whichever of the create's
+# arrival and the destroy the home's two progress threads dispatch first:
+# three of the 4 GiB class taking no hold (a name handed back reaches the
+# home's allocator at the round's end itself) and four small ones it writes,
+# releases and destroys.  Where the home answers an acquiring create with the
+# creator's first credit (VAL and INV under HOME, FLUSH, EXCL·PURGE in rank
+# memory) those answers are held at the home (ARTS_DB_CREATE_RETURN_HOLD=1)
+# until an EDT there counted one held per small create and every destroy's
+# round begun and ended (the landing count), and the hold is then opened onto
+# creator descriptors the notices retired; elsewhere the EDT counts the
+# arrivals that finished their install (arts_db_create_arrival_hook).  Rank
+# 1 then ends its one descriptor of each small block (the descriptor
+# quarantine).  No run ends, and the name quarantine's teardown prints no
+# NAMES-INFO line: every name was handed back.  The _fuzz variant runs the
+# same under the scheduler's fuzz points (ARTS_SCHED_FUZZ=25), two of which
+# sit between the install's CAS and its home store and before the arrival's
+# install: a soak of the block installed and not yet live.  Every cell but
+# the CXL trees, whose creator mints a slot of the block's size, and the
+# ThreadSanitizer twins.
+if(ARTS_DEBUG_INJECTION AND ARTS_DEBUG_LANDING_BALANCE AND
+   ARTS_DEBUG_DB_QUARANTINE AND NOT ARTS_USE_CXL AND
+   NOT ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+    add_arts_test(db_destroy_during_install)
+    set(_ddi_bound 20000)
+    set(_ddi_timeout 90)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_ddi_bound 50000)
+        set(_ddi_timeout 300)
+    endif()
+    arts_test_cfg(_cfg 2n_8w_2p)
+    set(_ddi_env "ARTS_CONFIG=${_cfg}")
+    if((NOT ARTS_VALIDITY STREQUAL "EXCL" AND NOT ARTS_VALIDITY STREQUAL "FLUSH" AND
+        ARTS_READ_SOURCE STREQUAL "HOME") OR ARTS_VALIDITY STREQUAL "FLUSH" OR
+       (ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE"))
+        list(APPEND _ddi_env "ARTS_DB_CREATE_RETURN_HOLD=1")
+    endif()
+    arts_add_multinode_test(db_destroy_during_install_2n_8w_2p
+        COMMAND db_destroy_during_install ${_ddi_bound})
+    arts_test_properties(db_destroy_during_install_2n_8w_2p PROPERTIES
+        LABELS "multinode" TIMEOUT ${_ddi_timeout}
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "${_ddi_env}"
+        PASS_REGULAR_EXPRESSION "PASS: db_destroy_during_install:"
+        FAIL_REGULAR_EXPRESSION
+            "FAIL:;QUIESCENCE-DEBUG:;NAMES-INFO;teardown skipped;ARTS_DB_CREATE_RETURN_HOLD freed")
+    math(EXPR _ddi_fuzz_timeout "${_ddi_timeout} * 2")
+    arts_add_multinode_test(db_destroy_during_install_2n_8w_2p_fuzz
+        COMMAND db_destroy_during_install ${_ddi_bound})
+    arts_test_properties(db_destroy_during_install_2n_8w_2p_fuzz PROPERTIES
+        LABELS "multinode" TIMEOUT ${_ddi_fuzz_timeout}
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "${_ddi_env};ARTS_SCHED_FUZZ=25"
+        PASS_REGULAR_EXPRESSION "PASS: db_destroy_during_install:"
+        FAIL_REGULAR_EXPRESSION
+            "FAIL:;QUIESCENCE-DEBUG:;NAMES-INFO;teardown skipped;ARTS_DB_CREATE_RETURN_HOLD freed")
+    unset(_ddi_fuzz_timeout)
+    unset(_ddi_bound)
+    unset(_ddi_timeout)
+    unset(_ddi_env)
+endif()
+
+# db_read_in_destroy_window: a covered read request (its reader served by its
+# rank's write permission while the request is held by ARTS_REQUEST_DELAY_MS,
+# the request left out with nobody on it) is still out when the program,
+# legally, destroys its block; the destroy's notice defers the rank's answer
+# to it, and the request leaves only once an EDT on the home saw the home in
+# the state the mode names.  window: the home retired, kept in its route slot
+# under its window tag until its round ends (EXCL: at the step that finds its
+# home word with no count); the request finds it and is answered GONE, which
+# closes it and sends the deferred answer, and the round ends and the slot
+# empties; every VAL, INV and EXCL cell, the CXL trees included, and the
+# ThreadSanitizer twins.  mark (EXCL·RETAIN, four ranks): a third rank's
+# retained read grant, cancelled by its notice and its answer held
+# (ARTS_CACHE_DESTROY_ACK_HOLD=1), keeps the marked home live in its slot, and
+# the request, reaching it at the mark, is answered GONE there; the answer
+# holds are then opened and the round ends.  The request hold needs the
+# injection hooks, so no Release tree; the end follows every EDT's
+# completion.
+if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
+    ARTS_VALIDITY STREQUAL "EXCL") AND ARTS_DEBUG_INJECTION AND
+   ARTS_DEBUG_LANDING_BALANCE AND NOT ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS")
+    add_arts_test(db_read_in_destroy_window)
+    set(_rw_bound 20000)
+    set(_rw_timeout 90)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_rw_bound 50000)
+        set(_rw_timeout 300)
+    endif()
+    set(_rw_fail "FAIL:" "QUIESCENCE-DEBUG:" "found no block"
+        "TEARDOWN-INFO: [0-9]+ destroy answer" "teardown skipped")
+    set(_rw_runs "window|2n_9w_1p" "window|2n_8w_2p")
+    if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+       NOT ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        list(APPEND _rw_runs "mark|4n_4w_1p")
+    endif()
+    foreach(_row IN LISTS _rw_runs)
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _m)
+        list(GET _parts 1 _v)
+        arts_test_cfg(_cfg ${_v})
+        set(_env "ARTS_CONFIG=${_cfg}" "ARTS_REQUEST_DELAY_MS=60000:drain")
+        if(_m STREQUAL "mark")
+            list(APPEND _env "ARTS_CACHE_DESTROY_ACK_HOLD=1")
+        endif()
+        arts_add_multinode_test(db_read_in_destroy_window_${_m}_${_v}
+            COMMAND db_read_in_destroy_window ${_m} ${_rw_bound})
+        arts_test_properties(db_read_in_destroy_window_${_m}_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT ${_rw_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "PASS: db_read_in_destroy_window ${_m}:"
+            FAIL_REGULAR_EXPRESSION "${_rw_fail}")
+    endforeach()
+    unset(_rw_bound)
+    unset(_rw_timeout)
+    unset(_rw_fail)
+    unset(_rw_runs)
+endif()
+
+# db_message_after_round_parks: a message for a data block whose destroy
+# round has ended, which only a program outside the destroy contract sends,
+# waits at the block's home parked on its name, as a message that precedes its
+# block's create does: the run does not end.  Rank 0 creates and destroys a
+# block homed there and waits for the round's end (the landing count); then
+# rank 1, which never touched it, sends what the mode names, and an EDT on rank
+# 0 reads the nodes parked on the name (arts_ooo_debug_parked), failing the run
+# on a node beyond the mode's or at its bound.  parks: a write request and a
+# second destroy, one each; nothing creates in the class afterwards, so
+# nothing drains them, the run then ends, and rank 0's teardown counts them
+# among the work the end left undone (its QUIESCENCE-DEBUG line, ooo=2), which
+# is the pass line beside the program's own (the end overtakes rank 1's
+# writer, so the walk's count line is legal and only a violation fails).
+# home: the same on the block's home rank, an acquire and a second destroy by
+# an EDT that holds nothing of the block (ooo=2, the acquiring EDT admitted).
+# d2:
+# the block of the 4 GiB class, whose names no thread keeps in a magazine or a
+# ring, and rank 1's second destroy parked; the home's next create of the
+# class is issued that name, and the Debug fresh path's check ends the run
+# naming the program's error (STATUS 1); a create that returns fails it.  The
+# shared resolve and engine entry is the same on every cell: the reference
+# tree.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION AND
+   ARTS_DEBUG_LANDING_BALANCE AND ARTS_DEBUG_TEARDOWN AND
+   ARTS_LOG_LEVEL GREATER_EQUAL 3 AND CMAKE_BUILD_TYPE STREQUAL "Debug" AND
+   ARTS_DEBUG_SANITIZER STREQUAL "OFF")
+    add_arts_test(db_message_after_round_parks)
+    foreach(_m parks home)
+        if(_m STREQUAL "home")
+            set(_ar_admitted 1)
+        else()
+            set(_ar_admitted 0)
+        endif()
+        set(_ar_parked "\\[0:[0-9]+\\] [^\n]*QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: queued_edts=0 ooo=2 admitted_edts=${_ar_admitted} queued_ops=0\\)")
+        set(_ar_pass "PASS: db_message_after_round_parks ${_m}:")
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            arts_add_multinode_test(db_message_after_round_parks_${_m}_${_v}
+                COMMAND db_message_after_round_parks ${_m} 20000)
+            arts_test_properties(db_message_after_round_parks_${_m}_${_v}
+                PROPERTIES
+                LABELS "multinode" TIMEOUT 60
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                PASS_REGULAR_EXPRESSION
+                    "(${_ar_pass}.*${_ar_parked}|${_ar_parked}.*${_ar_pass})"
+                FAIL_REGULAR_EXPRESSION
+                    "FAIL:;QUIESCENCE-DEBUG: ([1-9]|[^0-9 ]);teardown skipped")
+        endforeach()
+    endforeach()
+    arts_test_cfg(_cfg 2n_9w_1p)
+    arts_add_multinode_test(db_message_after_round_parks_d2_2n_9w_1p STATUS 1
+        COMMAND db_message_after_round_parks d2 20000)
+    arts_test_properties(db_message_after_round_parks_d2_2n_9w_1p PROPERTIES
+        LABELS "multinode" TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION
+            "data block [0-9]+: created on its home while a message for an earlier block of its name waits there"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    unset(_ar_admitted)
+    unset(_ar_parked)
+    unset(_ar_pass)
 endif()
 
 # db_message_at_mark: under EXCL·RETAIN a block's destroy marks its home's
@@ -5171,7 +5734,16 @@ endif()
 # comes back with no round that kill-marks the covered request, every VAL
 # cell, INV under PURGE and EXCL (under INV·RETAIN the rank-0 writer's round
 # kill-marks it, and that writer's ship waits for the request's answer).
-# Those four ends follow every EDT's completion.  `end` ends the run with the
+# `remote` is the default on a block another rank created, homed on rank 0
+# and filled by a writer there, so the home installed it at the create's
+# arrival.  `park` (`_2n_8w_2p`, ARTS_DB_CREATE_HOLD=1 instead of the request
+# hold) has rank 1's read request reach the home before rank 1's create, the
+# run's only create homed on another rank, which rank 1 holds: an EDT on rank 0
+# waits until that request is the one node parked on the block's name, rank 1
+# then opens its hold and lets its writer and the destroy go, and the read is
+# served once, by its request's answer or by the writer's permission, the
+# request closes and the round ends.
+# Those six ends follow every EDT's completion.  `end` ends the run with the
 # request still held, so
 # its teardown reports the answer still deferred, information that is its
 # pass line; `live` destroys nothing and ends the run with the covered request
@@ -5196,7 +5768,7 @@ if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
         set(_cd_bound 50000)
         set(_cd_timeout 300)
     endif()
-    set(_cd_modes gone answer rejoin)
+    set(_cd_modes gone answer rejoin remote)
     if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "EXCL" OR
        ARTS_RETENTION STREQUAL "PURGE")
         list(APPEND _cd_modes recover)
@@ -5211,6 +5783,8 @@ if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
     set(_cd_fail_answer ${_cd_fail_gone})
     set(_cd_fail_rejoin ${_cd_fail_gone})
     set(_cd_fail_recover ${_cd_fail_gone})
+    set(_cd_fail_remote ${_cd_fail_gone})
+    set(_cd_fail_park ${_cd_fail_gone})
     set(_cd_fail_end "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
         "QUIESCENCE-DEBUG: [^\n]*(queued_edts|ooo)=[1-9]" "found no block"
         "${_cd_skip}")
@@ -5222,6 +5796,8 @@ if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
     set(_cd_pass_end
         "(PASS: db_read_covered_then_destroyed end:.*${_cd_info}|${_cd_info}.*PASS: db_read_covered_then_destroyed end:)")
     set(_cd_pass_live "PASS: db_read_covered_then_destroyed live:")
+    set(_cd_pass_remote "PASS: db_read_covered_then_destroyed remote:")
+    set(_cd_pass_park "PASS: db_read_covered_then_destroyed park:")
     foreach(_v 2n_9w_1p 2n_8w_2p)
         arts_test_cfg(_cfg ${_v})
         foreach(_m IN LISTS _cd_modes)
@@ -5240,6 +5816,15 @@ if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
                 FAIL_REGULAR_EXPRESSION "${_cd_fail_${_m}}")
         endforeach()
     endforeach()
+    arts_test_cfg(_cfg 2n_8w_2p)
+    arts_add_multinode_test(db_read_covered_then_destroyed_park_2n_8w_2p
+        COMMAND db_read_covered_then_destroyed park ${_cd_bound})
+    arts_test_properties(db_read_covered_then_destroyed_park_2n_8w_2p PROPERTIES
+        LABELS "multinode" TIMEOUT ${_cd_timeout}
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+        PASS_REGULAR_EXPRESSION "${_cd_pass_park}"
+        FAIL_REGULAR_EXPRESSION "${_cd_fail_park}")
     unset(_cd_bound)
     unset(_cd_timeout)
     unset(_cd_modes)
@@ -5257,6 +5842,10 @@ if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV" OR
     unset(_cd_pass_recover)
     unset(_cd_pass_end)
     unset(_cd_pass_live)
+    unset(_cd_fail_remote)
+    unset(_cd_fail_park)
+    unset(_cd_pass_remote)
+    unset(_cd_pass_park)
 endif()
 
 # db_read_parked_under_write_turn: a rank's read request out when its own

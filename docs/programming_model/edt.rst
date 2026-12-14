@@ -133,14 +133,15 @@ Execution Guarantees
 - A CPU EDT's body **runs to completion on the worker thread that starts it**:
   the runtime never switches its stack or moves it to another thread. The one
   call the body makes that waits on that thread is a data-block create whose
-  home is another rank, which waits for its home on every protocol (a
-  shutdown ends the process around the wait); a data-block release, downgrade
-  or publish returns without waiting for another rank, and the EDT's later
-  synchronizing operations and its later operations on the block take effect
-  once the release has completed (:ref:`the OCR contract <ocr_contract>`).
-  No call runs another body or leaves the thread. A GPU EDT's
-  releases of its dependences, after its kernel, run on the CUDA callback
-  thread.
+  home is another rank, and only when its rank's supply of that home's names
+  of the block's size class is empty, when it waits for the home's batch of
+  names, on every protocol (a shutdown ends the process around the wait); a
+  data-block release, downgrade or publish returns without waiting for another
+  rank, and the EDT's later synchronizing operations and its later operations
+  on the block take effect once the release has completed (:ref:`the OCR
+  contract <ocr_contract>`). No call runs another body or leaves the thread. A
+  GPU EDT's releases of its dependences, after its kernel, run on the CUDA
+  callback thread.
 - No runtime call runs another EDT's body inline: a call that makes an EDT
   ready (a create, a satisfy, an added dependence, a release that serves a
   waiting acquire) only queues it, and bodies run only from a worker's

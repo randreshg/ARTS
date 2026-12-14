@@ -332,15 +332,15 @@ static inline void *net_bounce(size_t size) {
 /* ACK-class messages must never be starved by data-send backpressure: each is
  * an answer a worker sleeps for, an EDT's queue waits behind or a release's
  * registered continuation runs on (a release's acknowledgement or landing, a
- * create's answer), so it is often exactly what unblocks the peer that would
- * otherwise keep the ring full. */
+ * refill's batch of names), so it is often exactly what unblocks the peer
+ * that would otherwise keep the ring full. */
 static inline bool net_is_ack_class(unsigned int msg_type) {
   switch (msg_type) {
   case MSG_DB_PUBLISH_ACK:
   case MSG_DB_PUBLISH_CTS:
   case MSG_DB_FLUSH_ACK:
   case MSG_DB_FLUSH_CTS:
-  case MSG_DB_CREATE_RETURN:
+  case MSG_DB_NAME_BATCH:
     return true;
   default:
     return false;
@@ -679,163 +679,227 @@ static void net_inject_header(fi_addr_t addr, const void *buf, size_t len,
 }
 
 /* ------------------------------------------------------------------------- */
-/* Held destroy answers                                                        */
+/* Held messages */
 /* ------------------------------------------------------------------------- */
 
 #ifdef ARTS_DEBUG_INJECTION
-/* ARTS_CACHE_DESTROY_ACK_HOLD=1 holds, as a copy, every CACHE_DESTROY_ACK
- * this rank sends until the rank's hold is opened
- * (arts_net_destroy_ack_hold_open), which sends the held answers in the order
- * they were held; an answer sent after the open leaves at once.  Nothing
- * waits on the hold: a producer (any thread that sends the answer, a progress
- * thread in dispatch included) only copies and pushes, and the opener sends
- * under no exclusion.  A held answer is not counted sent until it is, and one
- * still held at the teardown is freed unsent (an undelivered message at
- * shutdown is legal). */
-struct net_held_ack_s {
+/* The sender-side holds (net.h): each holds, as a copy, every message of its
+ * type this rank sends, until the rank's hold of that type is opened, which
+ * sends the held messages in the order they were held; a message sent after
+ * the open leaves at once.  Nothing waits on a hold: a producer (any thread
+ * that sends the message, a progress thread in dispatch included) only
+ * copies and pushes, and the opener sends under no exclusion.  A held
+ * message is not counted sent until it is, and one still held at the
+ * teardown is freed unsent (an undelivered message at shutdown is legal). */
+struct net_held_s {
   /* The stack's link: stored relaxed by the pusher before the CAS that
    * publishes the node, loaded relaxed by the thread that detached the
    * stack. */
-  _Atomic(struct net_held_ack_s *) next;
+  _Atomic(struct net_held_s *) next;
   int rank;
-  struct arts_msg_cache_destroy_ack_packet_s packet;
+  unsigned int length;
+  char message[]; /* the message's `length` bytes */
 };
-/* What the head holds from the open on: the address of no node, which no
- * loop over a detached stack reaches. */
-static struct net_held_ack_s g_ack_hold_open;
-#define NET_ACK_HOLD_OPEN (&g_ack_hold_open)
-/* The stack of held answers (NULL: none), or NET_ACK_HOLD_OPEN.  A producer
- * loads it relaxed, a value only (OPEN: send; anything else is the link its
- * CAS re-validates), and pushes by a CAS, release on success; the open takes
- * the whole stack by an exchange with OPEN, acquire, which shows it every
- * pushed node's fields.  A push therefore either precedes the exchange, and
- * its copy is in the detached stack, or meets OPEN and its answer leaves by
- * its own send: each answer leaves once, and none is held after the open. */
-static _Atomic(struct net_held_ack_s *) g_ack_hold;
-/* The answers held so far, monotone: a release increment after each push, so
- * the test entry's acquire load of n is ordered after n pushes and after
- * everything their senders did before them. */
-static _Atomic(uint64_t) g_ack_held_count;
-/* Set when the fabric comes up, with the hold empty and unopened, before any
- * thread exists to send. */
-static bool g_ack_hold_on;
+/* What a head holds from the open on: the address of no node, which no loop
+ * over a detached stack reaches. */
+static struct net_held_s g_hold_open;
+#define NET_HOLD_OPEN (&g_hold_open)
+struct net_hold_s {
+  unsigned int message_type;
+  const char *variable; /* its environment variable */
+  const char *what;     /* the held messages, in the teardown's line */
+  /* Set when the fabric comes up, with the hold empty and unopened, before
+   * any thread exists to send. */
+  bool on;
+  /* The stack of held messages (NULL: none), or NET_HOLD_OPEN.  A producer
+   * loads it relaxed, a value only (OPEN: send; anything else is the link
+   * its CAS re-validates), and pushes by a CAS, release on success; the open
+   * takes the whole stack by an exchange with OPEN, acquire, which shows it
+   * every pushed node's fields.  A push therefore either precedes the
+   * exchange, and its copy is in the detached stack, or meets OPEN and its
+   * message leaves by its own send: each message leaves once, and none is
+   * held after the open. */
+  _Atomic(struct net_held_s *) head;
+  /* The messages held so far, monotone: a release increment after each push,
+   * so a reader's acquire load of n is ordered after n pushes and after
+   * everything their senders did before them. */
+  _Atomic(uint64_t) held;
+};
+enum {
+  NET_HOLD_CACHE_DESTROY_ACK,
+  NET_HOLD_DB_CREATE,
+  NET_HOLD_DB_CREATE_RETURN,
+  NET_HOLD_DB_NAME_BATCH,
+  NET_HOLD_COUNT
+};
+static struct net_hold_s g_holds[NET_HOLD_COUNT] = {
+    [NET_HOLD_CACHE_DESTROY_ACK] = {.message_type = MSG_DB_CACHE_DESTROY_ACK,
+                                    .variable = "ARTS_CACHE_DESTROY_ACK_HOLD",
+                                    .what = "answer(s)"},
+    [NET_HOLD_DB_CREATE] = {.message_type = MSG_DB_CREATE,
+                            .variable = "ARTS_DB_CREATE_HOLD",
+                            .what = "create(s)"},
+    [NET_HOLD_DB_CREATE_RETURN] = {.message_type = MSG_DB_CREATE_RETURN,
+                                   .variable = "ARTS_DB_CREATE_RETURN_HOLD",
+                                   .what = "credit answer(s)"},
+    [NET_HOLD_DB_NAME_BATCH] = {.message_type = MSG_DB_NAME_BATCH,
+                                .variable = "ARTS_DB_NAME_BATCH_HOLD",
+                                .what = "batch(es)"},
+};
+/* Whether any hold is on: one load on the send path of a run with none. */
+static bool g_hold_any;
 
-static void net_ack_hold_init(void) {
-  const char *v = getenv("ARTS_CACHE_DESTROY_ACK_HOLD");
-  bool on = v != NULL && v[0] != '\0';
-  if (on && strcmp(v, "1") != 0) {
-    ARTS_ERROR("arts_net: ARTS_CACHE_DESTROY_ACK_HOLD=\"%s\" is not 1, the "
-               "one value that turns the hold on",
-               v);
+static void net_hold_init(void) {
+  g_hold_any = false;
+  for (unsigned int i = 0; i < NET_HOLD_COUNT; i++) {
+    struct net_hold_s *h = &g_holds[i];
+    const char *v = getenv(h->variable);
+    bool on = v != NULL && v[0] != '\0';
+    if (on && strcmp(v, "1") != 0) {
+      ARTS_ERROR("arts_net: %s=\"%s\" is not 1, the one value that turns the "
+                 "hold on",
+                 h->variable, v);
+    }
+    atomic_store_explicit(&h->head, (struct net_held_s *)NULL,
+                          memory_order_relaxed);
+    h->on = on;
+    g_hold_any = g_hold_any || on;
   }
-  atomic_store_explicit(&g_ack_hold, (struct net_held_ack_s *)NULL,
-                        memory_order_relaxed);
-  g_ack_hold_on = on;
 }
 
 /* True when the message was held, so its caller sends nothing; false for any
- * other message and once the hold is open. */
-static bool net_ack_hold_push(int rank, const char *message,
-                              unsigned int length) {
-  if (((const struct arts_msg_header_s *)message)->message_type !=
-      MSG_DB_CACHE_DESTROY_ACK) {
+ * other message and once its hold is open. */
+static bool net_hold_push(struct net_hold_s *hold, int rank,
+                          const char *message, unsigned int length) {
+  struct net_held_s *top =
+      atomic_load_explicit(&hold->head, memory_order_relaxed);
+  if (top == NET_HOLD_OPEN) {
     return false;
   }
-  struct net_held_ack_s *top =
-      atomic_load_explicit(&g_ack_hold, memory_order_relaxed);
-  if (top == NET_ACK_HOLD_OPEN) {
-    return false;
-  }
-  assert(length == sizeof(struct arts_msg_cache_destroy_ack_packet_s));
-  struct net_held_ack_s *h =
-      (struct net_held_ack_s *)arts_malloc(sizeof(struct net_held_ack_s));
-  memcpy(&h->packet, message, sizeof(h->packet));
+  struct net_held_s *h =
+      (struct net_held_s *)arts_malloc(sizeof(struct net_held_s) + length);
+  memcpy(h->message, message, length);
   h->rank = rank;
+  h->length = length;
   do {
     atomic_store_explicit(&h->next, top, memory_order_relaxed);
     arts_sched_fuzz_point(); /* widen the read<->push window */
-    if (atomic_compare_exchange_weak_explicit(&g_ack_hold, &top, h,
-                                              memory_order_release,
-                                              memory_order_relaxed)) {
-      atomic_fetch_add_explicit(&g_ack_held_count, 1u, memory_order_release);
+    if (atomic_compare_exchange_weak_explicit(
+            &hold->head, &top, h, memory_order_release, memory_order_relaxed)) {
+      atomic_fetch_add_explicit(&hold->held, 1u, memory_order_release);
       return true;
     }
-  } while (top != NET_ACK_HOLD_OPEN);
-  /* The open came first: this answer is not in the stack it detached. */
+  } while (top != NET_HOLD_OPEN);
+  /* The open came first: this message is not in the stack it detached. */
   arts_free(h);
   return false;
 }
 
-static inline bool net_hold_ack(int rank, const char *message,
-                                unsigned int length, const char *payload) {
-  return g_ack_hold_on && payload == NULL &&
-         net_ack_hold_push(rank, message, length);
+static inline bool net_hold(int rank, const char *message, unsigned int length,
+                            const char *payload) {
+  if (!g_hold_any || payload != NULL) {
+    return false;
+  }
+  unsigned int type = ((const struct arts_msg_header_s *)message)->message_type;
+  for (unsigned int i = 0; i < NET_HOLD_COUNT; i++) {
+    if (g_holds[i].message_type == type) {
+      return g_holds[i].on && net_hold_push(&g_holds[i], rank, message, length);
+    }
+  }
+  return false;
 }
 
-uint64_t arts_net_destroy_acks_held(void) {
-  return atomic_load_explicit(&g_ack_held_count, memory_order_acquire);
+static uint64_t net_hold_count(unsigned int i) {
+  return atomic_load_explicit(&g_holds[i].held, memory_order_acquire);
 }
 
-void arts_net_destroy_ack_hold_open(void) {
-  if (!g_ack_hold_on) {
+static void net_hold_open(unsigned int i) {
+  struct net_hold_s *hold = &g_holds[i];
+  if (!hold->on) {
     return;
   }
-  struct net_held_ack_s *h = atomic_exchange_explicit(
-      &g_ack_hold, NET_ACK_HOLD_OPEN, memory_order_acquire);
-  if (h == NET_ACK_HOLD_OPEN) {
+  struct net_held_s *h = atomic_exchange_explicit(&hold->head, NET_HOLD_OPEN,
+                                                  memory_order_acquire);
+  if (h == NET_HOLD_OPEN) {
     return;
   }
-  /* The stack is newest first; the answers leave oldest first. */
-  struct net_held_ack_s *first = NULL;
+  /* The stack is newest first; the messages leave oldest first. */
+  struct net_held_s *first = NULL;
   while (h != NULL) {
-    struct net_held_ack_s *nx =
+    struct net_held_s *nx =
         atomic_load_explicit(&h->next, memory_order_relaxed);
     atomic_store_explicit(&h->next, first, memory_order_relaxed);
     first = h;
     h = nx;
   }
   while (first != NULL) {
-    struct net_held_ack_s *nx =
+    struct net_held_s *nx =
         atomic_load_explicit(&first->next, memory_order_relaxed);
     /* Through the send gate, which drops it once this rank's end began; the
      * head reads OPEN by now, so the hold takes it no second time. */
-    arts_net_send_core(first->rank, (char *)&first->packet,
-                       sizeof(first->packet), NULL, 0, 0, NULL);
+    arts_net_send_core(first->rank, first->message, first->length, NULL, 0, 0,
+                       NULL);
     arts_free(first);
     first = nx;
   }
 }
 
-/* Quiesce's turn, whatever its outcome: free the answers still held, unsent. */
-static void net_quiesce_held_acks(void) {
-  if (!g_ack_hold_on) {
-    return;
-  }
-  /* After every other runtime thread stored its stop, whose acquire orders
-   * every push, and an open's whole run, before this exchange. */
-  struct net_held_ack_s *h = atomic_exchange_explicit(
-      &g_ack_hold, NET_ACK_HOLD_OPEN, memory_order_relaxed);
-  if (h == NET_ACK_HOLD_OPEN) {
-    return;
-  }
-  unsigned int freed = 0;
-  while (h != NULL) {
-    struct net_held_ack_s *nx =
-        atomic_load_explicit(&h->next, memory_order_relaxed);
-    arts_free(h);
-    freed++;
-    h = nx;
-  }
-  if (freed != 0) {
-    ARTS_INFO("arts_net: ARTS_CACHE_DESTROY_ACK_HOLD freed %u held answer(s) "
-              "unsent",
-              freed);
+uint64_t arts_net_destroy_acks_held(void) {
+  return net_hold_count(NET_HOLD_CACHE_DESTROY_ACK);
+}
+void arts_net_destroy_ack_hold_open(void) {
+  net_hold_open(NET_HOLD_CACHE_DESTROY_ACK);
+}
+uint64_t arts_net_db_creates_held(void) {
+  return net_hold_count(NET_HOLD_DB_CREATE);
+}
+void arts_net_db_create_hold_open(void) { net_hold_open(NET_HOLD_DB_CREATE); }
+uint64_t arts_net_db_create_returns_held(void) {
+  return net_hold_count(NET_HOLD_DB_CREATE_RETURN);
+}
+void arts_net_db_create_return_hold_open(void) {
+  net_hold_open(NET_HOLD_DB_CREATE_RETURN);
+}
+uint64_t arts_net_db_name_batches_held(void) {
+  return net_hold_count(NET_HOLD_DB_NAME_BATCH);
+}
+void arts_net_db_name_batch_hold_open(void) {
+  net_hold_open(NET_HOLD_DB_NAME_BATCH);
+}
+
+/* Quiesce's turn, whatever its outcome: free the messages still held,
+ * unsent. */
+static void net_quiesce_held(void) {
+  for (unsigned int i = 0; i < NET_HOLD_COUNT; i++) {
+    struct net_hold_s *hold = &g_holds[i];
+    if (!hold->on) {
+      continue;
+    }
+    /* After every other runtime thread stored its stop, whose acquire orders
+     * every push, and an open's whole run, before this exchange. */
+    struct net_held_s *h = atomic_exchange_explicit(&hold->head, NET_HOLD_OPEN,
+                                                    memory_order_relaxed);
+    if (h == NET_HOLD_OPEN) {
+      continue;
+    }
+    unsigned int freed = 0;
+    while (h != NULL) {
+      struct net_held_s *nx =
+          atomic_load_explicit(&h->next, memory_order_relaxed);
+      arts_free(h);
+      freed++;
+      h = nx;
+    }
+    if (freed != 0) {
+      ARTS_INFO("arts_net: %s freed %u held %s unsent", hold->variable, freed,
+                hold->what);
+    }
   }
 }
 #else
-#define net_ack_hold_init() ((void)0)
-#define net_hold_ack(rank, message, length, payload) false
-#define net_quiesce_held_acks() ((void)0)
+#define net_hold_init() ((void)0)
+#define net_hold(rank, message, length, payload) false
+#define net_quiesce_held() ((void)0)
 #endif
 
 /* ------------------------------------------------------------------------- */
@@ -854,7 +918,7 @@ void arts_net_send_core(int rank, char *message, unsigned int length,
     }
     return;
   }
-  if (net_hold_ack(rank, message, length, payload)) {
+  if (net_hold(rank, message, length, payload)) {
     return;
   }
   /* A single message must fit one RX landing buffer.  Control-plane ceiling:
@@ -2404,7 +2468,7 @@ void arts_net_init(const char *provider, const char *fabric_domain,
                    const char *net_interface, bool one_host) {
   net_write_delay_init();
   net_req_delay_init();
-  net_ack_hold_init();
+  net_hold_init();
   net_cut_hooks_init();
   if (g_rdzv_level0 == NULL) {
     g_rdzv_level0 = net_rdzv_level_new(0);
@@ -2846,7 +2910,7 @@ bool arts_net_quiesce(void) {
    * needs no CQ token — no other thread contends the CQ. */
   net_quiesce_held_writes();
   net_quiesce_held_requests();
-  net_quiesce_held_acks();
+  net_quiesce_held();
   for (int i = 0; i < 100000 && net_tx_outstanding() != 0; i++) {
     net_reap_tx_only();
   }

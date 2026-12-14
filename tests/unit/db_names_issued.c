@@ -118,6 +118,7 @@ static unsigned g_ring = 0;    /* its ring size */
 #include "../../libs/src/core/gas/db_names.c"
 
 struct arts_runtime_shared_s arts_node_info;
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #define FAIL(...)                                                              \
@@ -325,6 +326,25 @@ static int shape_ring_size(void) {
   return 0;
 }
 
+/* ── The shares by rule ───────────────────────────────────────────────────
+ *
+ * Of a class's slots on this rank h, every other rank r holds the share
+ * [r k, (r + 1) k), k = floor(slots / (64 R)); the frontier counts the rest,
+ * slots' = slots - (R - 1) k, by a fresh index f that names slot h k + f while
+ * f < k and (R - 1) k + f after. */
+#define SHARE_F 64u
+static uint64_t share_of(uint64_t slots) {
+  return slots / ((uint64_t)SHARE_F * arts_global_rank_count);
+}
+static uint64_t home_slots(uint64_t slots) {
+  return slots - (uint64_t)(arts_global_rank_count - 1u) * share_of(slots);
+}
+static uint64_t fresh_slot(uint64_t slots, uint64_t f) {
+  uint64_t k = share_of(slots);
+  return f < k ? (uint64_t)arts_global_rank_id * k + f
+               : (uint64_t)(arts_global_rank_count - 1u) * k + f;
+}
+
 /* ── A model of the class under test ──────────────────────────────────────── */
 
 struct model_s {
@@ -386,8 +406,10 @@ static uint64_t m_take(struct model_s *m) {
       m->freed[s] = 0;
       m->nfree--;
     } else {
-      if (s != m->next) {
-        FAIL("slot %lu returned, the frontier is at %lu\n", LU(s), LU(m->next));
+      if (s != fresh_slot(m->slots, m->next)) {
+        FAIL(
+            "slot %lu returned, the frontier is at fresh index %lu, slot %lu\n",
+            LU(s), LU(m->next), LU(fresh_slot(m->slots, m->next)));
       }
       m->next++;
     }
@@ -456,15 +478,22 @@ static struct arts_db_names_census_s check_model(struct model_s *m,
     FAIL("%s: the ring holds %lu names, the model %u\n", where, LU(c.rings),
          m->ringed ? m->rn : 0u);
   }
-  if (c.issued + c.magazines + c.rings + c.entries + c.bits + c.fresh !=
+  /* No remote create arrives here: every other rank's share is leased. */
+  uint64_t home = home_slots(m->slots);
+  if (c.leased != m->slots - home) {
+    FAIL("%s: leased %lu, not the other ranks' shares %lu\n", where,
+         LU(c.leased), LU(m->slots - home));
+  }
+  if (c.issued + c.leased + c.magazines + c.rings + c.entries + c.bits +
+          c.fresh !=
       m->slots) {
-    FAIL("%s: issued %lu + magazines %lu + rings %lu + entries %lu + bits %lu "
-         "+ fresh %lu != %lu slots\n",
-         where, LU(c.issued), LU(c.magazines), LU(c.rings), LU(c.entries),
-         LU(c.bits), LU(c.fresh), LU(m->slots));
+    FAIL("%s: issued %lu + leased %lu + magazines %lu + rings %lu + entries "
+         "%lu + bits %lu + fresh %lu != %lu slots\n",
+         where, LU(c.issued), LU(c.leased), LU(c.magazines), LU(c.rings),
+         LU(c.entries), LU(c.bits), LU(c.fresh), LU(m->slots));
   }
   if (m->exact && (c.bits != m->nfree || c.magazines != 0 || c.entries != 0 ||
-                   c.fresh != m->slots - (m->next < m->slots ? m->next : m->slots))) {
+                   c.fresh != home - (m->next < home ? m->next : home))) {
     FAIL("%s: bits %lu, magazines %lu, entries %lu, fresh %lu; the model has "
          "%lu free, frontier %lu\n",
          where, LU(c.bits), LU(c.magazines), LU(c.entries), LU(c.fresh),

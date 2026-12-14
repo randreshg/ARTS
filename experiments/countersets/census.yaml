@@ -11,6 +11,10 @@ counters:
     mode: ONCE
     level: NODE
     reduce: SUM
+  NUM_DB_NAME_REFILL:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
   NUM_DB_ACQUIRE_READ:
     mode: ONCE
     level: NODE

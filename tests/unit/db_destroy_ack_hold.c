@@ -21,17 +21,19 @@
  * let the successor run, and the run fails 20 s later) and then checks the
  * block's home and, where the build counts destroy rounds
  * (ARTS_DEBUG_LANDING_BALANCE), that H started one round and that it is the
- * one outstanding.  The home is no longer installed, but under EXCL·RETAIN:
- * there P's read grant, which its notice cancelled, keeps a count on the
- * marked word until P's held answer reports it, and the marked home stays
- * installed until that answer takes its last count and retires it.  One chain
- * of tasks carries a round, so none is left running when a round, or the run,
- * ends; no task pins the descriptor to watch it.
+ * one outstanding.  The home is retired, no lookup finds it, and it stays the
+ * value of its route slot, under its window tag (arts_route_window_tag),
+ * until its round ends; but under EXCL·RETAIN: there P's read grant, which
+ * its notice cancelled, keeps a count on the marked word until P's held
+ * answer reports it, and the marked home stays live in its slot until that
+ * answer takes its last count and retires it.  One chain of tasks carries a
+ * round, so none is left running when a round, or the run, ends; no task pins
+ * the descriptor to watch it.
  *
  *   release  two rounds, (H, P) = (0, 1) then (1, 0).  After H's checks a
  *            task on P opens P's hold; where the build counts destroy rounds,
  *            H then polls until its round ended, having started exactly one,
- *            and requires its home no longer installed.
+ *            and requires its home no longer found and its slot left.
  *            Where the build counts the descriptors a rank ended
  *            (ARTS_DEBUG_DB_QUARANTINE), P's poll also waits until P ended
  *            exactly one descriptor since its reader began, its descriptor of
@@ -41,7 +43,8 @@
  *            keeps it.  Each rank opens its hold once and has held exactly
  *            one answer at the end.
  *   cut      one round, (0, 1).  After H's checks the same DB-free task ends
- *            the run, the hold never opened: the round is the teardown's.
+ *            the run, the hold never opened: the round is the teardown's,
+ *            and its home, still in its slot, the retired-home walk's.
  *   rdzv     the cut, ended by ARTS_NET_RDZV_CUT=1 instead: the block is
  *            empty, so its read moves no payload, and after H's checks a
  *            second block's read on P is the payload whose arrival the hook
@@ -62,6 +65,7 @@
 #include "arts/db.h"
 #include "arts/gas/route_table.h"
 #include "arts/transport/net.h"
+#include "arts/utils/shared.h"
 #include "../test_failure_status.h"
 
 #define SETTLE_MS 20000L
@@ -102,6 +106,22 @@ static bool installed(arts_guid_t g) {
   bool live = arts_shared_get(h) != NULL;
   arts_shared_release(&h);
   return live;
+}
+
+/* Whether the route slot that names `g` holds an object, and its tag. */
+static bool slot_holds(arts_guid_t g, uint64_t *tag) {
+  arts_route_item_t *slot = arts_route_table_debug_slot(g);
+  *tag = 0u;
+  if (slot == NULL) {
+    return false;
+  }
+  arts_shared_ptr_t h = arts_shared_slot_load(&slot->value);
+  bool held = h != NULL;
+  if (held) {
+    *tag = arts_shared_tag(h);
+  }
+  arts_shared_release(&h);
+  return held;
 }
 
 static void fail_and_end(void) {
@@ -213,11 +233,15 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)edt_on(settle, arts_get_current_rank(), P_COUNT, pv, 0, NULL_GUID);
     return;
   }
-  /* The round ended after the home's retire: the home is gone. */
-  if (installed((arts_guid_t)paramv[P_BLOCK])) {
+  /* The round ended after the home's retire: the home is gone, and its end
+   * took it out of its slot. */
+  uint64_t tag = 0u;
+  if (installed((arts_guid_t)paramv[P_BLOCK]) ||
+      slot_holds((arts_guid_t)paramv[P_BLOCK], &tag)) {
     arts_printf("FAIL: db_destroy_ack_hold round %lu: home %u's round ended "
-                "with the block still installed\n",
-                (unsigned long)paramv[P_ROUND], arts_get_current_rank());
+                "with the block still in its route slot (tag %lu)\n",
+                (unsigned long)paramv[P_ROUND], arts_get_current_rank(),
+                (unsigned long)tag);
     fail_and_end();
     return;
   }
@@ -317,20 +341,28 @@ static void check(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   bool ok = true;
+  uint64_t tag = 0u;
+  bool held = slot_holds(g, &tag);
 #if defined(ARTS_VALIDITY_EXCL) && defined(ARTS_RETENTION_RETAIN)
   /* The peer's cancelled grant, which its held answer reports, is still a
-   * count on the marked word, so the home stays installed. */
-  if (!installed(g)) {
-    arts_printf("FAIL: db_destroy_ack_hold %s round %u: the marked home went "
-                "while its peer's cancelled grant is still counted\n",
+   * count on the marked word, so the home is not retired: live in its
+   * slot. */
+  if (!installed(g) || !held || tag != (uint64_t)g) {
+    arts_printf("FAIL: db_destroy_ack_hold %s round %u: the marked home is "
+                "not live in its slot while its peer's cancelled grant is "
+                "still counted\n",
                 g_mode_name[mode], round);
     ok = false;
   }
 #else
-  if (installed(g)) {
-    arts_printf("FAIL: db_destroy_ack_hold %s round %u: the destroyed block "
-                "is still installed on its home\n",
-                g_mode_name[mode], round);
+  /* Retired, so no lookup finds it, and kept in its slot under its window
+   * tag while its round is open. */
+  if (installed(g) || !held || tag != arts_route_window_tag(g)) {
+    arts_printf("FAIL: db_destroy_ack_hold %s round %u: the destroyed home is "
+                "%s, its slot %s with tag %lu, while its round is open\n",
+                g_mode_name[mode], round,
+                installed(g) ? "still found" : "not found",
+                held ? "holding an object" : "empty", (unsigned long)tag);
     ok = false;
   }
 #endif

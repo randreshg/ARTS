@@ -321,7 +321,9 @@ UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
-UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
+                                            ooo_kind_t k, const void *a,
+                                            uint32_t s))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -339,6 +341,9 @@ UNREACHED(struct arts_db_buffer_s *arts_db_buf_install(
     struct arts_db_cache_s *c, uint64_t v, const void *d, uint64_t s))
 UNREACHED(void arts_db_buf_bump_inplace(struct arts_db_cache_s *c, uint64_t v))
 UNREACHED(bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb))
+UNREACHED(bool arts_route_table_set_destroyed_if(arts_guid_t key,
+                                                 arts_shared_ptr_t cb))
+UNREACHED(bool arts_route_table_sweep_take(arts_shared_ptr_t cb))
 UNREACHED(void arts_db_name_give(arts_guid_t start))
 UNREACHED(void arts_net_rdzv_expect(uint64_t txid, uint64_t len,
                                     void (*on_data)(void *),
@@ -1221,7 +1226,7 @@ static struct arts_cut_s *return_record(int nth) {
       (const struct arts_msg_grant_return_packet_s *)sent(MSG_DB_GRANT_RETURN,
                                                           nth);
   struct arts_cut_s *c = (struct arts_cut_s *)(uintptr_t)r->cut;
-  expect(c != NULL && c->queued == 1u && c->site == ARTS_CUT_GRANT_RETURN &&
+  expect(c != NULL && c->site == ARTS_CUT_GRANT_RETURN &&
              entry_of(c)->q == g_rel->q,
          "the hand-back names no record of its releasing EDT's queue");
   return c;

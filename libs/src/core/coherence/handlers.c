@@ -9,24 +9,26 @@
  * Resolution discipline.  A message that names a block (a request, a release
  * leg, a destroy, a hop, a home's invalidate or redirect — e.g.
  * GRANT_REQUEST / PUBLISH / DESTROY / GRANT_INVALIDATE / SNAPSHOT_REDIRECT /
- * FLUSH_COMMIT) reaches a rank that holds the block's descriptor: the home
- * installs the block before any rank learns its name, and every other rank
- * installs its descriptor before the request that makes the home name it.
- * The wire dispatcher resolves the block once (arts_db_resolve), held across
- * the call, and hands a pure (item, args) body the cache; a block found gone
- * is a message sent for a block already destroyed, outside the destroy
- * contract, and ends the run naming the block and the message
- * (arts_db_miss).  Three keep a miss action of their own: a CACHE_DESTROY
- * that finds no cache is still answered, since the home's round owes a unit
- * for every notice; EXCL·RETAIN's RECALL, which a stale retainer bit may send
- * after the notice, is dropped; and a read request of VAL, INV or EXCL, or on
- * VAL, INV and EXCL·RETAIN a hop of one, is answered GONE, which its
- * requester judges.  An (item, args) body operates on the already-resolved,
- * ref-pinned cache (the FIRST member of the db_s the caller hands it) and
- * does not look it up to operate on it.  A message handed over as the whole
- * packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry that resolves
- * its block once and a body on the object (a FORWARD that serves this rank
- * its own read request is an answer, below).  The answers look nothing up:
+ * FLUSH_COMMIT) runs on the block's descriptor at the rank it reaches: the
+ * dispatcher resolves it once (arts_db_resolve), held across the call, and
+ * hands a pure (item, args) body the cache.  At the home a miss parks in the
+ * out-of-order engine (a create homed elsewhere does not wait for its home),
+ * which runs the body on the block the create installs; every other rank
+ * installs its descriptor before the request that makes the home name it, so
+ * a miss there, a message for a block already destroyed, ends the run naming
+ * the block and the message (arts_db_miss).  Three keep a miss action of
+ * their own: a CACHE_DESTROY that finds no cache is still answered, since the
+ * home's round owes a unit for every notice; EXCL·RETAIN's RECALL, which a
+ * stale retainer bit may send after the notice, is dropped; and a read
+ * request of VAL, INV or EXCL, or on VAL, INV and EXCL·RETAIN a hop of one,
+ * is answered GONE, which its requester judges (at the home, GONE answers it
+ * only in a destroyed home's window).  An (item, args) body operates on the
+ * already-resolved, ref-pinned cache (the FIRST member of the db_s the caller
+ * hands it) and does not look it up to operate on it.  A message handed over
+ * as the whole packet (the EXCL·RETAIN FORWARD and RECALL) has a wire entry
+ * that resolves its block once and a body on the object (a FORWARD that
+ * serves this rank its own read request is an answer, below).  The answers
+ * look nothing up:
  *   - Answers to this rank's own requests (VAL, INV; EXCL: EXCL_GRANT,
  *     EXCL_DELIVER, GONE, and under RETAIN the EXCL_FORWARD that serves the
  *     owner its own read request): the entry takes the requester's descriptor
@@ -62,8 +64,9 @@
  *     the count that release's continuation holds.  FLUSH's answers resolve
  *     nothing: a fetch response reaches the block through the parked EDT it
  *     names, and an ACK or a CTS takes a unit of the write-back's cut record,
- *     whose held pin keeps the descriptor.  Nor does a create's answer, which
- *     reaches the creating worker through the cut record its cut names.
+ *     whose held pin keeps the descriptor.  A create's credit answer takes
+ *     the creator's descriptor from its token, under the count the creator
+ *     took for it.
  *
  * Self-sends.  On this rank a block has one descriptor, which the sending
  * caller holds, so a sender whose target is this rank acts on it and never
@@ -153,8 +156,9 @@ void arts_handler_db_destroy(void *item_v, void *args_v) {
   arts_db_destroy_arrived(db);
 }
 
-/* A create's request body (arts_handler_db_create) and its answer body
- * (arts_handler_db_create_return) live in db.c, with the create. */
+/* A create's arrival at the home (arts_handler_db_create), its credit answer
+ * (arts_handler_db_create_return) and the names' refill and batch live in
+ * db.c, with the create. */
 
 /* ===== Sharer-side response handlers =============================== */
 

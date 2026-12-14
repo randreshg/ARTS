@@ -690,6 +690,21 @@ void arts_route_table_reserve_or_lookup(arts_guid_t key,
 #endif
 
 #ifndef NDEBUG
+/* A fresh GUID that another reservation holds.  For a data block's name it is
+ * a message of an earlier block of the name that its home parked after that
+ * block's round, which only a message sent after the destroy, or a second
+ * destroy, leaves: the program's error, named as such. */
+static void route_fresh_taken(arts_guid_t key, const char *how) {
+  if (arts_guid_get_kind(key) == ARTS_GUID_DB) {
+    ARTS_ERROR("data block %lu: created on its home while a message for an "
+               "earlier block of its name waits there (a message sent after "
+               "that block's destroy, or a second destroy: the program's "
+               "error)",
+               (unsigned long)key);
+  }
+  ARTS_ERROR("GUID %lu took the fresh path but %s", (unsigned long)key, how);
+}
+
 /* A fresh GUID is named by nothing else, so no other slot of its probe
  * sequence publishes it or holds a live claim of it.  Under the name
  * quarantine (ARTS_DEBUG_DB_NAME_QUARANTINE) the check is exact: of the
@@ -719,9 +734,7 @@ static void route_table_fresh_check(arts_route_table_t *table, arts_guid_t key,
       if (w == key || (ROUTE_KEY_IS_CLAIM(w) &&
                        atomic_load_explicit(&slot->claim_key,
                                             memory_order_relaxed) == key)) {
-        ARTS_ERROR("GUID %lu took the fresh path but another reservation "
-                   "holds it",
-                   (unsigned long)key);
+        route_fresh_taken(key, "another reservation holds it");
       }
     }
   }
@@ -750,8 +763,7 @@ void arts_route_table_reserve_fresh(arts_guid_t key, arts_route_item_t **out) {
       }
       if (w == key) {
 #ifndef NDEBUG
-        ARTS_ERROR("GUID %lu took the fresh path but is already published",
-                   (unsigned long)key);
+        route_fresh_taken(key, "is already published");
 #endif
         *out = slot;
         return;
@@ -869,6 +881,17 @@ bool arts_route_table_install_handle_into(arts_route_item_t *slot,
                                           arts_shared_ptr_t cb,
                                           arts_guid_t key) {
   return route_install_empty(slot, cb, key) == ROUTE_INSTALL_WON;
+}
+
+bool arts_route_table_install_reserved(arts_shared_ptr_t cb, arts_guid_t key) {
+  for (;;) {
+    arts_route_item_t *slot;
+    arts_route_table_reserve_or_lookup(key, &slot);
+    route_install_t r = route_install_empty(slot, cb, key);
+    if (r != ROUTE_INSTALL_AGAIN) {
+      return r == ROUTE_INSTALL_WON;
+    }
+  }
 }
 
 bool arts_route_table_install_handle_fresh(arts_shared_ptr_t cb,
@@ -1127,6 +1150,7 @@ arts_route_item_t *arts_route_table_iterate(arts_route_table_iterator_t *iter) {
 }
 
 uint64_t arts_route_table_sweep(arts_route_table_t *route_table,
+                                bool (*leave)(arts_shared_ptr_t),
                                 bool (*keep)(arts_shared_ptr_t),
                                 void (*detach)(arts_shared_ptr_t)) {
   arts_route_table_iterator_t iter;
@@ -1135,13 +1159,18 @@ uint64_t arts_route_table_sweep(arts_route_table_t *route_table,
   uint64_t kept = 0;
   arts_route_item_t *item = arts_route_table_iterate(&iter);
   while (item) {
+    bool left = false;
     bool stays = false;
-    if (keep != NULL) {
+    if (leave != NULL || keep != NULL) {
       arts_shared_ptr_t h = arts_shared_slot_load(&item->value);
-      stays = h != NULL && keep(h);
+      left = h != NULL && leave != NULL && leave(h);
+      stays = h != NULL && !left && keep != NULL && keep(h);
       arts_shared_release(&h);
     }
-    if (stays) {
+    if (left) {
+      /* Another walker owns this object whole, its place in the slot
+       * included. */
+    } else if (stays) {
       kept++;
     } else {
       /* Detach + release the install ref; the cb's per-kind deleter performs
@@ -1162,6 +1191,23 @@ uint64_t arts_route_table_sweep(arts_route_table_t *route_table,
   }
   return kept;
 }
+
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
+  arts_route_item_t *item = (arts_route_item_t *)arts_shared_home(cb);
+  if (item == NULL || !arts_shared_slot_holds(&item->value, cb)) {
+    return false;
+  }
+  arts_shared_ptr_t old = arts_shared_slot_exchange(&item->value, NULL);
+  assert(old == cb);
+  (void)old;
+  return true;
+}
+
+#ifdef ARTS_DEBUG_INJECTION
+arts_route_item_t *arts_route_table_debug_slot(arts_guid_t key) {
+  return arts_route_table_search_for_key(arts_get_route_table(key), key);
+}
+#endif
 
 unsigned int arts_route_table_parked_count(arts_route_table_t *route_table) {
   unsigned int n = 0;
@@ -1197,11 +1243,13 @@ void arts_route_table_delete(arts_route_table_t *route_table) {
 }
 
 #ifdef ARTS_DEBUG_TEARDOWN
-uint64_t arts_route_table_node_sweep(bool (*keep)(arts_shared_ptr_t),
+uint64_t arts_route_table_node_sweep(bool (*leave)(arts_shared_ptr_t),
+                                     bool (*keep)(arts_shared_ptr_t),
                                      void (*detach)(arts_shared_ptr_t)) {
   uint64_t kept = 0;
   for (uint64_t i = 0; i < route_place.tables; i++) {
-    kept += arts_route_table_sweep(arts_node_info.route_table[i], keep, detach);
+    kept += arts_route_table_sweep(arts_node_info.route_table[i], leave, keep,
+                                   detach);
   }
   return kept;
 }

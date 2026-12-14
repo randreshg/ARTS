@@ -10,7 +10,8 @@
  * the delivered bytes.
  *
  * Coverage:
- *   1. small (<= inject_size) header-only send -> fi_inject -> RX -> exact bytes
+ *   1. small (<= inject_size) header-only send -> fi_inject -> RX -> exact
+ *      bytes
  *   2. one > inject_size send -> registered bounce + fi_send -> TX completion
  *      frees the bounce (net_tx_outstanding() returns to 0)
  *   3. 200 rapid sends -> all delivered; report any EAGAIN-ring passes (soft:
@@ -18,7 +19,8 @@
  *   4. the ack class (the transmit class with reserved retry-ring slots) is
  *      exactly the five answers a worker sleeps for, an EDT's queue waits
  *      behind or a release's registered continuation runs on, over every
- *      message type
+ *      message type: a release's acknowledgement or landing and a refill's
+ *      batch of names, and no answer nothing waits for
  *
  * Standalone: #includes net.c (its statics) and links the real regpool object
  * (registered memory for the bounce path) + libfabric; runtime externs are
@@ -111,11 +113,34 @@ static bool wait_for(int want) {
 /* The ack class holds exactly the answers a worker sleeps for, an EDT's
  * queue waits behind or a release's registered continuation runs on: a
  * release's acknowledgement or landing (VAL/INV publish, FLUSH, EXCL·PURGE's
- * release with no landing) and a create's answer. */
+ * release with no landing) and a refill's batch of names, which a create with
+ * no name in hand sleeps for.  A create's credit answer is no member: it
+ * gates nothing, so a create never waits for it and no queue parks behind it.
+ * The set is checked over every message type, so a type added to the wire
+ * enum is out of the class until this list names it. */
+static const char *ack_class_name(unsigned int t) {
+  switch (t) {
+  case MSG_DB_PUBLISH_ACK:
+    return "MSG_DB_PUBLISH_ACK";
+  case MSG_DB_PUBLISH_CTS:
+    return "MSG_DB_PUBLISH_CTS";
+  case MSG_DB_FLUSH_ACK:
+    return "MSG_DB_FLUSH_ACK";
+  case MSG_DB_FLUSH_CTS:
+    return "MSG_DB_FLUSH_CTS";
+  case MSG_DB_NAME_BATCH:
+    return "MSG_DB_NAME_BATCH";
+  case MSG_DB_CREATE_RETURN:
+    return "MSG_DB_CREATE_RETURN";
+  default:
+    return "a message type";
+  }
+}
+
 static int check_ack_class(void) {
   static const unsigned in_class[] = {MSG_DB_PUBLISH_ACK, MSG_DB_PUBLISH_CTS,
                                       MSG_DB_FLUSH_ACK, MSG_DB_FLUSH_CTS,
-                                      MSG_DB_CREATE_RETURN};
+                                      MSG_DB_NAME_BATCH};
   int bad = 0;
   for (unsigned t = 0; t < (unsigned)MSG_COUNT; t++) {
     bool want = false;
@@ -123,8 +148,8 @@ static int check_ack_class(void) {
       want = want || in_class[i] == t;
     }
     if (net_is_ack_class(t) != want) {
-      fprintf(stderr, "FAIL net_selfsend: message type %u is %s the ack class\n",
-              t, want ? "missing from" : "in");
+      fprintf(stderr, "FAIL net_selfsend: %s (type %u) is %s the ack class\n",
+              ack_class_name(t), t, want ? "missing from" : "in");
       ++bad;
     }
   }

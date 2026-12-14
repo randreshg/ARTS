@@ -62,7 +62,7 @@ struct roster_probe_s {
 
 /* depv[0] = the creator's completion event, depv[1] = the block, RO — the read
  * dependence is the ordering against the create: the home serves it only once
- * the create's request has installed the object here.  paramv = {the block, the
+ * the create's message has installed the block here.  paramv = {the block, the
  * creator's rank}. */
 static void home_check_edt(uint32_t paramc, const uint64_t *paramv,
                            uint32_t depc, arts_edt_dep_t depv[]) {

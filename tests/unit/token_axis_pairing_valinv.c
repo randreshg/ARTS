@@ -293,7 +293,11 @@ static void self_leave(void);
 
 #include "coherence/coherence.c"
 #include "coherence/cut.c"
+/* The home's retire is seen at its entry (arts_db_destroy_retire, below). */
+#define arts_db_destroy_retire arts_db_destroy_retire_body
+bool arts_db_destroy_retire(struct arts_db_s *db);
 #include "coherence/destroy.c"
+#undef arts_db_destroy_retire
 #include "coherence/grant.c"
 #include "coherence/grant_queue.c"
 #include "coherence/grantreq_queue.c"
@@ -536,7 +540,9 @@ UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
 UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
                                     const void *s, uint64_t l,
                                     void (*cb)(void *), void *arg))
-UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what))
+UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
+                                            ooo_kind_t k, const void *a,
+                                            uint32_t s))
 UNREACHED(bool arts_route_table_install_handle_into(arts_route_item_t *s,
                                                     arts_shared_ptr_t cb,
                                                     arts_guid_t k))
@@ -743,7 +749,8 @@ static bool home_retired(arts_guid_t guid);
 static void (*g_send_hook)(void);
 static unsigned int g_send_hook_type;
 
-/* A retire through the engine detached the scenario's block. */
+/* The scenario's block was retired: a home live at its round's retire, a
+ * cache detached by the route table's retire. */
 static bool g_retired;
 
 void arts_transport_send_async(int rank, char *message, unsigned int length) {
@@ -1038,12 +1045,14 @@ static int g_deleted;
 /* The scenario's descriptor is its block's home. */
 static bool g_db_home;
 /* A second home on this rank, in the scenario that runs two: its deleter's
- * runs, and whether its retire detached it. */
+ * runs, and whether its retire found it live. */
 static struct arts_db_s *g_db2;
 static int g_deleted2;
 static bool g_retired2;
 /* Retires that found the block retired already. */
 static int g_retire_misses;
+/* A home's removals from its route slot, and the teardown's takes. */
+static int g_left, g_takes;
 /* The deleter fills the descriptor and keeps it (poisoned under the address
  * sanitizer) instead of freeing it, so a frame that touches it afterwards is
  * caught: a write by the fill check, a read by the sanitizer, or by the fill
@@ -1116,6 +1125,8 @@ static void begin_as(const char *name, arts_guid_t guid, bool home,
   g_expect_arg = NULL;
   g_retire_misses = 0;
   g_retired = false;
+  g_left = 0;
+  g_takes = 0;
   g_db2 = NULL;
   g_deleted2 = 0;
   g_retired2 = false;
@@ -1171,14 +1182,17 @@ static bool home_retired(arts_guid_t guid) {
   return home_named(guid) == g_db2 ? g_retired2 : g_retired;
 }
 
-/* The home's teardown retires the descriptor as the route table's single
- * flight does: the first retire clears the tag and drops the install's
- * reference, which the test's stands for; a retire that finds the object's
- * tag cleared detaches nothing, releases nothing and answers false.  Those
- * answers are counted (g_retire_misses).  A home is retired only inside its
- * destroy round, after the begin and with the frame's unit still owed.  A
- * scenario's step armed for the retire's entry runs before the tag goes,
- * once. */
+/* A home is retired by its round's frame (arts_db_destroy_retire, seen here
+ * at its entry) only inside its round, after the begin and with the frame's
+ * unit still owed: the retire marks it with its window tag, says whether it was
+ * live and leaves it in its route slot with the install's reference, which the
+ * test's stands for; a retire that finds the home not live (its tag not its
+ * name) answers false and is counted (g_retire_misses).  The reference leaves
+ * at the round's end, which takes the home out of its slot, or is handed to the
+ * teardown's take of an open round's home.  A cache is still retired as the
+ * route table's single flight (arts_ooo_retire): the first clears the tag and
+ * drops the install's reference; a home never goes that way.  A scenario's step
+ * armed for a cache's retire entry runs before the tag goes, once. */
 static void (*g_at_retire)(void);
 static void retired_in_round(struct arts_db_s *home) {
   uint32_t due =
@@ -1187,29 +1201,38 @@ static void retired_in_round(struct arts_db_s *home) {
     fail("the home was retired outside its destroy round");
   }
 }
+static bool is_home(const struct arts_db_s *db) {
+  return (g_db2 != NULL && g_deleted2 == 0 && db == g_db2) ||
+         (db == g_db && g_db_home);
+}
+bool arts_db_destroy_retire(struct arts_db_s *db) {
+  if (!is_home(db)) {
+    fail("a home's retire of another object");
+  }
+  retired_in_round(db);
+  bool live = arts_shared_tag(db->self_cb) == (uint64_t)db->cache.db_guid;
+  if (arts_db_destroy_retire_body(db) != live) {
+    fail("the retire's answer is not whether the home was live");
+  }
+  g_retire_misses += !live;
+  if (db == g_db2) {
+    g_retired2 = g_retired2 || live;
+  } else {
+    g_retired = g_retired || live;
+  }
+  return live;
+}
 bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
+  if (is_home((const struct arts_db_s *)arts_shared_get(cb))) {
+    fail("a home left its route slot at its retire");
+  }
   void (*step)(void) = g_at_retire;
   if (step != NULL && cb == g_db->self_cb) {
     g_at_retire = NULL;
     step();
   }
-  if (g_db2 != NULL && g_deleted2 == 0 && cb == g_db2->self_cb) {
-    retired_in_round(g_db2);
-    if (arts_shared_tag(cb) != (uint64_t)key) {
-      g_retire_misses++;
-      return false;
-    }
-    arts_shared_set_tag(cb, 0u);
-    g_retired2 = true;
-    arts_shared_ptr_t h = cb;
-    arts_shared_release(&h);
-    return true;
-  }
   if (cb != g_db->self_cb) {
     fail("a retire of another object");
-  }
-  if (g_db_home) {
-    retired_in_round(g_db);
   }
   if (arts_shared_tag(cb) != (uint64_t)key) {
     g_retire_misses++;
@@ -1219,6 +1242,36 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
   g_retired = true;
   arts_shared_ptr_t h = cb;
   arts_shared_release(&h);
+  return true;
+}
+
+/* The round's end takes its home out of its route slot, once: the round begun
+ * with no unit left, the home retired; the install's reference leaves.  The
+ * teardown's take of an open round's home hands that reference to the
+ * caller. */
+bool arts_route_table_set_destroyed_if(arts_guid_t key, arts_shared_ptr_t cb) {
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(cb);
+  if (db == NULL || db->cache.db_guid != key || !is_home(db)) {
+    fail("a route slot's removal of another object than a home");
+  }
+  uint32_t due =
+      atomic_load_explicit(&db->destroy_round.due, memory_order_relaxed);
+  if ((due & ARTS_DB_ROUND_BEGUN) == 0u || (due & ARTS_DB_ROUND_UNITS) != 0u) {
+    fail("the home left its route slot before its round's end");
+  }
+  if (arts_shared_tag(cb) != arts_route_window_tag(key)) {
+    fail("the home left its route slot before its retire");
+  }
+  g_left++;
+  arts_shared_ptr_t r = cb;
+  arts_shared_release(&r);
+  return true;
+}
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
+  if (!is_home((const struct arts_db_s *)arts_shared_get(cb))) {
+    fail("the sweep took another object than a home");
+  }
+  g_takes++;
   return true;
 }
 
@@ -2150,9 +2203,14 @@ static void round_baseline(void) {
 }
 
 /* The scenario's `homes` rounds are over: each was counted as started once
- * and none is outstanding; their list entries read cleared and the thread's
- * prune frees them. */
+ * and none is outstanding; each home left its route slot once, at its round's
+ * end or by the teardown's take; their list entries read cleared and the
+ * thread's prune frees them. */
 static void rounds_over(unsigned int homes) {
+  if (g_left + g_takes != (int)homes) {
+    fail("a home did not leave its route slot once, at its round's end or by "
+         "the teardown's take");
+  }
   gives_check(homes);
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   if (arts_db_destroy_rounds_started() != g_started0 + homes ||

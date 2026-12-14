@@ -50,12 +50,15 @@
 ///   Consumer: depends on the DB (RW) and on the latch; acquires the DB from
 ///             rank 2 and must read the sentinel.
 ///
-/// The consumer's request reaches the home only after the create: the
-/// consumer becomes ready only once the writer, which runs against the
-/// installed block, has fired the latch, and adding a dependence from a DB
-/// sends nothing to the home.  What the test checks is the hand-off: the
-/// consumer's RW turn is served after the writer's ends, with the writer's
-/// bytes.
+/// The create waits for nothing from the home, so the writer can be readied
+/// and acquire the block on the home rank before the create's message
+/// arrives there: its acquire then waits at the home on the block's name and
+/// runs once the create's arrival installs the block.  The consumer's request
+/// reaches the home only after the install: the consumer becomes ready only
+/// once the writer, which runs against the installed block, has fired the
+/// latch, and adding a dependence from a DB sends nothing to the home.  What
+/// the test checks is the hand-off: the consumer's RW turn is served after
+/// the writer's ends, with the writer's bytes.
 
 #include "arts.h"
 #include "../test_failure_status.h"
@@ -68,7 +71,8 @@
 /// Sentinel value the writer stamps into the DB.
 #define SENTINEL 42
 
-/// Writer EDT -- pinned on the DB home rank (rank 1).  Writes the sentinel
+/// Writer EDT -- pinned on the DB home rank (rank 1), where its acquire may
+/// precede the create's arrival and wait for the install.  Writes the sentinel
 /// into the DB, then satisfies a LATCH event, the consumer's slot 1.  The
 /// runtime's RW serialization only guarantees that concurrent RW acquires take
 /// turns, not that the turns follow the program's wiring; the latch is what
@@ -157,9 +161,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t created[N_ITERATIONS];
   for (int iter = 0; iter < N_ITERATIONS; iter++) {
     /* Step 1: rank 0 creates DB on rank 1 (home); MSG_DB_CREATE travels
-     * rank 0 -> 1.  arts_db_create hands back the creator's image, a hold
-     * this EDT releases once every iteration is wired, before its DECR of
-     * the group; the data is written by the writer. */
+     * rank 0 -> 1 and the create returns without waiting for it.
+     * arts_db_create hands back the creator's image, a hold this EDT
+     * releases once every iteration is wired, before its DECR of the group;
+     * the data is written by the writer. */
     void *raw = NULL;
     arts_guid_t db =
         arts_db_create(&raw, sizeof(int), ARTS_DB, ARTS_DB_PROP_NONE,

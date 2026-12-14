@@ -60,6 +60,11 @@ counters:
     unit: count
     help: 'The creates NUM_DB_CREATE counts that passed ARTS_DB_PROP_NO_ACQUIRE (no creator hold)'
 
+  NUM_DB_NAME_REFILL:
+    group: 'DB counts'
+    unit: count
+    help: 'Requests for names this rank sent another rank''s home, one per request: each refill of its supply of that home''s names of a size class, sent ahead once the supply runs low and when a create finds it empty and no request is out'
+
   NUM_DB_DESTROY:
     group: 'DB counts'
     unit: count

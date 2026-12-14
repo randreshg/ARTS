@@ -579,7 +579,7 @@ static void expect_held(bool open) {
 /* The record lies in the EDT's queue: the entry the queue links, the only
  * one at the call, naming the block. */
 static void expect_record_entry(void) {
-  CHECK(g_cut != NULL && g_cut->queued == 1u);
+  CHECK(g_cut != NULL);
   struct arts_edt_queue_entry_s *e = entry_of(g_cut);
   CHECK(e->q == g_edt->q && e->obj == GUID_X);
 }

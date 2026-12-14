@@ -89,7 +89,6 @@ void arts_sched_fuzz_point(void) {
   }
 }
 #endif
-void arts_db_await_ack(struct arts_cut_s *cut) { (void)cut; }
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { (void)b; }
 void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int r) {
   (void)db;

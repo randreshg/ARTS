@@ -45,6 +45,8 @@
 #include <string.h> /* memcpy (OoO payload alloc) */
 
 #include "arts.h"
+#include "arts/coherence/handlers.h" /* arts_handler_db_destroy */
+#include "arts/db.h" /* the data-block kinds' handlers, arts_db_read_gone */
 #include "arts/edt.h" /* arts_handler_edt_create / satisfy_slot / destroy */
 #include "arts/edt_context.h" /* arts_current_edt (the force-defer check) */
 #include "arts/event.h" /* arts_handler_event_satisfy_slot / add_dependence /
@@ -52,6 +54,7 @@
 #include "arts/gas/route_table.h"
 #include "arts/system/print.h" /* ARTS_WARN / ARTS_INFO */
 #include "arts/system/schedfuzz.h"
+#include "arts/transport/protocol.h" /* a parked packet's header */
 #include "arts/utils/lockfree_lifo.h"
 #include "arts/utils/malloc.h"
 #include "arts/utils/shared.h"
@@ -86,11 +89,14 @@
  *     and, if an installer raced in or the slot was returned, drain (so the
  *     node is not stranded).  A payload whose slot no longer names its GUID
  *     follows the GUID to the slot that names it now; it is never dropped.
- *   - A producer only ever pushes while value == NULL.  Once value is
- *     installed, every producer HITs and dispatches inline (never pushes), so
- *     no push races a create handler's drain.  Pre-install pushes are caught
- *     by the install's drain snapshot; a push that loses that race triggers
- *     its own drain via the post-push re-check.  No drain lock is needed.
+ *   - A producer only ever pushes while value == NULL, or, a data-block
+ *     payload other than a read, while the value is the block's destroyed
+ *     home in its window, whose round's end re-drives the chain.  Once value
+ *     is installed, every producer HITs and dispatches inline (never pushes),
+ *     so no push races a create handler's drain.  Pre-install pushes are
+ *     caught by the install's drain snapshot; a push that loses that race
+ *     triggers its own drain via the post-push re-check.  No drain lock is
+ *     needed.
  *   - drain takes ONE reverse_drain snapshot and walks it once.  A node that
  *     MISSes mid-walk (a destroy earlier in the same walk NULLed the slot)
  *     re-pushes onto a fresh chain to await the next install (labeled-GUID
@@ -122,6 +128,12 @@
  * post-install) and held by its caller; the body retires it through its
  * self_cb (arts_ooo_retire). */
 
+/* A data block's kinds run on the block the engine pinned and resolve
+ * nothing by name: a parked packet's body (arts_db_packet_body, through
+ * arts_handler_db_packet and arts_handler_db_read), a home-rank acquire's
+ * re-fire (arts_db_acquire_refire) and a home-rank destroy's body
+ * (arts_handler_db_destroy). */
+
 /* Mirrors the ooo_kind enum, each kind ↔ its handler 1:1. */
 static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_EDT_CREATE] = arts_handler_edt_create,
@@ -132,6 +144,10 @@ static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_EVENT_TRY_DEPENDENCE] = arts_handler_event_try_dependence,
     [OOO_EDT_DESTROY] = arts_handler_edt_destroy,
     [OOO_EVENT_DESTROY] = arts_handler_event_destroy,
+    [OOO_DB_PACKET] = arts_handler_db_packet,
+    [OOO_DB_READ] = arts_handler_db_read,
+    [OOO_DB_ACQUIRE] = arts_db_acquire_refire,
+    [OOO_DB_DESTROY] = arts_handler_db_destroy,
 };
 
 /* ===== payload alloc ====================================================== */
@@ -165,6 +181,19 @@ bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
 
 static bool ooo_kind_is_create(ooo_kind_t k) {
   return k == OOO_EDT_CREATE || k == OOO_EVENT_CREATE;
+}
+
+static bool ooo_kind_is_db(ooo_kind_t k) {
+  return k == OOO_DB_PACKET || k == OOO_DB_READ || k == OOO_DB_ACQUIRE ||
+         k == OOO_DB_DESTROY;
+}
+
+/* `h`, pinned from a slot that named `guid` when its key was checked, is the
+ * home of the data block `guid` names, retired and in its window.  The tag
+ * alone decides: the slot may have changed hands since the key check, and
+ * whatever object `h` holds, only that home's retire stores this tag. */
+static bool ooo_db_window(arts_shared_ptr_t h, arts_guid_t guid) {
+  return arts_shared_tag(h) == arts_route_window_tag(guid);
 }
 
 /* The create polarity: run the body while the slot is empty, handing it the
@@ -267,11 +296,31 @@ void arts_ooo_dispatch_or_defer(struct arts_route_item_s *slot,
      * a stranger's value.  The pinned cb's tag is: it names the key the object
      * was published under, and the ref from the load keeps that cb from being
      * recycled underneath the comparison.  A mismatch means the slot changed
-     * hands, so the payload resolves its GUID again. */
+     * hands, so the payload resolves its GUID again, but for a data block's
+     * destroyed home in its window: a read is answered GONE from its copy and
+     * consumed, and any other data-block payload parks there, for the round's
+     * end to send on. */
     if (h != NULL && arts_shared_tag(h) != (uint64_t)guid) {
+      if (ooo_kind_is_db(kind) && ooo_db_window(h, guid)) {
+        arts_shared_release(&h);
+        if (kind == OOO_DB_READ) {
+          arts_db_read_gone((const struct arts_msg_header_s *)args);
+          if (payload != NULL) {
+            arts_free(payload); /* drain context: the popped node is consumed */
+          }
+          return;
+        }
+        break;
+      }
       arts_shared_release(&h);
       arts_route_table_reserve_or_lookup(guid, &slot);
       continue;
+    }
+    /* A data block's payload runs only on a live block: one installed and
+     * its install's home store not yet seen parks, for that install's drain,
+     * which follows the store. */
+    if (h != NULL && ooo_kind_is_db(kind) && arts_shared_home(h) == NULL) {
+      arts_shared_release(&h);
     }
     break;
   }
@@ -313,17 +362,28 @@ void arts_ooo_dispatch_or_defer(struct arts_route_item_s *slot,
    * are acq_rel RMWs of one head, so either the drain or the re-drive
    * carries our node, or our push reads from it or a later RMW and the
    * re-read below sees those writes or later ones.  We drain unless the slot
-   * is this GUID's and empty again, whose install drains in turn.  Draining
-   * — never re-entering with a copy — keeps the node single-owner: whichever
-   * side detaches it dispatches it (to the installed object, or on to the
-   * slot its GUID names now), and the other finds it gone. */
+   * is this GUID's and empty again, whose install drains in turn, or, for a
+   * data block's node, holds the block installed and not yet live (the
+   * install's home store precedes its drain's exchange, so a push that the
+   * exchange missed sees the store), or holds this block's destroyed home and
+   * our node is no read: the round's end re-drives it, and a drain now would
+   * only park it again.  Draining — never re-entering with a copy — keeps
+   * the node single-owner: whichever side detaches it dispatches it (to the
+   * installed object, or on to the slot its GUID names now), and the other
+   * finds it gone. */
   h = arts_shared_slot_load(&slot->value);
-  bool installed = (h != NULL);
+  bool drain = false;
   if (h) {
+    if (!ooo_kind_is_db(kind)) {
+      drain = true;
+    } else if (arts_shared_tag(h) == (uint64_t)guid) {
+      drain = arts_shared_home(h) != NULL;
+    } else {
+      drain = kind == OOO_DB_READ || !ooo_db_window(h, guid);
+    }
     arts_shared_release(&h);
   }
-  if (installed ||
-      atomic_load_explicit(&slot->key, memory_order_acquire) != guid) {
+  if (drain || atomic_load_explicit(&slot->key, memory_order_acquire) != guid) {
     arts_ooo_drain(slot);
   }
 }
@@ -337,7 +397,7 @@ void arts_ooo_dispatch_or_defer_guid(arts_guid_t guid, ooo_kind_t kind,
 
 /* A non-create operation on a held handle.  Live, the body runs inline under
  * the caller's reference: the object's install happened before (the acquire
- * load of the home) and no retire had cleared its tag when it was read, so it
+ * load of the home) and no retire had changed its tag when it was read, so it
  * is the object a resolution would return, or one a retire is taking at that
  * instant, which every body copes with.  Not live, it takes the engine by
  * GUID: through `slot` with `payload` (a drain's node, re-parked or consumed
@@ -452,6 +512,34 @@ void arts_ooo_redrive_all(struct arts_route_item_s *slot) {
     head = next;
   }
 }
+
+#ifdef ARTS_DEBUG_INJECTION
+unsigned int arts_ooo_debug_parked(arts_guid_t guid, ooo_kind_t kind,
+                                   unsigned int msg_type) {
+  arts_route_item_t *slot = arts_route_table_debug_slot(guid);
+  if (slot == NULL) {
+    return 0u;
+  }
+  unsigned int n = 0;
+  /* Acquire: each push's release publishes its node. */
+  for (arts_lf_link_t *l =
+           atomic_load_explicit(&slot->ooo_list.head, memory_order_acquire);
+       l != NULL; l = atomic_load_explicit(&l->next, memory_order_acquire)) {
+    struct arts_ooo_payload_s *p = (struct arts_ooo_payload_s *)l;
+    if (p->guid != guid || p->kind != kind) {
+      continue;
+    }
+    if ((kind == OOO_DB_PACKET || kind == OOO_DB_READ) &&
+        msg_type != MSG_COUNT &&
+        ((const struct arts_msg_header_s *)arts_ooo_payload_args(p))
+                ->message_type != msg_type) {
+      continue;
+    }
+    n++;
+  }
+  return n;
+}
+#endif
 
 void arts_ooo_free_all(struct arts_route_item_s *slot) {
   arts_lf_link_t *head = arts_lf_stack_reverse_drain(&slot->ooo_list);

@@ -94,6 +94,19 @@ add_pure_unit_src(route_table_install_retire PASS_REGEX "PASS route_table_instal
 # spends where the tree captures those counters.
 add_pure_unit_src(route_handle_live PASS_REGEX "PASS route_handle_live" TIMEOUT 60)
 add_pure_unit_src(ooo_park_install_retire PASS_REGEX "PASS ooo_park_install_retire" TIMEOUT 120)
+# The out-of-order engine's data-block kinds at a block's home, through the
+# engine's, the route table's and the destroy round's own sources, every
+# interleaving forced at hold points: a node parked before its block's install
+# runs once, on the live block, by the install's drain or by its parker's
+# re-read; one that meets the block installed and not yet live parks until the
+# home is stored; from the home's retire to its round's end a read is answered
+# GONE and any other kind parks there, its re-read leaving it parked; the
+# round's end leaves the slot, re-drives the chain and only then gives the
+# name, whose next install runs what parked; a node of another name on a slot
+# that changed hands follows its own name; every pin is released and every
+# node freed once; and the window tag equals no key.  The engine's data-block
+# kinds are the same in every cell, so the reference tree and its twins run it.
+add_pure_unit_src(ooo_db_kinds_units PASS_REGEX "PASS ooo_db_kinds_units" TIMEOUT 60)
 add_pure_unit_src(route_table_segment_grow PASS_REGEX "PASS route_table_segment_grow" TIMEOUT 60)
 add_pure_unit_src(route_table_growth_residency PASS_REGEX "PASS route_table_growth_residency" TIMEOUT 60)
 # The route-table growth tests observe each segment's mapping through
@@ -134,7 +147,10 @@ if(ARTS_DEBUG_INJECTION)
 endif()
 # The reservation of a freshly minted GUID: one CAS of the first free word of
 # its window, past other keys' claims and a held retire, with no wait; a
-# fresh reservation of a GUID something already named is caught in Debug.
+# fresh reservation of a GUID something already named is caught in Debug, as
+# the runtime's defect for an event's or an EDT's key and as the program's
+# error (a message of an earlier block of the name waits there) for a data
+# block's name.
 add_pure_unit_src(route_table_fresh PASS_REGEX "PASS route_table_fresh" TIMEOUT 60)
 add_pure_unit_src(route_item_mirror_bridge PASS_REGEX "PASS route_item_mirror_bridge" TIMEOUT 60)
 add_pure_unit_src(guid_encoding_roundtrip PASS_REGEX "PASS guid_encoding_roundtrip" TIMEOUT 60)
@@ -568,10 +584,10 @@ endif()
 # publish or round already in flight) has unordered writers and runs where a
 # release publishes or runs a round: {VAL,INV}·HOME and INV.  The teardown
 # oracle sees a worker still blocked -- a creator asleep in its create homed on
-# rank 0, the one runtime call a worker still sleeps in -- as a thread that did
-# not stop and skips with the running-threads line; the other skip lines name
-# a defect and fail the test.  The shutdown leaves work undone by design, so
-# the walk's markers do not judge it.
+# rank 0 for want of a name in its supply, the one runtime call a worker still
+# sleeps in -- as a thread that did not stop and skips with the running-threads
+# line; the other skip lines name a defect and fail the test.  The shutdown
+# leaves work undone by design, so the walk's markers do not judge it.
 set(_blocked_publishes OFF)
 if(ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
    (ARTS_READ_SOURCE STREQUAL "HOME" OR ARTS_VALIDITY STREQUAL "INV"))
@@ -729,8 +745,11 @@ add_arts_test(round_robin_home_distribution)
 register_multinode_test(round_robin_home_distribution TIMEOUT 120
                         VARIANTS 2n_9w_1p 4n_4w_1p)
 
-# A local create of a GUID it minted reserves the GUID's slot by the fresh
-# path and every other create by the general one, which the slot's claim_key
+# A create of a GUID it minted on its own rank, and a creator's descriptor of a
+# data block homed on another rank, reserve the GUID's slot by the fresh path;
+# every other create by the general one, a create from another rank included
+# (an EDT, an event, and a data block, acquiring or not, whose arrival installs
+# into the slot the engine's reservation names), which the slot's claim_key
 # tells apart while the object lives.
 add_arts_test(route_fresh_path_taken)
 register_single_node_test(route_fresh_path_taken TIMEOUT 60)

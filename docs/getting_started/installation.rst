@@ -264,13 +264,18 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        pool, the domain and the fabric; it acts only in a tree built with
        ``ARTS_DEBUG_TEARDOWN``, and an injection tree without it refuses the
        variable),
-       ``ARTS_CACHE_DESTROY_ACK_HOLD=1`` (each rank copies and holds every
-       answer it would send to a data block's destroy notice until a test
-       opens that rank's hold, which sends the held answers in the order they
-       were held and lets every later one leave at once; a rank's teardown,
-       in a tree built with ``ARTS_DEBUG_TEARDOWN``, frees, unsent, the
-       answers its hold still has, and without it they stay to the process
-       exit; any other non-empty value is refused).
+       ``ARTS_CACHE_DESTROY_ACK_HOLD=1``, ``ARTS_DB_CREATE_HOLD=1``,
+       ``ARTS_DB_CREATE_RETURN_HOLD=1`` and ``ARTS_DB_NAME_BATCH_HOLD=1``
+       (each rank copies and holds every message of one kind it would send
+       until a test opens that rank's hold of the kind, which sends the held
+       messages in the order they were held and lets every later one leave at
+       once; the kinds are the answers to a data block's destroy notice, the
+       messages of the creates homed on another rank, the credit answers a
+       home sends such a create, and the batches of names a home sends in
+       answer to a rank's request; a rank's teardown, in a tree built with
+       ``ARTS_DEBUG_TEARDOWN``, frees, unsent, the messages its holds still
+       have, and without it they stay to the process exit; any other
+       non-empty value is refused).
        A Debug build without this option refuses a run that sets one of these
        variables, and a run of one rank, which brings no fabric up, refuses
        every hook that acts on the fabric (all but ``ARTS_SCHED_FUZZ`` and
@@ -327,21 +332,22 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        log level DEBUG and ends the process instead when the end began from a
        fault, a runtime error or a backpressure end, when the rank's node
        state was not ready, or when a thread did not stop in time or stopped
-       in the middle of a transition (a worker blocked in a data-block
-       create whose home is another rank is the first).  The tests that
-       judge the teardown register only where this is on; the validation
-       trees and their sanitizer twins turn it on.  It also raises the time
-       bound of a rank's end from 10 s to 60 s.  After the quiescence walk the
-       oracle runs the retired-home walk
-       over the homes whose destroy round the run's end cut: once the
-       transport's close shut the fabric's writes out, it closes each open
-       round and drops the counts of the home's other open rounds, so the
-       descriptor ends, and its buffer once that buffer's last holder drops
-       it, and prints one ``RETIRED-HOME-INFO:
-       walk`` line (rounds swept, units cut, tenure counts dropped, homes
-       retained, and with ``ARTS_DEBUG_DB_QUARANTINE`` the descriptors ended)
-       at log level DEBUG; after a failed close it drops nothing and reports
-       the homes it kept.  Without the option no rank frees such a home: it
+       in the middle of a transition (a worker asleep in a data-block create,
+       waiting for a batch of names from another rank's home, is the first).
+       The tests that judge the teardown register only where this is on; the
+       validation trees and their sanitizer twins turn it on.  It also raises
+       the time bound of a rank's end from 10 s to 60 s.  After the quiescence
+       walk the oracle runs the retired-home walk over the homes whose destroy
+       round the run's end cut: once the transport's close shut the fabric's
+       writes out, it takes each home out of its route slot (a destroyed block
+       stays there until its round ends), closes each open round and drops the
+       counts of the home's other open rounds, so the descriptor ends, and its
+       buffer once that buffer's last holder drops it, and prints one
+       ``RETIRED-HOME-INFO: walk`` line (rounds swept, units cut, tenure
+       counts dropped, homes retained, and with
+       ``ARTS_DEBUG_DB_QUARANTINE`` the descriptors ended) at log level
+       DEBUG; after a failed close it drops nothing and reports the homes it
+       kept.  Without the option no rank frees such a home: it
        stays to the process exit, listed in the registry under
        ``ARTS_DEBUG_SANITIZER=ADDRESS``.
    * - ``ARTS_DEBUG_DB_NAME_QUARANTINE``
@@ -353,13 +359,14 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        option each runtime thread holds the names it returns, per size class,
        in a ring of up to 64 before they can be issued again (a class too
        large for the ring, and a thread that is not a runtime thread, hold
-       none), so a use of a destroyed block's word that resolves the name at
-       a rank that has retired the block meets no block for longer, and
-       ends the run with an error naming the block (for an acquisition,
-       ``data block <B>: an acquire found no block on rank <r>``), instead of
-       meeting a later block under the name.  It catches
+       none), so a use of a destroyed block's word that reaches the block's
+       home meets no block for longer, and waits there (the teardown counts a
+       use still waiting at the end of the run among the work left undone),
+       instead of meeting a later block under the name (where that block is
+       created on the home's own rank, a Debug build ends the run, with an
+       error that names the waiting use as the program's fault).  It holds back
        an acquisition of a destroyed block's word and a second destroy
-       of it, while the name sits in a ring; it does not catch a release,
+       of it, while the name sits in a ring; it does not hold back a release,
        a downgrade or a publish of a destroyed block (no-ops when nothing is
        held), a satisfy (its data is carried as given until an acquisition
        resolves it), a use that reaches a rank before that rank retired the
@@ -373,11 +380,16 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        unreported.  A name whose round the end cut, and the name of a GPU
        kind's block (never returned), stay counted.  With
        ``ARTS_DEBUG_TEARDOWN`` the teardown checks that the names issued,
-       held in the rings, held by the allocator and not yet issued add up to
-       the classes' slots (``data block names: size class <c>: <why>``) and
-       prints ``NAMES-INFO: <n> names issued and not handed back`` at log
-       level DEBUG when n is not zero, information and never a verdict (a
-       build with ``ARTS_USE_GPU`` runs neither).
+       held in the rings, held by the allocator, not yet issued and handed
+       out to other ranks and not yet created (their shares by rule and the
+       batches of names they asked for) add up to the classes' slots
+       (``data block names: size class <c>: <why>``) and prints
+       ``NAMES-INFO: <n> names issued and not handed back, <m> handed out and
+       not created`` at log level DEBUG when either count is not zero,
+       information and never a verdict: ``<m>`` counts the names this rank
+       handed out in batches and never saw created, and the shares ranks hold
+       by rule and never begun are not on it (a build with ``ARTS_USE_GPU``
+       runs neither).
        Cost: one bit per slot below each class's high-water mark, two shared
        relaxed atomic updates on the bitmap and two on the count per
        create and per return, a ring push per return (the oldest name goes

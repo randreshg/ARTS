@@ -97,15 +97,23 @@ nothing defined: once the block's destroy round has ended, its name may name a
 later block (see `Reuse and generations`_), and a use of such a word may meet
 that block.  A normal build detects neither, and a Debug build stops the run
 on a word past the length wherever the block's exact length is known.  A use
-of a destroyed block's word that resolves the name at a rank that has retired
-the block, while no block holds the name, ends the run with an error naming
-the block; ``ARTS_DEBUG_DB_NAME_QUARANTINE`` keeps a returned name out of use
-for longer, so such a use is more likely to meet no block than a later one
+of a destroyed block's word that reaches the block's home while no block holds
+the name waits there for the block the name names next, which it then meets;
+the teardown of a tree built with ``ARTS_DEBUG_TEARDOWN`` counts a use still
+waiting at the end of the run among the work left undone.
+``ARTS_DEBUG_DB_NAME_QUARANTINE`` keeps a returned name out of use for longer,
+so such a use is more likely to find no block than a later one
 (:doc:`/getting_started/installation`, build options).
 An entry that takes a DataBlock reduces whatever word it is given, so handing
 it a word that is no block's (an EDT's or an event's GUID, or any other value)
 is a program error with an undefined outcome: such a word can reduce to the
-start of a live block.
+start of a live block.  One that reduces to the start of no block, and whose
+home is a rank of the run, parks silently at that home like the use of a
+destroyed block's word above: an EDT whose slot names it never runs, a destroy
+of it returns having done nothing, and only the count of work left undone that
+the teardown of a tree built with ``ARTS_DEBUG_TEARDOWN`` prints shows it.  A
+word whose home is no rank of the run ends the run at the acquisition or the
+destroy, with an error naming the word.
 
 Inspecting GUIDs
 ----------------
@@ -305,50 +313,67 @@ rank's **cache** of a block is a different thing — the landing and coherence
 state that rank keeps for it, made the first time the rank touches the block
 and never by a create.
 
-The name is issued at the block's home.  A create whose home is the creator's
-own rank issues the name, installs the block and returns, and sends nothing.  A
-create whose home is another rank sends the home one request, and its creating
-worker sleeps until the home's answer arrives: the home issues the name,
-installs the block and answers with the name, and the creator then installs
+The name is one of the block's home's.  A create whose home is the creator's
+own rank issues the name, installs the block and returns, and sends nothing.
+A create whose home is another rank takes the name from its own rank's supply
+of that home's names of the block's size class (first a share fixed by the
+run's rank count, then the batches the home hands out when asked), installs
 its own descriptor on its rank (a create under ``ARTS_DB_PROP_NO_ACQUIRE``
-makes none) and returns.  Both installs are of a GUID that no reservation but
-its create's can hold yet.  The answer is the one message that carries the
-GUID before the create returns it, and it is addressed to the request, so
-nothing can name the block until it is installed at its home and, where the
-creator holds it, at the creator; a rank's first touch of the block comes after
-it.  On the arms where a creator's first publish goes back to the home
-({VAL,INV}·HOME, and FLUSH), the answer carries the credit for that publish.
-A hint that names no rank of the run ends the run at the create.
+makes none), sends the home one message that names the block, and returns: the
+home installs the block when the message arrives.  Only a create that finds
+the supply empty waits, its worker sleeping until the home's batch of names
+arrives.  The creator names the block when its create returns, so a message
+that names it can reach the home before the home has installed it: such a
+message waits on the home's out-of-order queue, as an EDT's or an event's does
+before its object, and runs when the block is installed.  On the arms where a
+creator's first publish goes back to the home ({VAL,INV}·HOME, FLUSH, and
+EXCL·PURGE with its payload in rank memory), the home answers an acquiring
+create of a block with bytes with the credit for that publish; the creator
+does not wait for the answer, and a publish that finds no credit announces
+instead.  A hint that names no rank of the run ends the run at the create.
 
 Reuse and generations
 ~~~~~~~~~~~~~~~~~~~~~
 
-ARTS's own model gives every EDT and every event a fresh GUID and never
-reuses one; a data block's name is the one the runtime issues again.  The home
+ARTS's own model gives every EDT and every event a fresh GUID and never reuses
+one; a data block's name is the one the runtime issues again.  The home
 returns a block's name to its size class when the block's destroy round ends,
-and a later create of the class on that rank may issue it for another block.  The
-name of a block of a GPU kind (``ARTS_DB_GPU``, ``ARTS_DB_GPU_PIN``) is never
-returned.
-Destroy, dependence, try, satisfy and acquire are fire-and-forget, as is the
-create of an event or an EDT, and so are a release (an explicit one, the one a
-destroy runs on its caller's own hold, or the EDT's end), a downgrade and a
-publish: each returns without waiting for another rank, and what the release
-awaits holds the EDT's later synchronizing operations and its later operations
-on the block in the EDT's own queue; a data-block create whose home is another
-rank waits for the home's answer, the one point where a coherence protocol
-makes a worker wait, so no task's time includes a round trip it does not
-need; a message for an EDT or an event
-that arrives before the object exists waits on the home's out-of-order queue
-until the object is installed, while a message that names a data block reaches
-a rank that already holds the block (the home installs it before any rank
-learns its name, and a caching rank before the request that makes the home
-name it), and one that finds no block ends the run with an error naming the
-block (under VAL, under INV and under EXCL, a read request whose
-readers its node's write permission already served is the one a legal destroy
-can overtake: its requester closes it with no error).  Labeled GUIDs,
-and destroying and creating one GUID again, are there to run OCR programs that
-use them; they exist for events and EDTs only, since a data block's name comes
-from its create and names one block at a time.
+and a later create of the class on that rank may issue it for another block.
+The name of a block of a GPU kind (``ARTS_DB_GPU``, ``ARTS_DB_GPU_PIN``) is
+never returned.  Destroy, dependence, try, satisfy and acquire are
+fire-and-forget, as is the create of an event or an EDT, and so are a release
+(an explicit one, the one a destroy runs on its caller's own hold, or the
+EDT's end), a downgrade and a publish: each returns without waiting for
+another rank, and what the release awaits holds the EDT's later synchronizing
+operations and its later operations on the block in the EDT's own queue; a
+data-block create whose home is another rank returns without waiting too, but
+for one that finds its rank's supply of that home's names empty, which waits
+for the home's batch of names, the one point where a worker waits for another
+rank, so no task's time includes a round trip it does not need; a message for
+an EDT or an event that arrives before the object exists waits on the home's
+out-of-order queue until the object is installed, and so does a message that
+names a data block and reaches the block's home before the home has installed
+it (a create is fire-and-forget, so the message that installs the block can
+arrive after one that names it), an acquisition or a destroy made at the home
+before then included.  A destroyed block stays in its route slot at its home
+until its destroy round ends: a read request that reaches the home meanwhile
+is answered GONE, and any other message that names the block waits.  When the
+round ends the block leaves the slot, what waits on the slot is sent on by the
+name, and the name returns to its size class; a message for the destroyed
+block that reaches the home afterwards waits there too, to the end of the run
+or until a later block is installed under the name, which it then meets (a
+Debug build ends the run instead where that block is created on the home's own
+rank, with an error that names the waiting message as the program's fault).  A
+message that names a data block reaches any other rank only when that rank
+already holds the block (a caching rank installs its descriptor before the
+request that makes the home name it), and one that finds no block there ends
+the run with an error naming the block (under VAL, under INV and under EXCL, a
+read request, or a hop of one, that finds no block is answered GONE instead,
+and a read request whose readers its node's write permission already served is
+the one a legal destroy can overtake: its requester closes it with no error).
+Labeled GUIDs, and destroying and creating one GUID again, are there to run
+OCR programs that use them; they exist for events and EDTs only, since a data
+block's name comes from its create and names one block at a time.
 
 A GUID carries no generation.  Telling one generation of a label from the
 next would need every message that names the GUID — satisfies, dependences,
@@ -370,9 +395,13 @@ that receives it, so the program keeps one premise: after a block's destroy,
 every word of it names nothing defined, and a later use of such a word may
 meet another block.  The destroy follows the release of every hold on the block
 (:doc:`datablocks`, "Release and Lifetime"), which leaves no acquisition,
-release or request for the block outstanding when the name returns.  The
-runtime detects the use of a name that names no block and ends the run with an
-error naming the block; it cannot tell a use that meets a later block from a
-use of that block, and does not report it.  A program that destroys a block
-and goes on using one of its words is fixed in the program: the words of a
-destroyed block are not kept.
+release or request for the block outstanding when the name returns.  A use of
+a destroyed block's word that reaches the block's home waits there and meets
+the block next installed under the name, which runs it as a use of that block:
+the runtime cannot tell the two apart, and reports a use only when the run
+ends with it still waiting (the teardown of a tree built with
+``ARTS_DEBUG_TEARDOWN`` counts it among the work left undone).  At any other
+rank a message that finds no block ends the run with an error naming the
+block, but one that meets a later block there cannot be told from a use of
+that block.  A program that destroys a block and goes on using one of its words
+is fixed in the program: the words of a destroyed block are not kept.

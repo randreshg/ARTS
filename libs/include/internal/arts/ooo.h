@@ -48,7 +48,8 @@ extern "C" {
 #include "arts/utils/lockfree_lifo.h" /* arts_lf_link_t (payload link) */
 
 /* ===========================================================================
- * Out-of-order (OoO) deferred-op engine, for EDTs and events.
+ * Out-of-order (OoO) deferred-op engine, for EDTs, events and, at a data
+ * block's home, the block's messages.
  *
  * The OoO engine owns no data structure of its own: it operates on the
  * arts_route_item_s.ooo_list Treiber stack declared in route_table.h.  A slot
@@ -58,10 +59,17 @@ extern "C" {
  * ooo_list via arts_route_table_reserve_or_lookup), so it lives in its own
  * module while the GUID directory it replays against stays in route_table.
  *
- * A data block has no kind here: its name is issued by its create once its
- * home has installed it, so no message that names it reaches a rank before
- * that rank's descriptor; one that finds no block ends the run (db.h,
- * arts_db_miss).
+ * A data block's messages enter the engine at the block's home alone
+ * (arts_db_resolve): a create homed on another rank returns its name before
+ * the home installed the block, so a message can reach the home first.  Its
+ * kinds have no create kind (the create's arrival installs through
+ * arts_route_table_install_reserved), and one case of their own: from the
+ * home's retire to its destroy round's end the block stays the value of its
+ * slot under its window tag (arts_route_window_tag), and a data-block payload
+ * that meets it there is a read request or hop of one, answered GONE
+ * (arts_db_read_gone), or parks until the round's end sends it on by its
+ * name.  Every other rank keeps no data-block payload: a message that finds
+ * no block there ends the run (db.h, arts_db_miss).
  * ===========================================================================*/
 
 /* OoO replay kind — dispatch tag for the handlers the engine gates on a slot's
@@ -77,14 +85,16 @@ extern "C" {
  *
  * Naming invariant: OOO_<NAME> == the handler arts_handler_<name> with the
  * arts_handler_ prefix stripped and upper-cased (kind ↔ handler 1:1), e.g.
- * arts_handler_event_add_dependence → OOO_EVENT_ADD_DEPENDENCE.  The enum is
- * the same in every build. */
+ * arts_handler_event_add_dependence → OOO_EVENT_ADD_DEPENDENCE, but for
+ * OOO_DB_ACQUIRE, whose handler is arts_db_acquire_refire:
+ * arts_handler_db_acquire is the arm's acquire, which the re-fire reaches
+ * through the acquire walk.  The enum is the same in every build. */
 enum arts_ooo_kind {
   /* ===== Creates — the inverted polarity ===== */
   OOO_EDT_CREATE,   /* → arts_handler_edt_create */
   OOO_EVENT_CREATE, /* → arts_handler_event_create */
   /* ===== Operations on the occupant ===== */
-  OOO_EVENT_SATISFY_SLOT, /* → arts_handler_event_satisfy_slot */
+  OOO_EVENT_SATISFY_SLOT,   /* → arts_handler_event_satisfy_slot */
   OOO_EDT_SATISFY_SLOT,     /* → arts_handler_edt_satisfy_slot */
   OOO_EVENT_ADD_DEPENDENCE, /* → arts_handler_event_add_dependence */
   OOO_EVENT_TRY_DEPENDENCE, /* → arts_handler_event_try_dependence */
@@ -93,6 +103,14 @@ enum arts_ooo_kind {
    * create handler installs+drains. */
   OOO_EDT_DESTROY,   /* → arts_handler_edt_destroy */
   OOO_EVENT_DESTROY, /* → arts_handler_event_destroy */
+  /* ===== A data block's, at its home ===== */
+  OOO_DB_PACKET,  /* → arts_handler_db_packet: a wire message's copy that
+                     resolves at the home and is not a read */
+  OOO_DB_READ,    /* → arts_handler_db_read: a read request's or hop's copy,
+                     answered GONE in the destroyed home's window */
+  OOO_DB_ACQUIRE, /* → arts_db_acquire_refire: a home-rank acquire's slot */
+  OOO_DB_DESTROY, /* → arts_handler_db_destroy: a home-rank destroy that held
+                     nothing (struct arts_db_destroy_args_s) */
 
   OOO_KIND_COUNT /* sentinel — g_ooo_table size */
 };
@@ -146,9 +164,11 @@ static inline void *arts_ooo_payload_args(struct arts_ooo_payload_s *p) {
  *     parked; the payload owns the reference the slot takes over at the
  *     install, and a payload freed without dispatch drops it.
  * One kind per object keeps the kind ↔ body naming 1:1; every create body
- * handles each shape its object has.  A data block has no create kind: its
- * create installs on the fresh path of a GUID its home issued, which no
- * occupant can hold. */
+ * handles each shape its object has.  A data block has no create kind: a
+ * create on its home's own rank installs on the fresh path of a name its home
+ * issued, and the arrival of a create homed elsewhere installs through
+ * arts_route_table_install_reserved, into the slot that messages of the block
+ * may hold, whose parked messages run on the installed block. */
 #define ARTS_OOO_CREATE_ADOPT 0u
 
 struct arts_ooo_args_create_blob_s {
@@ -194,6 +214,19 @@ struct arts_ooo_args_event_try_dep_s {
   arts_guid_t edt;
   uint32_t slot;
   arts_db_access_mode_t mode;
+};
+
+/* A home-rank acquire parked for its block (OOO_DB_ACQUIRE): the EDT, its
+ * slot, whether the slot is on the EDT's serialized walk and, under
+ * ARTS_DEBUG_WAKE_GUID, the EDT's GUID, which the re-fire checks before it
+ * reads the EDT. */
+struct arts_ooo_args_db_acquire_s {
+  struct arts_edt_s *edt;
+  uint32_t slot;
+  bool serialized;
+#ifdef ARTS_DEBUG_WAKE_GUID
+  arts_guid_t edt_guid;
+#endif
 };
 
 /* Event / EDT destroy replay (before-create reorder): the guid is enough to
@@ -313,6 +346,16 @@ void arts_ooo_free_all(struct arts_route_item_s *slot);
  * return is moved to the slot its GUID now maps to instead of being stranded.
  * Its detach is an unconditional exchange, as arts_ooo_drain's is. */
 void arts_ooo_redrive_all(struct arts_route_item_s *slot);
+
+#ifdef ARTS_DEBUG_INJECTION
+/* The payloads of kind `kind` parked on `guid`'s slot, and for OOO_DB_PACKET
+ * and OOO_DB_READ only those of message type `msg_type` (MSG_COUNT: any).  A
+ * walk of the chain while no drain can take it, which holds for a data
+ * block's name at its home while its create has not arrived: a parker drains
+ * only on an install or a key that moved. */
+unsigned int arts_ooo_debug_parked(arts_guid_t guid, ooo_kind_t kind,
+                                   unsigned int msg_type);
+#endif
 
 #ifdef __cplusplus
 }

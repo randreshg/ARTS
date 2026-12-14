@@ -192,6 +192,7 @@ static uint64_t g_bmax = 1024;
 #include "../../libs/src/core/gas/db_lease.c"
 
 struct arts_runtime_shared_s arts_node_info;
+ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 #define FAIL(...)                                                              \
@@ -326,11 +327,15 @@ static void lease_point(unsigned site, struct arts_db_lease_s *lease) {
 
 /* ── The allocator's lifetime ────────────────────────────────────────────── */
 
+/* The share positions whose creates the scenario made arrive (source 0). */
+static uint64_t g_share_arrived;
+
 static void names_up(unsigned ranks, unsigned self, uint64_t slots,
                      unsigned workers) {
   arts_global_rank_count = ranks;
   arts_global_rank_id = self;
   g_slots = slots;
+  g_share_arrived = 0;
   arts_node_info.total_thread_count = workers + 1;
   arts_node_info.worker_thread_count = workers;
   arts_thread_info.thread_id = 0;
@@ -371,6 +376,29 @@ static uint64_t share_in(void) {
                               memory_order_relaxed);
 }
 
+/* S1: of the class's slots on this rank h, every other rank r holds the
+ * share [r k, (r + 1) k) by rule, k = floor(slots / (64 R)); the home's
+ * allocator holds the rest, slots' = slots - (R - 1) k, and its frontier
+ * names them by a fresh index f: slot h k + f while f < k, (R - 1) k + f
+ * after, never a share position. */
+#define SHARE_F 64u
+static uint64_t share_k(void) {
+  return g_slots / ((uint64_t)SHARE_F * arts_global_rank_count);
+}
+static uint64_t home_slots(void) {
+  return g_slots - (uint64_t)(arts_global_rank_count - 1u) * share_k();
+}
+static uint64_t fresh_slot(uint64_t f) {
+  uint64_t k = share_k();
+  return f < k ? (uint64_t)arts_global_rank_id * k + f
+               : (uint64_t)(arts_global_rank_count - 1u) * k + f;
+}
+static bool share_position(uint64_t slot) {
+  uint64_t k = share_k(), own = (uint64_t)arts_global_rank_id * k;
+  return slot < (uint64_t)arts_global_rank_count * k &&
+         !(slot >= own && slot < own + k);
+}
+
 static uint64_t leased_total(void) {
   uint64_t n = 0;
   for (unsigned r = 0; r < arts_global_rank_count; r++) {
@@ -379,33 +407,32 @@ static uint64_t leased_total(void) {
   return n;
 }
 
-/* The class's census at a quiescent point, with the names batches handed out
- * whose creates have not arrived counted beside the others. */
+/* The class's census at a quiescent point: its leased term is the names
+ * handed out and not created, every other rank's share less the share names
+ * whose creates arrived, plus what the batches handed out (§2.4); with it the
+ * identity balances whatever is handed out. */
 static void census_with_leased(const char *at) {
   struct arts_db_names_census_s c;
   char why[256];
   bool ok = arts_db_names_census(TCLS, &c, why, sizeof(why));
-  uint64_t leased = leased_total();
-#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
-  uint64_t sum =
-      c.issued + c.magazines + c.rings + c.entries + c.bits + c.fresh;
-  if (!ok && strncmp(why, "issued ", 7) != 0) {
-    FAIL("%s: census: %s", at, why);
-  }
-  if (sum + leased != g_slots) {
-    FAIL("%s: issued %lu + magazines %lu + rings %lu + entries %lu + bits "
-         "%lu + fresh %lu + handed out %lu = %lu, not the class's %lu slots",
-         at, LU(c.issued), LU(c.magazines), LU(c.rings), LU(c.entries),
-         LU(c.bits), LU(c.fresh), LU(leased), LU(sum + leased), LU(g_slots));
-  }
-  if (ok != (leased == 0)) {
-    FAIL("%s: the census %s with %lu names handed out", at,
-         ok ? "balanced" : "failed", LU(leased));
-  }
-#else
-  (void)leased;
   if (!ok) {
     FAIL("%s: census: %s", at, why);
+  }
+  uint64_t leased = (uint64_t)(arts_global_rank_count - 1u) * share_k() -
+                    g_share_arrived + leased_total();
+  if (c.leased != leased) {
+    FAIL("%s: the census's leased term is %lu, the shares and the batches "
+         "hand out %lu",
+         at, LU(c.leased), LU(leased));
+  }
+#ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
+  uint64_t sum = c.issued + c.leased + c.magazines + c.rings + c.entries +
+                 c.bits + c.fresh;
+  if (sum != g_slots) {
+    FAIL("%s: issued %lu + leased %lu + magazines %lu + rings %lu + entries "
+         "%lu + bits %lu + fresh %lu = %lu, not the class's %lu slots",
+         at, LU(c.issued), LU(c.leased), LU(c.magazines), LU(c.rings),
+         LU(c.entries), LU(c.bits), LU(c.fresh), LU(sum), LU(g_slots));
   }
 #endif
   if (c.avail != arts_db_names_avail(TCLS)) {
@@ -685,19 +712,23 @@ static void *racer_main(void *p) {
 static int shape_batch(void) {
   scene("batch: the home's allocator before any batch");
   names_up(4, 0, 4096, 1);
-  if (arts_db_names_avail(TCLS) != 4096 || arts_db_names_frontier(TCLS) != 0) {
+  if (arts_db_names_avail(TCLS) != home_slots() ||
+      arts_db_names_frontier(TCLS) != 0) {
     FAIL("node init left avail %lu and the frontier at %lu: the home's "
-         "allocator holds all 4096 slots of the class, the shares included",
-         LU(arts_db_names_avail(TCLS)), LU(arts_db_names_frontier(TCLS)));
+         "allocator holds slots' = %lu of the class's 4096 slots, the other "
+         "ranks' shares not",
+         LU(arts_db_names_avail(TCLS)), LU(arts_db_names_frontier(TCLS)),
+         LU(home_slots()));
   }
   {
-    /* The frontier hands out every slot in order, a share's included. */
+    /* The frontier hands out its own slice, then the slots past every
+     * share, in its fresh order, and never another rank's share. */
     uint64_t taken[17];
     for (unsigned i = 0; i < 17; i++) {
       taken[i] = arts_db_names_take(TCLS);
-      if (taken[i] != i) {
-        FAIL("the home's take %u returned slot %lu, the frontier's %u", i,
-             LU(taken[i]), i);
+      if (share_position(taken[i]) || taken[i] != fresh_slot(i)) {
+        FAIL("the home's take %u returned slot %lu, the frontier's %lu", i,
+             LU(taken[i]), LU(fresh_slot(i)));
       }
     }
     for (unsigned i = 0; i < 17; i++) {
@@ -718,14 +749,14 @@ static int shape_batch(void) {
       FAIL("a batch of 1024 from a class of 4096 free names gave %lu", LU(r));
     }
     for (uint64_t i = 0; i < r; i++) {
-      if (s[i] != i) {
+      if (share_position(s[i]) || s[i] != fresh_slot(i)) {
         FAIL("the batch's name %lu is slot %lu, the frontier's %lu", LU(i),
-             LU(s[i]), LU(i));
+             LU(s[i]), LU(fresh_slot(i)));
       }
     }
     const uint32_t c1[4] = {0, 1024, 0, 0};
     expect_counts(c1, 4, "after a full batch to rank 1");
-    if (arts_db_names_avail(TCLS) != 4096 - 1024) {
+    if (arts_db_names_avail(TCLS) != home_slots() - 1024) {
       FAIL("avail %lu after a batch of 1024", LU(arts_db_names_avail(TCLS)));
     }
     census_with_leased("a full batch outstanding");
@@ -753,8 +784,8 @@ static int shape_batch(void) {
     }
     uint64_t head[3] = {s[0], s[1], s[2]};
     qsort(head, 3, sizeof(uint64_t), cmp_u64);
-    if (head[0] != t[2] || head[1] != t[5] || head[2] != t[7] || s[3] != 10 ||
-        s[4] != 11) {
+    if (head[0] != t[2] || head[1] != t[5] || head[2] != t[7] ||
+        s[3] != fresh_slot(10) || s[4] != fresh_slot(11)) {
       FAIL("a batch of 5 with slots %lu, %lu and %lu returned gave %lu %lu "
            "%lu %lu %lu: the returned names, then the frontier's 10 and 11",
            LU(t[2]), LU(t[5]), LU(t[7]), LU(s[0]), LU(s[1]), LU(s[2]), LU(s[3]),
@@ -829,10 +860,10 @@ static int shape_batch(void) {
       }
     }
     for (uint64_t i = 0; i < 3; i++) {
-      if (s[visible + i] != next + i) {
+      if (s[visible + i] != fresh_slot(next + i)) {
         FAIL("the batch's name %lu is slot %lu: after the returned names the "
              "frontier's %lu",
-             LU(visible + i), LU(s[visible + i]), LU(next + i));
+             LU(visible + i), LU(s[visible + i]), LU(fresh_slot(next + i)));
       }
     }
     expect_distinct(s, r, 4096, "the batch from the depot");
@@ -1071,6 +1102,7 @@ static int shape_arrive(void) {
   atomic_store_explicit(&g_at_install.hits, 0, memory_order_relaxed);
   g_install_hook = record_install;
   arts_db_names_arrive(TCLS, s, 0, 1);
+  g_share_arrived = 1;
   g_install_hook = NULL;
   if (atomic_load_explicit(&g_at_install.hits, memory_order_relaxed) == 0) {
     FAIL("a share's arrival installed no structure for its slot");
@@ -1102,8 +1134,6 @@ static int shape_arrive(void) {
   g_twice_slot = s;
   expect_end(child_share_twice, "a name that arrives while issued",
              "was issued twice", "child counts: share_in 1 issued 1");
-  /* The frontier still counts the share's slot as fresh: its mark goes. */
-  names_hand_back(TCLS, s);
 #endif
 
   scene("arrive: a batch's create");
@@ -1141,9 +1171,11 @@ static int shape_arrive(void) {
          "refill count at %u",
          refill_of(1));
   }
-  /* Hand back: b[0] arrived and is given back; b[1] never arrived and goes
-   * back to the allocator as it was handed out; far never left the
-   * frontier, so only its mark goes. */
+  /* Hand back: the share's name and b[0] arrived and are given back, as
+   * their destroys give them; b[1] never arrived and goes back to the
+   * allocator as it was handed out; far never left the frontier, so only its
+   * mark goes. */
+  arts_db_names_give_slot(TCLS, s);
   arts_db_names_give_slot(TCLS, b[0]);
   names_give(TCLS, b[1]);
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE

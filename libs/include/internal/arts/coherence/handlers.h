@@ -14,15 +14,18 @@
  *   A message that names a block by its GUID (a request, a release leg, a
  *     destroy, a hop, a home's invalidate or redirect — e.g. GRANT_REQUEST /
  *     PUBLISH / DESTROY / GRANT_INVALIDATE / SNAPSHOT_REDIRECT /
- *     FLUSH_COMMIT) reaches a rank that holds the block's descriptor: the
- *     home installed the block before any rank learned its name, and every
- *     other rank installed its descriptor before the request that made the
- *     home name it.  The wire dispatcher resolves the block once
- *     (arts_db_resolve, db.h) and calls the pure (item, args) body on the
- *     descriptor, held across the call.  A block found gone is a message the
- *     program sent for a block it had destroyed, outside the destroy
- *     contract: arts_db_miss ends the run with an error naming the block and
- *     the message, in every build.  Three keep a miss of their own:
+ *     FLUSH_COMMIT) is resolved once by the wire dispatcher
+ *     (arts_db_resolve, db.h), which calls the pure (item, args) body on the
+ *     descriptor, held across the call.  At the block's home a message can
+ *     precede the block (a create homed elsewhere does not wait for its
+ *     home): a miss there enters the out-of-order engine, which runs the
+ *     body on the block the create installs, answers a read GONE in a
+ *     destroyed home's window and parks anything else.  Every other rank
+ *     installed its descriptor before the request that made the home name
+ *     it, so a block found gone there is a message the program sent for a
+ *     block it had destroyed, outside the destroy contract: arts_db_miss
+ *     ends the run with an error naming the block and the message, in every
+ *     build.  Three keep a miss of their own there:
  *     CACHE_DESTROY answers it (the home's round owes a unit for every
  *     notice), EXCL·RETAIN's RECALL, which a stale retainer bit may send
  *     after the notice, drops it, and a read request of VAL, INV or EXCL,
@@ -104,9 +107,9 @@
  *     FLUSH's own answers resolve nothing either: a fetch
  *     response reaches the block through the parked EDT it names, and an ACK or
  *     a CTS takes a unit of the write-back's cut record, whose held pin keeps
- *     the descriptor.  Nor does a create's
- *     answer (CREATE_RETURN), which reaches the creating worker through the
- *     cut record its cut names. */
+ *     the descriptor.  A create's credit answer (CREATE_RETURN) takes the
+ *     creator's descriptor from its token, under the count the creator took
+ *     for it. */
 
 #ifndef ARTS_COHERENCE_HANDLERS_H
 #define ARTS_COHERENCE_HANDLERS_H
@@ -370,7 +373,7 @@ void arts_handler_db_destroy(void *item_v, void *args_v);
  * word's zero edge; EXCL·RETAIN: the begin before the mark, the retire at
  * the marked word's zero counts).  The caller holds `db`. */
 void arts_db_destroy_arrived(struct arts_db_s *db);
-/* A create's request body and its answer body are declared in db.h. */
+/* A create's arrival and its credit answer are declared in db.h. */
 
 /* ===== Sharer-side (response) handlers =============================== */
 

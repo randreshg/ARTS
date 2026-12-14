@@ -586,8 +586,8 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
  * arts_db_home_init.  The release path drives both back to 0 — the standard
  * acquire/release pair, no protocol-specific create bookkeeping.  (A create
  * that takes no hold has both words reset to idle while its home's descriptor
- * is built, on the home's own create and in the home's body of another
- * rank's request alike, mirroring the single-owner arms.) */
+ * is built, on the home's own create and at the arrival of another rank's
+ * create alike, mirroring the single-owner arms.) */
 void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
                         uint64_t db_size, arts_db_init_kind_t kind,
                         unsigned int creator_rank) {
@@ -726,15 +726,15 @@ void arts_send_db_excl_request(struct arts_db_cache_s *cache,
   unsigned int home_rank = arts_guid_get_rank(db_guid);
   uint64_t token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
-    /* Self-send: the requester's cache is the home's descriptor, installed
-     * before any rank learned the block's name, on which the request body
-     * runs inline.  The home is the canonical store, so its own grant is
-     * data-less and no landing is advertised.  The body can answer the
-     * request inline (its grant), dropping the request's count, and run on
-     * after it: it runs under a count of its own.  A descriptor no longer
+    /* Self-send: the requester's cache is the home's descriptor, which an
+     * acquire on the home rank reaches only once installed, and on which the
+     * request body runs inline.  The home is the canonical store, so its own
+     * grant is data-less and no landing is advertised.  The body can answer
+     * the request inline (its grant), dropping the request's count, and run
+     * on after it: it runs under a count of its own.  A descriptor no longer
      * live was retired, outside the contract: a write request ends the run,
-     * as a message would, and a read request is answered GONE to this rank's
-     * own request, as on the wire. */
+     * and a read request is answered GONE to this rank's own request, as on
+     * the wire. */
     struct arts_db_excl_request_args_s args = {
         .requester = arts_global_rank_id,
         .db_guid = db_guid,
@@ -1479,11 +1479,12 @@ void arts_send_db_excl_release(unsigned int home_rank, arts_guid_t db_guid,
  *      control-only release; the buffer ref rides the PUT.
  * RO → data-less notify.
  *
- * A hold that never received a grant has no landing address, and there is
- * nowhere to PUT until the home names one: its release announces and returns,
- * and the PUT and the commit run on the CTS's handler
- * (arts_handler_db_excl_cts) as the continuation the release registered on its
- * descriptor. */
+ * A hold that never received a grant (the turn a create on this rank seeded)
+ * has the landing its create's credit answer taught, or, before that answer,
+ * none, and then there is nowhere to PUT until the home names one: its
+ * release announces and returns, and the PUT and the commit run on the CTS's
+ * handler (arts_handler_db_excl_cts) as the continuation the release
+ * registered on its descriptor. */
 static void lock_send_release_rw(struct arts_db_cache_s *cache) {
   unsigned int home = (unsigned int)arts_guid_get_rank(cache->db_guid);
 #ifdef ARTS_USE_CXL
@@ -1532,12 +1533,12 @@ static void lock_send_release_rw(struct arts_db_cache_s *cache) {
   }
   if (ds > 0u && pub.txid == 0) {
     /* Dirty release from a hold that never received a grant (the
-     * creator-seeded RW grant): no landing in the home's copy yet.  The
-     * release registers its continuation on the descriptor -- the count, then
-     * buf_h, which the continuation's PUT is posted from -- announces and
-     * returns.  Nothing of the releasing EDT waits: the home counts this turn
-     * until the commit the continuation sends, so every later grant of the
-     * block is ordered after it. */
+     * creator-seeded RW grant) before its create's credit answer: no landing
+     * in the home's copy yet.  The release registers its continuation on the
+     * descriptor -- the count, then buf_h, which the continuation's PUT is
+     * posted from -- announces and returns.  Nothing of the releasing EDT
+     * waits: the home counts this turn until the commit the continuation
+     * sends, so every later grant of the block is ordered after it. */
     struct arts_db_s *db = arts_db_of_cache(cache);
     assert(atomic_load_explicit(&cache->announce_source,
                                 memory_order_relaxed) == NULL &&

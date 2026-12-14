@@ -71,6 +71,10 @@ extern "C" {
    * acquisition of its own. */                                                \
   X(NUM_DB_CREATE)                                                             \
   X(NUM_DB_CREATE_NO_ACQUIRE)                                                  \
+  /* Num: requests for names a rank sent another rank's home: each refill of   \
+   * its supply of that home's names of a size class, sent ahead once the      \
+   * supply runs low and when a create finds it empty and no request is out */ \
+  X(NUM_DB_NAME_REFILL)                                                        \
   X(NUM_DB_DESTROY)                                                            \
   X(NUM_DB_ACQUIRE_READ)                                                       \
   X(NUM_DB_ACQUIRE_WRITE)                                                      \

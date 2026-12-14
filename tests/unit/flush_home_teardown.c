@@ -3,11 +3,13 @@
  * FLUSH's home teardown and its destroy round.  A destroy at a block's home
  * begins the round first, and only the destroy whose begin won it goes on:
  * the round's word reads begun with one unit, its frame's, and the round
- * holds one count on the home's descriptor; then the frame returns the route
- * slot, and for each sharer charges one unit before it sends that sharer its
- * notice, which carries the home's token.  Each answer echoes the token and
- * consumes one unit, the frame's finish consumes its own, and only the step
- * that consumes the last unit drops the round's count, begun staying set.  A
+ * holds one count on the home's descriptor; then the frame retires the home,
+ * which marks it with its window tag and keeps it in its route slot, and for
+ * each sharer charges one unit before it sends that sharer its notice, which
+ * carries the home's token.  Each answer echoes the token and consumes one
+ * unit, the frame's finish consumes its own, and only the step that consumes
+ * the last unit ends the round: it takes the home out of its route slot, with
+ * the install's count, then drops the round's count, begun staying set.  A
  * second destroy of the same home (a program error) finds begun at its begin:
  * it reaches no retire, starts no round and tells no rank again.  The
  * descriptor, and the home line it owns, stay until every frame that entered
@@ -15,8 +17,8 @@
  * then runs once and frees the roster.
  *
  * The arm's source is compiled in and driven through arts_db_destroy_arrived
- * on home descriptors whose sharers are other ranks; the retire is the route
- * table's single flight on one descriptor, the notices are recorded where the
+ * on home descriptors whose sharers are other ranks; the retire is seen at its
+ * entry and the slot's removal is a stub, the notices are recorded where the
  * wire sender would build them, and each answer is built from its notice and
  * delivered through the real answer body.  Scenarios: two destroys, the first
  * answer inside its own send and the other after both frames let go; every
@@ -34,7 +36,11 @@
  * PURE test: no arts_rt, no ports, no threads.
  */
 #include "coherence/cut.c"
+/* The home's retire is seen at its entry (arts_db_destroy_retire, below). */
+#define arts_db_destroy_retire arts_db_destroy_retire_body
 #include "coherence/destroy.c"
+#undef arts_db_destroy_retire
+bool arts_db_destroy_retire(struct arts_db_s *db);
 #include "coherence/flush/flush.c"
 #include "utils/shared.c"
 #ifdef ARTS_DEBUG_INJECTION
@@ -254,6 +260,9 @@ struct home_s {
   int line_deleted;
   bool retired;
   int retire_misses;
+  /* Its removals from its route slot, and the teardown's takes of it. */
+  int left;
+  int taken;
 };
 static struct home_s g_home[2];
 /* Destroys whose frame is on a descriptor. */
@@ -310,27 +319,56 @@ static void db_deleter(void *p) {
   free(h->db);
 }
 
-/* The route table's single flight: the first retire clears the control
- * block's tag and drops the install's reference, which the test's stands
- * for; a retire that finds the tag cleared detaches nothing, releases nothing
- * and answers false.  The home is retired only after its round began, with
- * its frame's unit still owed. */
-bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
-  struct home_s *h = home_of_guid(key);
-  if (cb != h->db->self_cb) {
-    fail("a retire of another object");
-  }
+/* The home's retire (arts_db_destroy_retire, seen here at its entry): only
+ * after its round began, with its frame's unit still owed; it marks the home
+ * with its window tag, says whether the home was live and leaves it in its
+ * route slot with the install's reference, which the test's stands for; a
+ * retire that finds the home not live (its tag not its name) answers false and
+ * is counted.  A home never leaves its slot at its retire (arts_ooo_retire). */
+bool arts_db_destroy_retire(struct arts_db_s *db) {
+  struct home_s *h = home_of_object(db);
   if (!begun_in(due_of(h)) || units_in(due_of(h)) < 1u) {
     fail("the home was retired outside its destroy round");
   }
-  if (arts_shared_tag(cb) != (uint64_t)key) {
-    h->retire_misses++;
-    return false;
+  bool live = arts_shared_tag(db->self_cb) == (uint64_t)h->guid;
+  if (arts_db_destroy_retire_body(db) != live) {
+    fail("the retire's answer is not whether the home was live");
   }
-  arts_shared_set_tag(cb, 0u);
-  h->retired = true;
+  h->retire_misses += !live;
+  h->retired = h->retired || live;
+  return live;
+}
+bool arts_ooo_retire(arts_guid_t key, arts_shared_ptr_t cb) {
+  (void)key;
+  (void)cb;
+  fail("a home left its route slot at its retire");
+  return false;
+}
+
+/* The round's end takes its home out of its route slot, once: the round begun
+ * with no unit left, the home retired; the install's reference leaves.  The
+ * teardown's take of an open round's home hands that reference to the
+ * caller. */
+bool arts_route_table_set_destroyed_if(arts_guid_t key, arts_shared_ptr_t cb) {
+  struct home_s *h = home_of_guid(key);
+  if (cb != h->db->self_cb) {
+    fail("a route slot's removal of another object");
+  }
+  if (!begun_in(due_of(h)) || units_in(due_of(h)) != 0u) {
+    fail("the home left its route slot before its round's end");
+  }
+  if (!h->retired || arts_shared_tag(cb) != arts_route_window_tag(key)) {
+    fail("the home left its route slot before its retire");
+  }
+  if (h->left++ != 0) {
+    fail("the home left its route slot twice");
+  }
   arts_shared_ptr_t r = cb;
   arts_shared_release(&r);
+  return true;
+}
+bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
+  home_of_object(arts_shared_get(cb))->taken++;
   return true;
 }
 
@@ -505,6 +543,9 @@ static void check_held(const struct home_s *h, uint32_t due) {
       fail("the home line left its descriptor with an answer still owed");
     }
   }
+  if (h->left != 0) {
+    fail("the home left its route slot with an answer still owed");
+  }
   if (!begun_in(due_of(h)) || units_in(due_of(h)) != due) {
     char m[128];
     snprintf(m, sizeof(m), "begun %u and %u units owed, expected begun and %u",
@@ -518,10 +559,14 @@ static void check_held(const struct home_s *h, uint32_t due) {
 #endif
 }
 
-/* The deleter ran once, the home line with it. */
+/* The deleter ran once, the home line with it, and the round's end took the
+ * home out of its route slot, once. */
 static void check_gone(const struct home_s *h) {
   if (h->deleted != 1) {
     fail("the deleter did not run once the last unit was consumed");
+  }
+  if (h->left != 1 || h->taken != 0) {
+    fail("the round's end did not take the home out of its route slot, once");
   }
   if (h->line != NULL && h->line_deleted != 1) {
     fail("the home line did not go with its descriptor");
