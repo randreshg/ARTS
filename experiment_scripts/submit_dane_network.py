@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The ISCA'27 Network series on LLNL Dane (verbs;ofi_rxm), as Slurm jobs.
+"""The CXL paper's Network series on LLNL Dane (verbs;ofi_rxm), as Slurm jobs.
 
 See experiment_scripts/DANE_NETWORK_PLAN.md.  One exclusive job per (node
 count, repetition) runs all apps of that repetition back to back; each app
@@ -107,8 +107,9 @@ SMOKE_NODES = [1, 2]
 JOB_TIME = "02:00:00"
 SMOKE_JOB_TIME = "00:30:00"
 
-# A testbed archive is untracked; validation is skipped when it is absent.
-TESTBED_DIR = DEFAULT_REPO / "results_isca27" / "arts-cxl-consolidated-20261116"
+# The testbed archive is untracked: --testbed-dir names its directory, and the
+# comparisons against it are skipped without one.
+TESTBED_DIR = None
 
 # Columns added after the shared BASE_COLUMNS of runs.csv.
 DANE_COLUMNS = ["machine", "series", "provider", "slurm_job_id", "hostnames",
@@ -223,7 +224,7 @@ class Campaign:
             # artsrun's dane render (configs/templates/arts.cfg.j2) writes the
             # worker stack explicitly: 8 MiB, the profile default.
             "stack_size=8388608",
-            # Not a runtime key on cc27 (ignored); kept for parity with the
+            # Not a runtime key of this tree (ignored); kept for parity with the
             # testbed cells.
             "port_count=1",
             "ports=25000",
@@ -450,11 +451,11 @@ def write_manifest(camp: Campaign, plan: dict, extra: dict | None = None):
         "libfabric_linked": " ".join(sorted(p.name for p in camp.build.glob("libfabric-*"))),
         "arts_cfg_vs_plan": {
             "added": {"stack_size": "8388608 (artsrun dane render)"},
-            "note": "port_count is not a cc27 runtime key; kept for parity",
+            "note": "port_count is not a runtime key of this tree; kept for parity",
         },
-        "counter_config_note": ("counters_cxl_ipdps27.cfg used unchanged"
+        "counter_config_note": ("counters_cxl.cfg used unchanged"
                                 if cache.get("ARTS_COUNTER_CONFIG", "").endswith(
-                                    "counters_cxl_ipdps27.cfg") else
+                                    "counters_cxl.cfg") else
                                 "see cmake_cache.ARTS_COUNTER_CONFIG"),
         "expected_counters": rco.EXPECTED_COUNTERS,
         "plan": {k: v for k, v in plan.items() if k != "cells"},
@@ -482,6 +483,8 @@ def write_manifest(camp: Campaign, plan: dict, extra: dict | None = None):
 # =============================================================================
 
 def _testbed():
+    if TESTBED_DIR is None:
+        return None, None
     runs = TESTBED_DIR / "runs.csv"
     five = TESTBED_DIR / "e2e_five_series.csv"
     if not runs.exists() or not five.exists():
@@ -579,15 +582,16 @@ def validate(camp: Campaign, plan: dict, recs: list[dict]):
             w.writerow({k: (f"{v:.6g}" if isinstance(v, float) else v)
                         for k, v in row.items()})
     if tb_ctr is None and not plan["smoke"]:
-        report.append(f"testbed archive not found at {TESTBED_DIR}: "
-                      "testbed comparisons skipped")
+        where = (f"not found at {TESTBED_DIR}" if TESTBED_DIR is not None
+                 else "not given (--testbed-dir)")
+        report.append(f"testbed archive {where}: testbed comparisons skipped")
     text = "\n".join(report + ["", f"FLAGS ({len(flags)}):"] +
                      [f"  - {x}" for x in flags]) + "\n"
     (camp.run_dir / "validation.txt").write_text(text)
     return text
 
 
-README = """# {run_id}: ISCA'27 Network series on LLNL Dane ({series})
+README = """# {run_id}: the CXL paper's Network series on LLNL Dane ({series})
 
 Produced by experiment_scripts/submit_dane_network.py (plan:
 experiment_scripts/DANE_NETWORK_PLAN.md).  manifest.json holds the commands,
@@ -597,7 +601,7 @@ git revision, build settings, modules, libfabric and the full matrix.
 
 ## Caveats
 
-- Code differs from the paper: cc27's `arts_ocr_excl_retain_owner` vs
+- Code differs from the paper: this tree's `arts_ocr_excl_retain_owner` vs
   counters-v1's `arts_ocr_excl_retain`.  Dane/testbed ratios mix network and
   code changes.
 - CPUs differ: Dane is Sapphire Rapids, 2x56 cores; the testbed was Xeon
@@ -612,10 +616,10 @@ git revision, build settings, modules, libfabric and the full matrix.
   runs.csv records the configured split.
 - arts.cfg vs the testbed cells: no `nodes=` / `cxl_db_allocation_strategy`
   (launcher=slurm reads hosts from Slurm); `stack_size=8388608` added (what
-  artsrun's dane profile renders); `port_count=1` kept for parity though cc27
+  artsrun's dane profile renders); `port_count=1` kept for parity though this tree
   does not read it; provider=verbs;ofi_rxm instead of tcp.
-- Counters: built with configs/counters_cxl_ipdps27.cfg unchanged (the CXL
-  flush counters exist on cc27 and read zero in this network build).
+- Counters: built with configs/counters_cxl.cfg unchanged (the CXL
+  flush counters exist in this tree and read zero in this network build).
 - Each job is one (node count, rep) exclusive allocation running all apps of
   that rep in table order; `job.txt` in each cell holds the Slurm job id and
   hosts, also echoed at the top of jobs/<job>.out.

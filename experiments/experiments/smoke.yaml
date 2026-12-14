@@ -2,10 +2,8 @@
 # offers, at argument vectors shrunk again so each row's DRAM cell finishes
 # in about 10 s at one rank with 2 workers -- this is a correctness smoke for
 # a laptop and for pre-flight gates, never a timing number.  Vectors here
-# were sized on a two-worker host and reported per-row in
-# .superpowers/sdd/2026-09-24-port-to-ipdps27/task-68b-report.md; nothing
-# timed here is a paper number, and nothing here replaces paper-gate as the
-# pre-measurement conformance check.
+# were sized on a two-worker host; nothing timed here is a paper number, and
+# nothing here replaces paper-gate as the pre-measurement conformance check.
 #
 #   artsrun run -p <profile> -x smoke -n 1 -e <entry> --dry-run --plain
 #   artsrun run -p <profile> -x smoke -n 1 --repeats 1 --build-dir <dir>

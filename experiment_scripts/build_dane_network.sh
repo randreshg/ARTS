@@ -6,7 +6,7 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILD:-$REPO/build_dane_net}
-COUNTERS=${COUNTERS:-$REPO/configs/counters_cxl_ipdps27.cfg}
+COUNTERS=${COUNTERS:-$REPO/configs/counters_cxl.cfg}
 GCC=/usr/tce/packages/gcc/gcc-12.1.1/bin
 NINJA_DIR=/usr/tce/packages/ninja/ninja-1.11.1/bin
 export PATH="$NINJA_DIR:$GCC:$PATH"

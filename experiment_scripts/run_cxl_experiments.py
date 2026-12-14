@@ -16,7 +16,7 @@ releases the regions), and records:
 
 Counter selection is a BUILD-TIME property of ARTS: this script only points
 the runtime at a per-cell counter folder.  Both variants must be built with
-COUNTER_CONFIG (configs/counters_cxl_ipdps27.cfg, via
+COUNTER_CONFIG (configs/counters_cxl.cfg, via
 -DARTS_COUNTER_CONFIG); preflight checks the build tree's CMakeCache for it,
 and the counters it lists are the ones every rank file is expected to carry.
 Any other counter present in the rank files is still recorded.
@@ -130,7 +130,7 @@ CLEANUP_ON_TIMEOUT = True
 # The counter configuration both variants are built with.  The run records
 # every counter it finds; the ones this file turns on drive the "missing
 # counter" warning.
-COUNTER_CONFIG = REPO_ROOT / "configs" / "counters_cxl_ipdps27.cfg"
+COUNTER_CONFIG = REPO_ROOT / "configs" / "counters_cxl.cfg"
 
 def _configured_counters(path: Path) -> list[str]:
     """The counter names a NAME=MODE,LEVEL,REDUCTION config turns on."""

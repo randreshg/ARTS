@@ -1,4 +1,4 @@
-# Plan: the ISCA'27 Network series on Dane (RDMA)
+# Plan: the CXL paper's Network series on Dane (RDMA)
 
 Handoff for an agent working **on LLNL Dane**. The plan was written on another
 machine that has no Slurm and no Dane access, so nothing here has been run on
@@ -11,15 +11,15 @@ Re-run the paper's **Network** series (end-to-end time plus ARTS counters, **no
 PAPI, no CXL variants**) on Dane. On the CXL testbed the network was TCP over
 10 Gb/s. On Dane it is Omni-Path through libfabric `verbs;ofi_rxm`. The output
 must use the same layout and schema as the testbed batches, so it can be added
-as a sixth series (`network_rdma`) next to the five in
-`results_isca27/arts-cxl-consolidated-20261116/`.
+as a sixth series (`network_rdma`) next to the five in the testbed archive
+`arts-cxl-consolidated-20261116/`.
 
 ## Decisions already made (do not revisit)
 
 | Topic | Decision |
 |---|---|
-| Code | Current branch `cc27`. The paper's `counters-v1` tree is not available. |
-| Variant | `arts_ocr_excl_retain_owner` (cc27's EXCL + RETAIN; the paper's `arts_ocr_excl_retain` no longer exists). Binaries: `<app>_arts_ocr_excl_retain_owner`. |
+| Code | The tree this plan is in. The paper's `counters-v1` tree is not available. |
+| Variant | `arts_ocr_excl_retain_owner` (this tree's EXCL + RETAIN; the paper's `arts_ocr_excl_retain` no longer exists). Binaries: `<app>_arts_ocr_excl_retain_owner`. |
 | Threads | Paper's split: **94 workers + 2 progress** for every app except **HPCG and Smith-Waterman: 92 + 4**. Dane has 112 cores; 16 stay idle on purpose. |
 | Nodes | **1, 2, 3, 4** only. One rank per node. |
 | Repetitions | **10** per (app, nodes). No warm-up runs. |
@@ -31,7 +31,7 @@ as a sixth series (`network_rdma`) next to the five in
 
 There are 18 apps × 4 node counts × 10 reps = **720 runs**. Arguments are the
 paper's final inputs (`arts-cxl-paper/app_inputs.csv` and
-`results_isca27/arts-cxl-consolidated-20261116/source_map.csv`).
+the testbed archive's `source_map.csv`).
 
 | # | app (base target) | args | threads (w+p) | per-run timeout |
 |---|---|---|---|---|
@@ -76,14 +76,14 @@ Build inside a Slurm job, not on the login node. For example:
 1. Configure a **Release** tree, for example `build_dane_net/`, with:
    - `-DCMAKE_BUILD_TYPE=Release`
    - `-DARTS_BUILD_BENCHMARKS=ON -DARTS_BUILD_OCR_APPS=ON`
-   - `-DARTS_COUNTER_CONFIG=$REPO/configs/counters_cxl_ipdps27.cfg`
+   - `-DARTS_COUNTER_CONFIG=$REPO/configs/counters_cxl.cfg`
      (the counter set the paper's runs were built with). A fresh tree defaults
      to `counters_off.cfg`, which records nothing.
    - Use the same compiler/module setup artsrun uses with the `dane` profile.
      If unsure, run `artsrun run -p dane -x smoke --dry-run` and copy the
      configure command it prints.
-2. **Verify:** the counter config parses on cc27. It lists
-   `TIME/BYTES/NUM_CXL_FLUSH_{PRODUCER,CONSUMER}`. If cc27 rejects any name,
+2. **Verify:** the counter config parses on this tree. It lists
+   `TIME/BYTES/NUM_CXL_FLUSH_{PRODUCER,CONSUMER}`. If the tree rejects any name,
    create `configs/counters_dane_network.cfg` containing the remaining lines
    (keep `TIME_EDT_*`, `NUM_EDT_*`, `*_DB_CREATE`, `*_DB_PAYLOAD_*`) and record
    the change in the manifest.
@@ -266,9 +266,9 @@ For each cell:
 - All 720 runs `ok`, and each (app, nodes) has 10.
 - **Same input as the testbed:** for each app, `NUM_EDT_FINISH`,
   `NUM_DB_CREATE` and `BYTES_DB_CREATE` should match the testbed's `network`
-  series in `results_isca27/arts-cxl-consolidated-20261116/runs.csv` (the
+  series in the testbed archive's `runs.csv` (the
   paper accepted less than 1 % spread across series). Differences can come
-  from cc27's protocol changes and are worth reporting, but **any app whose
+  from this tree's protocol changes and are worth reporting, but **any app whose
   DB count or bytes differ by more than 1 % must be flagged in the summary**,
   because its input or program changed.
 - The application's result lines (`result_signature`: application output with
@@ -280,7 +280,7 @@ For each cell:
 
 ## Caveats to record in the run's README
 
-- The code differs from the paper: cc27's `ocr_excl_retain_owner` vs.
+- The code differs from the paper: this tree's `ocr_excl_retain_owner` vs.
   `counters-v1`'s `ocr_excl_retain`. Dane/testbed ratios mix network and code
   changes.
 - The CPUs differ: Dane is Sapphire Rapids, 2×56 cores; the testbed was Xeon
@@ -296,7 +296,7 @@ PAPI runs, CXL variants (staged/direct), NPB CG, more than 4 nodes, the
 
 ## Appendix: one testbed cell for reference
 
-`results_isca27/paper8-chol-nocxl-1115/cells/cholesky_dist__arts_ocr_excl_retain__n2__r4/arts.cfg`:
+The testbed batch `paper8-chol-nocxl-1115`, `cells/cholesky_dist__arts_ocr_excl_retain__n2__r4/arts.cfg`:
 
 ```
 [ARTS]
@@ -317,7 +317,7 @@ regpool_slab_mb=2048
 cxl_db_allocation_strategy=round_robin
 ```
 
-The `results_isca27/` archives are untracked, so they may not be on Dane. If
+The testbed archives are untracked, so they may not be on Dane. If
 validation needs them there, copy
-`results_isca27/arts-cxl-consolidated-20261116/{runs.csv,e2e_five_series.csv}`
-over first.
+`arts-cxl-consolidated-20261116/{runs.csv,e2e_five_series.csv}` over first
+and name its directory with `--testbed-dir`.
