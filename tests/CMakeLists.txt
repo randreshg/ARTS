@@ -97,6 +97,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     event_scalar_return
     event_payload_policy
     event_chain
+    event_chain_long
     event_typed_dependence
     add_dependence_refused
     add_dependence_value_source
@@ -1212,6 +1213,42 @@ foreach(_p event_channel_try event_channel_lock event_channel_semaphore)
     endif()
     arts_test_properties(${_variants} PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS: ${_p}"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+
+# event_chain_long <mode>: a chain of 50,000 linked events -- latches,
+# channels, the two in turn, a chain whose second link is registered on its
+# fired head, rows of latches, nested task groups -- is delivered with a
+# bounded stack, on one rank by the triggering EDT's worker and on two by the
+# progress thread of the chain's home (the groups' chain is built by EDTs of
+# one rank); order: words satisfied in turn on a chain of channels leave it in
+# that order (one rank: the transport keeps no order between messages).
+set(_timeout 60)
+if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+    set(_timeout 300)
+endif()
+foreach(_m simple channel mixed late wide group order)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(event_chain_long_${_m} COMMAND event_chain_long ${_m})
+    set_tests_properties(event_chain_long_${_m} PROPERTIES
+        LABELS "single_node"
+        TIMEOUT ${_timeout}
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+    set(_tests event_chain_long_${_m})
+    if(NOT _m MATCHES "^(group|order)$")
+        arts_test_cfg(_cfg 2n_9w_1p)
+        arts_add_multinode_test(event_chain_long_${_m}_2n_9w_1p
+                                COMMAND event_chain_long ${_m})
+        arts_test_properties(event_chain_long_${_m}_2n_9w_1p PROPERTIES
+            LABELS "multinode"
+            TIMEOUT ${_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+        list(APPEND _tests event_chain_long_${_m}_2n_9w_1p)
+    endif()
+    arts_test_properties(${_tests} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: event_chain_long ${_m}"
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 endforeach()
 

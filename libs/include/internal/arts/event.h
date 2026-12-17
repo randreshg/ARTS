@@ -59,9 +59,16 @@ enum arts_channel_op {
  *  Allocated via arts_malloc / freed via arts_free. */
 struct arts_event_dep_s {
   arts_lf_link_t link; /* MUST be first (link = node addr) */
-  /* What `target` is, read only on a dependent's node. */
-  arts_guid_kind_t kind;
-  uint8_t op;                 /* enum arts_channel_op */
+  union {
+    struct {
+      /* What `target` is, read only on a dependent's node. */
+      arts_guid_kind_t kind;
+      uint8_t op; /* enum arts_channel_op */
+    };
+    /* On a thread's list of deliveries to events, where `target` is an event:
+     * the data it is satisfied with. */
+    arts_guid_t data;
+  };
   arts_guid_t target;         /* destination GUID */
   uint32_t slot;              /* destination slot */
   arts_db_access_mode_t mode; /* dep mode (preserved across signal) */

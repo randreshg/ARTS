@@ -9,10 +9,10 @@
  * the waiting side, and subtracts n in one fetch_sub, whose result keeps the
  * role iff it is non-zero.  Invariant: the count is non-zero exactly while
  * one thread holds the role, so no counted node is left with nobody to
- * decide it and no two threads decide at once.  A nested operation issued
- * from a delivery finds the count non-zero, so it never takes the role and
- * never recurses; like every node it is decided by the tenure whose view
- * reaches it.
+ * decide it and no two threads decide at once.  An operation on the channel
+ * issued inside a delivery the holder runs finds the count non-zero, so it
+ * never takes the role and never recurses; like every node it is decided by
+ * the tenure whose view reaches it.
  *
  * Every node is counted after its push, so a view of n always finds n nodes
  * queued, though not necessarily the ones whose producers were counted; a pop
@@ -25,7 +25,7 @@
  * event.c and a whitebox unit include this file; of the runtime it calls only
  * arts_runtime_idle_pause.  The includer defines, before the include:
  *   event_signal_one(dep, data)  deliver a satisfy's data to a dependence's
- *                                or a try's node
+ *                                or a try's node, and take the node
  *   event_answer_none(try_node)  answer a try that finds no satisfy waiting
  *   event_node_free(node)        free a decided node
  *   EVENT_CHANNEL_FUZZ(site)     a test seam at one of the sites below
@@ -89,7 +89,6 @@ static void channel_decide(struct arts_event_s *e, struct arts_event_dep_s *n) {
     if (w != NULL && !satisfies_wait) { /* a dependence waits */
       channel_waiting_take(e);
       event_signal_one(w, n->target);
-      event_node_free(&w->link);
       event_node_free(&n->link);
     } else {
       channel_waiting_append(e, n);
@@ -101,7 +100,6 @@ static void channel_decide(struct arts_event_s *e, struct arts_event_dep_s *n) {
       channel_waiting_take(e);
       event_signal_one(n, w->target);
       event_node_free(&w->link);
-      event_node_free(&n->link);
     } else if (n->op == ARTS_CHANNEL_DEPEND) {
       channel_waiting_append(e, n);
     } else { /* nothing to take: no trace */

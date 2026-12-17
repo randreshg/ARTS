@@ -156,6 +156,10 @@ or not it names a block.  A destination that is neither an EDT nor an event,
 or a source whose lowest bit is set and that is not an event, is a program
 error that ends the run with a fatal error naming both GUIDs.
 
+An event may depend on an event that depends on another, and so on: a chain
+of linked events may be of any length, and a fire that runs through it uses no
+more of the thread's stack than a short one.
+
 Channel Events
 --------------
 

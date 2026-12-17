@@ -223,6 +223,7 @@ static void event_signal_one(struct arts_event_dep_s *dep, arts_guid_t data) {
         (uint32_t)atomic_load_explicit(&ch.channel.state, memory_order_relaxed);
   }
   mailbox_wake(p, (uint64_t)data);
+  event_node_free(&dep->link);
   hook_leave();
 }
 

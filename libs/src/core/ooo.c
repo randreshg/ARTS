@@ -108,10 +108,13 @@
  * operation's pure (item, args) body (arts_handler_edt_satisfy_slot,
  * arts_handler_event_satisfy_slot, ...), which runs on the
  * acquired object, or a driver entry whose own lookup HITs during a drain
- * (drain runs post-install) and takes its inline hit path.  Neither re-enters
- * dispatch_or_defer for the drained GUID — so a replay is one level deep,
- * never recursive.  `item` (the acquired object) is passed through for the
- * pure bodies, and the slot for the create bodies. */
+ * (drain runs post-install) and takes its inline hit path.  An
+ * install can run inside a drain: that of a create the walk dispatches, or of
+ * one a replayed destroy's retire re-drives.  Its own drain holds what the
+ * walk parked again and what other threads parked since, never the rest of
+ * the chain being walked, so the nesting does not follow the chain's length.
+ * `item` (the acquired object) is passed through for the pure bodies, and the
+ * slot for the create bodies. */
 
 /* EDT satisfy + destroy handlers live in edt.c
  * (arts_handler_edt_satisfy_slot, arts_handler_edt_destroy) — pure cores

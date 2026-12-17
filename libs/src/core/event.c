@@ -114,29 +114,77 @@ static uint64_t event_free_chain(arts_lf_link_t *chain) {
   return n;
 }
 
-/* Deliver `data` to one dependent.  `kind` is what the registration said the
- * dependent is, ARTS_GUID_EDT or ARTS_GUID_EVENT: it is never read from
- * `target`.  A delivery is the effect of an operation that already took its
- * turn, never an operation of the EDT the calling thread runs, so it runs at
- * once whatever that EDT's queue holds. */
-static void event_deliver(arts_guid_kind_t kind, arts_guid_t target,
-                          uint32_t slot, arts_db_access_mode_t mode,
-                          arts_guid_t data) {
-  if (kind == ARTS_GUID_EDT) {
-    arts_edt_satisfy_slot_deliver(target, slot, data, mode);
-  } else {
-    assert(kind == ARTS_GUID_EVENT);
-    if (target != NULL_GUID) {
-      arts_event_satisfy_slot_on(NULL, target, data, slot);
-    }
-  }
+/* The deliveries to events this thread has made and not yet run, oldest
+ * first.  Satisfying an event can fire it, and its fire delivers to the
+ * events linked to it, for as many links as the program made: the outermost
+ * delivery to an event runs them all from one loop, so the stack never grows
+ * with a chain, and returns once every one of them has run.  First in, first
+ * out, so that what one thread delivers to one channel arrives there in the
+ * order it was delivered.  A satisfy and a registration take a list of their
+ * own (event_operation_begin) and return with their deliveries made, since
+ * they can run inside a delivery: readying an EDT can close a record another
+ * EDT waits behind and run that EDT's queued operations. */
+struct event_deliveries_s {
+  struct arts_event_dep_s *head;
+  struct arts_event_dep_s *tail;
+  bool running;
+};
+static ARTS_THREAD_LOCAL struct event_deliveries_s tl_deliveries;
+
+static struct event_deliveries_s event_operation_begin(void) {
+  struct event_deliveries_s outer = tl_deliveries;
+  tl_deliveries = (struct event_deliveries_s){0};
+  return outer;
 }
 
-/* ── Signal one queued dep ─────────────────────────────────────────────
- * For CHANNEL the data is the matched satisfy's; for non-CHANNEL it is
- * e->simple.data. */
+static void event_operation_end(struct event_deliveries_s outer) {
+  assert(tl_deliveries.head == NULL && !tl_deliveries.running);
+  tl_deliveries = outer;
+}
+
+static void event_satisfy(arts_shared_ptr_t h, arts_guid_t event_guid,
+                          arts_guid_t data_guid, uint32_t slot);
+
+/* Have the event `d` names satisfied with `data`; takes the node. */
+static void event_deliver_to_event(struct arts_event_dep_s *d,
+                                   arts_guid_t data) {
+  d->data = data;
+  atomic_store_explicit(&d->link.next, NULL, memory_order_relaxed);
+  if (tl_deliveries.head == NULL) {
+    tl_deliveries.head = d;
+  } else {
+    atomic_store_explicit(&tl_deliveries.tail->link.next, &d->link,
+                          memory_order_relaxed);
+  }
+  tl_deliveries.tail = d;
+  if (tl_deliveries.running) {
+    return;
+  }
+  tl_deliveries.running = true;
+  while ((d = tl_deliveries.head) != NULL) {
+    tl_deliveries.head = (struct arts_event_dep_s *)atomic_load_explicit(
+        &d->link.next, memory_order_relaxed);
+    if (d->target != NULL_GUID) {
+      event_satisfy(NULL, d->target, d->data, d->slot);
+    }
+    event_node_free(&d->link);
+  }
+  tl_deliveries.running = false;
+}
+
+/* Deliver `data` to the dependent `d` names, by the kind its registration
+ * gave it, never by `target`; takes the node.  For CHANNEL the data is the
+ * matched satisfy's; for non-CHANNEL it is e->simple.data.  A delivery is the
+ * effect of an operation that already took its turn, never an operation of
+ * the EDT the calling thread runs, so that EDT's queue never holds it. */
 static void event_signal_one(struct arts_event_dep_s *d, arts_guid_t data) {
-  event_deliver(d->kind, d->target, d->slot, d->mode, data);
+  if (d->kind == ARTS_GUID_EDT) {
+    arts_edt_satisfy_slot_deliver(d->target, d->slot, data, d->mode);
+    event_node_free(&d->link);
+  } else {
+    assert(d->kind == ARTS_GUID_EVENT);
+    event_deliver_to_event(d, data);
+  }
 }
 
 /* The channel gate's hooks.  Its fuzz sites are scheduling-fuzz points, inert
@@ -471,7 +519,6 @@ static void drain_simple_chain(struct arts_event_s *e, arts_guid_t event_guid) {
           atomic_load_explicit(&fifo->next, memory_order_relaxed);
       struct arts_event_dep_s *dep = (struct arts_event_dep_s *)fifo;
       event_signal_one(dep, data);
-      event_node_free(fifo);
       fifo = next;
     }
   }
@@ -592,8 +639,8 @@ static void event_satisfy_route(arts_shared_ptr_t h, arts_guid_t event_guid,
  *                  installs);
  *   home != self → MSG_EVENT_SATISFY_SLOT wire;
  *   GPU LC invalidation drain → force-defer on the GPU wrapper's slot. */
-void arts_event_satisfy_slot_on(arts_shared_ptr_t h, arts_guid_t event_guid,
-                                arts_guid_t data_guid, uint32_t slot) {
+static void event_satisfy(arts_shared_ptr_t h, arts_guid_t event_guid,
+                          arts_guid_t data_guid, uint32_t slot) {
   if (arts_current_edt && arts_current_edt->invalidate_count > 0) {
     struct arts_ooo_args_event_satisfy_s a = {
         .event_guid = event_guid, .data_guid = data_guid, .slot = slot};
@@ -602,6 +649,13 @@ void arts_event_satisfy_slot_on(arts_shared_ptr_t h, arts_guid_t event_guid,
   } else {
     event_satisfy_route(h, event_guid, data_guid, slot);
   }
+}
+
+void arts_event_satisfy_slot_on(arts_shared_ptr_t h, arts_guid_t event_guid,
+                                arts_guid_t data_guid, uint32_t slot) {
+  struct event_deliveries_s outer = event_operation_begin();
+  event_satisfy(h, event_guid, data_guid, slot);
+  event_operation_end(outer);
 }
 
 /* A satisfy at its turn: the handle the issuing EDT keeps until it has run,
@@ -619,7 +673,9 @@ static void event_satisfy_run(struct arts_edt_queue_entry_s *turn, void *args) {
   (void)turn;
   struct event_satisfy_op_s op;
   memcpy(&op, args, sizeof(op));
+  struct event_deliveries_s outer = event_operation_begin();
   event_satisfy_route(op.h, op.event_guid, op.data_guid, op.slot);
+  event_operation_end(outer);
 }
 
 ARTS_ATTRIBUTE(__noinline__)
@@ -712,8 +768,14 @@ void arts_handler_event_add_dependence(void *item, void *vargs) {
   }
 
   if ((act & EV_ACT_BASE_MASK) == EV_ACT_DELIVER) {
-    event_deliver(dest_kind, destination, slot, access_mode,
-                  event->simple.data);
+    if (dest_kind == ARTS_GUID_EDT) {
+      arts_edt_satisfy_slot_deliver(destination, slot, event->simple.data,
+                                    access_mode);
+    } else {
+      event_signal_one(event_node_alloc(dest_kind, ARTS_CHANNEL_NONE,
+                                        destination, slot, access_mode),
+                       event->simple.data);
+    }
   } else {
     /* Not yet published: park on the Treiber stack.  The event may reach
      * FIRED between our decision and our push; re-check and drain so our dep
@@ -761,7 +823,9 @@ void arts_event_add_dependence_on(arts_shared_ptr_t h, arts_guid_t source,
                                             .slot = slot,
                                             .mode = mode,
                                             .kind = kind};
+  struct event_deliveries_s outer = event_operation_begin();
   arts_ooo_dispatch_on(h, OOO_EVENT_ADD_DEPENDENCE, source, &a, sizeof(a));
+  event_operation_end(outer);
 }
 
 /* A registration at its turn. */
