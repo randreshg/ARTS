@@ -63,4 +63,4 @@ uv.lock
 # Local working material, never committed: a browser tool's state and local
 # paper sources and notes
 /.playwright-mcp/
-/paper/
+/papers/
