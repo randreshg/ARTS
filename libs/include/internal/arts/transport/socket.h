@@ -72,13 +72,19 @@ void arts_transport_set_config(struct arts_config_s *config);
  * row and learns this rank; rows that do not resolve end the rank after the
  * pass with a resolve line listing them (arts_mesh_fail). */
 void arts_socket_setup(struct arts_config_s *config);
-/* Slide a local multi-node run's port block (node_count ports from
- * config->port) past whatever already holds it, by probing the exact ports the
- * run is about to claim; rewrites config->port and every row's port on
- * success.  Callable only from the spawner: the ranks inherit the chosen base
- * and must not probe again.  Returns false when no free block fits below the
- * ephemeral range, leaving the configured block in place. */
-bool arts_transport_select_local_port(struct arts_config_s *config);
+/* Claim a local multi-node run's port block: the first block of node_count
+ * consecutive ports, searched from config->port, every port of which this
+ * process could bind.  On true the block is held: fds[i] is the socket bound
+ * to rank i's port (a stream socket, not yet listening, non-blocking,
+ * close-on-exec), the caller's to hand to rank i and to close, and
+ * config->port and every row's port name the block.  A port stays claimed for
+ * as long as a descriptor of its socket is open: no other process can bind
+ * it, and a connection to it is refused until its rank listens.  Callable
+ * only from the spawner.  False, with nothing claimed, when this process
+ * chooses no block (not a local run of several ranks, or one that was handed
+ * its block); a window with no free block, or a port that cannot be bound for
+ * another reason than being held, ends the run. */
+bool arts_transport_claim_local_ports(struct arts_config_s *config, int *fds);
 
 /* The steps of a process's startup, in their order, and the phases a startup
  * failure line names: every step, and a peer's end seen before the arm. */

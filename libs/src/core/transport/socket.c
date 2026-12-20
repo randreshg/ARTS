@@ -41,6 +41,7 @@
 #include "arts/utils/stdatomic_compat.h"
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -391,17 +392,24 @@ void arts_socket_setup(struct arts_config_s *config) {
   }
 }
 
-/* Claim-and-release probe of one wildcard listen port, with the same options
- * the real listen socket is created with, so its verdict matches what bind()
- * will do there.  Availability is a point-in-time observation, never a
- * reservation: the port is released again before this returns. */
-static bool port_is_bindable(unsigned int port) {
-  int fd = socket(PF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (fd < 0) {
-    return false;
+/* A socket bound to one wildcard port, or -1 with errno set.  Bound without
+ * SO_REUSEADDR it refuses every other bind of the port over IPv4, whatever
+ * options the other socket sets, and until it listens it refuses connections,
+ * as a port nobody holds does. */
+static int port_claim(unsigned int port) {
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  /* A rank's standard descriptors are given to it as such: a listener is
+   * never one of them, whatever this process was started without. */
+  if (fd >= 0 && fd <= STDERR_FILENO) {
+    const int above = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    const int err = errno;
+    close(fd);
+    errno = err;
+    fd = above;
   }
-  int one = 1;
-  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof(one));
+  if (fd < 0) {
+    return -1;
+  }
 
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
@@ -409,29 +417,17 @@ static bool port_is_bindable(unsigned int port) {
   addr.sin_addr.s_addr = htonl(INADDR_ANY);
   addr.sin_port = htons((uint16_t)port);
 
-  bool free_port = bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0;
-  close(fd);
-  return free_port;
-}
-
-/* Lowest port the kernel hands out as an outgoing connection's source port.  A
- * listen port at or above it collides at random with any connection the machine
- * makes, so the search below never crosses it. */
-static unsigned int ephemeral_port_floor(void) {
-  unsigned int low = 32768;
-  unsigned int high;
-  FILE *f = fopen("/proc/sys/net/ipv4/ip_local_port_range", "r");
-  if (f) {
-    if (fscanf(f, "%u %u", &low, &high) != 2) {
-      low = 32768;
-    }
-    fclose(f);
+  if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    const int err = errno;
+    close(fd);
+    errno = err;
+    return -1;
   }
-  return low;
+  return fd;
 }
 
-/* Sliding the port block is the spawner's job, and only on a local run: a
- * bind probe here observes this machine, which for a local run is where every
+/* Claiming the port block is the spawner's job, and only on a local run: a
+ * bind here takes a port of this machine, which for a local run is where every
  * rank lives.  A rank the spawner started already carries the answer in its
  * environment and must not choose again: two ranks choosing separately would
  * disagree about each other's ports. */
@@ -441,40 +437,34 @@ static bool this_rank_chooses_port(const struct arts_config_s *config) {
          config->port != 0 && getenv(ARTS_RESOLVED_PORT_ENV) == NULL;
 }
 
-bool arts_transport_select_local_port(struct arts_config_s *config) {
+bool arts_transport_claim_local_ports(struct arts_config_s *config, int *fds) {
   if (!this_rank_chooses_port(config)) {
-    return true;
+    return false;
   }
 
   const unsigned int span = config->table_length;
   const unsigned int seed = config->port;
+  if (ARTS_PORT_WINDOW_HI < ARTS_PORT_WINDOW_LO + span) {
+    ARTS_ERROR("Local multi-node: the port window %u-%u cannot hold %u ports",
+               ARTS_PORT_WINDOW_LO, ARTS_PORT_WINDOW_HI, span);
+  }
+  const unsigned int last_start = ARTS_PORT_WINDOW_HI - span;
+  const unsigned int candidates = (last_start - ARTS_PORT_WINDOW_LO) / span + 1;
 
   /* Candidates walk up from the seed and wrap back to the bottom of the
    * window, so a seed near the top still sees the whole window.  Stepping by
-   * the span keeps successive candidates from overlapping. */
-  unsigned int ceiling = ephemeral_port_floor();
-  if (ceiling > ARTS_PORT_WINDOW_HI) {
-    ceiling = ARTS_PORT_WINDOW_HI;
-  }
-  if (ceiling < ARTS_PORT_WINDOW_LO + span) {
-    ARTS_WARN("Local multi-node: the port window %u-%u cannot hold %u ports; "
-              "keeping %u and letting bind contend",
-              ARTS_PORT_WINDOW_LO, ceiling, span, seed);
-    return false;
-  }
-  const unsigned int last_start = ceiling - span;
-  const unsigned int candidates = (last_start - ARTS_PORT_WINDOW_LO) / span + 1;
-
+   * the span keeps successive candidates from overlapping.  A block is taken
+   * whole or not at all: a port another socket holds gives back the ports of
+   * the block bound before it. */
   unsigned int base = seed > last_start ? ARTS_PORT_WINDOW_LO : seed;
   for (unsigned int tried = 0; tried < candidates; tried++) {
-    bool all_free = true;
-    for (unsigned int rank = 0; rank < span && all_free; rank++) {
-      all_free = port_is_bindable(base + rank);
+    unsigned int held = 0;
+    while (held < span && (fds[held] = port_claim(base + held)) >= 0) {
+      held++;
     }
-
-    if (all_free) {
+    if (held == span) {
       if (base != seed) {
-        ARTS_WARN("Local multi-node: port block at %u is occupied, taking %u "
+        ARTS_INFO("Local multi-node: port block at %u is held, taking %u "
                   "instead (%u ports)",
                   seed, base, span);
       }
@@ -484,13 +474,20 @@ bool arts_transport_select_local_port(struct arts_config_s *config) {
       }
       return true;
     }
+    const int err = errno;
+    if (err != EADDRINUSE) {
+      ARTS_ERROR("Local multi-node: cannot claim port %u: %s", base + held,
+                 strerror(err));
+    }
+    while (held > 0) {
+      close(fds[--held]);
+    }
 
     base = base + span > last_start ? ARTS_PORT_WINDOW_LO : base + span;
   }
 
-  ARTS_WARN("Local multi-node: no free block of %u ports in %u-%u; keeping %u "
-            "and letting bind contend",
-            span, ARTS_PORT_WINDOW_LO, ceiling, seed);
+  ARTS_ERROR("Local multi-node: no free block of %u ports in %u-%u", span,
+             ARTS_PORT_WINDOW_LO, ARTS_PORT_WINDOW_HI);
   return false;
 }
 
@@ -1142,7 +1139,9 @@ static unsigned int mesh_open_fds(void) {
  * raised), so the reserve never refuses a run the mesh itself could form. */
 static void mesh_reserve_descriptors(const struct arts_config_s *config) {
   const uint64_t peers = config->table_length - 1u;
-  const uint64_t need = peers + 1u + mesh_open_fds();
+  /* A socket the spawner left for the listener is among the open ones. */
+  const uint64_t listener = getenv(ARTS_LISTEN_FD_ENV) != NULL ? 0u : 1u;
+  const uint64_t need = peers + listener + mesh_open_fds();
   const uint64_t want =
       need + (mesh_provider_holds_sockets(config) ? peers : 0u);
   struct rlimit lim;
@@ -1205,37 +1204,73 @@ static int mesh_ms_until(uint64_t now, uint64_t until) {
   return ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms;
 }
 
-/* Binds this rank's listener on every interface.  A port another process
- * holds is retried every 100 ms until the deadline. */
+/* The socket a spawner bound to this rank's port and left open across the
+ * rank's start, when the environment names one: anything but a stream socket
+ * bound to that port ends the rank. */
+static bool mesh_listener_inherited(unsigned int port) {
+  const char *text = getenv(ARTS_LISTEN_FD_ENV);
+  if (text == NULL) {
+    return false;
+  }
+  char *end = NULL;
+  errno = 0;
+  const long fd = strtol(text, &end, 10);
+  struct sockaddr_in addr;
+  socklen_t len = sizeof(addr);
+  memset(&addr, 0, sizeof(addr));
+  int type = 0;
+  socklen_t type_len = sizeof(type);
+  int flags = -1;
+  if (errno != 0 || end == text || *end != '\0' || fd < 0 || fd > INT_MAX ||
+      getsockopt((int)fd, SOL_SOCKET, SO_TYPE, &type, &type_len) != 0 ||
+      type != SOCK_STREAM ||
+      getsockname((int)fd, (struct sockaddr *)&addr, &len) != 0 ||
+      addr.sin_family != AF_INET || ntohs(addr.sin_port) != port ||
+      (flags = fcntl((int)fd, F_GETFL)) < 0 ||
+      fcntl((int)fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
+      fcntl((int)fd, F_SETFD, FD_CLOEXEC) != 0) {
+    ARTS_ERROR("%s from the spawner is unusable ('%s'): expected a "
+               "descriptor of a stream socket bound to this rank's port %u",
+               ARTS_LISTEN_FD_ENV, text, port);
+  }
+  g_mesh_listener = (int)fd;
+  return true;
+}
+
+/* This rank's listener on every interface, on the socket its spawner bound or
+ * on one bound here.  A port another process holds is retried every 100 ms
+ * until the deadline. */
 static void mesh_listen(const struct arts_config_s *config, uint64_t deadline) {
   const unsigned int port = config->table[config->my_rank].port;
-  g_mesh_listener =
-      socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (g_mesh_listener < 0) {
-    mesh_descriptor_error("socket");
-  }
-  int one = 1;
-  (void)setsockopt(g_mesh_listener, SOL_SOCKET, SO_REUSEADDR, &one,
-                   sizeof(one));
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  addr.sin_port = htons((uint16_t)port);
-  while (bind(g_mesh_listener, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    if (errno != EADDRINUSE) {
-      ARTS_ERROR("Could not bind listen port %u: %s", port, strerror(errno));
+  if (!mesh_listener_inherited(port)) {
+    g_mesh_listener =
+        socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (g_mesh_listener < 0) {
+      mesh_descriptor_error("socket");
     }
-    if (arts_exit_began()) {
-      arts_exit(ARTS_MESH_EXIT_STATUS, ARTS_EXIT_RUNTIME_ERROR);
+    int one = 1;
+    (void)setsockopt(g_mesh_listener, SOL_SOCKET, SO_REUSEADDR, &one,
+                     sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+    while (bind(g_mesh_listener, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+      if (errno != EADDRINUSE) {
+        ARTS_ERROR("Could not bind listen port %u: %s", port, strerror(errno));
+      }
+      if (arts_exit_began()) {
+        arts_exit(ARTS_MESH_EXIT_STATUS, ARTS_EXIT_RUNTIME_ERROR);
+      }
+      const uint64_t now = mesh_now_ns();
+      if (now >= deadline) {
+        arts_mesh_fail(ARTS_MESH_PHASE_LISTEN, NULL);
+      }
+      const uint64_t retry = now + MESH_RETRY_NS;
+      (void)poll(NULL, 0,
+                 mesh_ms_until(now, retry < deadline ? retry : deadline));
     }
-    const uint64_t now = mesh_now_ns();
-    if (now >= deadline) {
-      arts_mesh_fail(ARTS_MESH_PHASE_LISTEN, NULL);
-    }
-    const uint64_t retry = now + MESH_RETRY_NS;
-    (void)poll(NULL, 0,
-               mesh_ms_until(now, retry < deadline ? retry : deadline));
   }
   /* The kernel caps a backlog at net.core.somaxconn (listen(2)), so INT_MAX
    * asks for the host's own cap; SOMAXCONN is only the C library's

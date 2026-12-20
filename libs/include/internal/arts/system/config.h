@@ -55,14 +55,18 @@ typedef enum {
 #endif /* ARTS_USE_CXL */
 
 /* Window a local run's port block is drawn from: above the registered-service
-   crowd, below the customary Linux ephemeral floor (32768), where a listen port
-   would collide at random with an outgoing connection's source port. */
+   crowd, below the customary Linux ephemeral floor (32768), where a port is
+   more often found held by an outgoing connection as its source port. */
 #define ARTS_PORT_WINDOW_LO 20000U
 #define ARTS_PORT_WINDOW_HI 32000U
 /* How the spawner tells the ranks it starts the base of the block the run
    settled on.  Not a config key: it is an internal handoff, and a local run
    rejects any attempt to name a port by hand. */
 #define ARTS_RESOLVED_PORT_ENV "ARTS_RESOLVED_PORT"
+/* How the spawner tells a rank of a local run which of its descriptors is the
+   socket the spawner bound to that rank's port and left open across the rank's
+   start. */
+#define ARTS_LISTEN_FD_ENV "ARTS_LISTEN_FD"
 
 struct arts_config_table_s {
   unsigned int rank;

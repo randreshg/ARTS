@@ -32,6 +32,8 @@
  *                once with a hangup line naming it.
  *   HELD         a listen port another process holds until the deadline ends
  *                the rank with a listen line.
+ *   LISTEN_FD    a descriptor named in ARTS_LISTEN_FD that is not a stream
+ *                socket bound to the rank's port is refused.
  *   NOFILE_RAISE  a soft descriptor limit below the mesh's want is raised to
  *                 the hard limit.
  *   NOFILE_REFUSE a hard limit below the mesh's need is refused.
@@ -40,11 +42,12 @@
  *
  * HARNESS: each rank is a forked child with its own stderr pipe; the parent
  * checks every child's status, end time and captured stderr.  The ranks'
- * port block is chosen by arts_transport_select_local_port, as the spawner
- * does, and the deadline is set directly.  connect is interposed to count
- * the calls to one port, forwarding through the system call.  The stubbed
- * arts_exit and arts_exit_resume end the process with 70 + rc: a give-up
- * reads 145 and the ARTS_ERROR path 71.
+ * port block is one arts_transport_claim_local_ports claimed and this
+ * harness gave back, so every rank binds its own listener, as a rank no
+ * spawner started does, and the deadline is set directly.  connect is
+ * interposed to count the calls to one port, forwarding through the system
+ * call.  The stubbed arts_exit and arts_exit_resume end the process with 70 +
+ * rc: a give-up reads 145 and the ARTS_ERROR path 71.
  *
  * The real socket.c is compiled into this TU; externs are stubbed locally.
  */
@@ -422,9 +425,13 @@ static void reset_case(void) {
   cfg.table = rows;
   cfg.port = g_base + 2 * MAX_RANKS;
   unsetenv(ARTS_RESOLVED_PORT_ENV);
-  if (!arts_transport_select_local_port(&cfg)) {
+  int claimed[MAX_RANKS];
+  if (!arts_transport_claim_local_ports(&cfg, claimed)) {
     FAIL("no free port block");
     exit(1);
+  }
+  for (unsigned int i = 0; i < MAX_RANKS; i++) {
+    close(claimed[i]);
   }
   g_base = cfg.port;
 }
@@ -782,6 +789,49 @@ static void case_held(void) {
   close(held);
 }
 
+static void case_listen_fd(void) {
+  reset_case();
+  int other = listener_on(0, 4);
+  int datagram = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in own;
+  memset(&own, 0, sizeof(own));
+  own.sin_family = AF_INET;
+  own.sin_addr.s_addr = htonl(INADDR_ANY);
+  own.sin_port = htons((uint16_t)g_base);
+  int ends[2];
+  if (other < 0 || datagram < 0 ||
+      bind(datagram, (struct sockaddr *)&own, sizeof(own)) != 0 ||
+      pipe(ends) != 0) {
+    FAIL("LISTEN_FD: cannot make the descriptors");
+    return;
+  }
+  char socket_text[16];
+  char datagram_text[16];
+  char pipe_text[16];
+  snprintf(socket_text, sizeof(socket_text), "%d", other);
+  snprintf(datagram_text, sizeof(datagram_text), "%d", datagram);
+  snprintf(pipe_text, sizeof(pipe_text), "%d", ends[0]);
+  const char *const named[4] = {socket_text, datagram_text, pipe_text, "4x"};
+  for (int i = 0; i < 4; i++) {
+    struct child_s c[1];
+    struct rank_opts_s o0 = opts(2, 0, now_ns() + 1000000000ull);
+    setenv(ARTS_LISTEN_FD_ENV, named[i], 1);
+    spawn(&c[0], &o0);
+    unsetenv(ARTS_LISTEN_FD_ENV);
+    wait_all(c, 1, 2, 3000000000ull);
+    if (c[0].status != 71 ||
+        strstr(c[0].text, "ARTS_LISTEN_FD from the spawner is unusable") ==
+            NULL) {
+      FAIL("LISTEN_FD: rank 0 given '%s' ended %d", named[i], c[0].status);
+      report("LISTEN_FD", c, 1);
+    }
+  }
+  close(other);
+  close(datagram);
+  close(ends[0]);
+  close(ends[1]);
+}
+
 static void case_nofile(int which) {
   reset_case();
   const char *name = which == 1 ? "NOFILE_RAISE" : "NOFILE_REFUSE";
@@ -858,6 +908,7 @@ int main(void) {
   case_early();
   case_hangup();
   case_held();
+  case_listen_fd();
   case_nofile(1);
   case_nofile(2);
   case_no_line("SIGNALLED", true);

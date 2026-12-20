@@ -1354,17 +1354,16 @@ static void config_compute_derived(struct arts_config_s *config) {
                      ARTS_RESOLVED_PORT_ENV, resolved);
         }
       } else {
-        /* Seed the search somewhere this process is unlikely to share with
-           another run starting at the same moment: two runs seeded alike would
-           both probe a free block, both claim it, and one would lose the bind
-           with no way left to move (its peers already hold the answer).  The
-           pid is the only per-run entropy available before anything is bound.
-           The transport slides this seed past whatever actually holds it. */
+        /* Where the search for the run's block starts; the spawner's bind of
+           every port of a block is what claims it.  The pid spreads runs that
+           start together over the window, on a grid of the block's length, so
+           two runs of one size meet on a whole block or on none. */
         const unsigned int span = config->table_length;
         unsigned int seed = ARTS_PORT_WINDOW_LO;
         if (ARTS_PORT_WINDOW_HI > ARTS_PORT_WINDOW_LO + span) {
-          unsigned int room = ARTS_PORT_WINDOW_HI - ARTS_PORT_WINDOW_LO - span;
-          seed += (unsigned int)getpid() % (room + 1);
+          unsigned int blocks =
+              (ARTS_PORT_WINDOW_HI - ARTS_PORT_WINDOW_LO) / span;
+          seed += ((unsigned int)getpid() % blocks) * span;
         }
         config->port = seed;
       }

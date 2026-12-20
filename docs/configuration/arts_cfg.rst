@@ -274,12 +274,17 @@ machine makes, and a rank whose port stays taken fails its startup with a
 A ``launcher=local`` run is the mirror image.  Every rank is a process on this
 one machine, so they cannot share a port and the ports must be found rather
 than declared: the process you start, which starts every rank and is none of
-them, bind-probes a block of ``node_count`` consecutive ports, slides past
-anything already holding one of them, and hands the block to the ranks it
-starts; rank *i* listens on the block's first port plus *i*.  The search is
-seeded from the process id so two runs starting at the same moment do not pick
-the same block.  Naming ``ports`` there is a configure error — it would only
-reintroduce the collisions the search exists to avoid.
+them, claims a block of ``node_count`` consecutive ports by binding a socket
+to each, moving on to another block when any port of one is held, and hands
+each rank the socket of its port; rank *i* listens on the block's first port
+plus *i*.  A port stays held from the claim until its rank has formed its
+mesh, so nothing else on the machine, another run included, can take it in
+between, and until the rank listens a connection to it is refused, as on a
+port nobody holds; a window with no free block ends the run.  The search
+starts at a block chosen from the process id, which spreads runs that start
+together.
+Naming ``ports`` there is a configure error — it would only reintroduce the
+collisions the claim exists to avoid.
 
 At startup every rank of a run of several opens the bootstrap socket mesh,
 one connection for each pair of ranks: the higher rank connects to the lower

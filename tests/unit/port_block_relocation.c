@@ -38,26 +38,28 @@
 ******************************************************************************/
 
 /// @file port_block_relocation.c
-/// @brief A local run must move off a port block someone else already holds.
+/// @brief A local run claims a port block nobody holds, and holds it.
 ///
-/// The spawner picks the block every rank will bind, so an occupied port
-/// anywhere in it has to be found BEFORE the peers exist — once they are told a
-/// base, nothing can move it.  This occupies one port of the block the selector
-/// starts from and checks the selector slides the whole run somewhere free,
-/// rank i on the block's base + i, the base and the table in step.
+/// The spawner claims the block every rank will listen on by binding a socket
+/// to each of its ports, so an occupied port anywhere in a block moves the
+/// whole run to another one, rank i on the block's base + i, the base and the
+/// table in step; and a claimed block stays claimed until its sockets close,
+/// so a second claim that starts on it, or on a block that overlaps it, lands
+/// clear of it.
 ///
 /// Two legs.  In the first the occupied port is declared rather than taken from
 /// the host — a declared port refuses every bind, as a foreign process's live
 /// listener does — and each rank's port of the seeded block is occupied in
-/// turn, alone, so only a selector that probes every rank's share relocates
-/// every time.  In the second the test holds a real listener on the last
-/// rank's port of a block the selector found free, and the selector must move
-/// past it through the kernel's own refusal (a port someone else already
-/// holds is occupied all the same).  The kernel's ephemeral range (the
-/// window's ceiling) is declared as the stock one in both, so the window is
-/// the same on every host; every other port is the host's own.
+/// turn, alone, so only a claim that binds every rank's share relocates every
+/// time.  In the second the test holds a real listener on the last rank's port
+/// of a free block, and the claim must move past it through the kernel's own
+/// refusal.  Every claim is then checked as a claim: each rank's socket is
+/// bound to its port and refuses a connection, as a port nobody listens on
+/// does; a second claim started on the block and one started one port into it
+/// take other ports; a block given up at a refused port leaves no descriptor
+/// open; and the block can be claimed again once its sockets are closed.
 ///
-/// Pure unit: resolves a config and probes ports, but starts no runtime and
+/// Pure unit: resolves a config and binds ports, but starts no runtime and
 /// spawns no ranks.
 
 #ifndef _GNU_SOURCE
@@ -68,8 +70,10 @@
 #include "arts/transport/socket.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,11 +88,10 @@ static int fails = 0;
 static unsigned int g_held_base;
 static unsigned int g_held_count;
 
-/* bind and fopen are wrapped at link time (-Wl,--wrap=bind,--wrap=fopen):
- * every call this program's objects make reaches the wrapper, and the C
- * library's own definition stays its __real_ name. */
+/* bind is wrapped at link time (-Wl,--wrap=bind): every call this program's
+ * objects make reaches the wrapper, and the C library's own definition stays
+ * its __real_ name. */
 int __real_bind(int fd, const struct sockaddr *addr, socklen_t len);
-FILE *__real_fopen(const char *path, const char *mode);
 
 /* An IPv4 bind to an occupied port fails as one held by a live listener does;
  * every other bind is the C library's. */
@@ -102,17 +105,6 @@ int __wrap_bind(int fd, const struct sockaddr *addr, socklen_t len) {
     }
   }
   return __real_bind(fd, addr, len);
-}
-
-/* The kernel's ephemeral port range reads as the stock 32768-60999; every
- * other path is the C library's. */
-FILE *__wrap_fopen(const char *path, const char *mode) {
-  if (path != NULL &&
-      strcmp(path, "/proc/sys/net/ipv4/ip_local_port_range") == 0) {
-    static const char range[] = "32768\t60999\n";
-    return fmemopen((void *)range, sizeof range - 1, "r");
-  }
-  return __real_fopen(path, mode);
 }
 
 /* Hold a port as a foreign process would: a live listener, which no
@@ -139,42 +131,85 @@ static int hold_port(unsigned int port) {
   return fd;
 }
 
-/* Run the selector from `start` with port `held` occupied: it must leave the
+static void release(int *fds) {
+  for (unsigned int k = 0; k < NODES; k++) {
+    close(fds[k]);
+  }
+}
+
+/* The descriptors this process has open. */
+static unsigned int open_descriptors(void) {
+  unsigned int n = 0;
+  DIR *d = opendir("/proc/self/fd");
+  if (d == NULL) {
+    return 0;
+  }
+  while (readdir(d) != NULL) {
+    n++;
+  }
+  closedir(d);
+  return n;
+}
+
+static bool disjoint(unsigned int a, unsigned int b) {
+  return a + NODES <= b || b + NODES <= a;
+}
+
+/* Whether fd is an IPv4 stream socket bound to `port` that does not listen,
+ * so that a connection to the port is refused. */
+static bool holds_refusing(int fd, unsigned int port) {
+  struct sockaddr_in a;
+  socklen_t len = sizeof(a);
+  int listening = 1;
+  socklen_t optlen = sizeof(listening);
+  if (getsockname(fd, (struct sockaddr *)&a, &len) != 0 ||
+      a.sin_family != AF_INET || ntohs(a.sin_port) != port ||
+      getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &optlen) != 0 ||
+      listening != 0) {
+    return false;
+  }
+  int c = socket(AF_INET, SOCK_STREAM, 0);
+  if (c < 0) {
+    return false;
+  }
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  a.sin_port = htons((uint16_t)port);
+  bool refused = connect(c, (struct sockaddr *)&a, sizeof(a)) != 0 &&
+                 errno == ECONNREFUSED;
+  close(c);
+  return refused;
+}
+
+/* Claim from `start` with port `held` occupied: the claim must leave the
  * block, land on one that does not cover the held port, keep the table in
- * step with the base, and stay inside the window. */
+ * step with the base, stay inside the window and hold what it took. */
 static void relocate_past(struct arts_config_s *cfg, unsigned int start,
                           unsigned int held, const char *leg) {
+  int fds[NODES];
+  const unsigned int before = open_descriptors();
   cfg->port = start;
-  if (!arts_transport_select_local_port(cfg)) {
-    printf("FAIL port_block_relocation (%s): selector found no free block at "
-           "all\n",
-           leg);
+  if (!arts_transport_claim_local_ports(cfg, fds)) {
+    printf("FAIL port_block_relocation (%s): nothing was claimed\n", leg);
     fails++;
     return;
   }
-  if (cfg->port == start) {
+  const unsigned int chosen = cfg->port;
+  if (chosen == start) {
     printf("FAIL port_block_relocation (%s): stayed on block %u with port %u "
            "occupied\n",
            leg, start, held);
     fails++;
-  } else {
-    const unsigned int chosen = cfg->port;
-    if (!arts_transport_select_local_port(cfg) || cfg->port != chosen) {
-      printf("FAIL port_block_relocation (%s): selector left the free block "
-             "%u it had chosen\n",
-             leg, chosen);
-      fails++;
-    }
-    cfg->port = chosen;
   }
-  if (cfg->port <= held && held < cfg->port + NODES) {
+  if (chosen <= held && held < chosen + NODES) {
     printf("FAIL port_block_relocation (%s): new block %u still covers "
            "occupied port %u\n",
-           leg, cfg->port, held);
+           leg, chosen, held);
     fails++;
   }
   for (unsigned int i = 0; i < NODES; i++) {
-    unsigned int want = cfg->port + i;
+    unsigned int want = chosen + i;
     if (cfg->table[i].port != want) {
       printf("FAIL port_block_relocation (%s): rank %u has port %u, want "
              "%u\n",
@@ -182,15 +217,66 @@ static void relocate_past(struct arts_config_s *cfg, unsigned int start,
       fails++;
       break;
     }
+    if (!holds_refusing(fds[i], want)) {
+      printf("FAIL port_block_relocation (%s): rank %u's socket does not "
+             "hold port %u bound and refusing connections\n",
+             leg, i, want);
+      fails++;
+      break;
+    }
   }
-  if (cfg->port < ARTS_PORT_WINDOW_LO ||
-      cfg->port + NODES > ARTS_PORT_WINDOW_HI) {
+  if (chosen < ARTS_PORT_WINDOW_LO || chosen + NODES > ARTS_PORT_WINDOW_HI) {
     printf("FAIL port_block_relocation (%s): block %u..%u outside the window "
            "%u-%u\n",
-           leg, cfg->port, cfg->port + NODES - 1, ARTS_PORT_WINDOW_LO,
+           leg, chosen, chosen + NODES - 1, ARTS_PORT_WINDOW_LO,
            ARTS_PORT_WINDOW_HI);
     fails++;
   }
+  if (open_descriptors() != before + NODES) {
+    printf("FAIL port_block_relocation (%s): a block given up left a "
+           "descriptor open (%u open, %u before the claim)\n",
+           leg, open_descriptors(), before);
+    fails++;
+  }
+
+  /* The block is held: a claim started on it, and one started one port into
+   * it, take ports clear of it. */
+  for (unsigned int into = 0; into < 2; into++) {
+    int second[NODES];
+    cfg->port = chosen + into;
+    if (!arts_transport_claim_local_ports(cfg, second)) {
+      printf("FAIL port_block_relocation (%s): a second claim took nothing\n",
+             leg);
+      fails++;
+      continue;
+    }
+    if (!disjoint(cfg->port, chosen)) {
+      printf("FAIL port_block_relocation (%s): a second claim started at %u "
+             "took block %u inside the held block %u\n",
+             leg, chosen + into, cfg->port, chosen);
+      fails++;
+    }
+    release(second);
+  }
+
+  /* Released, it is claimable again. */
+  release(fds);
+  cfg->port = chosen;
+  if (!arts_transport_claim_local_ports(cfg, fds)) {
+    printf("FAIL port_block_relocation (%s): nothing was claimed after the "
+           "release\n",
+           leg);
+    fails++;
+    return;
+  }
+  if (cfg->port != chosen) {
+    printf("FAIL port_block_relocation (%s): the released block %u was not "
+           "claimable again (took %u)\n",
+           leg, chosen, cfg->port);
+    fails++;
+  }
+  release(fds);
+  cfg->port = chosen;
 }
 
 int main(void) {
@@ -240,8 +326,8 @@ int main(void) {
     g_held_count = 0;
   }
 
-  /* Kernel leg: a real listener on the last rank's port of a block the
-     selector has just found free. */
+  /* Kernel leg: a real listener on the last rank's port of a block a claim
+     has just found free and given back. */
   unsigned int base = cfg.port;
   unsigned int port = 0;
   int fd = -1;
@@ -251,10 +337,12 @@ int main(void) {
     if (fd >= 0 || errno != EADDRINUSE) {
       break;
     }
+    int found[NODES];
     cfg.port = base + NODES;
-    if (!arts_transport_select_local_port(&cfg)) {
+    if (!arts_transport_claim_local_ports(&cfg, found)) {
       break;
     }
+    release(found);
     base = cfg.port;
   }
   if (fd < 0) {
@@ -274,7 +362,8 @@ int main(void) {
     printf("FAIL port_block_relocation: %d check(s) failed\n", fails);
     return 1;
   }
-  printf("PASS port_block_relocation: slid off a block occupied at each "
-         "rank's port, declared and by a live listener\n");
+  printf("PASS port_block_relocation: claimed clear of a block occupied at "
+         "each rank's port, declared and by a live listener, and held what "
+         "it claimed\n");
   return 0;
 }

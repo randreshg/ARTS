@@ -393,10 +393,10 @@ endif()
 # --- Helper functions ---
 
 # A local multinode run claims its own port block: before spawning the peers
-# the runtime bind-probes a pid-seeded block, slides past whatever holds it, and
-# hands the result down.  The suites hand out no port base: a straggler, an
-# orphan or an unrelated process holding a port is absorbed by the runtime's
-# probe instead of failing the next test.  A fixed base here would be state
+# the runtime binds a pid-seeded block, moves past whatever holds a port of it,
+# and hands each peer its bound socket.  The suites hand out no port base: a
+# straggler, an orphan or an unrelated process holding a port is absorbed by
+# the runtime's claim instead of failing the next test.  A fixed base here would be state
 # shared between tests, so one test's leftovers would fail the next.
 
 # Where a test's ARTS_CONFIG comes from.  ONE variable, used by every
@@ -2240,10 +2240,10 @@ register_pure_unit_test(edt_queue_mt TIMEOUT 300)
 set_tests_properties(edt_queue_mt PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS edt_queue_mt")
 # Occupies one port of a block, declared through its own bind and by a real
-# listener, and checks the selector moves off the block.  It wraps bind and
-# fopen (the ephemeral port range) at link time.
+# listener, and checks the claim moves off the block and holds the block it
+# takes.  It wraps bind at link time.
 register_pure_unit_test(port_block_relocation TIMEOUT 30)
-target_link_options(port_block_relocation PRIVATE -Wl,--wrap=bind,--wrap=fopen)
+target_link_options(port_block_relocation PRIVATE -Wl,--wrap=bind)
 set_tests_properties(port_block_relocation PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS port_block_relocation")
 

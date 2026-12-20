@@ -376,8 +376,19 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
     if (getcwd(cwd, sizeof(cwd)) == NULL) {
       ARTS_ERROR("spawner: getcwd failed: %s", strerror(errno));
     }
-  } else {
-    (void)arts_transport_select_local_port(config);
+  }
+  /* A local run's bound sockets, one per rank: each rank inherits its own,
+   * and this process closes its copy once that rank exists, so a port is held
+   * without a gap from the claim on and by its rank alone from the rank's
+   * start. */
+  int *listeners = NULL;
+  (void)unsetenv(ARTS_LISTEN_FD_ENV);
+  if (!ssh) {
+    listeners = arts_calloc(ranks, sizeof(int));
+    if (!arts_transport_claim_local_ports(config, listeners)) {
+      arts_free(listeners);
+      listeners = NULL;
+    }
     arts_export_local_port(config);
   }
 
@@ -425,10 +436,14 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
   while (environ[env_count] != NULL) {
     env_count++;
   }
-  char **child_env = arts_calloc(env_count + 2u, sizeof(char *));
+  char **child_env = arts_calloc(env_count + 3u, sizeof(char *));
   memcpy(child_env, environ, env_count * sizeof(char *));
   char rank_var[32];
   child_env[env_count] = rank_var;
+  char listen_var[32];
+  if (listeners != NULL) {
+    child_env[env_count + 1u] = listen_var;
+  }
   char *ssh_argv[] = {"ssh", "-T",
                       "-o",  "BatchMode=yes",
                       "-o",  "StrictHostKeyChecking=no",
@@ -450,6 +465,10 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
   const pid_t spawner = getpid();
   for (unsigned int i = 0; i < ranks; i++) {
     (void)snprintf(rank_var, sizeof(rank_var), "ARTS_RANK=%u", i);
+    if (listeners != NULL) {
+      (void)snprintf(listen_var, sizeof(listen_var), "%s=%d",
+                     ARTS_LISTEN_FD_ENV, listeners[i]);
+    }
     int lifeline[2] = {-1, -1};
     if (ssh) {
       if (pipe2(lifeline, O_CLOEXEC) != 0 ||
@@ -508,6 +527,10 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
             _exit(127);
           }
         }
+        /* Its own listener outlives the exec; the other ranks' close there. */
+        if (listeners != NULL) {
+          (void)fcntl(listeners[i], F_SETFD, 0);
+        }
         (void)execve("/proc/self/exe", child_argv, child_env);
       }
       arts_print_line("[ARTS] spawner: rank %u: cannot run %s: %s\n", i,
@@ -523,6 +546,9 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
       _exit(75);
     }
     pids[i] = child;
+    if (listeners != NULL) {
+      (void)close(listeners[i]);
+    }
     if (ssh) {
       (void)close(lifeline[0]);
       lifelines[i] = lifeline[1];

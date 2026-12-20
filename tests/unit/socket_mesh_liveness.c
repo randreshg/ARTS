@@ -27,8 +27,9 @@
  *      closed, and enters nothing (this test links no shutdown entry).
  *
  * HARNESS: a two-rank mesh on loopback, one port per rank.  The port block is
- * chosen by arts_transport_select_local_port, as the spawner does; the
- * process then forks, and parent (rank 0) and child (rank 1) each fix their
+ * claimed by arts_transport_claim_local_ports, as the spawner does; the
+ * process then forks, parent (rank 0) and child (rank 1) each name the
+ * listener claimed for them in ARTS_LISTEN_FD and close the other's, fix their
  * startup deadline (arts_startup_begin) and run arts_mesh_form, so the one
  * connection is made by rank 1's connect and taken by rank 0's accept.
  * Each process checks the fd it holds; the child reports by exit status and
@@ -217,6 +218,13 @@ static bool await_hangup(int fd) {
          (p.revents & (POLLRDHUP | POLLHUP | POLLERR)) != 0;
 }
 
+/* Names the listener a spawner would have left this rank. */
+static void adopt_listener(int fd) {
+  char text[16];
+  snprintf(text, sizeof(text), "%d", fd);
+  setenv(ARTS_LISTEN_FD_ENV, text, 1);
+}
+
 static int run_rank(struct arts_config_s *config, unsigned int me) {
   config->my_rank = me;
   arts_global_rank_id = me;
@@ -242,7 +250,10 @@ int main(void) {
   config.nodes = 2;
   config.table = rows;
   unsetenv(ARTS_RESOLVED_PORT_ENV);
-  CHECK(arts_transport_select_local_port(&config), "no free port block");
+  unsetenv(ARTS_LISTEN_FD_ENV);
+  int listeners[2];
+  CHECK(arts_transport_claim_local_ports(&config, listeners),
+        "no free port block");
 
   int formed[2];
   CHECK(pipe(formed) == 0, "pipe failed");
@@ -251,12 +262,16 @@ int main(void) {
   if (child == 0) {
     g_who = "rank 1";
     close(formed[1]);
+    close(listeners[0]);
+    adopt_listener(listeners[1]);
     int rc = run_rank(&config, 1);
     char b;
     (void)read(formed[0], &b, 1);
     _exit(rc);
   }
   close(formed[0]);
+  close(listeners[1]);
+  adopt_listener(listeners[0]);
   int rc = run_rank(&config, 0);
   (void)write(formed[1], "x", 1);
   close(formed[1]);

@@ -1082,6 +1082,22 @@ if(ARTS_DEBUG_INJECTION)
         LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
         ENVIRONMENT "ARTS_CONFIG=${_cfg3};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:exit:fabric"
         ARTS_RANK_STATUSES "1;75")
+    # A rank that exits once it listens leaves its port to nobody: no process
+    # of the run keeps the port open after it, so a higher peer's connection
+    # to it is refused, or ends with the rank, and no survivor gets past its
+    # formation to wait for the rank's addresses.  The higher peer may give up
+    # before the lowest rank took its hello, which then misses both.
+    arts_add_multinode_test(mesh_exit_connect_3n
+        COMMAND ${ARTS_SPAWNER_DRIVER} --want 75 --bound-ms ${_mesh_bound}
+                --bound-from launch
+                --lines "rank=[02] .* phase=(connect missing=1(,2)?|hangup missing=[0-9,]+) " 2 2
+                --lines "phase=exchange" 0 0
+                --lines "ARTS_MESH_FAILED" 2 2
+                -- $<TARGET_FILE:spawner_rank_probe>)
+    arts_test_properties(mesh_exit_connect_3n PROPERTIES
+        LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg3};node_count=3;ARTS_STARTUP_TIMEOUT_S=10;ARTS_MESH_FAULT=1:exit:connect"
+        ARTS_RANK_STATUSES "1;75")
     # A lowest rank that listens 3 s late, one whose formation waits 3 s
     # while its peers' frames queue behind their hellos, and a connector
     # that starts 3 s late: each run forms and ends 0.
