@@ -166,6 +166,7 @@ foreach(COUNTER ${COUNTER_TYPES})
     set(TIMER_STOP "${MACRO_NAME}_STOP")
     set(INCREMENT "INCREMENT_${MACRO_NAME}_BY")
     set(DECREMENT "DECREMENT_${MACRO_NAME}_BY")
+    set(RAISE "RAISE_${MACRO_NAME}_TO")
 
     file(APPEND ${STAGED_HEADER}
         "#if ENABLE_${COUNTER}
@@ -173,11 +174,13 @@ foreach(COUNTER ${COUNTER_TYPES})
     #define ${TIMER_STOP}() arts_counter_timer_end(&arts_thread_local_counters[${COUNTER_INDEX}])
     #define ${INCREMENT}(value) arts_counter_increment_by(&arts_thread_local_counters[${COUNTER_INDEX}], value)
     #define ${DECREMENT}(value) arts_counter_decrement_by(&arts_thread_local_counters[${COUNTER_INDEX}], value)
+    #define ${RAISE}(value) arts_counter_raise_to(&arts_thread_local_counters[${COUNTER_INDEX}], value)
 #else
     #define ${TIMER_START}() ((void)0)
     #define ${TIMER_STOP}() ((void)0)
     #define ${INCREMENT}(value) ((void)0)
     #define ${DECREMENT}(value) ((void)0)
+    #define ${RAISE}(value) ((void)0)
 #endif
 
 ")

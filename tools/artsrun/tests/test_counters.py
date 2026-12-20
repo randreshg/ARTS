@@ -463,6 +463,12 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
     captured = {k for k, v in settings.items() if v != "OFF"}
     assert captured == {
         "NUM_EDT_CREATE", "NUM_EDT_FINISH",
+        "NUM_EDT_SIGNAL", "NUM_EDT_SIGNAL_NULL_GUID", "NUM_EDT_SLOT",
+        "NUM_EDT_CREATE_SPREAD", "NUM_EDT_CREATE_LOCAL",
+        "NUM_EDT_CREATE_REMOTE", "NUM_EDT_CREATE_SAME_DEPTH",
+        "NUM_EDT_DEPTH_0", "NUM_EDT_DEPTH_1", "NUM_EDT_DEPTH_2",
+        "NUM_EDT_DEPTH_3", "NUM_EDT_DEPTH_4_7", "NUM_EDT_DEPTH_8_15",
+        "NUM_EDT_DEPTH_16_UP", "NUM_EDT_MAX_DEPTH",
         "NUM_DB_CREATE", "NUM_DB_CREATE_NO_ACQUIRE", "NUM_DB_DESTROY",
         "NUM_DB_ACQUIRE_READ", "NUM_DB_ACQUIRE_WRITE",
         "NUM_DB_ACQUIRE_LOCAL_HIT", "NUM_DB_ACQUIRE_REMOTE",
@@ -474,7 +480,10 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
         "NUM_INVALIDATE_ROUND", "NUM_GRANT_MIGRATE",
         "NUM_EXCL_RECALL_SENT",
         "NUM_PURGE_RETURN", "NUM_ROUTE_PROBE", "NUM_ROUTE_PIN"}
-    assert {settings[k] for k in captured} == {"ONCE,NODE"}
+    # A largest value is reduced with MAX; every count is summed.
+    assert settings["NUM_EDT_MAX_DEPTH"] == "ONCE,NODE,MAX"
+    assert {settings[k] for k in captured
+            if k != "NUM_EDT_MAX_DEPTH"} == {"ONCE,NODE"}
 
 
 def test_the_capture_cfg_is_the_validation_cfg_plus_one_periodic_node_line():

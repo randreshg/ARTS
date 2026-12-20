@@ -389,6 +389,12 @@ void arts_counter_decrement_by(arts_counter_t *counter, uint64_t num) {
   atomic_fetch_sub_explicit(&counter->count, num, memory_order_relaxed);
 }
 
+void arts_counter_raise_to(arts_counter_t *counter, uint64_t value) {
+  if (atomic_load_explicit(&counter->count, memory_order_relaxed) < value) {
+    atomic_store_explicit(&counter->count, value, memory_order_relaxed);
+  }
+}
+
 void arts_counter_timer_start(arts_counter_t *counter) {
   uint64_t stopped = 0;
   if (!atomic_compare_exchange_strong_explicit(

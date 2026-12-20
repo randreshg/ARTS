@@ -94,6 +94,7 @@ set(TEST_PROGRAMS
 set(ARTS_REFERENCE_TREE_PROGRAMS
     stress_edt
     edt_spread_depth
+    edt_create_counters
     event_scalar_return
     event_payload_policy
     event_chain
@@ -1486,6 +1487,61 @@ foreach(_v 2n_9w_1p 4n_4w_1p)
         endif()
     endforeach()
 endforeach()
+endif()
+
+# The counters of an EDT's creation on a fixed creation tree of 22 EDTs, all
+# created on rank 0: slots, placement, depth, and the satisfies that carry
+# NULL_GUID.  The tree's one unhinted creation below depth 1 takes the rotation
+# with no bound and the creating rank at bound 1; on two ranks, where the bound
+# is 1, two creations are made for rank 1 and rank 1 creates nothing.  No cell
+# compiles the create path differently.
+if(ARTS_TEST_REFERENCE_TREE)
+arts_counters_captured(_c
+    NUM_EDT_CREATE NUM_EDT_SIGNAL NUM_EDT_SIGNAL_NULL_GUID NUM_EDT_SLOT
+    NUM_EDT_CREATE_SPREAD NUM_EDT_CREATE_LOCAL NUM_EDT_CREATE_REMOTE
+    NUM_EDT_CREATE_SAME_DEPTH NUM_EDT_DEPTH_0 NUM_EDT_DEPTH_1 NUM_EDT_DEPTH_2
+    NUM_EDT_DEPTH_3 NUM_EDT_DEPTH_4_7 NUM_EDT_DEPTH_8_15 NUM_EDT_DEPTH_16_UP
+    NUM_EDT_MAX_DEPTH)
+if(_c)
+    set(_tree 0:NUM_EDT_CREATE=22 0:NUM_EDT_SLOT=3
+              0:NUM_EDT_SIGNAL=3 0:NUM_EDT_SIGNAL_NULL_GUID=2
+              0:NUM_EDT_CREATE_SAME_DEPTH=1
+              0:NUM_EDT_DEPTH_0=2 0:NUM_EDT_DEPTH_1=3 0:NUM_EDT_DEPTH_2=2
+              0:NUM_EDT_DEPTH_3=1 0:NUM_EDT_DEPTH_4_7=4 0:NUM_EDT_DEPTH_8_15=8
+              0:NUM_EDT_DEPTH_16_UP=2 0:NUM_EDT_MAX_DEPTH=17)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(edt_create_counters_unset_1n_20w RECORDS 1
+        RECORD_CHECK record_values.cmake ${_tree}
+            0:NUM_EDT_CREATE_SPREAD=3 0:NUM_EDT_CREATE_LOCAL=0
+            0:NUM_EDT_CREATE_REMOTE=0
+        COMMAND edt_create_counters)
+    arts_test_properties(edt_create_counters_unset_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:")
+    arts_add_test(edt_create_counters_1_1n_20w RECORDS 1
+        RECORD_CHECK record_values.cmake ${_tree}
+            0:NUM_EDT_CREATE_SPREAD=2 0:NUM_EDT_CREATE_LOCAL=1
+            0:NUM_EDT_CREATE_REMOTE=0
+        COMMAND edt_create_counters)
+    arts_test_properties(edt_create_counters_1_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=1")
+    arts_test_cfg(_cfg 2n_9w_1p)
+    arts_add_multinode_test(edt_create_counters_1_2n_9w_1p RECORDS 2
+        RECORD_CHECK record_values.cmake ${_tree}
+            0:NUM_EDT_CREATE_SPREAD=2 0:NUM_EDT_CREATE_LOCAL=1
+            0:NUM_EDT_CREATE_REMOTE=2
+            1:NUM_EDT_CREATE=0 1:NUM_EDT_SLOT=0 1:NUM_EDT_SIGNAL=0
+            1:NUM_EDT_CREATE_SPREAD=0 1:NUM_EDT_CREATE_LOCAL=0
+            1:NUM_EDT_CREATE_REMOTE=0 1:NUM_EDT_DEPTH_0=0
+            1:NUM_EDT_MAX_DEPTH=0
+        COMMAND edt_create_counters)
+    arts_test_properties(edt_create_counters_1_2n_9w_1p PROPERTIES
+        LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=1")
+    unset(_tree)
+endif()
 endif()
 
 if(ARTS_TEST_REFERENCE_TREE)

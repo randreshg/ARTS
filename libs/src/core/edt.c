@@ -175,6 +175,25 @@ static ARTS_ATTRIBUTE(__noinline__) void edt_install_queued(
                        sizeof(in));
 }
 
+static inline void edt_count_depth(uint32_t depth) {
+  if (depth == 0u) {
+    INCREMENT_NUM_EDT_DEPTH_0_BY(1);
+  } else if (depth == 1u) {
+    INCREMENT_NUM_EDT_DEPTH_1_BY(1);
+  } else if (depth == 2u) {
+    INCREMENT_NUM_EDT_DEPTH_2_BY(1);
+  } else if (depth == 3u) {
+    INCREMENT_NUM_EDT_DEPTH_3_BY(1);
+  } else if (depth < 8u) {
+    INCREMENT_NUM_EDT_DEPTH_4_7_BY(1);
+  } else if (depth < 16u) {
+    INCREMENT_NUM_EDT_DEPTH_8_15_BY(1);
+  } else {
+    INCREMENT_NUM_EDT_DEPTH_16_UP_BY(1);
+  }
+  RAISE_NUM_EDT_MAX_DEPTH_TO(depth);
+}
+
 /*
  * arts_edt_create_core — build an EDT (header + paramv + depv), assign its
  * GUID, copy its parameters and join its group, then hand it to its
@@ -328,6 +347,14 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   /* Counted before the EDT can be seen, so a record taken at an end it causes
    * includes the create. */
   INCREMENT_NUM_EDT_CREATE_BY(1);
+  INCREMENT_NUM_EDT_SLOT_BY(depc);
+  if (rank != arts_global_rank_id) {
+    INCREMENT_NUM_EDT_CREATE_REMOTE_BY(1);
+  }
+  if (flags & ARTS_EDT_FLAG_SAME_DEPTH) {
+    INCREMENT_NUM_EDT_CREATE_SAME_DEPTH_BY(1);
+  }
+  edt_count_depth(edt->depth);
   struct arts_edt_queue_s *q = creator != NULL ? creator->q : NULL;
   if (rank != arts_global_rank_id) {
     /* Remote EDT: serialise and send to the target node.  A task's
@@ -406,8 +433,10 @@ arts_guid_t arts_edt_create(arts_edt_t func_ptr, uint32_t paramc,
       rank = atomic_fetch_add_explicit(&arts_node_info.edt_rr_route, 1U,
                                        memory_order_relaxed) %
              arts_global_rank_count;
+      INCREMENT_NUM_EDT_CREATE_SPREAD_BY(1);
     } else {
       rank = arts_global_rank_id;
+      INCREMENT_NUM_EDT_CREATE_LOCAL_BY(1);
     }
   } else if (snap.rank != ARTS_HINT_CURRENT_RANK) {
     rank = snap.rank;
@@ -715,6 +744,9 @@ edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid,
   }
   TIME_EDT_SIGNAL_START();
   INCREMENT_NUM_EDT_SIGNAL_BY(1);
+  if (data_guid == NULL_GUID) {
+    INCREMENT_NUM_EDT_SIGNAL_NULL_GUID_BY(1);
+  }
 
   struct arts_edt_s *self = arts_current_edt;
   if (self && self->invalidate_count > 0) {

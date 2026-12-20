@@ -62,6 +62,21 @@ extern "C" {
   X(NUM_EDT_ACQUIRE)                                                           \
   X(NUM_EDT_FINISH)                                                            \
   X(NUM_EDT_SIGNAL)                                                            \
+  X(NUM_EDT_SIGNAL_NULL_GUID)                                                  \
+  /* Num: EDT creations by slots, placement and depth */                       \
+  X(NUM_EDT_SLOT)                                                              \
+  X(NUM_EDT_CREATE_SPREAD)                                                     \
+  X(NUM_EDT_CREATE_LOCAL)                                                      \
+  X(NUM_EDT_CREATE_REMOTE)                                                     \
+  X(NUM_EDT_CREATE_SAME_DEPTH)                                                 \
+  X(NUM_EDT_DEPTH_0)                                                           \
+  X(NUM_EDT_DEPTH_1)                                                           \
+  X(NUM_EDT_DEPTH_2)                                                           \
+  X(NUM_EDT_DEPTH_3)                                                           \
+  X(NUM_EDT_DEPTH_4_7)                                                         \
+  X(NUM_EDT_DEPTH_8_15)                                                        \
+  X(NUM_EDT_DEPTH_16_UP)                                                       \
+  X(NUM_EDT_MAX_DEPTH)                                                         \
   /* Time: DB lifecycle */                                                     \
   X(TIME_DB_CREATE)                                                            \
   /* Num: DB lifecycle.  A create is counted on the creating rank whatever     \
@@ -320,6 +335,9 @@ unsigned int arts_counter_capture_state(void);
 #endif
 void arts_counter_increment_by(arts_counter_t *counter, uint64_t num);
 void arts_counter_decrement_by(arts_counter_t *counter, uint64_t num);
+/* The counter becomes `value` if that is larger: the largest value its thread
+ * has seen, which a MAX reduction carries to the node and across ranks. */
+void arts_counter_raise_to(arts_counter_t *counter, uint64_t value);
 void arts_counter_timer_start(arts_counter_t *counter);
 void arts_counter_timer_end(arts_counter_t *counter);
 /* The rank's counter record, on the thread that took its shutdown point,

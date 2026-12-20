@@ -45,6 +45,76 @@ counters:
     unit: count
     help: 'EDT dependence-slot satisfactions (arts_edt_satisfy_slot calls), counted on the rank that issues them'
 
+  NUM_EDT_SIGNAL_NULL_GUID:
+    group: 'EDT counts'
+    unit: count
+    help: 'The satisfactions NUM_EDT_SIGNAL counts whose data is NULL_GUID'
+
+  NUM_EDT_SLOT:
+    group: 'EDT counts'
+    unit: count
+    help: 'Dependence slots of the EDTs NUM_EDT_CREATE counts: the sum of their depc'
+
+  NUM_EDT_CREATE_SPREAD:
+    group: 'EDT counts'
+    unit: count
+    help: 'arts_edt_create calls with no placement preference (a NULL hint or ARTS_HINT_ANY_RANK, and no reserved GUID) placed by the node''s rotation: the creator''s depth was below nohint_edt_spread_depth'
+
+  NUM_EDT_CREATE_LOCAL:
+    group: 'EDT counts'
+    unit: count
+    help: 'arts_edt_create calls with no placement preference placed on the creating rank: the creator''s depth was at or above nohint_edt_spread_depth. NUM_EDT_CREATE less this and NUM_EDT_CREATE_SPREAD is the creations that named their rank (a rank, ARTS_HINT_CURRENT_RANK or a reserved GUID; the runtime''s main EDT and a GPU EDT included)'
+
+  NUM_EDT_CREATE_REMOTE:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s home is another rank, however the rank was chosen'
+
+  NUM_EDT_CREATE_SAME_DEPTH:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose hint set ARTS_EDT_FLAG_SAME_DEPTH'
+
+  NUM_EDT_DEPTH_0:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 0; the seven NUM_EDT_DEPTH_* counters sum to NUM_EDT_CREATE'
+
+  NUM_EDT_DEPTH_1:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 1'
+
+  NUM_EDT_DEPTH_2:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 2'
+
+  NUM_EDT_DEPTH_3:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 3'
+
+  NUM_EDT_DEPTH_4_7:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 4 to 7'
+
+  NUM_EDT_DEPTH_8_15:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 8 to 15'
+
+  NUM_EDT_DEPTH_16_UP:
+    group: 'EDT counts'
+    unit: count
+    help: 'The creations NUM_EDT_CREATE counts whose EDT''s depth is 16 or more'
+
+  NUM_EDT_MAX_DEPTH:
+    group: 'EDT counts'
+    unit: count
+    help: 'The largest depth of an EDT created on this rank. A largest value, not a count: reduce it with MAX (NODE,MAX); a SUM over threads or ranks means nothing'
+
   TIME_DB_CREATE:
     group: 'DB time'
     unit: ns

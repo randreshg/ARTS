@@ -60,6 +60,8 @@ All counter names use a type prefix:
 
 - ``TIME_*`` — timer counters (nanoseconds, measured with START/STOP).
 - ``NUM_*`` — count counters (event occurrences, measured with INCREMENT_BY).
+  One, ``NUM_EDT_MAX_DEPTH``, is a largest value (measured with RAISE_TO) and
+  is reduced with ``MAX``.
 - ``BYTES_*`` — byte counters (accumulated bytes, measured with INCREMENT/DECREMENT_BY).
 
 Examples
@@ -134,6 +136,53 @@ EDT Lifecycle — Count
    * - ``NUM_EDT_SIGNAL``
      - EDT dependence-slot satisfactions (``arts_edt_satisfy_slot()``
        calls), counted on the rank that issues them.
+   * - ``NUM_EDT_SIGNAL_NULL_GUID``
+     - The satisfactions ``NUM_EDT_SIGNAL`` counts whose data is
+       ``NULL_GUID``.
+
+EDT Creation — Slots, Placement and Depth
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Every counter here is counted with ``NUM_EDT_CREATE``, on the creating rank.
+A creation with no placement preference is an ``arts_edt_create`` call with a
+``NULL`` hint or ``ARTS_HINT_ANY_RANK`` and no reserved GUID (see
+``nohint_edt_spread_depth`` in :doc:`arts_cfg`); ``NUM_EDT_CREATE`` less
+``NUM_EDT_CREATE_SPREAD`` and ``NUM_EDT_CREATE_LOCAL`` is the creations that
+named their rank: a rank, ``ARTS_HINT_CURRENT_RANK`` or a reserved GUID, the
+runtime's main EDT and a GPU EDT included.  The seven ``NUM_EDT_DEPTH_*``
+counters sum to ``NUM_EDT_CREATE``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Counter
+     - Description
+   * - ``NUM_EDT_SLOT``
+     - Dependence slots of the EDTs ``NUM_EDT_CREATE`` counts: the sum of
+       their ``depc``.
+   * - ``NUM_EDT_CREATE_SPREAD``
+     - Creations with no placement preference placed by the node's
+       rotation: the creator's depth was below ``nohint_edt_spread_depth``.
+   * - ``NUM_EDT_CREATE_LOCAL``
+     - Creations with no placement preference placed on the creating rank:
+       the creator's depth was at or above ``nohint_edt_spread_depth``.
+   * - ``NUM_EDT_CREATE_REMOTE``
+     - Creations whose EDT's home is another rank, however the rank was
+       chosen.
+   * - ``NUM_EDT_CREATE_SAME_DEPTH``
+     - Creations whose hint set ``ARTS_EDT_FLAG_SAME_DEPTH``.
+   * - ``NUM_EDT_DEPTH_0``, ``NUM_EDT_DEPTH_1``, ``NUM_EDT_DEPTH_2``,
+       ``NUM_EDT_DEPTH_3``
+     - Creations whose EDT's depth is 0, 1, 2 or 3.
+   * - ``NUM_EDT_DEPTH_4_7``, ``NUM_EDT_DEPTH_8_15``,
+       ``NUM_EDT_DEPTH_16_UP``
+     - Creations whose EDT's depth is 4 to 7, 8 to 15, or 16 or more.
+   * - ``NUM_EDT_MAX_DEPTH``
+     - The largest depth of an EDT created on this rank.  A largest value,
+       not a count: configure it with the ``MAX`` reduction
+       (``NUM_EDT_MAX_DEPTH=ONCE,NODE,MAX``), which artsrun's ``c.json``
+       carries across ranks; a ``SUM`` of it means nothing.
 
 DataBlock Lifecycle — Time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
