@@ -42,6 +42,7 @@
 extern "C" {
 #endif
 
+#include "arts/coherence/census.h" /* ARTS_DB_CENSUS */
 #include "arts/ooo.h" /* ooo_kind_t: a home's resolve parks a miss */
 #include "arts/runtime_types.h"
 
@@ -105,7 +106,13 @@ extern const char *const arts_db_type_name[];
  *
  * Zero-filled storage is the unresolved state of ptr, pin and the flags;
  * start is written for every slot when the acquire phase begins, and
- * NULL_GUID there is a value (the start of a slot that names no block). */
+ * NULL_GUID there is a value (the start of a slot that names no block).
+ *
+ * The census members exist only where the acquire census is compiled in, and
+ * the EDT's body may read them: `fired` is the firing frame's, written before
+ * the arm's handler as the pin is; `census` and `wait_ns` are the resolver's,
+ * written before the slot's account as ptr is, an alias's copied from its
+ * owner by the owner's resolver. */
 struct arts_dep_acq_s {
   /* The base of the slot's payload, the block's first byte: written by the
    * slot's one resolver before its account; read by the frame whose account
@@ -132,7 +139,49 @@ struct arts_dep_acq_s {
    * arts_dep_sort_and_classify, before anything fires; every frame reads it
    * after that, ordered as `alias` is. */
   arts_guid_t start;
+#if ARTS_DB_CENSUS
+  /* The census's verdict on the slot's acquisition: ARTS_DB_SERVE_LOCAL or
+   * ARTS_DB_SERVE_REMOTE, ARTS_DB_SERVE_NONE for a slot the census counts
+   * nothing for. */
+  uint8_t census;
+#endif
+#if ARTS_DB_ACQUIRE_TIMED
+  /* The stamp at which the slot was handed to its block's arm, and the
+   * nanoseconds from there to its resolution. */
+  uint64_t fired;
+  uint64_t wait_ns;
+#endif
 };
+
+/* The slot's acquisition is handed to its block's arm. */
+static inline void arts_dep_census_fired(struct arts_dep_acq_s *rec) {
+#if ARTS_DB_ACQUIRE_TIMED
+  rec->fired = arts_get_time_stamp();
+#else
+  (void)rec;
+#endif
+}
+
+/* The slot's one resolver records the verdict its acquisition was counted
+ * with, and the wait under that verdict's timer. */
+static inline void arts_dep_census_record(struct arts_dep_acq_s *rec,
+                                          uint8_t verdict) {
+#if ARTS_DB_CENSUS
+  rec->census = verdict;
+#if ARTS_DB_ACQUIRE_TIMED
+  uint64_t wait = arts_get_time_stamp() - rec->fired;
+  rec->wait_ns = wait;
+  if (verdict == ARTS_DB_SERVE_REMOTE) {
+    INCREMENT_TIME_DB_ACQUIRE_REMOTE_BY(wait);
+  } else {
+    INCREMENT_TIME_DB_ACQUIRE_LOCAL_BY(wait);
+  }
+#endif
+#else
+  (void)rec;
+  (void)verdict;
+#endif
+}
 
 /* The storage kind slot `slot` of `edt` resolved to. */
 static inline arts_db_types_t arts_dep_subtype(const struct arts_edt_s *edt,
@@ -181,6 +230,14 @@ static inline void arts_db_acquire_local_hit(struct arts_edt_s *edt,
                                              uint32_t slot, void *ptr) {
   arts_dep_acq_resolve_once(edt, slot);
   edt->dep_acq[slot].ptr = ptr;
+}
+
+/* The census's count of such a hit, by the frame that resolved it and before
+ * the slot's account. */
+static inline void arts_db_census_local_hit(struct arts_edt_s *edt,
+                                            uint32_t slot) {
+  INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
+  arts_dep_census_record(&edt->dep_acq[slot], ARTS_DB_SERVE_LOCAL);
 }
 
 /* Begin one EDT's acquire phase: allocate its acquire record and visit order

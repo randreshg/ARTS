@@ -140,8 +140,8 @@ bool arts_db_acquire_rw_local_fast(struct arts_db_cache_s *cache,
   /* A write turn taken on a grant this rank already held: the round trip
    * the sticky grant removed. */
   INCREMENT_NUM_GRANT_LOCAL_REUSE_BY(1);
-  INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
   arts_db_acquire_local_hit(edt, slot, arts_db_acquire_local(cache));
+  arts_db_census_local_hit(edt, slot);
   return true;
 }
 

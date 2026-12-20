@@ -2153,6 +2153,74 @@ if(_c AND ARTS_TEST_REFERENCE_TREE)
     endforeach()
 endif()
 
+# dep_acquire_verdict: what arts_edt_dep_acquire answers for a slot is the
+# verdict the acquire census counted the slot's acquisition with
+# (tests/ocr/dep_acquire_verdict.c).  Every arm classifies in its own code, so
+# the program registers in every tree, and its acquisitions are classified
+# alike in every cell: the record check holds both ranks' census counters to
+# the acquisitions the program judged slot by slot.  A tree that captures none
+# of the census's counters keeps no verdict, and the program then expects
+# none.
+add_arts_test(dep_acquire_verdict)
+arts_counters_captured(_c NUM_DB_ACQUIRE_READ NUM_DB_ACQUIRE_WRITE
+                       NUM_DB_ACQUIRE_LOCAL_HIT NUM_DB_ACQUIRE_REMOTE
+                       TIME_DB_ACQUIRE_LOCAL TIME_DB_ACQUIRE_REMOTE)
+arts_counters_captured(_c_hit NUM_DB_ACQUIRE_LOCAL_HIT)
+arts_counters_captured(_c_remote NUM_DB_ACQUIRE_REMOTE)
+arts_counters_captured(_c_tl TIME_DB_ACQUIRE_LOCAL)
+arts_counters_captured(_c_tr TIME_DB_ACQUIRE_REMOTE)
+if(_c)
+    # Rank 0: the create's hold, a read and a write of one acquisition each,
+    # all local.  Rank 1: one read and one write, both remote.
+    set(_home 0:NUM_DB_ACQUIRE_READ=1 0:NUM_DB_ACQUIRE_WRITE=2
+              0:NUM_DB_ACQUIRE_LOCAL_HIT=3 0:NUM_DB_ACQUIRE_REMOTE=0
+              0:TIME_DB_ACQUIRE_REMOTE=0)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(dep_acquire_verdict_1n_20w RECORDS 1
+        RECORD_CHECK record_values.cmake ${_home}
+        COMMAND dep_acquire_verdict census)
+    arts_test_properties(dep_acquire_verdict_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION "PASS: dep_acquire_verdict"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(dep_acquire_verdict_${_v} RECORDS 2
+            RECORD_CHECK record_values.cmake ${_home}
+                1:NUM_DB_ACQUIRE_READ=1 1:NUM_DB_ACQUIRE_WRITE=1
+                1:NUM_DB_ACQUIRE_LOCAL_HIT=0 1:NUM_DB_ACQUIRE_REMOTE=2
+                1:TIME_DB_ACQUIRE_LOCAL=0
+                1:TIME_DB_ACQUIRE_REMOTE=1..1000000000000
+            COMMAND dep_acquire_verdict census)
+        arts_test_properties(dep_acquire_verdict_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: dep_acquire_verdict"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_home)
+elseif(NOT _c_hit AND NOT _c_remote AND NOT _c_tl AND NOT _c_tr)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(dep_acquire_verdict_none_1n_20w
+        COMMAND dep_acquire_verdict none)
+    arts_test_properties(dep_acquire_verdict_none_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION "PASS: dep_acquire_verdict"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(dep_acquire_verdict_none_${_v}
+            COMMAND dep_acquire_verdict none)
+        arts_test_properties(dep_acquire_verdict_none_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: dep_acquire_verdict"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+endif()
+
 # --- graph library ---
 # The partitions are coherent blocks named by events every rank derives: each
 # rank loads its own, and every rank reads every partition through an RO

@@ -71,9 +71,9 @@ void arts_handler_db_acquire(void *item, void *args) {
       arts_shared_ptr_t h = arts_db_buf_acquire(cache);
       struct arts_db_buffer_s *b =
           (struct arts_db_buffer_s *)arts_shared_get(h);
-      INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
       /* h, when a buffer is installed, is the EDT's hold. */
       arts_db_acquire_local_hit(edt, slot, b != NULL ? b->data : NULL);
+      arts_db_census_local_hit(edt, slot);
       arts_db_acquire_resolved(edt, slot);
       return;
     }

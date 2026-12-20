@@ -203,8 +203,8 @@ void arts_handler_db_acquire(void *item, void *args) {
      * hold; every later use finds it. */
     (void)arts_db_buf_ensure(
         cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
-    INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
     arts_db_acquire_local_hit(edt, slot, arts_db_acquire_local(cache));
+    arts_db_census_local_hit(edt, slot);
     arts_db_acquire_resolved(edt, slot);
     return;
   }

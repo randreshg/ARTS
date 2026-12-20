@@ -58,7 +58,8 @@ Naming Convention
 
 All counter names use a type prefix:
 
-- ``TIME_*`` — timer counters (nanoseconds, measured with START/STOP).
+- ``TIME_*`` — timer counters (nanoseconds, measured with START/STOP, or
+  added with INCREMENT_BY where a span ends on another thread than it began).
 - ``NUM_*`` — count counters (event occurrences, measured with INCREMENT_BY).
   One, ``NUM_EDT_MAX_DEPTH``, is a largest value (measured with RAISE_TO) and
   is reduced with ``MAX``.
@@ -203,6 +204,16 @@ DataBlock Lifecycle — Time
        install, and the send of the message that names the block (the home
        installs the block when the message arrives).  No payload is copied: a
        created block's payload is uninitialized.
+   * - ``TIME_DB_ACQUIRE_LOCAL``
+     - Nanoseconds from an EDT's acquisition of a block reaching the block's
+       protocol, where ``NUM_DB_ACQUIRE_READ`` or ``NUM_DB_ACQUIRE_WRITE``
+       counts it, to its resolution, summed over the acquisitions
+       ``NUM_DB_ACQUIRE_LOCAL_HIT`` counts for a slot (a create's hold has no
+       slot and adds nothing).  Added by the thread that resolves the slot.
+   * - ``TIME_DB_ACQUIRE_REMOTE``
+     - The same span, summed over the acquisitions ``NUM_DB_ACQUIRE_REMOTE``
+       counts: over that counter it is the mean wait of a remote acquisition.
+       Either timer adds two clock reads to every acquisition.
 
 DataBlock Lifecycle — Count
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -300,6 +311,26 @@ neither of the two.
        a grant or migration of the write right, a read turn or read reply
        another rank sent, and a ``VAL`` read off the block's home rank that
        its rank's write right does not cover.
+
+Per-Slot Verdict
+~~~~~~~~~~~~~~~~
+
+``arts_edt_dep_acquire(slot)``, called in an EDT's body, answers for one of
+its slots with the verdict the census counted that slot's acquisition with
+(``ARTS_ACQUIRE_LOCAL`` or ``ARTS_ACQUIRE_REMOTE``) and with the nanoseconds
+the two timers above measure for it.  The runtime's counters are totals of a
+rank; a program that knows what each of its slots holds (which of its kinds of
+block) tallies these answers by kind in the body.
+
+The verdict is kept only in a runtime built with ``NUM_DB_ACQUIRE_LOCAL_HIT``,
+``NUM_DB_ACQUIRE_REMOTE``, ``TIME_DB_ACQUIRE_LOCAL`` or
+``TIME_DB_ACQUIRE_REMOTE``, and the nanoseconds only with one of the two
+timers; a runtime built with none of the four stores nothing for a slot and
+answers ``ARTS_ACQUIRE_UNKNOWN`` and 0.  A slot whose acquisition the census
+does not count, one that acquired no block (``DB_MODE_NULL``, ``NULL_GUID``)
+among them, has no verdict either.  Slots of one EDT
+that name one block share one acquisition, and each reports it.  The hold of
+``arts_db_create`` has no slot.
 
 DataBlock Lifecycle — Bytes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

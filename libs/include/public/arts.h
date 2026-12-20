@@ -793,6 +793,48 @@ int arts_argv_from_params(const uint64_t *paramv, uint32_t paramc,
  */
 void arts_edt_set_result(arts_guid_t result_guid);
 
+/** How a slot of the running EDT got its block, as the acquire census of the
+ *  runtime's counters classified it. */
+typedef enum {
+  ARTS_ACQUIRE_UNKNOWN = 0, /**< No verdict. */
+  /** This rank held what the acquisition needed. */
+  ARTS_ACQUIRE_LOCAL = 1,
+  /** The permission or the copy came from another rank. */
+  ARTS_ACQUIRE_REMOTE = 2,
+} arts_acquire_kind_t;
+
+/** The answer of @c arts_edt_dep_acquire. */
+typedef struct {
+  arts_acquire_kind_t kind;
+  /** Nanoseconds from the acquisition reaching its block's protocol to its
+   *  resolution; 0 unless the runtime was built with a TIME_DB_ACQUIRE_*
+   *  counter. */
+  uint64_t wait_ns;
+} arts_dep_acquire_t;
+
+/**
+ * @brief The acquisition behind a slot of the running EDT, as the runtime
+ * measured it.
+ *
+ * A measurement, not a property of the program: the verdict is the one
+ * NUM_DB_ACQUIRE_LOCAL_HIT and NUM_DB_ACQUIRE_REMOTE count the acquisition
+ * with, and it exists only in a runtime built with one of those counters or
+ * of TIME_DB_ACQUIRE_LOCAL and TIME_DB_ACQUIRE_REMOTE.  A runtime built with
+ * none of the four keeps no verdict and answers ARTS_ACQUIRE_UNKNOWN and 0
+ * for every slot.  A program that knows what each of its slots holds can
+ * tally the answers by its own kinds of block.
+ *
+ * @c kind is also ARTS_ACQUIRE_UNKNOWN when no EDT runs on the calling
+ * thread, when @p slot is not a slot of the running EDT, and for a slot whose
+ * acquisition those counters do not count: one that acquired no block
+ * (DB_MODE_NULL, NULL_GUID) among them.  Slots of one EDT that name
+ * one block share one acquisition, and each of them reports it.  A block the
+ * body holds by its own call (the hold of @c arts_db_create) has no slot.
+ *
+ * @param slot A dependence slot of the running EDT.
+ */
+arts_dep_acquire_t arts_edt_dep_acquire(uint32_t slot);
+
 /**
  * @brief Cancel a freshly-created EDT, removing its GUID from the routing
  * table.

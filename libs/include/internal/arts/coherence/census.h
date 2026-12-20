@@ -37,10 +37,15 @@
 #include "arts/counter/Preamble.h"
 #include "arts/system/identity.h" /* arts_global_rank_id */
 
+/* A timer of the census needs the verdict to choose its counter. */
+#define ARTS_DB_ACQUIRE_TIMED                                                  \
+  (ENABLE_TIME_DB_ACQUIRE_LOCAL || ENABLE_TIME_DB_ACQUIRE_REMOTE)
 #define ARTS_DB_CENSUS                                                         \
-  (ENABLE_NUM_DB_ACQUIRE_LOCAL_HIT || ENABLE_NUM_DB_ACQUIRE_REMOTE)
+  (ENABLE_NUM_DB_ACQUIRE_LOCAL_HIT || ENABLE_NUM_DB_ACQUIRE_REMOTE ||          \
+   ARTS_DB_ACQUIRE_TIMED)
 
-/* The kind of serve section a thread is in. */
+/* The kind of serve section a thread is in, and the verdict of the
+ * acquisition it serves. */
 enum {
   ARTS_DB_SERVE_NONE = 0,
   ARTS_DB_SERVE_LOCAL,
@@ -141,26 +146,29 @@ static inline bool arts_db_census_serving_remote(void) {
 #endif
 }
 
-/* A parked acquisition of db_guid whose slot this thread's serve resolved. */
-static inline void arts_db_census_count_serve(arts_guid_t db_guid) {
+/* A parked acquisition of db_guid whose slot this thread's serve resolved:
+ * counts it and returns its verdict (ARTS_DB_SERVE_NONE with no census). */
+static inline uint8_t arts_db_census_count_serve(arts_guid_t db_guid) {
 #if ARTS_DB_CENSUS
   assert(arts_db_census_serve != ARTS_DB_SERVE_NONE &&
          "a serve path claimed a parked acquisition without its kind");
 #ifdef ARTS_RETENTION_PURGE
   if (arts_guid_get_rank(db_guid) == arts_global_rank_id) {
     INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
-    return;
+    return ARTS_DB_SERVE_LOCAL;
   }
 #else
   (void)db_guid;
 #endif
   if (arts_db_census_serve == ARTS_DB_SERVE_REMOTE) {
     INCREMENT_NUM_DB_ACQUIRE_REMOTE_BY(1);
-  } else {
-    INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
+    return ARTS_DB_SERVE_REMOTE;
   }
+  INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
+  return ARTS_DB_SERVE_LOCAL;
 #else
   (void)db_guid;
+  return ARTS_DB_SERVE_NONE;
 #endif
 }
 

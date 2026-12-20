@@ -79,6 +79,8 @@ extern "C" {
   X(NUM_EDT_MAX_DEPTH)                                                         \
   /* Time: DB lifecycle */                                                     \
   X(TIME_DB_CREATE)                                                            \
+  X(TIME_DB_ACQUIRE_LOCAL)                                                     \
+  X(TIME_DB_ACQUIRE_REMOTE)                                                    \
   /* Num: DB lifecycle.  A create is counted on the creating rank whatever     \
    * the block's home.  An acquisition is one (EDT, block) pair, counted       \
    * once in the strongest mode the EDT's slots name the block in, on the      \

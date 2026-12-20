@@ -216,7 +216,7 @@ static void resolve_slot_body(struct arts_edt_s *edt, unsigned int slot,
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
   rec->ptr = buf != NULL ? buf->data : NULL;
-  arts_db_census_count_serve(depv[slot].guid);
+  arts_dep_census_record(rec, arts_db_census_count_serve(depv[slot].guid));
   /* The block's payload is final for this EDT now: every other slot naming it
    * shares these bytes.  Before this slot's own account, which may be the one
    * that schedules the EDT. */

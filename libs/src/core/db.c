@@ -1199,13 +1199,39 @@ static const struct arts_db_s *dep_db_of(const struct arts_dep_acq_s *rec) {
 
 /* One EDT acquisition of a block, counted in the mode its owner slot carries
  * (the strongest any of the EDT's slots names the block in) where the slot is
- * handed to the block's arm. */
-static void db_acquire_census_mode(arts_db_access_mode_t mode) {
+ * handed to the block's arm, before the arm can publish the slot. */
+static void db_acquire_census_mode(struct arts_dep_acq_s *rec,
+                                   arts_db_access_mode_t mode) {
   if (mode == DB_MODE_RO) {
     INCREMENT_NUM_DB_ACQUIRE_READ_BY(1);
   } else if (mode == DB_MODE_RW) {
     INCREMENT_NUM_DB_ACQUIRE_WRITE_BY(1);
   }
+  arts_dep_census_fired(rec);
+}
+
+#if ARTS_DB_CENSUS
+_Static_assert((int)ARTS_ACQUIRE_UNKNOWN == ARTS_DB_SERVE_NONE &&
+                   (int)ARTS_ACQUIRE_LOCAL == ARTS_DB_SERVE_LOCAL &&
+                   (int)ARTS_ACQUIRE_REMOTE == ARTS_DB_SERVE_REMOTE,
+               "a slot's census verdict is handed out as it is stored");
+#endif
+
+arts_dep_acquire_t arts_edt_dep_acquire(uint32_t slot) {
+  arts_dep_acquire_t out = {.kind = ARTS_ACQUIRE_UNKNOWN, .wait_ns = 0u};
+#if ARTS_DB_CENSUS
+  const struct arts_edt_s *edt = arts_current_edt;
+  if (edt == NULL || slot >= edt->depc || edt->dep_acq == NULL) {
+    return out;
+  }
+  out.kind = (arts_acquire_kind_t)edt->dep_acq[slot].census;
+#if ARTS_DB_ACQUIRE_TIMED
+  out.wait_ns = edt->dep_acq[slot].wait_ns;
+#endif
+#else
+  (void)slot;
+#endif
+  return out;
 }
 
 #ifndef NDEBUG
@@ -1354,7 +1380,7 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
     rec->pin = h;
     struct arts_db_acquire_args_s a = {
         .edt = edt, .db_guid = rec->start, .slot = i};
-    db_acquire_census_mode(access_mode);
+    db_acquire_census_mode(rec, access_mode);
     uint8_t census = arts_db_census_deciding();
     arts_handler_db_acquire(db, &a);
     arts_db_census_served(census);
@@ -1376,11 +1402,14 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
   }
   rec->subtype = db->db_type;
   rec->pin = h;
-  if (access_mode == DB_MODE_RO || access_mode == DB_MODE_RW) {
-    db_acquire_census_mode(access_mode);
-    INCREMENT_NUM_DB_ACQUIRE_LOCAL_HIT_BY(1);
+  bool counted = access_mode == DB_MODE_RO || access_mode == DB_MODE_RW;
+  if (counted) {
+    db_acquire_census_mode(rec, access_mode);
   }
   arts_db_acquire_local_hit(edt, i, arts_db_user_ptr(db));
+  if (counted) {
+    arts_db_census_local_hit(edt, i);
+  }
   arts_db_acquire_resolved(edt, i);
 }
 
@@ -1827,6 +1856,12 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot) {
       continue;
     }
     fill_one_alias(edt, k, payload, subtype, pin_src);
+#if ARTS_DB_CENSUS
+    acq[k].census = acq[owner_slot].census;
+#endif
+#if ARTS_DB_ACQUIRE_TIMED
+    acq[k].wait_ns = acq[owner_slot].wait_ns;
+#endif
     owed++;
   }
   while (owed-- > 0) {

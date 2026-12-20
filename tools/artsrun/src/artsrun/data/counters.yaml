@@ -118,7 +118,17 @@ counters:
   TIME_DB_CREATE:
     group: 'DB time'
     unit: ns
-    help: 'Wall time of arts_db_create on the creating thread: placement, then for a block homed on the creating rank the name issue, descriptor and payload allocation and install, or for a block homed on another rank the request, the wait for the home''s answer and the creator''s descriptor and payload allocation and install (no payload copy)'
+    help: 'Wall time of arts_db_create on the creating thread: placement, then for a block homed on the creating rank the name issue, descriptor and payload allocation and install, or for a block homed on another rank the name taken from the rank''s supply of that home''s names (a create that finds the supply empty also waits for the home''s batch), the creator''s descriptor and payload allocation and install and the send of the message that names the block (no payload copy)'
+
+  TIME_DB_ACQUIRE_LOCAL:
+    group: 'DB time'
+    unit: ns
+    help: 'Nanoseconds from an EDT''s acquisition of a block reaching the block''s protocol (where NUM_DB_ACQUIRE_READ or NUM_DB_ACQUIRE_WRITE counts it) to its resolution, summed over the acquisitions NUM_DB_ACQUIRE_LOCAL_HIT counts for a slot (a create''s hold has no slot and adds nothing); added by the thread that resolves the slot'
+
+  TIME_DB_ACQUIRE_REMOTE:
+    group: 'DB time'
+    unit: ns
+    help: 'Nanoseconds from an EDT''s acquisition of a block reaching the block''s protocol to its resolution, summed over the acquisitions NUM_DB_ACQUIRE_REMOTE counts; added by the thread that resolves the slot, so TIME_DB_ACQUIRE_REMOTE over NUM_DB_ACQUIRE_REMOTE is the mean wait of a remote acquisition'
 
   NUM_DB_CREATE:
     group: 'DB counts'
