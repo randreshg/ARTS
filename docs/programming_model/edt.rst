@@ -58,12 +58,25 @@ rotation over the ranks while its creator's depth is below
 ``nohint_edt_spread_depth`` (see :doc:`../configuration/arts_cfg`), and on
 the creating rank otherwise; the GUID is auto-allocated, and the EDT
 inherits the creator's current group.  An EDT's depth is its level in the
-creation tree: the main EDT's is 0 and every other EDT's is its creator's
-plus one, whatever its hint.  With the key set, a program whose EDTs form
-a tree spreads the few large subtrees at the top over the ranks and keeps
-the many small ones below with their creators.  Every creation is a level,
-so a chain of EDTs is as deep as it is long: from the bound on, everything
-it creates with no preference stays on its rank.  Set ``.rank`` to place
+creation tree: the main EDT's is 0, and every other EDT's is its creator's
+plus one, or its creator's own when its hint sets
+``ARTS_EDT_FLAG_SAME_DEPTH`` in ``.flags``; the hint's rank never changes
+it.  With the key set, a program whose EDTs form a tree spreads the few
+large subtrees at the top over the ranks and keeps the many small ones
+below with their creators.  A creation without the flag is a level, so a
+chain of such EDTs is as deep as it is long: from the bound on, everything
+it creates with no preference stays on its rank.  A chain whose links are
+one task's successive parts sets the flag at each link and stays at the
+task's level:
+
+.. code-block:: c
+
+   arts_edt_hint_t next = {.rank = ARTS_HINT_ANY_RANK,
+                           .flags = ARTS_EDT_FLAG_SAME_DEPTH};
+   arts_edt_create(rest_of_task, paramc, paramv, depc, &next);
+
+The flag changes the depth alone: the EDT is placed as without it, by its
+rank or, with no preference, by its creator's depth.  Set ``.rank`` to place
 the EDT on a given node.  If ``depc > 0``, the EDT will not run until all
 slots are signaled.
 

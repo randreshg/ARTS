@@ -97,12 +97,14 @@ Scheduling
        hint or ``ARTS_HINT_ANY_RANK``) is placed by its creating node's
        rotation over the ranks; from that depth on it stays on its creating
        rank.  An EDT's depth is its level in the creation tree: the main EDT's
-       is 0 and every other EDT's is its creator's plus one, whatever its
-       hint.  ``0`` keeps every such EDT on its creating rank; the default is
-       above every depth, so every such EDT takes the rotation.  The OCR
-       shim's ``ocrEdtCreate`` with no affinity hint is such a creation, and
-       an OCR program's main EDT is one level below the runtime's, so a bound
-       acts one level shallower on an OCR program than on a native one.
+       is 0, and every other EDT's is its creator's plus one, or its creator's
+       own when its hint sets ``ARTS_EDT_FLAG_SAME_DEPTH``; the hint's rank
+       never changes it.  ``0`` keeps every such EDT on its creating rank; the
+       default is above every depth, so every such EDT takes the rotation.
+       The OCR shim's ``ocrEdtCreate`` with no affinity hint is such a
+       creation, and an OCR program's main EDT is one level below the
+       runtime's, so a bound acts one level shallower on an OCR program than
+       on a native one.
 
 GPU Support
 -----------

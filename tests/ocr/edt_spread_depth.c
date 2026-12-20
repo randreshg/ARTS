@@ -5,7 +5,8 @@
 
 /* edt_spread_depth — a creation with no placement preference takes the node's
  * rotation while its creator's depth is below nohint_edt_spread_depth and the
- * creating rank otherwise; every creation, whatever its hint, is one level.
+ * creating rank otherwise; a creation is one level whatever its rank, and none
+ * when its hint sets ARTS_EDT_FLAG_SAME_DEPTH.
  *
  * The argument is the bound the run was given ("unbounded" or a number).  A
  * judged creation is N EDTs (N = the rank count) that one creator makes with
@@ -39,6 +40,16 @@
  *           P2 (1), after both, makes judged creation R2.  At bound 2 each
  *           index of R2 runs where the same index of R1 ran, since the
  *           rotation advanced by exactly N between them.
+ *   S0 (0): created with ARTS_EDT_FLAG_SAME_DEPTH, starts a chain of 64
+ *           links each created with the flag, so every link is at depth 0;
+ *           the last makes judged creation S0 (level 1)
+ *   S1 (1): created without the flag, starts the same chain, every link at
+ *           depth 1; the last makes judged creation S1 (level 2)
+ *   SA0 (0): created with the flag, makes judged creation SA with the flag
+ *           and ARTS_HINT_ANY_RANK: its N EDTs are placed by SA0's depth and
+ *           are themselves at depth 0, wherever they run, so each makes a
+ *           judged creation SA' (level 1) that spreads from bound 1 on, where
+ *           A' spreads from bound 2 on
  */
 
 #include <stdatomic.h>
@@ -50,12 +61,26 @@
 #include "../test_failure_status.h"
 #include "arts.h"
 
-enum { PH_A, PH_A2, PH_B, PH_C, PH_G, PH_L, PH_R1, PH_R2, PHASES };
+enum {
+  PH_A,
+  PH_A2,
+  PH_B,
+  PH_C,
+  PH_G,
+  PH_L,
+  PH_R1,
+  PH_R2,
+  PH_S0,
+  PH_S1,
+  PH_SA,
+  PH_SA2,
+  PHASES
+};
 #define JUDGES (PHASES - 1u)
 #define LEAF_DEPTH 64u
 
 #define MAX_RANKS 16u
-#define MAX_CIDS (8u + MAX_RANKS)
+#define MAX_CIDS (11u + 2u * MAX_RANKS)
 
 /* Rank 0 only: its report and judge EDTs run there. */
 static arts_guid_t g_latch[PHASES];
@@ -96,7 +121,7 @@ static void report(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 static void judged_create(uint64_t cid, uint64_t phase, uint64_t creator_depth,
-                          uint64_t bound);
+                          uint64_t bound, uint32_t flags);
 
 /* One of a judged creation's N EDTs: [cid, creator rank, expect local, phase,
  * index, bound]. */
@@ -113,12 +138,17 @@ static void judged(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t rp[5] = {paramv[0], rank, paramv[1], paramv[3], paramv[4]};
   (void)arts_edt_create(report, 5, rp, 0, &(arts_edt_hint_t){.rank = 0u});
   if (paramv[3] == PH_A) {
-    judged_create(1u + paramv[4], PH_A2, 1u, paramv[5]);
+    judged_create(1u + paramv[4], PH_A2, 1u, paramv[5], ARTS_EDT_FLAG_NONE);
+  } else if (paramv[3] == PH_SA) {
+    judged_create(11u + arts_get_total_ranks() + paramv[4], PH_SA2, 0u,
+                  paramv[5], ARTS_EDT_FLAG_NONE);
   }
 }
 
+/* With `flags` every EDT is created with ARTS_HINT_ANY_RANK, since a NULL hint
+ * carries no flag. */
 static void judged_create(uint64_t cid, uint64_t phase, uint64_t creator_depth,
-                          uint64_t bound) {
+                          uint64_t bound, uint32_t flags) {
   unsigned int n = arts_get_total_ranks();
   arts_guid_t go = arts_event_create(NULL);
   arts_guid_t e[MAX_RANKS];
@@ -129,10 +159,10 @@ static void judged_create(uint64_t cid, uint64_t phase, uint64_t creator_depth,
                      phase,
                      k,
                      bound};
-    if (k % 2u == 0u) {
+    if (k % 2u == 0u && flags == ARTS_EDT_FLAG_NONE) {
       e[k] = arts_edt_create(judged, 6, p, 1, NULL);
     } else {
-      arts_edt_hint_t h = {.rank = ARTS_HINT_ANY_RANK};
+      arts_edt_hint_t h = {.rank = ARTS_HINT_ANY_RANK, .flags = flags};
       e[k] = arts_edt_create(judged, 6, p, 1, &h);
     }
   }
@@ -189,7 +219,8 @@ static void b1(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   (void)depv;
-  judged_create(1u + arts_get_total_ranks(), PH_B, 2u, paramv[0]);
+  judged_create(1u + arts_get_total_ranks(), PH_B, 2u, paramv[0],
+                ARTS_EDT_FLAG_NONE);
 }
 
 static void b0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -213,7 +244,8 @@ static void c0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (arts_get_current_rank() != paramv[1]) {
     fail("C0 ran off its explicit rank", arts_get_current_rank(), paramv[1]);
   }
-  judged_create(2u + arts_get_total_ranks(), PH_C, 1u, paramv[0]);
+  judged_create(2u + arts_get_total_ranks(), PH_C, 1u, paramv[0],
+                ARTS_EDT_FLAG_NONE);
 }
 
 static void g0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -225,7 +257,8 @@ static void g0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     fail("G0 ran off its reserved GUID's rank", arts_get_current_rank(),
          paramv[1]);
   }
-  judged_create(3u + arts_get_total_ranks(), PH_G, 1u, paramv[0]);
+  judged_create(3u + arts_get_total_ranks(), PH_G, 1u, paramv[0],
+                ARTS_EDT_FLAG_NONE);
 }
 
 /* L0 and its links: [bound, own depth]; the link at LEAF_DEPTH judges. */
@@ -239,8 +272,39 @@ static void chain(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)arts_edt_create(chain, 2, p, 0,
                           &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
   } else {
-    judged_create(4u + arts_get_total_ranks(), PH_L, LEAF_DEPTH, paramv[0]);
+    judged_create(4u + arts_get_total_ranks(), PH_L, LEAF_DEPTH, paramv[0],
+                  ARTS_EDT_FLAG_NONE);
   }
+}
+
+/* A chain whose every link is created with ARTS_EDT_FLAG_SAME_DEPTH, so each
+ * is at the depth of the first: [bound, links left, cid, phase, depth]; the
+ * last link judges. */
+static void same_chain(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                       arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  if (paramv[1] > 0u) {
+    uint64_t p[5] = {paramv[0], paramv[1] - 1u, paramv[2], paramv[3],
+                     paramv[4]};
+    (void)arts_edt_create(
+        same_chain, 5, p, 0,
+        &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK,
+                           .flags = ARTS_EDT_FLAG_SAME_DEPTH});
+  } else {
+    judged_create(paramv[2], paramv[3], paramv[4], paramv[0],
+                  ARTS_EDT_FLAG_NONE);
+  }
+}
+
+static void sa0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  (void)depv;
+  judged_create(10u + arts_get_total_ranks(), PH_SA, 0u, paramv[0],
+                ARTS_EDT_FLAG_SAME_DEPTH);
 }
 
 /* The no-hint EDT of Q: local at bound 2, so it draws nothing. */
@@ -274,7 +338,8 @@ static void p1(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   (void)depv;
-  judged_create(5u + arts_get_total_ranks(), PH_R1, 1u, paramv[0]);
+  judged_create(5u + arts_get_total_ranks(), PH_R1, 1u, paramv[0],
+                ARTS_EDT_FLAG_NONE);
   (void)arts_edt_create(q, 1, paramv, 0,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
 }
@@ -284,7 +349,8 @@ static void p2(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   (void)depv;
-  judged_create(7u + arts_get_total_ranks(), PH_R2, 1u, paramv[0]);
+  judged_create(7u + arts_get_total_ranks(), PH_R2, 1u, paramv[0],
+                ARTS_EDT_FLAG_NONE);
 }
 
 static void end_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -347,17 +413,20 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   g_latch[PH_L] = latch_on_rank0(n);
   g_latch[PH_R1] = latch_on_rank0(n + 1u);
   g_latch[PH_R2] = latch_on_rank0(n);
+  g_latch[PH_S0] = latch_on_rank0(n);
+  g_latch[PH_S1] = latch_on_rank0(n);
+  g_latch[PH_SA] = latch_on_rank0(n);
+  g_latch[PH_SA2] = latch_on_rank0(n * n);
   g_done = latch_on_rank0(JUDGES);
 
   const arts_edt_hint_t on0 = {.rank = 0u};
-  const uint64_t jp[PHASES][5] = {{0u, 1u, 0u, bound, 0u},
-                                  {1u, n, 1u, bound, 0u},
-                                  {1u + n, 1u, 2u, bound, 0u},
-                                  {2u + n, 1u, 1u, bound, 0u},
-                                  {3u + n, 1u, 1u, bound, 0u},
-                                  {4u + n, 1u, LEAF_DEPTH, bound, 0u},
-                                  {0u, 0u, 0u, 0u, 0u},
-                                  {0u, 0u, 0u, bound, 1u}};
+  const uint64_t jp[PHASES][5] = {
+      {0u, 1u, 0u, bound, 0u},      {1u, n, 1u, bound, 0u},
+      {1u + n, 1u, 2u, bound, 0u},  {2u + n, 1u, 1u, bound, 0u},
+      {3u + n, 1u, 1u, bound, 0u},  {4u + n, 1u, LEAF_DEPTH, bound, 0u},
+      {0u, 0u, 0u, 0u, 0u},         {0u, 0u, 0u, bound, 1u},
+      {8u + n, 1u, 0u, bound, 0u},  {9u + n, 1u, 1u, bound, 0u},
+      {10u + n, 1u, 0u, bound, 0u}, {11u + n, n, 0u, bound, 0u}};
   for (unsigned int p = 0; p < PHASES; p++) {
     if (p != PH_R1) {
       (void)gated(judge, 5, jp[p], &on0, g_latch[p]);
@@ -379,9 +448,18 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               g_latch[PH_L]);
   (void)gated(p2, 1, rp1, &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK},
               g_latch[PH_R1]);
+  const arts_edt_hint_t same = {.rank = ARTS_HINT_CURRENT_RANK,
+                                .flags = ARTS_EDT_FLAG_SAME_DEPTH};
+  uint64_t s0p[5] = {bound, LEAF_DEPTH, 8u + n, PH_S0, 0u};
+  (void)gated(same_chain, 5, s0p, &same, g_latch[PH_R2]);
+  uint64_t s1p[5] = {bound, LEAF_DEPTH, 9u + n, PH_S1, 1u};
+  (void)gated(same_chain, 5, s1p,
+              &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK},
+              g_latch[PH_S0]);
+  (void)gated(sa0, 1, rp1, &same, g_latch[PH_S1]);
   (void)gated(end_edt, 0, NULL, &on0, g_done);
 
-  judged_create(0u, PH_A, 0u, bound);
+  judged_create(0u, PH_A, 0u, bound, ARTS_EDT_FLAG_NONE);
 }
 
 int main(int argc, char **argv) {

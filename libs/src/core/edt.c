@@ -218,8 +218,13 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   edt->guid = *guid;
 
   const struct arts_edt_s *creator = arts_current_edt;
-  edt->depth = creator == NULL ? 0u
-               : creator->depth + (creator->depth < UINT32_MAX - 1u ? 1u : 0u);
+  if (creator == NULL) {
+    edt->depth = 0u;
+  } else if (flags & ARTS_EDT_FLAG_SAME_DEPTH) {
+    edt->depth = creator->depth;
+  } else {
+    edt->depth = creator->depth + (creator->depth < UINT32_MAX - 1u ? 1u : 0u);
+  }
 
   edt->func_ptr = func_ptr;
   edt->depc = depc;
@@ -292,7 +297,6 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
    * this EDT only.  The run path satisfies it with the EDT's returned GUID
    * after the EDT's data-block releases. */
   edt->completion_event = hint_completion_event;
-  (void)flags;
 
   /* Copy inline parameter values into the EDT's trailing storage.
    * Layout: [<edt header> | paramv[paramc] | depv[depc]].

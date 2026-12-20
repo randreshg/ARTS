@@ -1443,7 +1443,8 @@ endif()
 
 # The no-hint EDT placement by creation depth: judged creations of N EDTs at
 # every kind of level (a spread one, a CURRENT_RANK chain, an explicit rank, a
-# reserved GUID) under each bound, judged by the set of ranks they ran on.  No
+# reserved GUID, a chain and a creation that set ARTS_EDT_FLAG_SAME_DEPTH)
+# under each bound, judged by the set of ranks they ran on.  No
 # cell compiles the create path or the descriptor differently.  A variant sets
 # the key through its environment and passes the same value as the program's
 # argument; the unset variant removes it, so a value exported in the shell

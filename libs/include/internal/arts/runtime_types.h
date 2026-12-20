@@ -125,11 +125,12 @@ struct arts_edt_s {
                             resolves them once the slot's bytes are published
                             to the EDT. */
   /** This EDT's level in the creation tree: 0 for an EDT created while none
-   *  runs on the creating thread, its creator's plus one otherwise, stopping
-   *  at UINT32_MAX - 1.  Written by the creating thread before the install
-   *  publishes the EDT, or carried in the image a remote creation ships; read
-   *  only by the thread that runs the EDT's body, at its own creations, and
-   *  copied with the image. */
+   *  runs on the creating thread; otherwise its creator's when the creation
+   *  set ARTS_EDT_FLAG_SAME_DEPTH, and its creator's plus one, stopping at
+   *  UINT32_MAX - 1, when it did not.  Written by the creating thread before
+   *  the install publishes the EDT, or carried in the image a remote creation
+   *  ships; read only by the thread that runs the EDT's body, at its own
+   *  creations, and copied with the image. */
   uint32_t depth;
   uint32_t *rw_sorted; /**< Dep visit order: by the block's start, then by
                             DESCENDING mode strength within one start, ties

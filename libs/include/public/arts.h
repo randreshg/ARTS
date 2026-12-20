@@ -222,9 +222,12 @@ typedef enum {
  *  that do not apply to the others.
  *  @{ */
 
-/** Bit flags for arts_edt_hint_t.flags.  Reserved for future EDT-create
- *  flags. */
+/** Bit flags for arts_edt_hint_t.flags. */
 #define ARTS_EDT_FLAG_NONE 0x0000u
+/** The created EDT's depth is its creator's instead of one more.  The flag
+ *  changes the depth alone: the EDT is placed as without it, by its rank or,
+ *  with no placement preference, by its creator's depth. */
+#define ARTS_EDT_FLAG_SAME_DEPTH 0x0001u
 
 /** Hint passed to @c arts_edt_create.  Optional fields:
  *    - @c rank   selects the home node (default current rank).
@@ -725,15 +728,17 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  * rotation over the ranks while its creator's depth is below the
  * configuration key nohint_edt_spread_depth, and on the creating rank
  * otherwise.  An EDT's depth is its level in the creation tree: 0 for the main
- * EDT, its creator's plus one for every other, whatever its hint.  The key's
- * default is above every depth.
+ * EDT and, for every other, its creator's plus one, or its creator's own when
+ * the hint sets ARTS_EDT_FLAG_SAME_DEPTH; the hint's rank never changes it.
+ * The key's default is above every depth.
  * A NULL hint also inherits the caller's current group.
  *
  * @param func_ptr Function to execute.
  * @param paramc   Number of static parameters.
  * @param paramv   Array of @p paramc uint64_t values copied into the closure.
  * @param depc     Number of dependency slots.
- * @param hint     Advisory metadata (rank, guid, group, completion_event).
+ * @param hint     Advisory metadata (rank, guid, group, completion_event,
+ *                 flags).
  *                 NULL = no preference, as above.
  * @return GUID of the EDT (== hint->guid when pre-reserved), whether the
  *         create installed at once or parked behind the GUID's live EDT;
