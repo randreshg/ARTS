@@ -1199,20 +1199,7 @@ static int getHintPropIndex(ocrHintType_t type, ocrHintProp_t prop) {
       return (int)(prop - OCR_HINT_DB_PROP_START - 1);
     }
     break;
-  case OCR_HINT_EVT_T:
-    // OCR spec: EVT property range is empty (START == END - 1)
-    if (prop > OCR_HINT_EVT_PROP_START && // NOLINT
-        prop < OCR_HINT_EVT_PROP_END) {
-      return (int)(prop - OCR_HINT_EVT_PROP_START - 1);
-    }
-    break;
-  case OCR_HINT_GROUP_T:
-    // OCR spec: GROUP property range is empty (START == END - 1)
-    if (prop > OCR_HINT_GROUP_PROP_START && // NOLINT
-        prop < OCR_HINT_GROUP_PROP_END) {
-      return (int)(prop - OCR_HINT_GROUP_PROP_START - 1);
-    }
-    break;
+  // OCR's EVT and GROUP property ranges are empty (END == START + 1).
   default:
     break;
   }
