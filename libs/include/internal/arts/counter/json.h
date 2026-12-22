@@ -51,7 +51,7 @@ extern "C" {
 typedef struct {
   FILE *fp;
   unsigned indent_size;
-  unsigned depth;
+  unsigned depth; /* below ARTS_JSON_MAX_DEPTH: a deeper level is dropped */
   /* Count of object/array levels opened beyond ARTS_JSON_MAX_DEPTH.  Such
    * over-deep levels emit nothing (the entry is dropped) so the document stays
    * brace-balanced; the matching end_* decrements this instead of closing a

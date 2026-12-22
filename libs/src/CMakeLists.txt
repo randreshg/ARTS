@@ -59,6 +59,13 @@ endif()
 if(ARTS_RUNTIME_LTO)
     add_compile_options($<$<COMPILE_LANGUAGE:C>:-flto>
                         $<$<COMPILE_LANGUAGE:C>:-ffat-lto-objects>)
+    # GCC lets inlining grow a unit it calls large by a fixed share.  A runtime
+    # source file is far below that size, but the partial link makes the whole
+    # library one unit above it: every call competes for one allowance, and
+    # whether a hot call is inlined turns on the size of unrelated code.  The
+    # bound names a unit larger than the library, so each call is judged by its
+    # own cost, as within a file.
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:--param=large-unit-insns=50000>)
     # The bytecode's section names carry a seed, random unless one is given:
     # the object's own path keeps an object a function of its inputs, as it is
     # without bytecode.

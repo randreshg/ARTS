@@ -58,9 +58,7 @@ static void json_writer_prepare_entry(arts_json_writer_t *writer) {
     json_writer_write_indent(writer);
   }
 
-  if (writer->depth < ARTS_JSON_MAX_DEPTH) {
-    writer->need_comma[writer->depth] = 1;
-  }
+  writer->need_comma[writer->depth] = 1;
 }
 
 static void json_writer_push(arts_json_writer_t *writer, char closing) {
