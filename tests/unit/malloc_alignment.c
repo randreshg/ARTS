@@ -53,6 +53,7 @@ static unsigned long long g_footprint;
     (void)fprintf(stderr, "\n");                                               \
     abort();                                                                   \
   } while (0)
+#define ENABLE_BYTES_MEMORY_FOOTPRINT 1
 #define INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(v)                                 \
   (g_footprint += (unsigned long long)(v))
 #define DECREMENT_BYTES_MEMORY_FOOTPRINT_BY(v)                                 \

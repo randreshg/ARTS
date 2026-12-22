@@ -553,8 +553,12 @@ Memory — Bytes
    * - Counter
      - Description
    * - ``BYTES_MEMORY_FOOTPRINT``
-     - Usable bytes held through the runtime's ``arts_malloc`` family:
-       control structures, not DB payloads or the registered pool.  A
+     - Bytes of the allocator's blocks held through the runtime's
+       ``arts_malloc`` family: control structures, not DB payloads or the
+       registered pool.  A block counts whole, the rounding of its size and
+       the slack an alignment leaves included, from its allocation to its
+       free.  (In an ``ARTS_MALLOC=system`` build it is the usable bytes of
+       the C library's blocks, which leave out the library's own header.)  A
        thread's own value wraps when another thread frees what it
        allocated, so read it as a node ``SUM``, or as the ``SUM`` over
        ranks that artsrun's ``c.json`` holds.  A capture or a mark taken while

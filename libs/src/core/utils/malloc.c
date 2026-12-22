@@ -50,15 +50,17 @@
  * allocator the build selected.
  *
  * No per-allocation bookkeeping header is stored: the allocator already tracks
- * every block's size internally (it must, for free to work), so the
- * memory-footprint counter reads that size back with the allocator's own
- * usable-size query rather than duplicating it.  Aligned allocations use the
- * allocator's native aligned entry points, which return a directly-freeable
- * pointer — no manual over-allocate-and-offset, no stored base.  Consequences:
- * the footprint counts the allocator's usable size (>= the requested size — the
- * true resident cost, rounding included), and arts_realloc yields only the base
- * allocator alignment (an over-aligned block must not be grown through realloc;
- * nothing in the tree does). */
+ * every block's size internally (it must, for free to work).  The
+ * memory-footprint counter counts blocks: under mimalloc the bytes of the
+ * whole block, rounding, padding and the slack before an aligned pointer
+ * included, which the allocation and the free report themselves; under the C
+ * library the block's usable bytes, the one size it tells.  Either is a
+ * property of the block for as long as it lives, whatever pointer into it the
+ * caller holds, so a free subtracts what its allocation added.  Aligned
+ * allocations use the allocator's native aligned entry points, which return a
+ * directly-freeable pointer — no manual over-allocate-and-offset, no stored
+ * base; arts_realloc yields only the base allocator alignment (an over-aligned
+ * block must not be grown through realloc; nothing in the tree does). */
 #include "arts/utils/malloc.h"
 
 #include <stdint.h>
@@ -70,17 +72,9 @@
 
 #ifdef ARTS_MALLOC_MIMALLOC
 #include <mimalloc.h>
-#define ARTS_SYS_MALLOC(sz) mi_malloc(sz)
-#define ARTS_SYS_CALLOC(n, sz) mi_calloc((n), (sz))
-#define ARTS_SYS_REALLOC(p, sz) mi_realloc((p), (sz))
-#define ARTS_SYS_FREE(p) mi_free(p)
 #define ARTS_SYS_USABLE(p) mi_usable_size(p)
 #else
 #include <malloc.h> /* malloc_usable_size */
-#define ARTS_SYS_MALLOC(sz) malloc(sz)
-#define ARTS_SYS_CALLOC(n, sz) calloc((n), (sz))
-#define ARTS_SYS_REALLOC(p, sz) realloc((p), (sz))
-#define ARTS_SYS_FREE(p) free(p)
 #define ARTS_SYS_USABLE(p) malloc_usable_size(p)
 #endif
 
@@ -89,51 +83,135 @@
  * requirement, so the two allocator backends accept the same alignment set. */
 #define ALIGNMENT 16
 
-/* Native aligned allocation returning a directly-freeable pointer.  The
- * allocator validates the alignment: the C library returns NULL for an invalid
- * (zero / non-power-of-two) one, while under mimalloc the allocator error
- * report aborts first. */
-static inline void *sys_malloc_aligned(size_t size, size_t align) {
-#ifdef ARTS_MALLOC_MIMALLOC
-  return mi_malloc_aligned(size, align);
-#else
-  void *p = NULL;
-  return posix_memalign(&p, align, size) == 0 ? p : NULL;
-#endif
-}
+/* The allocator's calls.  With the memory footprint compiled in, each also
+ * reports the size of the block it allocated or freed in *block, which it
+ * leaves alone when it returns NULL; without it, *block is not written.
+ *
+ * An alignment is validated by the allocator: the C library returns NULL for
+ * an invalid (zero / non-power-of-two) one, while under mimalloc the allocator
+ * error report aborts first.  An overflow of nmemb * size returns NULL. */
+#if defined(ARTS_MALLOC_MIMALLOC) && ENABLE_BYTES_MEMORY_FOOTPRINT
 
-/* Native aligned + zeroed allocation.  mimalloc has a native entry that zeroes,
- * overflow-checks, and validates the alignment (an invalid one reaches the
- * allocator error report, which aborts; an overflow returns NULL); the C
- * library has none, so fall back to aligned + memset with an explicit
- * product-overflow guard, both failures returning NULL. */
-static inline void *sys_calloc_aligned(size_t nmemb, size_t size,
-                                       size_t align) {
-#ifdef ARTS_MALLOC_MIMALLOC
-  return mi_calloc_aligned(nmemb, size, align);
-#else
+static inline void *sys_malloc(size_t size, size_t *block) {
+  return mi_umalloc(size, block);
+}
+static inline void *sys_calloc(size_t nmemb, size_t size, size_t *block) {
+  return mi_ucalloc(nmemb, size, block);
+}
+static inline void *sys_malloc_aligned(size_t size, size_t align,
+                                       size_t *block) {
+  return mi_umalloc_aligned(size, align, block);
+}
+static inline void *sys_calloc_aligned(size_t nmemb, size_t size, size_t align,
+                                       size_t *block) {
   if (size > SIZE_MAX / nmemb) {
     return NULL;
   }
-  size_t total = nmemb * size;
-  void *p = NULL;
-  if (posix_memalign(&p, align, total) != 0) {
-    return NULL;
+  return mi_uzalloc_aligned(nmemb * size, align, block);
+}
+static inline void *sys_realloc(void *ptr, size_t size, size_t *old_block,
+                                size_t *block) {
+  return mi_urealloc(ptr, size, old_block, block);
+}
+static inline void sys_free(void *ptr, size_t *block) { mi_ufree(ptr, block); }
+
+#elif defined(ARTS_MALLOC_MIMALLOC)
+
+static inline void *sys_malloc(size_t size, size_t *block) {
+  (void)block;
+  return mi_malloc(size);
+}
+static inline void *sys_calloc(size_t nmemb, size_t size, size_t *block) {
+  (void)block;
+  return mi_calloc(nmemb, size);
+}
+static inline void *sys_malloc_aligned(size_t size, size_t align,
+                                       size_t *block) {
+  (void)block;
+  return mi_malloc_aligned(size, align);
+}
+static inline void *sys_calloc_aligned(size_t nmemb, size_t size, size_t align,
+                                       size_t *block) {
+  (void)block;
+  return mi_calloc_aligned(nmemb, size, align);
+}
+static inline void *sys_realloc(void *ptr, size_t size, size_t *old_block,
+                                size_t *block) {
+  (void)old_block;
+  (void)block;
+  return mi_realloc(ptr, size);
+}
+static inline void sys_free(void *ptr, size_t *block) {
+  (void)block;
+  mi_free(ptr);
+}
+
+#else
+
+static inline void sys_block(void *p, size_t *block) {
+#if ENABLE_BYTES_MEMORY_FOOTPRINT
+  if (p != NULL) {
+    *block = ARTS_SYS_USABLE(p);
   }
-  memset(p, 0, total);
-  return p;
+#else
+  (void)p;
+  (void)block;
 #endif
 }
+static inline void *sys_malloc(size_t size, size_t *block) {
+  void *p = malloc(size);
+  sys_block(p, block);
+  return p;
+}
+static inline void *sys_calloc(size_t nmemb, size_t size, size_t *block) {
+  void *p = calloc(nmemb, size);
+  sys_block(p, block);
+  return p;
+}
+static inline void *sys_malloc_aligned(size_t size, size_t align,
+                                       size_t *block) {
+  void *p = NULL;
+  if (posix_memalign(&p, align, size) != 0) {
+    return NULL;
+  }
+  sys_block(p, block);
+  return p;
+}
+static inline void *sys_calloc_aligned(size_t nmemb, size_t size, size_t align,
+                                       size_t *block) {
+  if (size > SIZE_MAX / nmemb) {
+    return NULL;
+  }
+  void *p = sys_malloc_aligned(nmemb * size, align, block);
+  if (p != NULL) {
+    memset(p, 0, nmemb * size);
+  }
+  return p;
+}
+static inline void *sys_realloc(void *ptr, size_t size, size_t *old_block,
+                                size_t *block) {
+  sys_block(ptr, old_block); /* before the call frees it */
+  void *p = realloc(ptr, size);
+  sys_block(p, block);
+  return p;
+}
+static inline void sys_free(void *ptr, size_t *block) {
+  sys_block(ptr, block);
+  free(ptr);
+}
+
+#endif
 
 void *arts_malloc(size_t size) {
   if (!size) {
     return NULL;
   }
-  void *p = ARTS_SYS_MALLOC(size);
+  size_t block = 0;
+  void *p = sys_malloc(size, &block);
   if (!p) {
     ARTS_ERROR("arts_malloc: out of memory (size=%zu)", size);
   }
-  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(ARTS_SYS_USABLE(p));
+  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(block);
   return p;
 }
 
@@ -145,13 +223,14 @@ void *arts_malloc_aligned(size_t size, size_t align) {
     ARTS_ERROR("arts_malloc_aligned: align %zu below minimum %d", align,
                ALIGNMENT);
   }
-  void *p = sys_malloc_aligned(size, align);
+  size_t block = 0;
+  void *p = sys_malloc_aligned(size, align, &block);
   if (!p) {
     ARTS_ERROR("arts_malloc_aligned: bad alignment or out of memory "
                "(size=%zu, align=%zu)",
                size, align);
   }
-  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(ARTS_SYS_USABLE(p));
+  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(block);
   return p;
 }
 
@@ -159,13 +238,13 @@ void *arts_calloc(size_t nmemb, size_t size) {
   if (!nmemb || !size) {
     return NULL;
   }
-  void *p =
-      ARTS_SYS_CALLOC(nmemb, size); /* zeroes + overflow-checks natively */
+  size_t block = 0;
+  void *p = sys_calloc(nmemb, size, &block);
   if (!p) {
     ARTS_ERROR("arts_calloc: out of memory or overflow (nmemb=%zu, size=%zu)",
                nmemb, size);
   }
-  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(ARTS_SYS_USABLE(p));
+  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(block);
   return p;
 }
 
@@ -177,13 +256,14 @@ void *arts_calloc_aligned(size_t nmemb, size_t size, size_t align) {
     ARTS_ERROR("arts_calloc_aligned: align %zu below minimum %d", align,
                ALIGNMENT);
   }
-  void *p = sys_calloc_aligned(nmemb, size, align);
+  size_t block = 0;
+  void *p = sys_calloc_aligned(nmemb, size, align, &block);
   if (!p) {
     ARTS_ERROR("arts_calloc_aligned: bad alignment, overflow, or out of memory "
                "(nmemb=%zu, size=%zu, align=%zu)",
                nmemb, size, align);
   }
-  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(ARTS_SYS_USABLE(p));
+  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(block);
   return p;
 }
 
@@ -195,13 +275,14 @@ void *arts_realloc(void *ptr, size_t size) {
     arts_free(ptr);
     return NULL;
   }
-  size_t old_usable = ARTS_SYS_USABLE(ptr); /* query before realloc frees it */
-  void *p = ARTS_SYS_REALLOC(ptr, size);
+  size_t old_block = 0;
+  size_t block = 0;
+  void *p = sys_realloc(ptr, size, &old_block, &block);
   if (!p) {
     ARTS_ERROR("arts_realloc: out of memory (size=%zu)", size);
   }
-  DECREMENT_BYTES_MEMORY_FOOTPRINT_BY(old_usable);
-  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(ARTS_SYS_USABLE(p));
+  DECREMENT_BYTES_MEMORY_FOOTPRINT_BY(old_block);
+  INCREMENT_BYTES_MEMORY_FOOTPRINT_BY(block);
   return p;
 }
 
@@ -209,8 +290,9 @@ void arts_free(void *ptr) {
   if (!ptr) {
     return;
   }
-  DECREMENT_BYTES_MEMORY_FOOTPRINT_BY(ARTS_SYS_USABLE(ptr));
-  ARTS_SYS_FREE(ptr);
+  size_t block = 0;
+  sys_free(ptr, &block);
+  DECREMENT_BYTES_MEMORY_FOOTPRINT_BY(block);
 }
 
 size_t arts_malloc_usable_size(void *ptr) {

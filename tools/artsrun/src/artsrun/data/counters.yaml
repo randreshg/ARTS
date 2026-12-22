@@ -218,7 +218,7 @@ counters:
   BYTES_MEMORY_FOOTPRINT:
     group: 'Memory'
     unit: bytes
-    help: 'Usable bytes held through the runtime''s arts_malloc family (control structures, not DB payloads or the registered pool); a thread''s value wraps when another thread frees what it allocated, so read it as a node SUM, or as the SUM over ranks that artsrun''s c.json holds'
+    help: 'Bytes of the allocator''s blocks held through the runtime''s arts_malloc family (control structures, not DB payloads or the registered pool), rounding and alignment slack included; a thread''s value wraps when another thread frees what it allocated, so read it as a node SUM, or as the SUM over ranks that artsrun''s c.json holds'
 
   NUM_POOL_CASCADE:
     group: 'Memory'

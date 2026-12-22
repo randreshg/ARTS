@@ -3211,7 +3211,9 @@ register_pure_unit_test(array_list_basic)
 # inside the test), so no extra source and no ARTS library link is needed.
 # malloc_alignment is the ASan target (heap safety + a-aligned user pointers);
 # malloc_footprint_balance asserts that matched alloc/realloc/free sequences
-# leave BYTES_MEMORY_FOOTPRINT at net zero, single-threaded and concurrently.
+# leave BYTES_MEMORY_FOOTPRINT at net zero, single-threaded and concurrently,
+# and that each free takes out what its allocation added, over sizes and
+# alignments, on the allocator build the tree's build type selects.
 # diag_timestamp pins per-thread monotonicity, the CLOCK_MONOTONIC source and
 # that arts_printf's prefix and body reach stdout as one line.
 set(MISC_UTIL_UNIT_TESTS
