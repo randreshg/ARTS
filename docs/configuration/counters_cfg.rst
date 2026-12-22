@@ -118,6 +118,25 @@ EDT Lifecycle — Time
        behind its EDT's release can run the EDT's earlier queued operations,
        which satisfy in turn) is in the outer one's time and not counted
        again.
+   * - ``TIME_EDT_READY``
+     - A thread's time making EDTs runnable: from an EDT's last satisfy, or
+       the create of an EDT with no slot, until the EDT is queued or its
+       walk stops at something it has to wait for.  It is thread time, not
+       a latency: the wait is not in it (``TIME_DB_ACQUIRE_LOCAL`` and
+       ``TIME_DB_ACQUIRE_REMOTE`` time the acquisitions), and the rest of
+       the walk, resumed by whichever thread completes the awaited
+       acquisition, is in it only where that thread is in a walk of its
+       own.  A walk begun beneath another on the same thread is in the
+       outer one, once.  When the last satisfy or the create is
+       made on this rank the time is also inside ``TIME_EDT_SIGNAL`` or
+       ``TIME_EDT_CREATE``; a last satisfy that arrives in a message is in
+       this counter alone.
+   * - ``TIME_EDT_SORT``
+     - The part of ``TIME_EDT_READY`` that orders an EDT's slots and finds
+       the slots that name one block, once for each EDT that has slots.
+       It grows with the square of the slot count.  For an EDT of a few
+       slots the two clock reads cost about what they measure, which is
+       why it is a counter of its own.
 
 EDT Lifecycle — Count
 ~~~~~~~~~~~~~~~~~~~~~
@@ -389,7 +408,8 @@ complete, and make the next phase depend on those EDTs.  An entry then holds:
   rounds and their acknowledgements, a payload's transfer counters, the
   held-bytes counters where a round or a hand-back still returns a buffer,
   ``NUM_EVENT_DESTROY``, counted after the event's fire was delivered, and
-  ``TIME_EDT_SIGNAL`` of the satisfy that made the calling EDT ready.
+  ``TIME_EDT_SIGNAL`` and ``TIME_EDT_READY`` of the walk that made the
+  calling EDT ready.
 
 A call made while other work of the rank is running reads the rows one after
 another, so its entry is not one cut through all of them.  What a value is
@@ -617,8 +637,8 @@ Event — Count
        ranks (artsrun's ``c.json``), creates minus this is what the run
        still holds.
 
-Scheduling — Count
-~~~~~~~~~~~~~~~~~~
+Scheduling
+~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
@@ -626,9 +646,46 @@ Scheduling — Count
 
    * - Counter
      - Description
+   * - ``TIME_WORKER_IDLE``
+     - A worker's time with nothing to run, summed over a rank's workers:
+       from a pass of its scheduler that found no EDT until it starts its
+       next EDT or makes a delivery of another thread's event fire.
+       Finding that EDT, a steal that succeeds included, is in it.  A
+       worker idle when the rank's record is written counts up to that
+       moment.  Progress threads run no EDT and are not in it.  It says
+       that a worker had no EDT, not why: on several ranks the EDTs it
+       could run may be waiting for another rank.  A scheduler pass that
+       ran only a GPU EDT counts as one that found nothing.
    * - ``NUM_STEAL_SUCCESS``
      - EDTs a worker took from another thread's deque, a worker's or a
        progress thread's, and ran; counted on the thief.
+
+The timers of a rank do not partition its time, but two of them bound it.
+Over a span in which every worker of the rank exists,
+
+.. code-block:: text
+
+   workers x span = TIME_EDT_EXEC + TIME_WORKER_IDLE + the rest
+
+where the rest is what the workers do outside bodies and outside idling:
+the releases, the retire and the completion signal after a body, what those
+make runnable, and the deliveries of another thread's event fire.  It needs no timer of its own.  ``TIME_EDT_SIGNAL``,
+``TIME_EDT_CREATE``, ``TIME_EDT_READY`` and the ``TIME_DB_*`` timers count
+inside bodies and outside them, so none of them is a term of this sum.
+
+Between two marks (see Marks) each term is the difference of its values in
+the two entries, and the span is known to within the entries' own length: a
+worker is in a body, or idle, or neither, never two at once, and each row's
+value is one the row had between its entry's two instants, so from an entry A
+to a later entry B
+
+.. code-block:: text
+
+   TIME_EDT_EXEC + TIME_WORKER_IDLE  <=  workers x (B.t_end_mono_ns - A.t_mono_ns)
+
+holds to within the delay of a store, and a worker that was idle from ``A.t_end_mono_ns`` to
+``B.t_mono_ns`` adds at least that much to ``TIME_WORKER_IDLE``.  Both rest
+on no entry having left a timer's open interval out (see Marks).
 
 Out-of-Order
 ~~~~~~~~~~~~

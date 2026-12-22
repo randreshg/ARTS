@@ -99,6 +99,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     edt_create_counters
     counter_open_timer
     counter_mark
+    edt_phase_timers
     event_scalar_return
     event_payload_policy
     event_chain
@@ -1890,6 +1891,92 @@ else()
         arts_test_properties(${_t} PROPERTIES
             PASS_REGULAR_EXPRESSION "PASS: counter_mark"
             FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+endif()
+unset(_c)
+endif()
+
+# edt_phase_timers: the timers of a worker with nothing to run and of the
+# walk that makes an EDT runnable, held to the workers' time between marks
+# (tests/ocr/edt_phase_timers.c).  An entry's values were read between its
+# two instants and a worker is in a body, or idle, or neither, never two at
+# once, so the upper bounds rest on no schedule (a store's delay at a start is
+# far below their margins): a sum from one entry to a
+# later one is no more than the workers times the span from the first instant
+# of the one to the second of the other.  The lower bounds do: they assume the
+# host gives at least half a rank's workers a CPU within the span, and that
+# some idle worker takes a delivery of the fire before the firing worker has
+# made the last dependent runnable.  From mark 1 to
+# mark 2 one worker spins in a body and the others have nothing to run: body
+# time and idle time together stay within that bound, which a body counted as
+# idle too would exceed by the spin, and idle time is at least half the
+# workers' share of the span from mark 1's second instant to mark 2's first
+# (every worker but two is idle throughout; the bound leaves room for workers
+# the host keeps off a CPU outside their idle time).
+# From mark 2 to mark 3 a fire's 32 dependents of 513 slots are made runnable
+# outside any body.  On one rank workers alone make them so, the one that fired
+# and idle ones that take its deliveries, and body time, idle time and walk
+# time together stay within the bound, which a delivery counted as idle too
+# would exceed by its walk; on two ranks the progress thread may walk too, so
+# the walk term is left out there.  The sort is inside the walks.  A second
+# rank's own two marks span rank 0's spin
+# and a spin of one of its workers: its idle time there is at least half its
+# workers' share of the span, and its body and idle time within the bound,
+# which a body counted as idle too would exceed there as on rank 0.
+# No cell compiles the timers differently, and a time is no test's to fix.
+if(ARTS_TEST_REFERENCE_TREE)
+arts_counters_captured(_c TIME_EDT_EXEC TIME_EDT_READY TIME_EDT_SORT
+                       TIME_WORKER_IDLE NUM_EDT_FANOUT_HELPED)
+if(_c)
+    set(_run TIME_EDT_EXEC+TIME_WORKER_IDLE)
+    foreach(_v 1n_20w 2n_9w_1p)
+        if(_v STREQUAL "1n_20w")
+            set(_w 20)
+            set(_idle 10)
+            set(_walks ${_run}+TIME_EDT_READY)
+            set(_far "")
+            set(_records 1)
+        else()
+            set(_w 9)
+            set(_idle 4)
+            set(_walks ${_run})
+            set(_far 1:marks=2 1:0:mark=1 1:1:mark=2
+                     1:1-0:t_mono_ns=400000000..60000000000
+                     1:1-0:TIME_EDT_EXEC>=0xdt+200000000
+                     1:1-0:${_run}<=9xdt+0
+                     1:1-0:TIME_WORKER_IDLE>=4xdt-0)
+            set(_records 2)
+        endif()
+        set(_check RECORDS ${_records} RECORD_CHECK record_marks.cmake
+            0:marks=3 0:0:mark=1 0:1:mark=2 0:2:mark=3
+            0:1-0:t_mono_ns=200000000..60000000000
+            0:1-0:TIME_EDT_EXEC>=0xdt+200000000
+            0:1-0:${_run}<=${_w}xdt+0
+            0:1-0:TIME_WORKER_IDLE>=${_idle}xdt-0
+            0:2-1:${_walks}<=${_w}xdt+0
+            0:2-1:TIME_EDT_SORT>=0xdt+1
+            0:2-1:TIME_EDT_SORT-TIME_EDT_READY<=0xdt+0
+            0:2-1:NUM_EDT_FANOUT_HELPED>=0xdt+1
+            ${_far}
+            COMMAND edt_phase_timers)
+        arts_test_cfg(_cfg ${_v})
+        if(_v STREQUAL "1n_20w")
+            arts_add_test(edt_phase_timers_${_v} ${_check})
+            arts_test_properties(edt_phase_timers_${_v} PROPERTIES
+                LABELS "single_node" TIMEOUT 30)
+        else()
+            arts_add_multinode_test(edt_phase_timers_${_v} ${_check})
+            arts_test_properties(edt_phase_timers_${_v} PROPERTIES
+                LABELS "multinode" TIMEOUT 60)
+        endif()
+        arts_test_properties(edt_phase_timers_${_v} PROPERTIES
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: edt_phase_timers"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    foreach(_u _run _walks _w _idle _far _records _check)
+        unset(${_u})
     endforeach()
 endif()
 unset(_c)

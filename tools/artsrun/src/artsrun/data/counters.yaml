@@ -25,6 +25,16 @@ counters:
     unit: ns
     help: 'Wall time of arts_edt_satisfy_slot on the satisfying thread, including readying the EDT and starting its DB acquires when the satisfy is its last; a satisfy of a remote EDT is only the send; a satisfy that runs inside another on its thread is in the outer one''s time and not counted again'
 
+  TIME_EDT_READY:
+    group: 'EDT time'
+    unit: ns
+    help: 'A thread''s time making EDTs runnable: from an EDT''s last satisfy, or the create of an EDT with no slot, until the EDT is queued or its walk stops at something it has to wait for. Thread time, not a latency: the wait is not in it (TIME_DB_ACQUIRE_LOCAL and TIME_DB_ACQUIRE_REMOTE time the acquisitions), and the rest of the walk, resumed by whichever thread completes the awaited acquisition, is in it only where that thread is in a walk of its own. A walk begun beneath another on the same thread is in the outer one, once. When the last satisfy or the create is made on this rank the time is also inside TIME_EDT_SIGNAL or TIME_EDT_CREATE'
+
+  TIME_EDT_SORT:
+    group: 'EDT time'
+    unit: ns
+    help: 'The part of TIME_EDT_READY that orders an EDT''s slots and finds the slots that name one block, once for each EDT that has slots; it grows with the square of the slot count'
+
   NUM_EDT_CREATE:
     group: 'EDT counts'
     unit: count
@@ -269,6 +279,11 @@ counters:
     group: 'Event counts'
     unit: count
     help: 'Events retired on their home (explicit destroy, auto-destroy after firing, a counted event''s last bind); summed over the ranks (artsrun''s c.json), creates minus this is what remains'
+
+  TIME_WORKER_IDLE:
+    group: 'Scheduling'
+    unit: ns
+    help: 'A worker''s time with nothing to run, summed over a rank''s workers: from a pass of its scheduler that found no EDT until it starts its next EDT or makes a delivery of another thread''s event fire. Finding that EDT, a steal that succeeds included, is in it; a worker idle when the rank''s record is written counts up to that moment. Progress threads run no EDT and are not in it. A scheduler pass that ran only a GPU EDT counts as one that found nothing'
 
   NUM_STEAL_SUCCESS:
     group: 'Scheduling'

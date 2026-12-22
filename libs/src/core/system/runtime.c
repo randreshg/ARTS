@@ -1038,7 +1038,11 @@ int arts_runtime_loop() {
   case ARTS_ROLE_WORKER:
     while (
         atomic_load_explicit(&arts_thread_info.alive, memory_order_acquire)) {
-      arts_node_info.scheduler();
+      if (arts_node_info.scheduler()) {
+        arts_sched_idle_end();
+      } else {
+        arts_sched_idle_begin();
+      }
     }
     break;
   default:

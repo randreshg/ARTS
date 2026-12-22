@@ -57,6 +57,11 @@ extern "C" {
   X(TIME_EDT_EXEC)                                                             \
   X(TIME_EDT_CREATE)                                                           \
   X(TIME_EDT_SIGNAL)                                                           \
+  /* Time: a thread's walk that makes EDTs runnable (the outermost one on the  \
+   * thread; a walk beneath it, and a walk it resumes, are inside it), and the \
+   * part of it that orders an EDT's slots */                                  \
+  X(TIME_EDT_READY)                                                            \
+  X(TIME_EDT_SORT)                                                             \
   /* Num: EDT lifecycle */                                                     \
   X(NUM_EDT_CREATE)                                                            \
   X(NUM_EDT_ACQUIRE)                                                           \
@@ -148,6 +153,9 @@ extern "C" {
   /* Num: events */                                                            \
   X(NUM_EVENT_CREATE)                                                          \
   X(NUM_EVENT_DESTROY)                                                         \
+  /* Time: a worker between a scheduler pass that found nothing and its next   \
+   * EDT or delivery */                                                        \
+  X(TIME_WORKER_IDLE)                                                          \
   /* Num: scheduling */                                                        \
   X(NUM_STEAL_SUCCESS)                                                         \
   /* Num: out-of-order */                                                      \

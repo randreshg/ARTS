@@ -120,6 +120,33 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
   }
 }
 
+#if ENABLE_TIME_EDT_READY
+/* A ready walk can run beneath another's on one thread, for an EDT the outer
+ * one's acquisitions made ready: the outermost walk times both. */
+static ARTS_THREAD_LOCAL bool tl_ready_timed;
+#endif
+
+#if ENABLE_TIME_WORKER_IDLE
+/* Whether this worker's idle time is running: from a pass of its scheduler
+ * that found nothing until it next has an EDT to run or a delivery to
+ * make. */
+static ARTS_THREAD_LOCAL bool tl_idle;
+
+void arts_sched_idle_begin(void) {
+  if (!tl_idle) {
+    tl_idle = true;
+    TIME_WORKER_IDLE_START();
+  }
+}
+
+void arts_sched_idle_end(void) {
+  if (tl_idle) {
+    tl_idle = false;
+    TIME_WORKER_IDLE_STOP();
+  }
+}
+#endif
+
 /*
  * arts_handle_ready_edt — Transition an EDT from "all deps signaled" to DB
  * acquisition.  Called when depc_needed reaches 0 (the satisfy phase
@@ -134,6 +161,13 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
 void arts_handle_ready_edt(struct arts_edt_s *edt) {
   ARTS_INFO("EDT[Guid:%lu] ready — entering sequential DB acquire (depc=%u)",
             edt->guid, edt->depc);
+#if ENABLE_TIME_EDT_READY
+  const bool timed = !tl_ready_timed;
+  if (timed) {
+    tl_ready_timed = true;
+    TIME_EDT_READY_START();
+  }
+#endif
   /* Take the runnable-phase ref: from here the EDT travels by raw pointer
    * through DB acquire (including asynchronous coherence park/resume on other
    * threads), the work-stealing deque, and execution — none of which can
@@ -148,6 +182,12 @@ void arts_handle_ready_edt(struct arts_edt_s *edt) {
   arts_shared_copy(edt->self_cb);
   edt->rw_cursor = 0;
   arts_db_acquire_all(edt);
+#if ENABLE_TIME_EDT_READY
+  if (timed) {
+    TIME_EDT_READY_STOP();
+    tl_ready_timed = false;
+  }
+#endif
 }
 
 /* The EDT's own retire at its turn, under the runnable-phase reference: the
@@ -184,6 +224,7 @@ void arts_run_edt(struct arts_edt_s *edt) {
 
   ARTS_INFO("Running EDT[Guid:%lu, Deps: %u, Params: %u, DepvPtr: %p]",
             edt->guid, depc, paramc, depv);
+  arts_sched_idle_end();
   arts_prep_dbs(edt, false);
 
   arts_set_thread_local_edt_info(edt);
@@ -293,6 +334,7 @@ static bool sched_help_fanout(void) {
     }
     arts_lf_link_t *n = arts_gated_mpsc_take(&arts_node_info.offer[v]);
     if (n != NULL) {
+      arts_sched_idle_end();
       INCREMENT_NUM_EDT_FANOUT_HELPED_BY(1);
       arts_event_fanout_deliver(n);
       return true;

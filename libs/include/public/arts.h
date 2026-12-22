@@ -881,7 +881,7 @@ arts_dep_acquire_t arts_edt_dep_acquire(uint32_t slot);
  * into the next entry, for example: bytes and messages sent and received,
  * invalidation rounds and their acknowledgements, the time of a payload's
  * transfer, the destruction of an event after it fired, and the time of the
- * satisfy that made the calling EDT ready.
+ * satisfy and of the walk that made the calling EDT ready.
  *
  * A call made while other work of the rank runs reads the rows one after
  * another, so its entry is not one cut through all of them.  A counter that

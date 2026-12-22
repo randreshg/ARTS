@@ -462,7 +462,8 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
     assert set(settings) == declared
     captured = {k for k, v in settings.items() if v != "OFF"}
     assert captured == {
-        "TIME_EDT_EXEC",
+        "TIME_EDT_EXEC", "TIME_EDT_READY", "TIME_EDT_SORT",
+        "TIME_WORKER_IDLE",
         "NUM_EDT_CREATE", "NUM_EDT_FINISH",
         "NUM_EDT_SIGNAL", "NUM_EDT_SIGNAL_NULL_GUID", "NUM_EDT_SLOT",
         "NUM_EDT_CREATE_SPREAD", "NUM_EDT_CREATE_LOCAL",

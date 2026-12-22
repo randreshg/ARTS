@@ -45,6 +45,7 @@ extern "C" {
 #include <stdbool.h>
 
 #include "arts.h"
+#include "arts/counter/Preamble.h"
 
 /* Forward declarations of the types referenced (by pointer) in the runtime
  * function signatures below.  The concrete struct layouts live in
@@ -79,6 +80,16 @@ void arts_runtime_teardown_oracle(bool node_ready);
 #endif
 void arts_handle_ready_edt(struct arts_edt_s *edt);
 void arts_run_edt(struct arts_edt_s *edt);
+/* A worker's idle time: begun by the worker whose scheduler pass found
+ * nothing, ended by it when it has an EDT to run or a delivery to make.
+ * Each is idempotent on its thread. */
+#if ENABLE_TIME_WORKER_IDLE
+void arts_sched_idle_begin(void);
+void arts_sched_idle_end(void);
+#else
+static inline void arts_sched_idle_begin(void) {}
+static inline void arts_sched_idle_end(void) {}
+#endif
 /* Schedule a fully DB-acquired EDT onto the calling thread's own
  * work-stealing deque; the caller must own one.  Reached when the acquire
  * phase ends: every acquisition resolved at this rank, or none was needed. */

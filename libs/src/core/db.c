@@ -1914,8 +1914,10 @@ void arts_db_acquire_prepare(struct arts_edt_s *edt) {
       depc, sizeof(struct arts_dep_acq_s) + sizeof(uint32_t));
   edt->dep_acq = acq;
   edt->rw_sorted = (uint32_t *)(acq + depc);
+  TIME_EDT_SORT_START();
   arts_dep_sort_and_classify((const arts_edt_dep_t *)arts_get_depv(edt), acq,
                              depc, edt->rw_sorted);
+  TIME_EDT_SORT_STOP();
 }
 
 /* Driver: fire all non-serialized deps (Pass 1), then fire the serialized ones
