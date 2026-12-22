@@ -318,6 +318,7 @@ static void check_held_start(void) {
   (void)pthread_create(&own, NULL, held_owner, &h);
   while (atomic_load_explicit(&g_held, memory_order_acquire) == 0u) {
   }
+  const uint64_t asked = now_ns();
   (void)pthread_create(&read, NULL, held_reader, &h);
   /* A waiting reading reads the clock once a turn; one that does not wait
    * returns. */
@@ -331,6 +332,11 @@ static void check_held_start(void) {
   (void)pthread_join(read, NULL);
   const uint64_t after = now_ns();
   (void)pthread_join(own, NULL);
+  /* A reading that waited its whole bound returns without the open interval,
+   * which it may: a run whose main thread was away that long shows nothing. */
+  if (early != 0u && released - asked >= ARTS_COUNTER_READ_WAIT_NS) {
+    return;
+  }
   if (early != 0u) {
     printf("FAIL counter_timer_readers: a reading returned %llu while the "
            "owner was held at the clock read of a start\n",

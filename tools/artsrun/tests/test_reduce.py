@@ -97,6 +97,74 @@ def test_a_missing_highest_rank_is_reported_and_partial(tmp_path):
     assert full["missing"] == [] and "partial" not in full["counters"]["X"]
 
 
+def put_marked(folder: Path, rank: int, counters: dict, marks: list):
+    put(folder, rank, counters)
+    path = folder / f"n{rank}.json"
+    doc = json.loads(path.read_text())
+    doc["marks"] = [{"mark": m, "t_mono_ns": 100 * rank + 10 * i,
+                     "t_end_mono_ns": 100 * rank + 10 * i + 3, "counters": v}
+                    for i, (m, v) in enumerate(marks)]
+    path.write_text(json.dumps(doc))
+
+
+def test_marks_join_by_mark_and_occurrence_with_each_counters_method(tmp_path):
+    names = {n: c(0, method=m) for n, m in METHODS.items()}
+    put_marked(tmp_path, 0, names, [
+        (1, {"NUM_EDT_CREATE": 5, "NUM_EDT_FINISH": 4, "NUM_DB_CREATE": 3,
+             "NUM_REMOTE_SEND": 2, "PER_THREAD": 9}),
+        (2, {"NUM_EDT_CREATE": 8, "NUM_EDT_FINISH": 6, "NUM_DB_CREATE": 3,
+             "NUM_REMOTE_SEND": 7, "PER_THREAD": 9}),
+        (1, {"NUM_EDT_CREATE": 9, "NUM_EDT_FINISH": 6, "NUM_DB_CREATE": 4,
+             "NUM_REMOTE_SEND": 8, "PER_THREAD": 9})])
+    # Rank 1 made its two marks in the other order: entries are joined by
+    # mark and occurrence, never by their place in a rank's array.
+    put_marked(tmp_path, 1, names, [
+        (2, {"NUM_EDT_CREATE": 2, "NUM_EDT_FINISH": 7, "NUM_DB_CREATE": 2,
+             "NUM_REMOTE_SEND": 6, "PER_THREAD": 9}),
+        (1, {"NUM_EDT_CREATE": 1, "NUM_EDT_FINISH": 7, "NUM_DB_CREATE": 1,
+             "NUM_REMOTE_SEND": 6, "PER_THREAD": 9})])
+    got = reduce_folder(tmp_path, nodes=2)["marks"]
+    assert [(m["mark"], m["occurrence"], m["ranks"], m["partial"])
+            for m in got] == [(1, 0, [0, 1], False), (2, 0, [0, 1], False),
+                              (1, 1, [0], True)]
+    # SUM, MAX, MIN and MASTER, as the counters' own values are reduced; a
+    # counter the rank files state no method for is not carried.
+    assert got[0]["counters"] == {"NUM_EDT_CREATE": 6, "NUM_EDT_FINISH": 7,
+                                  "NUM_DB_CREATE": 1, "NUM_REMOTE_SEND": 2}
+    assert got[1]["counters"] == {"NUM_EDT_CREATE": 10, "NUM_EDT_FINISH": 7,
+                                  "NUM_DB_CREATE": 2, "NUM_REMOTE_SEND": 7}
+    assert got[2]["counters"] == {"NUM_EDT_CREATE": 9, "NUM_EDT_FINISH": 6,
+                                  "NUM_DB_CREATE": 4, "NUM_REMOTE_SEND": 8}
+    # Each rank's own two instants, of the entry that was joined: rank 1 made
+    # mark 1 second.
+    assert got[0]["instants"] == {"0": [0, 3], "1": [110, 113]}
+    assert got[1]["instants"] == {"0": [10, 13], "1": [100, 103]}
+    assert got[2]["instants"] == {"0": [20, 23]}
+
+
+def test_a_missing_rank_makes_every_mark_partial(tmp_path):
+    put_marked(tmp_path, 0, {"X": c(4)}, [(7, {"X": 3})])
+    got = reduce_folder(tmp_path, nodes=2)
+    assert got["marks"] == [{"mark": 7, "occurrence": 0, "ranks": [0],
+                             "partial": True, "instants": {"0": [0, 3]},
+                             "counters": {"X": 3}}]
+
+
+def test_a_run_without_marks_has_no_marks_key(tmp_path):
+    put(tmp_path, 0, {"X": c(1)})
+    assert "marks" not in reduce_folder(tmp_path)
+
+
+def test_marks_that_are_not_a_list_refuse_the_file(tmp_path):
+    put(tmp_path, 0, {"X": c(1)})
+    path = tmp_path / "n0.json"
+    doc = json.loads(path.read_text())
+    doc["marks"] = {"mark": 1}
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ReduceError):
+        reduce_folder(tmp_path)
+
+
 def test_truncated_file_is_a_named_refusal(tmp_path):
     put(tmp_path, 0, {"X": c(1)})
     (tmp_path / "n1.json").write_text('{"metadata": {"run": "a')

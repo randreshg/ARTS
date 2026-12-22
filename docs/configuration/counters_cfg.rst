@@ -353,6 +353,73 @@ among them, has no verdict either.  Slots of one EDT
 that name one block share one acquisition, and each reports it.  The hold of
 ``arts_db_create`` has no slot.
 
+Marks
+~~~~~
+
+The counters are totals of a run.  ``arts_counter_mark(mark)`` stores, in the
+calling rank's record, a value every counter the runtime was built with has
+on that rank during the call, under the number the program gives: the counts
+of a part of the run are the difference between the entries at its two ends.
+An entry holds values since the start of the run and nothing is reset; a
+largest-value counter (``MAX``) holds the largest so far, so a difference of
+two such entries means nothing.  An entry carries two instants, one taken
+before the call read any counter and one after it read the last.  A value in
+an entry is the reduction of the rank's per-thread rows, each read once; each
+row's value is one the row had at some instant between the two, a timer that
+is running counted up to the instant it was read (the exceptions are below).
+A reading that overlaps the start of a timer may miss an interval no longer
+than the delay of one store, never the time its thread was off its CPU; one
+that overlaps a stop may count up to its own instant, past the stop's, and no
+later reading returns less.
+A reduction of rows read while threads run is not one cut.
+
+The call acts on the calling rank alone, since only the program's own graph
+says when one of its phases is over on a rank.  To mark a phase on every rank,
+create one EDT on each rank that makes the call once the phase's work is
+complete, and make the next phase depend on those EDTs.  An entry then holds:
+
+- every count made by work that happens before the call, and none of the next
+  phase: creations (``NUM_EDT_CREATE``, ``NUM_DB_CREATE``), acquisitions and
+  their verdict (``NUM_DB_ACQUIRE_*``), which are counted before the body
+  they belong to runs, and ``NUM_EDT_FINISH``, which is counted before an
+  EDT's completion is signalled;
+- not exactly: what the runtime counts after a completion was signalled or on
+  a message's way, which may fall into the next entry.  Among these are the
+  network counters (``BYTES_REMOTE_*``, ``NUM_REMOTE_*``), the invalidation
+  rounds and their acknowledgements, a payload's transfer counters, the
+  held-bytes counters where a round or a hand-back still returns a buffer,
+  ``NUM_EVENT_DESTROY``, counted after the event's fire was delivered, and
+  ``TIME_EDT_SIGNAL`` of the satisfy that made the calling EDT ready.
+
+A call made while other work of the rank is running reads the rows one after
+another, so its entry is not one cut through all of them.  What a value is
+then depends on the counter:
+
+- a counter that only grows (a count, a timer, a largest value) lies between
+  its values at the entry's two instants, except a timer whose thread sat
+  inside a start or a stop of it for longer than the call waits for (one
+  second): its open interval is left out, and the call may wait that long
+  for each such timer;
+- a counter whose rows rise on one thread and fall on another
+  (``BYTES_MEMORY_FOOTPRINT``, ``BYTES_DB_HELD_HOME`` and
+  ``BYTES_DB_HELD_COPY``) is read as the node's ``SUM``, here as in the record
+  and in a ``PERIODIC`` capture: what moved between two threads' reads is
+  counted on one side only, so the sum is not a value of one instant.
+
+The time the rank's threads spent in states that exclude one another, from
+one entry to a later one, is no more than the threads times the span from the
+first instant of the one to the second instant of the other, to within that
+delay of a store, unless the earlier entry left a timer's open interval out,
+which the later one then counts from its start.
+
+The call costs one read of each counter of each thread of the rank and one
+allocation of under a kilobyte, which is kept until the rank writes its record
+at the end of the run, so it belongs at the ends of a program's phases, not in
+a loop.  An entry's values are read before its own memory is
+allocated; that memory is in ``BYTES_MEMORY_FOOTPRINT`` at the entries after
+it.  In a runtime built with no counter the call does nothing and the record
+has no entry.
+
 DataBlock Lifecycle — Bytes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -378,9 +445,12 @@ DataBlock Lifecycle — Bytes
    * - ``BYTES_DB_HELD_COPY``
      - The same of data blocks homed on other ranks, read the same way.
 
+A draw or a return made by a thread that has no counter row is in neither;
+none is made before the record.
+
 The payload a rank holds is the sum of these two, which a reader adds.  The
 record's values are exact once no buffer is being drawn or returned.  A value
-read while threads run (a ``PERIODIC`` capture) is a sum of rows read one
+read while threads run (a ``PERIODIC`` capture, a mark) is a sum of rows read one
 after another, not one cut: a buffer drawn on one thread and returned on
 another between two of the reads is counted on one side only, so such a value
 can be off by the buffers that moved, and one that would be below zero reads
@@ -454,7 +524,10 @@ Memory — Bytes
        control structures, not DB payloads or the registered pool.  A
        thread's own value wraps when another thread frees what it
        allocated, so read it as a node ``SUM``, or as the ``SUM`` over
-       ranks that artsrun's ``c.json`` holds.
+       ranks that artsrun's ``c.json`` holds.  A capture or a mark taken while
+       memory is allocated and freed can show a node sum that wrapped below
+       zero (a value near 2\ :sup:`64`): the rows are not read at one instant.
+       The value once nothing allocates or frees is exact.
 
 Network — Bytes
 ~~~~~~~~~~~~~~~
@@ -870,10 +943,11 @@ Output
 Counter output is written as JSON to the directory specified by
 ``counter_folder`` in ``arts.cfg`` (default: ``./counters``).
 
-File naming depends on the counter level:
-
-- **THREAD** — ``n{node}_t{thread}.json`` (one file per thread).
-- **NODE** — ``n{node}.json`` (one file per node, reduced across threads).
+A rank of a runtime built with any counter writes its node file,
+``n{node}.json``: the metadata below, the ``NODE``-level counters reduced
+across the rank's threads, and the marks the program made.  Each thread of a
+rank whose runtime has a ``THREAD``-level counter also writes
+``n{node}_t{thread}.json`` with those counters.
 
 A rank writes its files once, as its run ends and after its shutdown message,
 if it sends one, on the thread that ended the rank.  Each file is written
@@ -945,6 +1019,21 @@ after its captures began, which need not be 1.  A rank whose ``clock_sync`` is
 ``timeout`` counts from an instant of its own on its own clock, so its epochs
 do not line up with the other ranks'.
 
+A node file whose rank called ``arts_counter_mark`` also holds a ``marks``
+array, one object a call ordered by their first instants: ``mark`` (the
+program's number), ``t_mono_ns`` and ``t_end_mono_ns`` (two instants on the
+rank's monotonic clock, the clock of ``t0_mono_ns``: the first taken before
+the call read any counter, the second after it read the last) and
+``counters``, an object with one value for each counter the runtime was built
+with, reduced over the rank's threads by the counter's method whatever its
+level, each read at some instant between the two.  A call that began after
+the rank's end took the marks is not in the file.  Where the rank has
+captures, an entry's instant *t* falls in the epoch (*t* - ``t0_mono_ns`` +
+``t0_synced_ns`` - ``capture_epoch0_ns``) divided by the capture interval,
+rounded down; a rank whose ``clock_sync`` is ``timeout`` has no
+``t0_synced_ns`` and counts its epochs on its own clock, so there it is (*t* -
+``capture_epoch0_ns``) divided by the interval.
+
 ``artsrun`` writes ``c.json`` beside a cell's rank files after the cell runs
 (``artsrun counters reduce <run_dir>`` rebuilds it).  It reduces each counter
 by the method its rank files record, merges ``PERIODIC`` histories by epoch
@@ -954,4 +1043,11 @@ which each counter is marked ``partial``), the files written before the run id
 existed (``pre_arm``, not reduced), rank 0's ``origin``, whether every rank's
 clock sync was ``rtt`` (``synced``, without which the merged histories mix
 epochs that name different instants) and each rank's ``t0`` offset.  Files of
-two different runs refuse the cell.
+two different runs refuse the cell.  The ranks' ``marks`` are merged into one
+``marks`` array: the *k*-th entry a rank made under a mark is joined with the
+*k*-th of every other rank under that mark (``occurrence`` *k*), each counter
+reduced over those ranks by its method, with the ranks that have the entry
+(``ranks``), each of those ranks' two instants on its own clock
+(``instants``) and ``partial`` when a rank of the run has none; a counter the
+rank files keep at ``THREAD`` level has no method there and is left out, as it
+is of the record's ``counters``.

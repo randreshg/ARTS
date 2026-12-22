@@ -98,6 +98,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     edt_spread_depth
     edt_create_counters
     counter_open_timer
+    counter_mark
     event_scalar_return
     event_payload_policy
     event_chain
@@ -628,13 +629,13 @@ function(arts_counters_periodic out)
     set(${out} ${_any} PARENT_SCOPE)
 endfunction()
 
-# arts_counters_node_level(out) is TRUE when the config captures some counter
-# at NODE level, so every rank writes its n<rank>.json.
-function(arts_counters_node_level out)
+# arts_counters_recorded(out) is TRUE when the config captures some counter,
+# at either level, so every rank writes its n<rank>.json.
+function(arts_counters_recorded out)
     arts_parse_counter_config("${COUNTER_CONFIG_FILE}")
     set(_any FALSE)
     foreach(_c IN LISTS COUNTER_CONFIG_NAMES)
-        if(ENABLE_${_c} AND COUNTER_LEVEL_${_c} EQUAL 1)
+        if(ENABLE_${_c})
             set(_any TRUE)
         endif()
     endforeach()
@@ -1785,6 +1786,115 @@ if(_c)
 endif()
 endif()
 
+# counter_mark: arts_counter_mark at the ends of two phases, each of which
+# creates and acquires a fixed number of things, and from two EDTs that run at
+# once on two workers (tests/ocr/counter_mark.c).  Both of their entries are
+# in the record, and the entries of every thread stand in the order of their
+# first instants.  An entry holds every count
+# made before its call and none made after: the values at phase 1's marks,
+# what phase 2 added by its own, and the pair's creations in both of its
+# entries.  On one rank both marks of a phase are rank 0's entries, in the
+# order they were made.  The mark that spins before its call is that spin
+# later than the entry before it and holds that much more of TIME_EDT_EXEC,
+# which only the timer of its own running body can have added; every entry
+# precedes its rank's end, and its second instant its first; the largest
+# depth is the depth created so far; the bytes held are those of the blocks
+# created or read so far, which a mark sums over the threads' rows as the
+# record does, exactly where nothing is being drawn or returned.  No cell
+# compiles the mark differently; the verdicts it reads here are the same in
+# every cell.  A tree that does not capture all of these counters runs the
+# program for its calls alone.
+if(ARTS_TEST_REFERENCE_TREE)
+arts_counters_captured(_c NUM_EDT_CREATE NUM_DB_CREATE NUM_DB_ACQUIRE_READ
+                       NUM_DB_ACQUIRE_WRITE NUM_DB_ACQUIRE_REMOTE
+                       TIME_EDT_EXEC NUM_EDT_MAX_DEPTH BYTES_DB_HELD_HOME
+                       BYTES_DB_HELD_COPY)
+if(_c)
+    set(_minute 60000000000)
+    set(_spin 50000000..${_minute})
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(counter_mark_1n_20w RECORDS 1
+        RECORD_CHECK record_marks.cmake 0:marks=6
+            0:0:mark=1 0:1:mark=1 0:2:mark=2 0:3:mark=2 0:4:mark=3 0:5:mark=3
+            0:0:NUM_EDT_CREATE=6 0:1-0:NUM_EDT_CREATE=0
+            0:2-1:NUM_EDT_CREATE=5 0:3-2:NUM_EDT_CREATE=0
+            0:4-3:NUM_EDT_CREATE=4 0:5-3:NUM_EDT_CREATE=4
+            0:0:NUM_DB_CREATE=1 0:1:NUM_DB_CREATE=1
+            0:2:NUM_DB_CREATE=4 0:5:NUM_DB_CREATE=4
+            0:0:NUM_DB_ACQUIRE_WRITE=1 0:3:NUM_DB_ACQUIRE_WRITE=4
+            0:0:NUM_DB_ACQUIRE_READ=2 0:1:NUM_DB_ACQUIRE_READ=2
+            0:2:NUM_DB_ACQUIRE_READ=8 0:3:NUM_DB_ACQUIRE_READ=8
+            0:5:NUM_DB_ACQUIRE_REMOTE=0
+            0:0:NUM_EDT_MAX_DEPTH=1 0:3:NUM_EDT_MAX_DEPTH=2
+            0:4:NUM_EDT_MAX_DEPTH=3 0:5:NUM_EDT_MAX_DEPTH=3
+            0:1-0:t_mono_ns=0..${_minute} 0:2-1:t_mono_ns=${_spin}
+            0:3-2:t_mono_ns=0..${_minute} 0:4-3:t_mono_ns=0..${_minute}
+            0:5-4:t_mono_ns=0..${_minute}
+            0:0:before_end=0..${_minute} 0:5:before_end=0..${_minute}
+            0:0:length=0..${_minute} 0:5:length=0..${_minute}
+            0:2-1:TIME_EDT_EXEC=${_spin}
+            0:0:BYTES_DB_HELD_HOME=256
+            0:0:BYTES_DB_HELD_COPY=0
+            0:2:BYTES_DB_HELD_HOME=1024
+            0:5:BYTES_DB_HELD_COPY=0
+        COMMAND counter_mark)
+    arts_test_properties(counter_mark_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION "PASS: counter_mark"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(counter_mark_${_v} RECORDS 2
+            RECORD_CHECK record_marks.cmake 0:marks=4 1:marks=2
+                0:0:mark=1 0:1:mark=2 0:2:mark=3 0:3:mark=3
+                1:0:mark=1 1:1:mark=2
+                0:0:NUM_EDT_CREATE=6 0:1-0:NUM_EDT_CREATE=5
+                0:2-1:NUM_EDT_CREATE=4 0:3-1:NUM_EDT_CREATE=4
+                0:0:NUM_DB_CREATE=1 0:1:NUM_DB_CREATE=4
+                0:0:NUM_DB_ACQUIRE_WRITE=1 0:1:NUM_DB_ACQUIRE_WRITE=4
+                0:0:NUM_DB_ACQUIRE_READ=1 0:1:NUM_DB_ACQUIRE_READ=4
+                0:3:NUM_DB_ACQUIRE_REMOTE=0
+                0:0:NUM_EDT_MAX_DEPTH=1 0:1:NUM_EDT_MAX_DEPTH=2
+                0:3:NUM_EDT_MAX_DEPTH=3
+                0:1-0:t_mono_ns=${_spin} 0:2-1:t_mono_ns=0..${_minute}
+                0:3-2:t_mono_ns=0..${_minute}
+                0:0:before_end=0..${_minute} 0:3:before_end=0..${_minute}
+                0:0:length=0..${_minute} 0:3:length=0..${_minute}
+                0:1-0:TIME_EDT_EXEC=${_spin}
+                0:0:BYTES_DB_HELD_HOME=256
+                0:1:BYTES_DB_HELD_HOME=1024
+                0:3:BYTES_DB_HELD_COPY=0
+                1:0:BYTES_DB_HELD_COPY=256
+                1:0:BYTES_DB_HELD_HOME=0
+                1:1:BYTES_DB_HELD_COPY=1024
+                1:0:NUM_EDT_CREATE=0 1:1:NUM_EDT_CREATE=0
+                1:0:NUM_DB_CREATE=0 1:1:NUM_DB_CREATE=0
+                1:0:NUM_DB_ACQUIRE_READ=1 1:1:NUM_DB_ACQUIRE_READ=4
+                1:0:NUM_DB_ACQUIRE_REMOTE=1 1:1-0:NUM_DB_ACQUIRE_REMOTE=3
+                1:0:NUM_EDT_MAX_DEPTH=0 1:1:NUM_EDT_MAX_DEPTH=0
+                1:1-0:t_mono_ns=0..${_minute} 1:1:before_end=0..${_minute}
+            COMMAND counter_mark)
+        arts_test_properties(counter_mark_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: counter_mark"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_minute)
+    unset(_spin)
+else()
+    register_single_node_test(counter_mark TIMEOUT 30)
+    register_multinode_test(counter_mark TIMEOUT 60 VARIANTS 2n_9w_1p)
+    foreach(_t counter_mark counter_mark_2n_9w_1p)
+        arts_test_properties(${_t} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: counter_mark"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+endif()
+unset(_c)
+endif()
+
 if(ARTS_TEST_REFERENCE_TREE)
 register_single_node_test(stress_edt TIMEOUT 30)
 register_single_node_test(event_scalar_return TIMEOUT 30)
@@ -2010,7 +2120,7 @@ endif()
 # arts_abort's code is the rank's status and the run's: on one rank, and on
 # rank 1 of two, whose peer learns of the end and ends with 0.  Where records
 # exist, each rank's record names its own status.
-arts_counters_node_level(_records)
+arts_counters_recorded(_records)
 if(_records)
     register_single_node_test(term_abort ARGS 0 42 STATUS 42 RECORDS 1
         RECORD_CHECK record_meta.cmake rc@0=42)

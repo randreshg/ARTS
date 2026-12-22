@@ -368,15 +368,24 @@ void arts_counter_timer_end(arts_counter_t *counter);
 uint64_t arts_counter_value(arts_counter_t *counter);
 /* The rank's counter record, on the thread that took its shutdown point,
  * after the capture thread's stop, each value as of the instant it is read (a
- * timer still running counts up to it): n<rank>_t<t>.json for each thread when
- * a THREAD-level counter is compiled in and n<rank>.json when a NODE-level one
- * is, in the folder the rank was published with, each written whole under a
- * temporary name and renamed.  A file that cannot be written prints one WARN
- * and changes no status; with counters compiled out nothing is written. */
+ * timer still running counts up to it): n<rank>.json whenever a counter is
+ * compiled in (the metadata, the NODE-level counters and the marks) and
+ * n<rank>_t<t>.json for each thread when a THREAD-level one is, in the folder
+ * the rank was published with, each written whole under a temporary name and
+ * renamed.  A file that cannot be written prints one WARN and changes no
+ * status; with counters compiled out nothing is written. */
 void arts_counter_record(void);
+/* The lists arts_counter_mark appends to, one a runtime thread: made before
+ * the threads run, each taken by its thread, freed once no thread runs.  They
+ * exist only where a counter is compiled in. */
+void arts_counter_marks_create(unsigned int threads);
+void arts_counter_marks_register(unsigned int thread);
+void arts_counter_marks_destroy(void);
 /* The record's size bound in bytes: 0 when it writes no file, else 4,096
  * plus 160 per enabled counter (and per thread for a THREAD-level one) plus
- * 40 per history entry it writes. */
+ * 40 per history entry it writes plus, for each mark made, 144 and 72 per
+ * enabled counter.  Both calls are the ending thread's; the first of the two
+ * to run takes the marks the record holds. */
 uint64_t arts_counter_record_estimate(void);
 
 /* How this rank's clock relates to the master rank's: RTT where the counter

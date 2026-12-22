@@ -121,6 +121,7 @@ foreach(COUNTER ${COUNTER_TYPES})
     endif()
     file(APPEND ${STAGED_HEADER} "#define ENABLE_${COUNTER} ${ENABLE_${COUNTER}}\n")
 endforeach()
+file(APPEND ${STAGED_HEADER} "\n/* How many counters this build compiles in */\n#define ARTS_COUNTERS_ENABLED ${ENABLED_COUNT}\n")
 
 # Generate counter mode flags for counters
 file(APPEND ${STAGED_HEADER} "\n/* Counter Mode Flags (0=OFF, 1=ONCE, 2=PERIODIC) */\n")

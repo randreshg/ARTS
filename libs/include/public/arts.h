@@ -836,6 +836,66 @@ typedef struct {
 arts_dep_acquire_t arts_edt_dep_acquire(uint32_t slot);
 
 /**
+ * @brief Store this rank's counters, as they stand now, in this rank's
+ * counter record under @p mark.
+ *
+ * Call it from an EDT; a call from a thread that is not one of the runtime's
+ * does nothing.
+ *
+ * A measurement, not a property of the program: the call changes nothing a
+ * program can observe, and in a runtime built with no counter it does
+ * nothing.  Each call adds one entry to the rank's record: @p mark, two
+ * instants, and a value of every counter the runtime was built with, the
+ * first instant taken before any counter is read and the second after the
+ * last.  A value is the reduction of the rank's per-thread rows, each read
+ * once, and each row's value is one the row had at some instant between the
+ * two, a timer that is running counted up to the instant it was read.  A
+ * timer whose thread sat inside a start or a stop of it for longer than the
+ * call waits for (one second) is taken without its open interval, and the
+ * call may wait that long for each such timer.  A reading that overlaps the
+ * start of a timer may also miss an interval no longer than the delay of one
+ * store, never the time its thread was off its CPU; one that overlaps a stop
+ * may count up to its own instant, past the stop's, and no later reading
+ * returns less.
+ *
+ * The entries hold values since the start of the run, so what a part of the
+ * run counted is the difference of the entries at its two ends.  The time a
+ * rank's threads spent in states that exclude one another, from one entry to
+ * a later one, is no more than the number of threads times the span from the
+ * first instant of the one to the second instant of the other, to within that
+ * delay of a store, unless the earlier entry left a timer's open interval
+ * out, which the later one then counts from its start.
+ *
+ * An entry takes under a kilobyte and is kept until the rank writes its
+ * record at the end of the run, so the call belongs at the ends of a
+ * program's phases, not in a loop.
+ *
+ * The call acts on the calling rank alone.  A program that wants a part of
+ * its run on every rank creates, once that part's work is complete, one EDT
+ * on each rank that makes the call, and makes what follows depend on them.
+ * An entry then holds every count made by work that happens before its call
+ * and none of the work that follows: creations, acquisitions with their
+ * local or remote verdict, and completions are counted before the body they
+ * belong to runs or before its completion is signalled.  What the runtime
+ * counts after a completion was signalled or on a message's way may fall
+ * into the next entry, for example: bytes and messages sent and received,
+ * invalidation rounds and their acknowledgements, the time of a payload's
+ * transfer, the destruction of an event after it fired, and the time of the
+ * satisfy that made the calling EDT ready.
+ *
+ * A call made while other work of the rank runs reads the rows one after
+ * another, so its entry is not one cut through all of them.  A counter that
+ * only grows then lies between its values at the entry's two instants; one
+ * whose rows rise on one thread and fall on another (the memory footprint,
+ * the held bytes) is a sum in which what moved between two reads is counted
+ * on one side only.
+ *
+ * @param mark The program's number for this point; the record keeps every
+ *             call, ordered by the entries' first instants.
+ */
+void arts_counter_mark(uint32_t mark);
+
+/**
  * @brief Cancel a freshly-created EDT, removing its GUID from the routing
  * table.
  *

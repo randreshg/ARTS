@@ -372,6 +372,9 @@ void arts_runtime_node_init(struct arts_config_s *config) {
       }
     }
   }
+#if ARTS_COUNTERS_ENABLED
+  arts_counter_marks_create(tc);
+#endif
 
 #ifdef ARTS_USE_GPU
   if (arts_node_info.gpu) {
@@ -562,6 +565,9 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
   }
   arts_free(arts_node_info.capture_arrays);
   arts_free(arts_node_info.live_counters);
+#if ARTS_COUNTERS_ENABLED
+  arts_counter_marks_destroy();
+#endif
 
 #ifdef ARTS_USE_CXL
   /* The arenas stay: peers may still be in the store, and a run's CXL
@@ -751,6 +757,9 @@ void arts_runtime_private_init(struct thread_mask_s *thread,
 
   // Register thread-local counter storage with nodeInfo
   arts_node_info.live_counters[thread->id] = arts_thread_local_counters;
+#if ARTS_COUNTERS_ENABLED
+  arts_counter_marks_register(thread->id);
+#endif
 
   arts_guid_key_generator_init();
   arts_db_names_thread_init();

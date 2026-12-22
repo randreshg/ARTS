@@ -101,6 +101,46 @@ def _reduce_history(method: Reduce, entries: dict[int, dict]) -> list:
             for epoch in sorted(by_epoch)]
 
 
+def _reduce_marks(files: dict[int, dict], methods: dict[str, Reduce],
+                  missing: list[int]) -> list:
+    """The ranks' marks joined: the k-th entry a rank made under a mark with
+    the k-th of every other rank under it, in the order the lowest rank that
+    has one made them.  A joined entry keeps each rank's two instants, which
+    are on that rank's clock and are not reduced.  A counter without a method
+    in the rank files (one kept per thread) is left out, as it is of the
+    record's counters."""
+    joined: dict[tuple[int, int], dict[int, dict]] = {}
+    for rank in sorted(files):
+        seen: dict[int, int] = {}
+        for entry in files[rank].get("marks", []):
+            mark = entry["mark"]
+            k = seen.get(mark, 0)
+            seen[mark] = k + 1
+            joined.setdefault((mark, k), {})[rank] = entry
+    out = []
+    for (mark, k), at in joined.items():
+        counters = {}
+        for name, method in methods.items():
+            values = {r: e["counters"][name] for r, e in at.items()
+                      if name in e.get("counters", {})}
+            if method is Reduce.MASTER:
+                counters[name] = values.get(0)
+            elif values:
+                counters[name] = _combine(method, list(values.values()))
+        out.append({
+            "mark": mark,
+            "occurrence": k,
+            "ranks": sorted(at),
+            "partial": bool(missing) or sorted(at) != sorted(files),
+            # Each rank's two instants, on that rank's own clock.
+            "instants": {str(r): [at[r].get("t_mono_ns"),
+                                  at[r].get("t_end_mono_ns")]
+                         for r in sorted(at)},
+            "counters": counters,
+        })
+    return out
+
+
 def _load(path: Path) -> dict:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -108,7 +148,8 @@ def _load(path: Path) -> dict:
         raise ReduceError(f"{path.name} is unreadable: {exc}") from exc
     if (not isinstance(doc, dict)
             or not isinstance(doc.get("metadata"), dict)
-            or not isinstance(doc.get("counters", {}), dict)):
+            or not isinstance(doc.get("counters", {}), dict)
+            or not isinstance(doc.get("marks", []), list)):
         raise ReduceError(f"{path.name} is not a counter file")
     return doc
 
@@ -161,10 +202,12 @@ def reduce_folder(folder: Path, nodes: int | None = None) -> dict:
         for name in files[r].get("counters", {}):
             names.setdefault(name)
     counters = {}
+    methods: dict[str, Reduce] = {}
     for name in names:
         entries = {r: files[r]["counters"][name] for r in ranks
                    if name in files[r].get("counters", {})}
         method = _method(name, entries)
+        methods[name] = method
         out = {"reduce": method.value,
                "value": _reduce_value(method, entries)}
         if any("captureHistory" in e for e in entries.values()):
@@ -173,7 +216,7 @@ def reduce_folder(folder: Path, nodes: int | None = None) -> dict:
             out["partial"] = True
         counters[name] = out
 
-    return {
+    record = {
         "run": runs[0] if runs else "",
         "ranks": ranks,
         "missing": missing,
@@ -183,6 +226,10 @@ def reduce_folder(folder: Path, nodes: int | None = None) -> dict:
         "t0_offset_ns": offsets,
         "counters": counters,
     }
+    marks = _reduce_marks(files, methods, missing)
+    if marks:
+        record["marks"] = marks
+    return record
 
 
 def write_record(folder: Path, nodes: int | None = None) -> dict:

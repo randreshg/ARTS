@@ -59,7 +59,9 @@ extern "C" {
  * that block's class, on the calling thread's row; the thread that returns the
  * buffer takes it out on its own.  Whoever draws a buffer without naming a
  * cache (a detached buffer, a fresh landing) calls it before the buffer is
- * shared; a buffer drawn for a cache is counted by the draw. */
+ * shared; a buffer drawn for a cache is counted by the draw.  A draw or a
+ * return made by a thread that has no counter row is in no counter; none is
+ * made before the record. */
 static inline void arts_db_buf_held(struct arts_db_buffer_s *b,
                                     arts_guid_t db_guid) {
 #if ARTS_DB_HELD_COUNTED

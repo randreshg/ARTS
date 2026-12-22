@@ -770,6 +770,183 @@ static uint64_t arts_compute_node_reduced_value(unsigned int index) {
   return node_value;
 }
 
+#if ARTS_COUNTERS_ENABLED
+/* One call of arts_counter_mark: the rank's value of every counter compiled
+ * in, reduced over its threads, each row read at some instant from
+ * `t_mono_ns` to `t_end_mono_ns`. */
+struct arts_counter_mark_s {
+  _Atomic(struct arts_counter_mark_s *) next;
+  uint32_t mark;
+  uint64_t t_mono_ns;
+  uint64_t t_end_mono_ns;
+  uint64_t values[NUM_COUNTER_TYPES];
+};
+
+/* One runtime thread's marks, in the order it made them, which is that of
+ * their first instants.  The thread alone appends, and publishes an entry,
+ * complete, by the release store of the link to it; the ending thread's
+ * acquire load of that link is what reads it, so calling threads share no
+ * word.  No entry is freed while its thread runs. */
+struct arts_counter_marks_s {
+  _Atomic(struct arts_counter_mark_s *) first;
+  struct arts_counter_mark_s *last; /* the thread's alone */
+  /* The ending thread's alone: the entries its record holds. */
+  uint64_t taken;
+};
+
+/* The calling thread's list; NULL on a thread that is no runtime thread. */
+static ARTS_THREAD_LOCAL_IE struct arts_counter_marks_s *tl_marks;
+
+/* The lists, by thread id: made before the threads run. */
+static struct arts_counter_marks_s **mark_lists;
+static unsigned int mark_list_count;
+
+/* The ending thread's: whether it has taken the marks, and how many. */
+static bool marks_were_taken;
+static uint64_t marks_taken_count;
+
+void arts_counter_marks_create(unsigned int threads) {
+  mark_lists =
+      (struct arts_counter_marks_s **)arts_calloc(threads, sizeof(*mark_lists));
+  for (unsigned int t = 0; t < threads; t++) {
+    /* A line to itself: each is written by its own thread. */
+    mark_lists[t] = (struct arts_counter_marks_s *)arts_calloc_aligned(
+        1, sizeof(struct arts_counter_marks_s), ARTS_CACHE_LINE_SIZE);
+  }
+  mark_list_count = threads;
+}
+
+void arts_counter_marks_register(unsigned int thread) {
+  tl_marks = mark_lists[thread];
+}
+
+void arts_counter_marks_destroy(void) {
+  for (unsigned int t = 0; t < mark_list_count; t++) {
+    struct arts_counter_mark_s *m =
+        atomic_load_explicit(&mark_lists[t]->first, memory_order_acquire);
+    while (m != NULL) {
+      struct arts_counter_mark_s *next =
+          atomic_load_explicit(&m->next, memory_order_acquire);
+      arts_free(m);
+      m = next;
+    }
+    arts_free(mark_lists[t]);
+  }
+  arts_free(mark_lists);
+  mark_lists = NULL;
+  mark_list_count = 0;
+}
+
+/* Only for a node published ready: the acquire of that flag is the edge by
+ * which the ending thread sees the lists whole, and no entry exists before it,
+ * since arts_counter_mark tests the same flag.
+ *
+ * Counts, once, each thread's entries published by now: the record holds those
+ * and no later one, so what it is sized for is what it writes, while threads
+ * may still be calling. */
+static uint64_t arts_counter_take_marks(void) {
+  if (marks_were_taken) {
+    return marks_taken_count;
+  }
+  marks_were_taken = true;
+  for (unsigned int t = 0; t < mark_list_count; t++) {
+    struct arts_counter_marks_s *list = mark_lists[t];
+    for (struct arts_counter_mark_s *m =
+             atomic_load_explicit(&list->first, memory_order_acquire);
+         m != NULL; m = atomic_load_explicit(&m->next, memory_order_acquire)) {
+      list->taken++;
+      marks_taken_count++;
+    }
+  }
+  return marks_taken_count;
+}
+#endif
+
+void arts_counter_mark(uint32_t mark) {
+#if ARTS_COUNTERS_ENABLED
+  struct arts_counter_marks_s *list = tl_marks;
+  if (list == NULL || !arts_exit_node_ready()) {
+    return; /* no runtime thread, or no counter row exists yet */
+  }
+  /* The values are read before the entry is allocated, so the entry's own
+   * memory is in none of them. */
+  uint64_t values[NUM_COUNTER_TYPES];
+  uint64_t now = arts_get_time_stamp();
+  for (unsigned int i = 0; i < NUM_COUNTER_TYPES; i++) {
+    values[i] = arts_counter_mode_array[i] != ARTS_COUNTER_MODE_OFF
+                    ? arts_compute_node_reduced_value(i)
+                    : 0;
+  }
+  /* Taken after the last read: every value was read between the two. */
+  uint64_t end = arts_get_time_stamp();
+  struct arts_counter_mark_s *m =
+      (struct arts_counter_mark_s *)arts_malloc(sizeof(*m));
+  m->mark = mark;
+  m->t_mono_ns = now;
+  m->t_end_mono_ns = end;
+  memcpy(m->values, values, sizeof(values));
+  atomic_init(&m->next, NULL);
+  if (list->last != NULL) {
+    atomic_store_explicit(&list->last->next, m, memory_order_release);
+  } else {
+    atomic_store_explicit(&list->first, m, memory_order_release);
+  }
+  list->last = m;
+#else
+  (void)mark;
+#endif
+}
+
+#if ARTS_COUNTERS_ENABLED
+/* Writes the marks taken, merged over the threads by their first instant;
+ * entries of one instant in thread order. */
+static void arts_counter_write_marks(arts_json_writer_t *writer) {
+  uint64_t total = arts_counter_take_marks();
+  if (total == 0) {
+    return;
+  }
+  const unsigned int tc = mark_list_count;
+  struct arts_counter_mark_s **at =
+      (struct arts_counter_mark_s **)arts_calloc(tc, sizeof(*at));
+  uint64_t *left = (uint64_t *)arts_calloc(tc, sizeof(*left));
+  for (unsigned int t = 0; t < tc; t++) {
+    struct arts_counter_marks_s *list = mark_lists[t];
+    at[t] = atomic_load_explicit(&list->first, memory_order_acquire);
+    left[t] = list->taken;
+  }
+  arts_json_writer_begin_array(writer, "marks");
+  while (total-- > 0) {
+    unsigned int from = tc;
+    for (unsigned int t = 0; t < tc; t++) {
+      if (left[t] > 0 &&
+          (from == tc || at[t]->t_mono_ns < at[from]->t_mono_ns)) {
+        from = t;
+      }
+    }
+    struct arts_counter_mark_s *m = at[from];
+    if (--left[from] > 0) {
+      at[from] = atomic_load_explicit(&m->next, memory_order_acquire);
+    }
+    arts_json_writer_begin_object(writer, NULL);
+    arts_json_writer_write_u_int64(writer, "mark", m->mark);
+    arts_json_writer_write_u_int64(writer, "t_mono_ns", m->t_mono_ns);
+    arts_json_writer_write_u_int64(writer, "t_end_mono_ns", m->t_end_mono_ns);
+    arts_json_writer_begin_object(writer, "counters");
+    for (unsigned int i = 0; i < NUM_COUNTER_TYPES; i++) {
+      if (arts_counter_mode_array[i] != ARTS_COUNTER_MODE_OFF) {
+        arts_json_writer_write_u_int64(writer, arts_counter_names[i],
+                                       m->values[i]);
+      }
+    }
+    arts_json_writer_end_object(writer);
+    arts_json_writer_end_object(writer);
+  }
+  arts_json_writer_end_array(writer);
+  arts_free(left);
+  arts_free(at);
+}
+#endif
+
 // Helper function to compute node-level reduced captures for PERIODIC mode
 // Returns arrays of epochs and values, sets count. Caller must free both.
 static void arts_compute_node_reduced_captures(unsigned int counter_index,
@@ -1013,6 +1190,12 @@ static void arts_counter_write_node(const char *output_folder,
 
   arts_json_writer_end_object(&writer);
 
+#if ARTS_COUNTERS_ENABLED
+  if (ready) {
+    arts_counter_write_marks(&writer);
+  }
+#endif
+
   arts_close_counter_file(&writer, &file);
 }
 
@@ -1027,17 +1210,16 @@ void arts_counter_record(void) {
       arts_counter_write_thread(folder, arts_global_rank_id, t);
     }
   }
-  if (arts_counters_at_level(ARTS_COUNTER_LEVEL_NODE)) {
+  /* The node file is the rank's record whatever the levels of its counters:
+   * the metadata, the NODE-level counters and the marks. */
+  if (ARTS_COUNTERS_ENABLED) {
     arts_counter_write_node(folder, arts_global_rank_id, ready);
   }
 }
 
 uint64_t arts_counter_record_estimate(void) {
   bool ready = arts_exit_node_ready();
-  bool thread_files =
-      arts_counters_at_level(ARTS_COUNTER_LEVEL_THREAD) && ready;
-  if (arts_exit_counter_folder()[0] == '\0' ||
-      (!thread_files && !arts_counters_at_level(ARTS_COUNTER_LEVEL_NODE))) {
+  if (arts_exit_counter_folder()[0] == '\0' || !ARTS_COUNTERS_ENABLED) {
     return 0;
   }
   uint64_t tc = ready ? arts_node_info.total_thread_count : 0;
@@ -1065,6 +1247,13 @@ uint64_t arts_counter_record_estimate(void) {
     }
     bytes += 40 * entries;
   }
+#if ARTS_COUNTERS_ENABLED
+  /* A mark writes one line a counter compiled in. */
+  if (ready) {
+    bytes += (144 + 72 * (uint64_t)ARTS_COUNTERS_ENABLED) *
+             arts_counter_take_marks();
+  }
+#endif
   return bytes;
 }
 

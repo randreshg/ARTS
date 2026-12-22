@@ -524,6 +524,19 @@ true`: a SUM over fewer ranks is not the run's total. A MASTER counter is
 a file whose name and stated rank disagree refuse the cell (no `c.json`; a
 stale one is removed); a campaign reports it and goes on.
 
+A program that calls `arts_counter_mark(mark)` adds a `marks` array to its
+rank's file, one entry a call with two instants and the rank's counter values
+read between them
+(values since the start of the run: a part of the run is a difference of two
+entries). `c.json` then carries a `marks` array too: the k-th entry each rank
+made under a mark is joined into one entry with `mark`, `occurrence` (k),
+`ranks` (those that have it), `partial` (a rank of the run has none, or is
+missing), `instants` (each of those ranks' two instants, `t_mono_ns` and
+`t_end_mono_ns`, on that rank's own clock) and `counters`, each reduced over
+those ranks by its method. A
+counter the rank files keep at THREAD level is left out of a joined entry, as
+it is of `counters`.
+
 **Counter selection is a build-time decision.** The set is parsed at configure
 time into `Preamble.h`, whose indices are compiled into every file that
 touches a counter, so switching sets means a reconfigure and a full rebuild.

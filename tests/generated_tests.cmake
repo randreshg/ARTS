@@ -1187,6 +1187,29 @@ add_arts_test(dep_alias_classify)
 register_pure_unit_test(dep_alias_classify TIMEOUT 30)
 set_tests_properties(dep_alias_classify PROPERTIES PASS_REGULAR_EXPRESSION "PASS dep_alias_classify")
 
+# A rank ended before its node is ready writes its record without marks: rank
+# 1 stalls before its runtime's threads exist and the others wait for it in
+# the address exchange, inside the node's setup, when the spawner is
+# signalled.  Every rank ends with 143.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
+    arts_counters_recorded(_records)
+    if(_records)
+        add_arts_test(startup_end_record SOURCE counter_mark)
+        arts_test_cfg(_cfg 4n_4w_1p)
+        # No RECORDS: a rank that never learned the run's id names none.
+        arts_add_multinode_test(startup_end_record_3n
+            RECORD_CHECK record_marks.cmake 0:marks=0 1:marks=0 2:marks=0
+            COMMAND ${ARTS_SPAWNER_DRIVER} --want 143 --on launch
+                --signal CONT --target spawner --then TERM:spawner:5000
+                -- $<TARGET_FILE:startup_end_record>)
+        arts_test_properties(startup_end_record_3n PROPERTIES
+            LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:stall:fabric"
+            ARTS_RANK_STATUSES 143)
+    endif()
+    unset(_records)
+endif()
+
 # --- runtime startup/shutdown/threads/signals ---
 # A verdict recorded by a task on the last rank is the exit status arts_rt
 # returns, through the program's arts_app_exit_status.  The shared-library
@@ -1388,9 +1411,9 @@ else()
 endif()
 
 # --- the rank's end (arts_exit) ---
-# Records exist where some counter is captured at NODE level; a test that
-# reads one registers only there.
-arts_counters_node_level(_records)
+# Records exist where some counter is captured; a test that reads one
+# registers only there.
+arts_counters_recorded(_records)
 
 # Every rank ends the run at once: each takes its own shutdown point or learns
 # of another's first, every rank ends with 0, and rank 0 prints one marker.
@@ -1879,10 +1902,10 @@ endif()
 # 1's the first; artsrun's reducer reads the folder as one run after the
 # first and exits with status 2 and "mixed run ids" after the second.  The
 # reducer imports the standard library alone and runs isolated (-I).
-# Registered where some counter is captured at NODE level and Python 3.11 or
-# later is found.
+# Registered where some counter is captured and Python 3.11 or later is
+# found.
 if(ARTS_TEST_REFERENCE_TREE)
-    arts_counters_node_level(_n)
+    arts_counters_recorded(_n)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(_n AND Python3_Interpreter_FOUND AND
        NOT Python3_VERSION VERSION_LESS 3.11)
