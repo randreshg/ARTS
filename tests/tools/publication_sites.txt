@@ -4,7 +4,9 @@
 #
 # <cells>: comma-separated VALIDITY.RETENTION.READ_SOURCE patterns (fnmatch), or
 # "reference" for code no cell compiles differently: the reference tree checks
-# those rows, and they name their functions' accesses in every tree.  <kind>:
+# those rows, and they name their functions' accesses in every tree.  A
+# pattern followed by "!<macro>" applies only where the runtime's units are not
+# compiled with -D<macro>: the row's code is compiled out there.  <kind>:
 # load, store, rmw (any read-modify-write, a compare-exchange included), init
 # (an atomic_init; markers only), call, or addr, sink and ref (below).
 # <object>: the last member or identifier of the access's first argument; for
@@ -599,14 +601,14 @@ reference  arts_db_lease_of          rmw    lease_root  1/1  release/acquire
 reference  arts_db_lease_of          load   lease_root  1/1  acquire
 reference  arts_db_lease_of          rmw    leases      1/1  release/acquire
 reference  arts_db_lease_of          load   leases      1/1  acquire
-# The refill counts of a class: installed by its first non-empty batch take
+# The refill counts of a class, kept where assertions are compiled (a Debug
+# build): installed by its first non-empty batch take
 # as the lease's pointers are; the counts themselves, and share_in, are
 # relaxed RMWs of values no access orders (not registered).
-reference  names_refill_counts       rmw    refill_out  1/1  release/acquire
-reference  names_refill_counts       load   refill_out  1/1  acquire
-reference  arts_db_names_arrive      load   refill_out  1/1  acquire
-reference  names_refilled            load   refill_out  1/1  acquire
-reference  arts_db_names_exhausted   load   refill_out  1/1  acquire
+reference!NDEBUG  names_refill_counts       rmw    refill_out  1/1  release/acquire
+reference!NDEBUG  names_refill_counts       load   refill_out  1/1  acquire
+reference!NDEBUG  arts_db_names_arrive      load   refill_out  1/1  acquire
+reference!NDEBUG  names_refilled            load   refill_out  1/1  acquire
 # A waiting take's node is published by its push (mpsc.h: the head's acq_rel
 # exchange, then the previous node's release link store), which the take
 # calls at once after its registering compare-exchange.

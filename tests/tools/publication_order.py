@@ -174,14 +174,33 @@ class Row:
     def want(self):
         return (self.succ or "-") + (f"/{self.fail}" if self.fail else "")
 
-    def matches(self, cell, reference):
+    def matches(self, cell, reference, defined):
         for pat in self.cells:
+            pat, _, macro = pat.partition("!")
+            if macro and macro in defined:
+                continue
             if pat == "reference":
                 if reference:
                     return True
             elif fnmatch.fnmatchcase(cell, pat):
                 return True
         return False
+
+
+def unit_macros(flags):
+    """The macros a unit's -D and -U options leave defined, in their order."""
+    macros, i = set(), 0
+    while i < len(flags):
+        opt, name = flags[i][:2], flags[i][2:]
+        if opt in ("-D", "-U") and not name and i + 1 < len(flags):
+            i += 1
+            name = flags[i]
+        if opt == "-D":
+            macros.add(name.partition("=")[0])
+        elif opt == "-U":
+            macros.discard(name)
+        i += 1
+    return macros
 
 
 def read_register(path):
@@ -1032,17 +1051,6 @@ def main():
         fail(b)
     if bad:
         return 1
-    # Rows checked here; rows that also cover an access (a reference row
-    # covers its protocol-independent function in every tree).
-    live = [r for r in rows if r.matches(a.cell, a.reference)]
-    cover = [r for r in rows if r.matches(a.cell, True)]
-    if not live and not a.list:
-        fail(f"no register row applies to cell {a.cell}")
-        return 1
-    call_funcs = set(a.list.split(",")) if a.list else {r.func for r in live if r.kind == "call"}
-    objects = {r.obj for r in cover if r.kind in ("load", "store", "rmw") and not r.marker} \
-        | {r.obj for r in cover if r.kind == "sink"}
-
     dbpath = os.path.join(a.build_dir, "compile_commands.json")
     if not os.path.exists(dbpath):
         fail(f"no {dbpath}")
@@ -1062,6 +1070,19 @@ def main():
     if not units:
         fail("the compile database names no runtime unit")
         return 1
+
+    # The macros every runtime unit is compiled with.
+    defined = set.intersection(*(unit_macros(flags) for _, _, flags in units))
+    # Rows checked here; rows that also cover an access (a reference row
+    # covers its protocol-independent function in every tree).
+    live = [r for r in rows if r.matches(a.cell, a.reference, defined)]
+    cover = [r for r in rows if r.matches(a.cell, True, defined)]
+    if not live and not a.list:
+        fail(f"no register row applies to cell {a.cell}")
+        return 1
+    call_funcs = set(a.list.split(",")) if a.list else {r.func for r in live if r.kind == "call"}
+    objects = {r.obj for r in cover if r.kind in ("load", "store", "rmw") and not r.marker} \
+        | {r.obj for r in cover if r.kind == "sink"}
 
     def run(cmd, d):
         r = subprocess.run(cmd, cwd=d, capture_output=True)

@@ -273,8 +273,8 @@ uint32_t arts_db_names_debug_refill_out(unsigned int cls, unsigned int rank);
 
 /** Ends the run (status 1, origin RUNTIME_ERROR) naming class @p cls as
  *  having no free name on this rank, for a create on rank @p rank in EDT
- *  @p edt (NULL_GUID: not yet known), with how the class's names are spent
- *  and who holds them: the counts read while other threads run, a snapshot.
+ *  @p edt (NULL_GUID: not yet known), with how many of the class's names are
+ *  free here: a count read while other threads run, a snapshot.
  *  Called where a create needs a name and the class has none: this rank's
  *  own create, or a refill a create of another rank waits on. */
 #ifdef __cplusplus
@@ -327,6 +327,15 @@ struct arts_db_names_shape_s {
 /** Class @p cls's geometry. */
 void arts_db_names_shape(unsigned int cls, struct arts_db_names_shape_s *out);
 
+/* Whether a home counts the names it handed to other ranks and awaits a
+ * create of: what a Debug build checks an arriving name and its census
+ * against. */
+#ifdef NDEBUG
+#define ARTS_DB_NAMES_LEASES 0
+#else
+#define ARTS_DB_NAMES_LEASES 1
+#endif
+
 /** Class @p cls's accounting at a quiescent point. */
 struct arts_db_names_census_s {
   uint64_t next;      /* the frontier */
@@ -335,7 +344,9 @@ struct arts_db_names_census_s {
   uint64_t entries;   /* D: the depot entries' counts */
   uint64_t bits;      /* B: the bits set in the bitmap */
   uint64_t magazines; /* names in the registered threads' magazines */
-  uint64_t leased;    /* handed out to other ranks and not yet created */
+#if ARTS_DB_NAMES_LEASES
+  uint64_t leased; /* handed out to other ranks and not yet created */
+#endif
 #ifdef ARTS_DEBUG_DB_NAME_QUARANTINE
   uint64_t issued; /* the bits set in the class's issued bitmap */
   uint64_t rings;  /* names in the registered threads' rings */

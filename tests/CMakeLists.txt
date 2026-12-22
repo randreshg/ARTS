@@ -1572,7 +1572,7 @@ if(ARTS_TEST_REFERENCE_TREE)
     register_single_node_test(db_name_class_full STATUS 1 TIMEOUT 60)
     set_tests_properties(db_name_class_full PROPERTIES
         PASS_REGULAR_EXPRESSION
-        "arts_db_create: no name of size class 1022 \\(blocks of 4191888080897\\.\\.4260607557632 bytes, stride 4260607557632\\) is free on rank 0.*for a create on rank 0 in EDT [0-9]+: the class has 1 names on rank 0..*1 in use or held by rank 0's threads.*0 handed out and not yet created: 0 of the shares by rule never begun.*share per rank k_c = 0 \\(F = [0-9]+, R = 1\\)"
+        "arts_db_create: no name of size class 1022 \\(blocks of 4191888080897\\.\\.4260607557632 bytes, stride 4260607557632\\) is free on rank 0.*for a create on rank 0 in EDT [0-9]+: the class has 1 names on rank 0..*0 free on rank 0, 1 in use.*, or leased to other ranks.*share per rank k_c = 0 \\(F = [0-9]+, R = 1\\)"
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endif()
 
@@ -5365,14 +5365,13 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_SANITIZER STREQUAL "OFF")
     set(_ce_err "\\[0:[0-9]+\\] [^\n]*arts_db_create: no name of size class")
     set(_ce_4g "704 \\(blocks of 4227858433\\.\\.4294967296 bytes, stride 4294967296\\) is free on rank 0")
     set(_ce_1t "960 \\(blocks of 1082331758593\\.\\.1099511627776 bytes, stride 1099511627776\\) is free on rank 0")
-    set(_ce_none "0 handed out and not yet created: 0 of the shares by rule never begun,[^\n]*\n[^\n]*0 by refills \\(\\).")
-    set(_ce_tail "\n[^\n]*\n  ")
+    set(_ce_tail ", or leased to other ranks \\([^\n]*\n[^\n]*\n[^\n]*.\n  share per rank k_c =")
     set(_ce_pass_tib
-        "\\[1\\] db_name_class_exhausted tib: 3 creates returned, every block installed at its home.*${_ce_err} ${_ce_1t}\n  for a create on rank 1 in EDT [0-9]+: the class has 3 names on rank 0.\n  3 in use or held by rank 0's threads( \\(issued: 3\\))? \\(installed blocks[^\n]*${_ce_tail}${_ce_none}\n  share per rank k_c = 0 \\(F = 64, R = 2\\), batch B = 1024")
+        "\\[1\\] db_name_class_exhausted tib: 3 creates returned, every block installed at its home.*${_ce_err} ${_ce_1t}\n  for a create on rank 1 in EDT [0-9]+: the class has 3 names on rank 0.\n  0 free on rank 0, 3 in use( \\(issued: 3\\))?${_ce_tail} 0 \\(F = 64, R = 2\\), batch B = 1024")
     set(_ce_pass_spec
-        "\\[1\\] db_name_class_exhausted spec: 1023 creates returned, every block installed at its home.*${_ce_err} ${_ce_4g}\n  for a create on rank 1 in EDT [0-9]+: the class has 1023 names on rank 0.\n  1023 in use or held by rank 0's threads( \\(issued: 1023\\))? \\(installed blocks[^\n]*${_ce_tail}${_ce_none}\n  share per rank k_c = 7 \\(F = 64, R = 2\\), batch B = 1024")
+        "\\[1\\] db_name_class_exhausted spec: 1023 creates returned, every block installed at its home.*${_ce_err} ${_ce_4g}\n  for a create on rank 1 in EDT [0-9]+: the class has 1023 names on rank 0.\n  0 free on rank 0, 1023 in use( \\(issued: 1023\\))?${_ce_tail} 7 \\(F = 64, R = 2\\), batch B = 1024")
     set(_ce_pass_home
-        "\\[0\\] db_name_class_exhausted home: 1016 creates returned, every block installed at its home.*${_ce_err} ${_ce_4g}\n  for a create on rank 0 in EDT [0-9]+: the class has 1023 names on rank 0.\n  1016 in use or held by rank 0's threads( \\(issued: 1016\\))? \\(installed blocks[^\n]*${_ce_tail}7 handed out and not yet created: 7 of the shares by rule never begun,[^\n]*\n[^\n]*0 by refills \\(\\).\n  share per rank k_c = 7 \\(F = 64, R = 2\\), batch B = 1024")
+        "\\[0\\] db_name_class_exhausted home: 1016 creates returned, every block installed at its home.*${_ce_err} ${_ce_4g}\n  for a create on rank 0 in EDT [0-9]+: the class has 1023 names on rank 0.\n  0 free on rank 0, 1023 in use( \\(issued: 1016\\))?${_ce_tail} 7 \\(F = 64, R = 2\\), batch B = 1024")
     arts_test_cfg(_cfg 2n_9w_1p)
     foreach(_m tib spec home)
         arts_add_multinode_test(db_name_class_exhausted_${_m}_2n_9w_1p STATUS 1
@@ -5387,7 +5386,6 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_SANITIZER STREQUAL "OFF")
     unset(_ce_err)
     unset(_ce_4g)
     unset(_ce_1t)
-    unset(_ce_none)
     unset(_ce_tail)
     unset(_ce_pass_tib)
     unset(_ce_pass_spec)
