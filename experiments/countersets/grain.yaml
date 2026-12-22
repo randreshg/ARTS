@@ -1,6 +1,8 @@
 name: grain
 description: time inside EDT bodies, summed over the node; over NUM_EDT_FINISH
-  of the same program it is the task grain
+  of the same program it is the task grain (the time also holds the bodies
+  still running when the record is written, the one that ends the run among
+  them, which NUM_EDT_FINISH does not count)
 capture_interval: 250
 counters:
   TIME_EDT_EXEC:

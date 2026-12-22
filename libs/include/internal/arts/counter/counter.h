@@ -288,13 +288,18 @@ typedef enum arts_counter_level_t {
   ARTS_COUNTER_LEVEL_NODE = 1,   // Per-node output (reduce across threads)
 } arts_counter_level_t;
 
-/* A thread's counter.  The owning thread updates it, and the periodic
- * capture thread reads it and folds a running timer's elapsed time into
- * `count` (moving `start` forward); both are statistics, so every access is
- * relaxed and carries only its own value. */
+/* A thread's counter.  A timer's `start` and `count` have one writer, its
+ * thread, which writes them between an odd `seq` and the next even one.  Any
+ * thread reads the value with arts_counter_value.  `seen` is the readers'
+ * word: the largest value one of them returned for the timer while it ran.
+ * Only readers write it, it only rises, every reading returns at least it,
+ * and no start or stop loads it.  A count that is no timer's is added
+ * to with no `seq` and carries only its own value. */
 typedef struct {
   _Atomic(uint64_t) count;
   _Atomic(uint64_t) start; /* 0 = timer stopped, else its start stamp */
+  _Atomic(uint64_t) seq;
+  _Atomic(uint64_t) seen;
 } arts_counter_t;
 
 // Captured counter value with epoch information for PERIODIC mode.
@@ -344,9 +349,20 @@ void arts_counter_decrement_by(arts_counter_t *counter, uint64_t num);
 void arts_counter_raise_to(arts_counter_t *counter, uint64_t value);
 void arts_counter_timer_start(arts_counter_t *counter);
 void arts_counter_timer_end(arts_counter_t *counter);
+/* The counter's value, from any thread: its count and, for a timer its thread
+ * has running, the time from its start to an instant inside the call as well;
+ * or the largest value a call returned for the timer before, if that is more.
+ * A call that happens after another so returns no less than it did, while the
+ * counter is only added to.  A call that has found no state of the timer
+ * between two moves for ARTS_COUNTER_READ_WAIT_NS stops looking and leaves the
+ * open interval out: the timer's thread ended or lost its CPU inside a move,
+ * or the caller itself did not run. */
+#define ARTS_COUNTER_READ_WAIT_NS 1000000000ull
+uint64_t arts_counter_value(arts_counter_t *counter);
 /* The rank's counter record, on the thread that took its shutdown point,
- * after the capture thread's stop: n<rank>_t<t>.json for each thread when a
- * THREAD-level counter is compiled in and n<rank>.json when a NODE-level one
+ * after the capture thread's stop, each value as of the instant it is read (a
+ * timer still running counts up to it): n<rank>_t<t>.json for each thread when
+ * a THREAD-level counter is compiled in and n<rank>.json when a NODE-level one
  * is, in the folder the rank was published with, each written whole under a
  * temporary name and renamed.  A file that cannot be written prints one WARN
  * and changes no status; with counters compiled out nothing is written. */

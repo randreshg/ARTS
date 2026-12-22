@@ -102,7 +102,8 @@ EDT Lifecycle — Time
    * - ``TIME_EDT_EXEC``
      - Wall time inside EDT bodies, summed over a rank's threads.  It
        includes every runtime call the body makes, not the DB acquires
-       before the body or the releases after it.
+       before the body or the releases after it.  A body still running when
+       the value is read is counted up to then.
    * - ``TIME_EDT_CREATE``
      - Wall time of ``arts_edt_create()`` on the creating thread:
        placement, allocation, GUID, task-group join, and either the ship
@@ -824,11 +825,16 @@ if it sends one, on the thread that ended the rank.  Each file is written
 under a ``.tmp`` name and renamed, so a reader never meets a partial file; a
 write that fails prints one warning and changes no status.  The files hold the
 counts at that moment.  An EDT's own ``NUM_EDT_FINISH`` is counted after its
-body returns, so an EDT still running then is not counted.  The end is bounded
-by a watchdog (see :doc:`arts_cfg`, "Ending a Run"); a rank still writing when
-it fires ends with its own status and the files are lost, and the watchdog's
-line says so.  A rank that ends before it has a node state writes its node
-file with the metadata and no counter value.
+body returns, so an EDT still running then is not counted.  A timer still
+running then is counted up to that moment: ``TIME_EDT_EXEC`` holds the time so
+far of every body still running, the body that ended the run among them,
+whose timer runs on past the rank's shutdown point until the file is written.
+A periodic capture reads a counter the same way, so a ``PERIODIC`` counter's
+history and a ``ONCE`` counter's value count the same things.
+The end is bounded by a watchdog (see :doc:`arts_cfg`, "Ending a Run"); a rank
+still writing when it fires ends with its own status and the files are lost,
+and the watchdog's line says so.  A rank that ends before it has a node state
+writes its node file with the metadata and no counter value.
 
 The runtime does not reduce across ranks: ``artsrun`` reduces a run's
 ``n{node}.json`` files into one ``c.json`` (``tools/artsrun/README.md``).

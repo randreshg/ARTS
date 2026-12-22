@@ -1726,6 +1726,21 @@ add_arts_test(counter_timer_balance)
 register_single_node_test(counter_timer_balance TIMEOUT 30)
 set_tests_properties(counter_timer_balance PROPERTIES PASS_REGULAR_EXPRESSION "PASS counter_timer_balance")
 
+# A timer read by three threads while its thread starts and stops it: no value
+# is smaller than one read before, by any of them, nor than what the owner had
+# measured when the reading began, and none exceeds the time elapsed; a stop
+# and a start between a reading's two loads lose no interval; a stop that
+# counts less than was read makes no value smaller; and a counter left inside a
+# move is read in bounded time.  No cell and no
+# counter configuration compiles the timer differently.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(counter_timer_readers)
+    register_single_node_test(counter_timer_readers TIMEOUT 60)
+    set_tests_properties(counter_timer_readers PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS counter_timer_readers"
+        FAIL_REGULAR_EXPRESSION "FAIL counter_timer_readers")
+endif()
+
 # --- public-API surface ---
 # An argument vector packed into parameters reads back the same on the last
 # rank, and every malformed block is refused without a read past it.

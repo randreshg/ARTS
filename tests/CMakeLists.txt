@@ -96,6 +96,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     stress_edt
     edt_spread_depth
     edt_create_counters
+    counter_open_timer
     event_scalar_return
     event_payload_policy
     event_chain
@@ -1579,6 +1580,41 @@ if(_c)
         LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
         ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=1")
     unset(_tree)
+endif()
+endif()
+
+# A timer still running when a rank writes its record counts up to that
+# moment.  The body that ends the run spins and never returns, so the record of
+# its rank holds its spin only from its running timer.  With a runner, the body
+# that created the ender spins on the last rank from before the ender existed
+# until after its rank writes, or returns first: either way its rank's record
+# holds at least the ender's spin from it, by the order of the program alone.
+# No cell compiles the counters differently.
+if(ARTS_TEST_REFERENCE_TREE)
+arts_counters_captured(_c TIME_EDT_EXEC)
+if(_c)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(counter_open_timer_end_1n_20w RECORDS 1
+        RECORD_CHECK record_values.cmake
+            0:TIME_EDT_EXEC=150000000..60000000000
+        COMMAND counter_open_timer 0)
+    arts_add_test(counter_open_timer_runner_1n_20w RECORDS 1
+        RECORD_CHECK record_values.cmake
+            0:TIME_EDT_EXEC=300000000..60000000000
+        COMMAND counter_open_timer 1)
+    arts_test_properties(counter_open_timer_end_1n_20w
+        counter_open_timer_runner_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+    arts_test_cfg(_cfg 2n_9w_1p)
+    arts_add_multinode_test(counter_open_timer_runner_2n_9w_1p RECORDS 2
+        RECORD_CHECK record_values.cmake
+            0:TIME_EDT_EXEC=150000000..60000000000
+            1:TIME_EDT_EXEC=150000000..60000000000
+        COMMAND counter_open_timer 1)
+    arts_test_properties(counter_open_timer_runner_2n_9w_1p PROPERTIES
+        LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}")
 endif()
 endif()
 

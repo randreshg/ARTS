@@ -128,20 +128,53 @@ static inline uint64_t arts_get_synced_time_stamp(void) {
   return (uint64_t)((int64_t)arts_get_time_stamp() - offset);
 }
 
-static uint64_t arts_counter_capture_counter(arts_counter_t *counter) {
-  uint64_t expected =
-      atomic_load_explicit(&counter->start, memory_order_relaxed);
-  while (expected) {
-    uint64_t start = arts_get_time_stamp();
-    if (atomic_compare_exchange_strong_explicit(&counter->start, &expected,
-                                                start, memory_order_relaxed,
-                                                memory_order_relaxed)) {
-      atomic_fetch_add_explicit(&counter->count, start - expected,
-                                memory_order_relaxed);
-      expected = 0;
+/* A state of the timer is kept when the two loads of `seq` return one even
+ * value: `count` and `start` were then read from no later move, and belong
+ * to one state.  The owner's stores of `start`, `count` and the even `seq`
+ * are release and the loads here acquire: a load that reads a store of some
+ * move is ordered after that move's odd `seq`, so the second load of `seq`,
+ * which follows it, cannot return the even value from before the move; and
+ * the state read is no older than the `seq` read.
+ *
+ * The state alone does not keep a later value from being smaller: a stop
+ * whose clock was read before this reading's adds less than was returned, and
+ * so does a clock behind this thread's on another reader's.  `seen` does: a
+ * value that counts an open interval raises it before it is returned, and no
+ * value below it is returned.  A value that counts none needs no raise, since
+ * `count` itself only rises.  Both rest on the coherence of one word, so the
+ * accesses of `seen` are relaxed. */
+uint64_t arts_counter_value(arts_counter_t *counter) {
+  uint64_t value;
+  uint64_t start;
+  uint64_t waited_from = 0;
+  for (;;) {
+    uint64_t seq = atomic_load_explicit(&counter->seq, memory_order_acquire);
+    if ((seq & 1u) == 0u) {
+      value = atomic_load_explicit(&counter->count, memory_order_acquire);
+      start = atomic_load_explicit(&counter->start, memory_order_acquire);
+      uint64_t now = start != 0 ? arts_get_time_stamp() : 0;
+      if (atomic_load_explicit(&counter->seq, memory_order_acquire) == seq) {
+        value += now > start ? now - start : 0;
+        break;
+      }
     }
+    uint64_t at = arts_get_time_stamp();
+    if (waited_from == 0) {
+      waited_from = at;
+    } else if (at - waited_from > ARTS_COUNTER_READ_WAIT_NS) {
+      value = atomic_load_explicit(&counter->count, memory_order_acquire);
+      start = 0;
+      break;
+    }
+    arts_runtime_idle_pause();
   }
-  return atomic_load_explicit(&counter->count, memory_order_relaxed);
+  uint64_t seen = atomic_load_explicit(&counter->seen, memory_order_relaxed);
+  while (start != 0 && seen < value &&
+         !atomic_compare_exchange_weak_explicit(&counter->seen, &seen, value,
+                                                memory_order_relaxed,
+                                                memory_order_relaxed)) {
+  }
+  return seen > value ? seen : value;
 }
 
 /* The CLOCK_MONOTONIC instant ns from now, as capture_cond's waits take it. */
@@ -243,7 +276,7 @@ static void *arts_counter_capture_thread(void *args) {
           arts_counter_t *thread_counters = arts_node_info.live_counters[t];
           arts_counter_capture_t capture;
           capture.epoch = current_epoch;
-          capture.value = arts_counter_capture_counter(&thread_counters[i]);
+          capture.value = arts_counter_value(&thread_counters[i]);
           if (arts_node_info.capture_arrays[t][i]) {
             arts_push_to_array_list(arts_node_info.capture_arrays[t][i],
                                     &capture);
@@ -395,23 +428,30 @@ void arts_counter_raise_to(arts_counter_t *counter, uint64_t value) {
   }
 }
 
+/* The two moves of a timer, by its thread.  Each brackets its stores with an
+ * odd and an even `seq`; the orders are argued at arts_counter_value. */
 void arts_counter_timer_start(arts_counter_t *counter) {
-  uint64_t stopped = 0;
-  if (!atomic_compare_exchange_strong_explicit(
-          &counter->start, &stopped, arts_get_time_stamp(),
-          memory_order_relaxed, memory_order_relaxed)) {
+  if (atomic_load_explicit(&counter->start, memory_order_relaxed) != 0) {
     ARTS_ERROR("Counter timer already started");
   }
+  uint64_t now = arts_get_time_stamp();
+  uint64_t seq = atomic_load_explicit(&counter->seq, memory_order_relaxed);
+  atomic_store_explicit(&counter->seq, seq + 1, memory_order_relaxed);
+  atomic_store_explicit(&counter->start, now, memory_order_release);
+  atomic_store_explicit(&counter->seq, seq + 2, memory_order_release);
 }
 
 void arts_counter_timer_end(arts_counter_t *counter) {
   uint64_t end = arts_get_time_stamp();
-  uint64_t start =
-      atomic_exchange_explicit(&counter->start, 0, memory_order_relaxed);
+  uint64_t start = atomic_load_explicit(&counter->start, memory_order_relaxed);
   if (!start) {
     ARTS_ERROR("Counter timer not started");
   }
-  atomic_fetch_add_explicit(&counter->count, end - start, memory_order_relaxed);
+  uint64_t seq = atomic_load_explicit(&counter->seq, memory_order_relaxed);
+  atomic_store_explicit(&counter->seq, seq + 1, memory_order_relaxed);
+  atomic_store_explicit(&counter->start, 0, memory_order_release);
+  atomic_fetch_add_explicit(&counter->count, end - start, memory_order_release);
+  atomic_store_explicit(&counter->seq, seq + 2, memory_order_release);
 }
 
 // Helper: apply one reduction step
@@ -641,12 +681,11 @@ static void arts_close_counter_file(arts_json_writer_t *writer,
   }
 }
 
-/* Thread t's count of counter i, read live: every row stays alive, and each
- * count carries only its own value. */
+/* Thread t's counter i at this instant: every row stays alive, and a timer
+ * its thread has running counts up to now, as in a periodic capture. */
 static uint64_t arts_counter_live(unsigned int t, unsigned int i) {
-  const arts_counter_t *row = arts_node_info.live_counters[t];
-  return row != NULL ? atomic_load_explicit(&row[i].count, memory_order_relaxed)
-                     : 0;
+  arts_counter_t *row = arts_node_info.live_counters[t];
+  return row != NULL ? arts_counter_value(&row[i]) : 0;
 }
 
 // Helper function to compute node-level reduced value across all threads

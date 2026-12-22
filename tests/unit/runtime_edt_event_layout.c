@@ -309,6 +309,8 @@ static void print_fingerprint(void) {
   TYPE(arts_counter_t);
   MEMBER(arts_counter_t, count);
   MEMBER(arts_counter_t, start);
+  MEMBER(arts_counter_t, seq);
+  MEMBER(arts_counter_t, seen);
 
   printf("\n");
 }

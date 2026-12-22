@@ -8,10 +8,10 @@
 ///        arts_counter_timer_end (counter.c).
 ///
 /// Contract (counter.c):
-///   - timer_start: CAS counter->start 0 -> now; ERROR (abort) if already set
+///   - timer_start: counter->start 0 -> now; ERROR (abort) if already set
 ///     (double-start).
-///   - timer_end:   swap counter->start -> 0; ERROR (abort) if it was already 0
-///     (end-without-start); then fold (end-start) into counter->count.
+///   - timer_end:   counter->start -> 0; ERROR (abort) if it was already 0
+///     (end-without-start); then (end-start) is added to counter->count.
 ///
 /// The two unbalanced operations call ARTS_ERROR which always aborts
 /// (arts_abort(1)).  We exercise both the legal balanced path (observable:
@@ -26,8 +26,7 @@
 /// test.
 ///
 /// Config-agnostic: the timer functions behave identically under every
-/// coherence and counter configuration (atomic CAS/swap on a single uint64
-/// field).
+/// coherence and counter configuration.
 
 #include "arts.h"
 #include "arts/counter/counter.h"
@@ -59,20 +58,20 @@ static bool child_aborts(void (*fn)(void)) {
 }
 
 static void do_double_start(void) {
-  arts_counter_t c = {0, 0};
+  arts_counter_t c = {0};
   arts_counter_timer_start(&c); /* legal */
   arts_counter_timer_start(&c); /* double-start -> ERROR/abort */
 }
 
 static void do_end_without_start(void) {
-  arts_counter_t c = {0, 0};
+  arts_counter_t c = {0};
   arts_counter_timer_end(&c); /* end-without-start -> ERROR/abort */
 }
 
 static bool check_timer_contract(void) {
   /* Legal balanced path: start then end -> start back to 0, count accumulated.
    */
-  arts_counter_t c = {0, 0};
+  arts_counter_t c = {0};
   arts_counter_timer_start(&c);
   if (atomic_load_explicit(&c.start, memory_order_relaxed) == 0) {
     arts_printf(
