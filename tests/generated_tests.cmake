@@ -87,6 +87,8 @@ add_pure_unit_src(mpsc_transient_empty PASS_REGEX "PASS mpsc_transient_empty" TI
 add_pure_unit_src(event_channel_gate PASS_REGEX "PASS event_channel_gate" TIMEOUT 60)
 add_pure_unit_src(shared_compare_exchange SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c PASS_REGEX "PASS shared_compare_exchange" TIMEOUT 60)
 add_pure_unit_src(shared_lifecycle_race SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c PASS_REGEX "PASS shared_lifecycle_race" TIMEOUT 60)
+add_pure_unit_src(shared_claim_refs SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c PASS_REGEX "PASS shared_claim_refs \\(" TIMEOUT 120)
+add_pure_unit_src(shared_claim_refs_fold PASS_REGEX "PASS shared_claim_refs_fold" TIMEOUT 120)
 add_pure_unit_src(route_table_install_retire PASS_REGEX "PASS route_table_install_retire" TIMEOUT 60)
 # A control block records the slot it was installed into: liveness, the
 # one-shot install into a known slot, find-or-install, borrow-or-lookup and

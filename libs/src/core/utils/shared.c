@@ -11,24 +11,29 @@
  *       mimalloc) and recycled to the SAME address is reinstalled under a NEW
  *       generation, so a stalled load holding a stale {cb, ext} can never
  *       DWCAS-claim the recycled cb — what the old type-stable cb pool used to
- *       guarantee structurally.  `claims` is the transient in-flight LOAD count
- *       (≪ 2^16): a load DWCAS-bumps claims (no cb dereference — immune to a
- *       concurrent free), pinning the cb, then dereferences it to fold the
- *       claim into the cb's count and hand back a plain owned cb pointer.
+ *       guarantee structurally.
  *
- *   (2) TWO-FIELD COUNT (transient-zero free).  The cb count packs an `in_slot`
- *       presence bit (bit 0) under the reference count: count = (refs << 1) |
- *       in_slot.  The cb is freed ONLY when count == 0 (refs == 0 AND not in a
- *       slot).  This is essential: when a store removes the cb it must fold the
- *       in-flight claims into refs AND drop the slot hold, but those folds race
- *       the in-flight loads' own fold/undo.  Without the presence bit, refs
- *       could transiently hit 0 mid-reconcile and free a still-referenced cb
- *       (a real heap-use-after-free).  The in_slot bit keeps count odd (≠ 0)
- *       for as long as the cb sits in a slot, so the free can only fire after
- *       the reconcile atomically clears in_slot and folds the claims in one
- *       fetch_add.  Reference deltas are therefore scaled by 2 (SHARED_REF);
- *       installing sets the hold (fetch_add -1: one ref → in_slot); reconcile
- *       clears it (fetch_add 2*claims - 1).
+ *   (2) THE CLAIM IS THE REFERENCE.  A load DWCAS-bumps `claims` (no cb
+ *       dereference — immune to a concurrent free) and returns: the claim it
+ *       left in the slot is the reference its caller owns, given back like
+ *       any other by count -= 1.  So the references of a cb a slot holds are
+ *       split between its count and that slot's claims, and the count alone
+ *       may stand below the references it was given back (a caller released
+ *       a claim the count never received).  Whoever takes the cb out of the
+ *       slot moves the slot's claims into the count in the one step that
+ *       drops the slot's hold; a loader that finds the claims field half
+ *       full moves that half early, so the field never carries into the
+ *       generation.
+ *
+ *   (3) THE HOLD OUTWEIGHS THE CLAIMS.  count = refs + SHARED_HOLD * holds,
+ *       where a hold is a slot the cb sits in, or was taken out of by a
+ *       remover that has not yet moved the claims in.  SHARED_HOLD exceeds
+ *       every claim one slot's field can stand for, so however many claims
+ *       were given back early, count stays above zero while any hold is
+ *       left: the cb is freed only by the step that takes count to exactly
+ *       zero, with no hold left and every claim moved in and given back.
+ *       This holds for a cb in several slots at once and for a cb stored
+ *       again while an earlier removal of it is still unfinished.
  *
  * No type-stable pool ⇒ per-thread (NUMA-local) cb alloc/free scaling instead
  * of a single global pool head.
@@ -39,21 +44,22 @@
 #include "arts/utils/malloc.h" /* arts_calloc / arts_free */
 #include "arts/utils/stdatomic_compat.h"
 
+#include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/* count = (refs << 1) | in_slot.  One reference unit is 2; the in_slot
- * presence bit is 1.  Freed iff count == 0 (no refs, not in a slot). */
-#define SHARED_REF 2
+/* One hold in count.  It must exceed the references the claims of one slot
+ * can stand for (2^SHARED_CLAIMS_BITS): see (3) above. */
+#define SHARED_HOLD_BITS 32
+#define SHARED_HOLD ((int64_t)1 << SHARED_HOLD_BITS)
 
 struct arts_shared_s {
-  /* (refs << 1) | in_slot.  Signed: refs may dip negative transiently
-   * mid-reconcile; only the exact 0 (both fields zero) frees.  Increments are
-   * relaxed (the caller already holds or has pinned the cb); a change that
-   * can reach zero is acq_rel, so the freer sees every holder's last use.
-   * Moving a ref into or out of the slot hold never reaches zero and rides
-   * the slot CAS it accompanies. */
+  /* refs + SHARED_HOLD * holds, less the claims given back before they were
+   * moved in; only the exact 0 frees.  Increments are relaxed (the caller
+   * already holds or has pinned the cb); a change that can reach zero is
+   * acq_rel, so the freer sees every holder's last use.  Moving a ref into
+   * a hold, and a bulk move of claims, never reach zero. */
   _Atomic(int64_t) count;
   void *object;
   void (*deleter)(void *);
@@ -65,10 +71,47 @@ struct arts_shared_s {
    * and what preceded it, and a holder whose count predates the install
    * reads NULL until that store. */
   _Atomic(void *) home;
+#ifndef NDEBUG
+  /* The slot the cb is being or was last installed into, NULL once taken out
+   * of it: what arts_shared_debug_refs reads the cb's claims from.  Written
+   * by an installer while it still owns the reference it installs, and by
+   * the remover before it lets go of the hold.  A value for a check,
+   * ordering nothing. */
+  _Atomic(_Atomic(arts_shared_slot_t) *) debug_slot;
+#endif
 };
+
+#ifndef NDEBUG
+static void shared_debug_in(struct arts_shared_s *cb,
+                            _Atomic(arts_shared_slot_t) *slot) {
+  atomic_store_explicit(&cb->debug_slot, slot, memory_order_relaxed);
+}
+static void shared_debug_out(struct arts_shared_s *cb,
+                             _Atomic(arts_shared_slot_t) *slot) {
+  _Atomic(arts_shared_slot_t) *in = slot;
+  (void)atomic_compare_exchange_strong_explicit(
+      &cb->debug_slot, &in, NULL, memory_order_relaxed, memory_order_relaxed);
+}
+#else
+#define shared_debug_in(cb, slot) ((void)0)
+#define shared_debug_out(cb, slot) ((void)0)
+#endif
 
 /* ext = (generation << 16) | claims. */
 #define SHARED_CLAIMS_BITS 16
+/* The claims a loader moves into the count at once when it finds that many in
+ * the field: the other half is room for the loads in flight meanwhile, one a
+ * thread, so the field cannot carry.  A unit test compiles this file with a
+ * smaller number, so that the move happens every few loads. */
+#ifndef SHARED_CLAIMS_FOLD
+#define SHARED_CLAIMS_FOLD ((uint64_t)1 << (SHARED_CLAIMS_BITS - 1))
+#endif
+_Static_assert(SHARED_CLAIMS_FOLD >= 1 &&
+                   SHARED_CLAIMS_FOLD <=
+                       ((uint64_t)1 << (SHARED_CLAIMS_BITS - 1)),
+               "a move of claims leaves half the field for loads in flight");
+_Static_assert(SHARED_CLAIMS_BITS < SHARED_HOLD_BITS,
+               "one hold outweighs the claims of one slot");
 static inline uint64_t shared_claims(uint64_t ext) { return ext & 0xFFFFu; }
 static inline uint64_t shared_gen(uint64_t ext) {
   return ext >> SHARED_CLAIMS_BITS;
@@ -98,8 +141,7 @@ arts_shared_ptr_t arts_shared_make(void *object, void (*deleter)(void *)) {
    * cheap safety net before the fields are set below. */
   struct arts_shared_s *cb =
       (struct arts_shared_s *)arts_calloc(1, sizeof(struct arts_shared_s));
-  atomic_store_explicit(&cb->count, SHARED_REF,
-                        memory_order_relaxed); /* refs=1 */
+  atomic_store_explicit(&cb->count, 1, memory_order_relaxed); /* refs=1 */
   atomic_store_explicit(&cb->home, NULL, memory_order_relaxed);
   cb->object = object;
   cb->deleter = deleter;
@@ -110,8 +152,8 @@ arts_shared_ptr_t arts_shared_copy(arts_shared_ptr_t b) {
   if (!b) {
     return NULL;
   }
-  /* Caller already holds b ⇒ refs ≥ 1 ⇒ cb alive; a plain add is safe. */
-  atomic_fetch_add_explicit(&b->count, SHARED_REF, memory_order_relaxed);
+  /* The caller's reference keeps the cb alive; a plain add is safe. */
+  atomic_fetch_add_explicit(&b->count, 1, memory_order_relaxed);
   return b;
 }
 
@@ -121,7 +163,7 @@ void arts_shared_release(arts_shared_ptr_t *p) {
     return;
   }
   *p = NULL;
-  shared_count_add(cb, -SHARED_REF);
+  shared_count_add(cb, -1);
 }
 
 void arts_shared_abandon(arts_shared_ptr_t *p) {
@@ -167,56 +209,75 @@ void *arts_shared_home(arts_shared_ptr_t p) {
 }
 
 #ifndef NDEBUG
-/* An unpublished cb's in_slot bit is clear, so the count is refs alone. */
+/* count less its holds, plus the claims of the slot the cb sits in. */
 int64_t arts_shared_debug_refs(arts_shared_ptr_t p) {
-  return atomic_load_explicit(&p->count, memory_order_relaxed) / SHARED_REF;
+  int64_t n = atomic_load_explicit(&p->count, memory_order_relaxed);
+  int64_t holds = (n + SHARED_HOLD / 2) >> SHARED_HOLD_BITS;
+  int64_t refs = n - holds * SHARED_HOLD;
+  _Atomic(arts_shared_slot_t) *slot =
+      atomic_load_explicit(&p->debug_slot, memory_order_relaxed);
+  if (slot != NULL) {
+    arts_shared_slot_t cur = atomic_load_explicit(slot, memory_order_acquire);
+    if (cur.cb == p) {
+      refs += (int64_t)shared_claims(cur.ext);
+    }
+  }
+  return refs;
 }
 #endif
 
 /* ── Atomic slot API (multi-thread shared) ─────────────────────────────── */
 
+/* Move SHARED_CLAIMS_FOLD of the slot's claims into the count: count first,
+ * so that the references are never in neither.  `cur` is the slot as the
+ * caller's claim left it; the caller's reference keeps cb from being freed,
+ * so a slot that holds this address holds this cb, in whichever of its stays
+ * there, and claims of any stay may be the ones moved.  When the slot holds
+ * another cb or fewer claims (a remover moved every claim in itself, or
+ * another loader made this move) the addition is taken back; the caller's
+ * reference keeps that from reaching zero. */
+static void shared_fold_claims(_Atomic(arts_shared_slot_t) *slot,
+                               arts_shared_slot_t cur) {
+  struct arts_shared_s *cb = cur.cb;
+  atomic_fetch_add_explicit(&cb->count, (int64_t)SHARED_CLAIMS_FOLD,
+                            memory_order_relaxed);
+  while (cur.cb == cb && shared_claims(cur.ext) >= SHARED_CLAIMS_FOLD) {
+    arts_shared_slot_t less = {cb, cur.ext - SHARED_CLAIMS_FOLD};
+    if (atomic_compare_exchange_weak_explicit(
+            slot, &cur, less, memory_order_acq_rel, memory_order_acquire)) {
+      return;
+    }
+  }
+  atomic_fetch_sub_explicit(&cb->count, (int64_t)SHARED_CLAIMS_FOLD,
+                            memory_order_relaxed);
+}
+
 arts_shared_ptr_t arts_shared_slot_load(_Atomic(arts_shared_slot_t) *slot) {
   arts_shared_slot_t cur = atomic_load_explicit(slot, memory_order_acquire);
+  arts_shared_slot_t claimed;
   /* Claim: DWCAS claims++ (pure slot CAS, no cb dereference). */
   for (;;) {
     if (cur.cb == NULL) {
       return NULL;
     }
-    arts_shared_slot_t claimed = {cur.cb, cur.ext + 1u};
+    claimed = (arts_shared_slot_t){cur.cb, cur.ext + 1u};
+    assert(shared_claims(claimed.ext) != 0);
     if (atomic_compare_exchange_weak_explicit(
             slot, &cur, claimed, memory_order_acq_rel, memory_order_acquire)) {
-      cur = claimed;
       break;
     }
     /* cur reloaded by the failed CAS — retry. */
   }
-  struct arts_shared_s *cb = cur.cb; /* pinned: claims ≥ 1 keeps it alive. */
-  uint64_t claim_gen = shared_gen(cur.ext);
-  /* Fold the claim into a stable owned ref (cb is safe to dereference now). */
-  atomic_fetch_add_explicit(&cb->count, SHARED_REF, memory_order_relaxed);
-  /* Release the claim while the slot still holds cb at the SAME generation.  If
-   * a store has bumped the generation (and possibly recycled cb), it already
-   * folded our claim into refs — so undo our extra fold instead. */
-  for (;;) {
-    if (cur.cb != cb || shared_gen(cur.ext) != claim_gen) {
-      /* The reconcile already folded our claim as our owned ref (count holds
-       * it), so this undo never frees; never check for 0. */
-      atomic_fetch_sub_explicit(&cb->count, SHARED_REF, memory_order_relaxed);
-      break;
-    }
-    arts_shared_slot_t released = {cb, cur.ext - 1u};
-    if (atomic_compare_exchange_weak_explicit(
-            slot, &cur, released, memory_order_acq_rel, memory_order_acquire)) {
-      break; /* released our claim; we own a folded ref. */
-    }
-    /* cur reloaded — claims or generation changed; retry. */
+  if (shared_claims(claimed.ext) >= SHARED_CLAIMS_FOLD) {
+    shared_fold_claims(slot, claimed);
   }
-  return cb;
+  return claimed.cb; /* the claim left in the slot is the caller's reference */
 }
 
 /* Install new_val into the slot (one of new_val's refs becomes the slot hold,
  * bumping the generation) and return the displaced value.  Caller has already
- * set new_val's in_slot bit (or new_val is NULL).  Shared by store/exchange. */
+ * turned that ref into the hold (or new_val is NULL).  Shared by
+ * store/exchange. */
 static arts_shared_slot_t shared_slot_install(_Atomic(arts_shared_slot_t) *slot,
                                               arts_shared_ptr_t new_val) {
   arts_shared_slot_t cur = atomic_load_explicit(slot, memory_order_acquire);
@@ -224,6 +285,9 @@ static arts_shared_slot_t shared_slot_install(_Atomic(arts_shared_slot_t) *slot,
     arts_shared_slot_t desired = {new_val, shared_next_gen_ext(cur.ext)};
     if (atomic_compare_exchange_weak_explicit(
             slot, &cur, desired, memory_order_acq_rel, memory_order_acquire)) {
+      if (cur.cb != NULL) {
+        shared_debug_out(cur.cb, slot);
+      }
       return cur; /* the displaced value. */
     }
     /* cur reloaded — retry. */
@@ -233,29 +297,32 @@ static arts_shared_slot_t shared_slot_install(_Atomic(arts_shared_slot_t) *slot,
 void arts_shared_slot_store(_Atomic(arts_shared_slot_t) *slot,
                             arts_shared_ptr_t new_val) {
   if (new_val != NULL) {
-    /* One of new_val's refs becomes the slot hold (refs-- , in_slot=1). */
-    atomic_fetch_add_explicit(&new_val->count, -1, memory_order_relaxed);
+    /* One of new_val's refs becomes the slot hold. */
+    atomic_fetch_add_explicit(&new_val->count, SHARED_HOLD - 1,
+                              memory_order_relaxed);
+    shared_debug_in(new_val, slot);
   }
   arts_shared_slot_t old = shared_slot_install(slot, new_val);
   if (old.cb != NULL) {
-    /* old leaves the slot: clear in_slot (-1) and fold in-flight claims
-     * (+2*claims); free if that was the last reference. */
-    shared_count_add(old.cb, 2 * (int64_t)shared_claims(old.ext) - 1);
+    /* old leaves the slot: its claims move into the count as the hold goes;
+     * free if no reference is left. */
+    shared_count_add(old.cb, (int64_t)shared_claims(old.ext) - SHARED_HOLD);
   }
 }
 
 arts_shared_ptr_t arts_shared_slot_exchange(_Atomic(arts_shared_slot_t) *slot,
                                             arts_shared_ptr_t new_val) {
   if (new_val != NULL) {
-    atomic_fetch_add_explicit(&new_val->count, -1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&new_val->count, SHARED_HOLD - 1,
+                              memory_order_relaxed);
+    shared_debug_in(new_val, slot);
   }
   arts_shared_slot_t old = shared_slot_install(slot, new_val);
   if (old.cb != NULL) {
-    /* Clear in_slot and fold claims, but KEEP the hold as a ref handed to the
-     * caller (refs += claims + 1): clear (-1) + caller ref (+2) + claims
-     * (+2*claims).  Never frees (the caller's ref survives). */
+    /* The claims move in and the hold becomes the reference handed to the
+     * caller, which keeps this from reaching zero. */
     atomic_fetch_add_explicit(&old.cb->count,
-                              2 * (int64_t)shared_claims(old.ext) + 1,
+                              (int64_t)shared_claims(old.ext) - SHARED_HOLD + 1,
                               memory_order_relaxed);
   }
   return old.cb;
@@ -271,24 +338,30 @@ bool arts_shared_slot_compare_exchange(_Atomic(arts_shared_slot_t) *slot,
       if (hold_set) {
         /* We tentatively set new_val's hold but the slot drifted off expected;
          * undo so new_val stays a plain caller handle. */
-        atomic_fetch_add_explicit(&new_val->count, 1, memory_order_relaxed);
+        atomic_fetch_sub_explicit(&new_val->count, SHARED_HOLD - 1,
+                                  memory_order_relaxed);
+        shared_debug_out(new_val, slot);
       }
       return false; /* mismatch — leave slot + both refs untouched. */
     }
     if (new_val != NULL && !hold_set) {
-      atomic_fetch_add_explicit(&new_val->count, -1, memory_order_relaxed);
+      atomic_fetch_add_explicit(&new_val->count, SHARED_HOLD - 1,
+                                memory_order_relaxed);
+      shared_debug_in(new_val, slot);
       hold_set = true;
     }
     arts_shared_slot_t desired = {new_val, shared_next_gen_ext(cur.ext)};
     if (atomic_compare_exchange_weak_explicit(
             slot, &cur, desired, memory_order_acq_rel, memory_order_acquire)) {
-      /* expected left the slot: clear in_slot (-1) + fold claims.  The caller
-       * keeps its OWN ref on expected (pinned it against ABA), released
+      /* expected left the slot: its claims move in as the hold goes.  The
+       * caller keeps its OWN ref on expected (pinned it against ABA), released
        * separately, so this does not free expected from under the caller.
        * expected == NULL is install-into-empty (CAS NULL→new_val): nothing left
        * the slot, so there is no hold to drop. */
       if (expected != NULL) {
-        shared_count_add(expected, 2 * (int64_t)shared_claims(cur.ext) - 1);
+        shared_debug_out(expected, slot);
+        shared_count_add(expected,
+                         (int64_t)shared_claims(cur.ext) - SHARED_HOLD);
       }
       return true;
     }
@@ -314,7 +387,9 @@ bool arts_shared_slot_install_empty(_Atomic(arts_shared_slot_t) *slot,
   arts_shared_slot_t expected = {NULL, ext};
   arts_shared_slot_t desired = {new_val, shared_next_gen_ext(ext)};
   if (new_val != NULL) {
-    atomic_fetch_add_explicit(&new_val->count, -1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&new_val->count, SHARED_HOLD - 1,
+                              memory_order_relaxed);
+    shared_debug_in(new_val, slot);
   }
   if (atomic_compare_exchange_strong_explicit(
           slot, &expected, desired, memory_order_acq_rel,
@@ -322,7 +397,9 @@ bool arts_shared_slot_install_empty(_Atomic(arts_shared_slot_t) *slot,
     return true;
   }
   if (new_val != NULL) {
-    atomic_fetch_add_explicit(&new_val->count, 1, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&new_val->count, SHARED_HOLD - 1,
+                              memory_order_relaxed);
+    shared_debug_out(new_val, slot);
   }
   return false;
 }

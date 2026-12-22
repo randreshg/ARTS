@@ -95,7 +95,7 @@ reference  arts_shared_slot_compare_exchange  rmw  slot  1/1  release
 # A loader dereferences the control block its successful claim read.  The
 # claim's acquire orders it; the load before it and the failure order only
 # steer the retry.
-reference  arts_shared_slot_load              rmw  slot  1/2  acquire  "claimed"
+reference  arts_shared_slot_load              rmw  slot  1/1  acquire
 # The cache's buffer slot is reached only through the shared-slot API, whose
 # own accesses of the slot are the rows and markers on "slot"; passing the
 # slot's address as the API's first argument is the one way it is taken.
@@ -458,6 +458,8 @@ reference                    arts_shared_slot_install_empty       rmw   slot    
 reference                    arts_shared_slot_peek_empty          load  slot          -/1  -
 reference                    shared_slot_install                  load  slot          -/1  -
 reference                    shared_slot_install                  rmw   slot          -/1  -
+reference                    shared_fold_claims                   rmw   slot          -/1  -
+reference                    arts_shared_debug_refs               load  slot          -/1  -
 
 # ---- The allocator of data-block names (libs/src/core/gas/db_names.c) -----
 #

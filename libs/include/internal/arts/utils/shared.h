@@ -7,14 +7,16 @@
  * deleter.  Slots that publish a cb are declared by the caller as
  * _Atomic(arts_shared_slot_t) (a 16-byte DWCAS slot).  Concurrent readers use
  * the split-reference-counting load below (Williams "C++ Concurrency in
- * Action" §7.2.4): it DWCAS-bumps a per-slot in-flight counter WITHOUT
+ * Action" §7.2.4): it DWCAS-bumps a per-slot claim counter WITHOUT
  * dereferencing the cb (so it never touches a cb a concurrent store may be
- * freeing), which pins the cb, then folds the claim into the cb's count and
- * returns a plain owned cb pointer.  Control blocks are allocated/freed per-op
- * by the allocator (no type-stable pool); a per-slot generation tag defeats
- * ABA on a recycled cb address, and a two-field count (refs + in_slot
- * presence bit) makes the free decision immune to the reconcile/load
- * transient-zero race.  Full protocol and the invariants it rests on are
+ * freeing), and the claim it leaves in the slot is the reference it returns;
+ * whoever takes the cb out of the slot moves the slot's claims into the cb's
+ * count.  Control blocks are allocated/freed per-op by the allocator (no
+ * type-stable pool); a per-slot generation tag defeats ABA on a recycled cb
+ * address, and the hold a slot has on its cb weighs more in the count than
+ * all the claims of the slot, so the count reaches zero only when no slot
+ * holds the cb and every reference was given back.  A cb may sit in several
+ * slots at once.  Full protocol and the invariants it rests on are
  * documented in shared.c.
  *
  * Local API (single-owner):
@@ -24,7 +26,7 @@
  *   get     — raw object pointer (valid while the caller holds a ref).
  *
  * Atomic slot API (multi-thread shared, arts_shared_slot_*):
- *   load     — split-count acquire (claim + fold); returns a caller-owned ref.
+ *   load     — split-count acquire (one claim); returns a caller-owned ref.
  *   store    — slot takes ownership of new_val; old slot value is released.
  *   exchange — atomic swap; returns the old value (caller releases it).
  */
@@ -48,20 +50,20 @@ typedef struct arts_shared_s *arts_shared_ptr_t;
 /* Slot word — SPLIT REFERENCE COUNTING.  The slot packs the cb pointer with a
  * 64-bit external counter `ext` into a 16-byte DWCAS word: a load
  * DWCAS-increments `ext` WITHOUT dereferencing the cb (so it never touches a
- * cb a concurrent store may be freeing), which pins the cb; only then does it
- * dereference to fold the claim into the cb's internal count.  16-byte
- * aligned, as a 16-byte atomic requires (cmpxchg16b on x86-64; casp, or an
- * ldaxp/stlxp loop, on AArch64).  A slot is an _Atomic(arts_shared_slot_t),
- * accessed only through the functions below.
+ * cb a concurrent store may be freeing), and that claim is the reference the
+ * load returns.  16-byte aligned, as a 16-byte atomic requires (cmpxchg16b on
+ * x86-64; casp, or an ldaxp/stlxp loop, on AArch64).  A slot is an
+ * _Atomic(arts_shared_slot_t), accessed only through the functions below.
  *
  * Orders on a slot: every installing CAS (store, exchange, compare_exchange,
  * install_empty) is acq_rel.  Its release publishes the new cb with the
- * object, deleter and tag set before it; its acquire reads the release of
- * every loader's claim it displaces, which puts each loader's fold into the
- * displaced cb's count before the installer's reconcile, so the reconcile
- * never takes the count to zero under a loader.  A load takes the
- * publisher's release with its acquire load and its claim CAS; the probes
- * (empty, holds, peek_empty) load with acquire. */
+ * object, deleter and tag set before it; its acquire reads every claim it
+ * displaces, which it then moves into the displaced cb's count in the step
+ * that drops the slot's hold, so a claim is always either in a slot that
+ * holds its cb, or covered by the hold of a remover that has not moved it
+ * yet, or in the count.  A load takes the publisher's release with its
+ * acquire load and its claim CAS; the probes (empty, holds, peek_empty) load
+ * with acquire. */
 typedef struct {
   arts_shared_ptr_t cb;
   uint64_t ext;
@@ -128,22 +130,23 @@ void arts_shared_set_home(arts_shared_ptr_t p, void *home);
 void *arts_shared_home(arts_shared_ptr_t p);
 
 #ifndef NDEBUG
-/* Debug only: the references an unpublished cb (one no slot holds) carries.
- * A value for a check, ordering nothing. */
+/* Debug only: the references a cb carries, the claims of the slot it sits in
+ * included (exact for a cb installed at most once: of several slots, or of
+ * several stays in slots, only the last install is read).  A value for a
+ * check, ordering nothing. */
 int64_t arts_shared_debug_refs(arts_shared_ptr_t p);
 #endif
 
 /* ── Atomic slot API (multi-thread shared) ─────────────────────────────── */
 
-/* Acquire-and-validate load: returns a caller-owned ref (strong already
- * incremented) or NULL if the slot is empty / the cb is dying.  The caller
- * must arts_shared_release the result.
+/* Acquire-and-validate load: returns a caller-owned ref or NULL if the slot
+ * is empty.  The caller must arts_shared_release the result, as it does any
+ * other ref.
  *
- * Both of its CASes, the claim and the claim's release, are acq_rel, and
- * never weaker than release: besides the fold-before-reconcile order above,
- * a caller that stores a word and then loads the slot is ordered, by the
- * claim, before any remover whose CAS takes the slot afterwards, so that
- * remover sees the store. */
+ * Its claim CAS is acq_rel, and never weaker than release: a caller that
+ * stores a word and then loads the slot is ordered, by the claim, before any
+ * remover whose CAS takes the slot afterwards, so that remover sees the
+ * store. */
 arts_shared_ptr_t arts_shared_slot_load(_Atomic(arts_shared_slot_t) *slot);
 
 /* Non-owning peek: whether the slot holds anything.  Takes no ref, so the

@@ -510,10 +510,11 @@ static const char *kind_name(ooo_kind_t k) {
 }
 
 static int64_t shared_refs(arts_shared_ptr_t cb) {
-  return atomic_load_explicit(&cb->count, memory_order_relaxed) >> 1;
+  return arts_shared_debug_refs(cb);
 }
 static bool shared_in_slot(arts_shared_ptr_t cb) {
-  return (atomic_load_explicit(&cb->count, memory_order_relaxed) & 1) != 0;
+  return atomic_load_explicit(&cb->count, memory_order_relaxed) >=
+         SHARED_HOLD / 2;
 }
 
 static arts_route_item_t *slot_of(arts_guid_t g) {

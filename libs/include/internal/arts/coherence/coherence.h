@@ -159,8 +159,8 @@ static inline void arts_db_axis_drop(struct arts_db_s *db, unsigned int n) {
  * covered by the count the opener runs under (the slot's pin under the
  * acquire phase's or a drain's account, the releasing EDT's pin for a
  * flight) and,
- * beneath that count, by the install's hold (the control block's in_slot
- * bit).  The install's only retire is the home's teardown (on another rank,
+ * beneath that count, by the install's hold in the control block's count.
+ * The install's only retire is the home's teardown (on another rank,
  * the CACHE_DESTROY that teardown sends).  The request leaves only after the
  * take, and no legal destroy precedes the take, whatever serves the request's
  * waiters: an opener takes it inside the frame that holds its EDT back (the
