@@ -125,8 +125,11 @@ class ArtsRunApp(App):
 
     @on(RunView.ManifestLoaded)
     def _manifest_loaded(self) -> None:
+        # The view posts this from its poll; it can be delivered after the
+        # screen's widgets are gone, when there is no log left to hide.
         if not self._log_pinned:
-            self.query_one("#run-log", RichLog).display = False
+            for log in self.query("#run-log").results(RichLog):
+                log.display = False
 
     # -- selection ---------------------------------------------------------
     def _missing(self) -> list[str]:
