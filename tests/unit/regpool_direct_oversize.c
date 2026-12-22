@@ -130,7 +130,7 @@ static void check_one(size_t size) {
 int main(void) {
   /* 64 MiB slab: anything above the arena's 32 MiB chunk object is direct. */
   declare_machine();
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   bool inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 2);
   assert(inited);
 
@@ -164,7 +164,7 @@ int main(void) {
   /* Reuse, and the bound on what reuse may hand out.  A fresh pool,
    * so the report's counts are exactly this leg's. */
   declare_machine();
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 2);
   assert(inited);
   const size_t big = (size_t)64 * 1024 * 1024;
@@ -202,7 +202,7 @@ int main(void) {
    * unknown here, so the forced-full member is the only thing that says
    * either node lacks room. */
   regpool_sim_declare(2, REGPOOL_SIM_UNKNOWN);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 2);
   assert(inited);
   {
@@ -247,7 +247,7 @@ int main(void) {
   declare_machine();
   int set_rc = setenv("ARTS_REGPOOL_FORCE_FULL_NODES", "0", 1);
   assert(set_rc == 0);
-  arts_regpool_set_topology(2, 0x1, NULL);
+  arts_regpool_set_topology(2, 0, 0x1, NULL);
   inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 2);
   assert(inited);
   unsigned char *p =

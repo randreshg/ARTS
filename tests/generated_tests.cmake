@@ -230,6 +230,9 @@ add_pure_unit_src(config_get_variables_oob PASS_REGEX "PASS config_get_variables
 add_pure_unit_src(config_routing_table_ssh_bracket PASS_REGEX "PASS config_routing_table_ssh_bracket" TIMEOUT 60)
 add_pure_unit_src(config_routing_table_slurm_hostlist PASS_REGEX "PASS config_routing_table_slurm_hostlist" TIMEOUT 60)
 add_pure_unit_src(placement_invariants SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/placement.c PASS_REGEX "PASS placement_invariants" TIMEOUT 60)
+# The key that orders a machine's nodes by nearness, from declared
+# containments and latency tables.
+add_pure_unit_src(numa_nearness SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/placement.c PASS_REGEX "PASS numa_nearness" TIMEOUT 60)
 add_pure_unit_src(config_route_table_size_shift PASS_REGEX "PASS config_route_table_size_shift" TIMEOUT 60)
 add_pure_unit_src(config_deque_size_range PASS_REGEX "PASS config_deque_size_range" TIMEOUT 60)
 add_pure_unit_src(config_value_syntax PASS_REGEX "PASS config_value_syntax" TIMEOUT 60)
@@ -242,6 +245,9 @@ add_pure_unit_src(runtime_edt_event_layout PASS_REGEX "PASS runtime_edt_event_la
 # target carries the headers and the archive together; a host hwloc must
 # never satisfy either.
 add_pure_unit_src(topology_thread_mask SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/placement.c LIBS arts::hwloc PASS_REGEX "PASS topology_thread_mask" TIMEOUT 60)
+# The node facts a declared machine gives: nearness from its table and
+# containment, and the numbering of its nodes.
+add_pure_unit_src(topology_numa_nearness SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/placement.c LIBS arts::hwloc PASS_REGEX "PASS topology_numa_nearness" TIMEOUT 60)
 add_pure_unit_src(threads_worker_underflow PASS_REGEX "PASS threads_worker_underflow" TIMEOUT 60)
 add_pure_unit_src(signals_formatters PASS_REGEX "PASS signals_formatters" TIMEOUT 60)
 # Which shutdown origins post SHUTDOWN to the peers, and their names.

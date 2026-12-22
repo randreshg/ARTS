@@ -307,14 +307,17 @@ static unsigned g_numa_nodes;
  * from the process's CPU affinity when it supplied nothing.  Read without
  * g_lock by the mapping paths, like g_numa_nodes and for the same reason. */
 static uint64_t g_node_set;
+/* The numbers below g_numa_nodes that are nodes of the machine; read like
+ * g_node_set. */
+static uint64_t g_nodes;
 
-/* Relative access latency from each node to each other, row-major with a
- * stride of REGPOOL_MAX_NODES and the requesting node as the row, over the
- * g_distance_nodes nodes the caller described.  Only the fallback ORDER
- * consults it, so the values' scale is immaterial — only their comparison
- * is.  g_distance_known false means the machine reported none, and every
- * node is then equidistant; a pair outside the described ones is farther
- * than every described pair. */
+/* How far each node is from each other, as the caller's keys (smaller is
+ * nearer), row-major with a stride of REGPOOL_MAX_NODES and the requesting
+ * node as the row, over the g_distance_nodes nodes the caller described.
+ * Only the fallback ORDER consults it, so the values' scale is immaterial —
+ * only their comparison is.  g_distance_known false means the caller
+ * gave none, and every node is then equidistant; a pair outside the
+ * described ones is farther than every described pair. */
 static uint32_t g_node_distance[REGPOOL_MAX_NODES * REGPOOL_MAX_NODES];
 static bool g_distance_known;
 static unsigned g_distance_nodes; /* rows (and columns) the caller gave */
@@ -322,6 +325,7 @@ static unsigned g_distance_nodes; /* rows (and columns) the caller gave */
 /* What arts_regpool_set_topology left for the next init to consume (0 = the
  * caller said nothing and init discovers it). */
 static uint64_t g_req_node_set;
+static uint64_t g_req_nodes;
 static unsigned g_req_node_count;
 
 static regpool_slab_t g_slabs[REGPOOL_MAX_SLABS];
@@ -743,20 +747,23 @@ static size_t regpool_arena_align(void) {
   return a > REGPOOL_BASE_ALIGN ? a : REGPOOL_BASE_ALIGN;
 }
 
-/* Count NUMA nodes from sysfs; fall back to 1 (single node / no sysfs). */
-static unsigned regpool_detect_nodes(void) {
+/* The NUMA nodes sysfs lists, as a mask; node 0 alone when it lists none. */
+static uint64_t regpool_detect_nodes(void) {
   DIR *d = opendir("/sys/devices/system/node");
   if (d == NULL)
     return 1;
-  unsigned n = 0;
+  uint64_t nodes = 0;
   struct dirent *e;
   while ((e = readdir(d)) != NULL) {
     if (strncmp(e->d_name, "node", 4) == 0 &&
-        isdigit((unsigned char)e->d_name[4]))
-      n++;
+        isdigit((unsigned char)e->d_name[4])) {
+      unsigned long n = strtoul(e->d_name + 4, NULL, 10);
+      if (n < REGPOOL_MAX_NODES)
+        nodes |= (uint64_t)1 << n;
+    }
   }
   closedir(d);
-  return n ? n : 1;
+  return nodes ? nodes : 1;
 }
 
 /* The CPU the calling thread last asked its node for, and that node: the
@@ -865,9 +872,23 @@ static uint64_t regpool_affinity_node_set(unsigned nodes) {
   return set;
 }
 
-/* Relative latency from `from` to `to`; every node is equidistant when the
- * machine reported no distances, which reduces the fallback order to free
- * memory alone. */
+static bool regpool_is_node(int node) {
+  return node >= 0 && node < (int)REGPOOL_MAX_NODES &&
+         (g_nodes & ((uint64_t)1 << (unsigned)node)) != 0;
+}
+
+/* The node a demand made from `node` is served as: `node` itself, or the
+ * lowest node of the caller's set for a number that names none (0 before an
+ * init, which has no set). */
+static int regpool_asking_node(int node) {
+  if (regpool_is_node(node))
+    return node;
+  return g_node_set != 0 ? __builtin_ctzll(g_node_set) : 0;
+}
+
+/* How far `to` is from `from`, by the caller's keys; every node is
+ * equidistant when the caller gave none, which reduces the fallback order to
+ * free memory alone. */
 static uint32_t regpool_node_distance(int from, int to) {
   if (!g_distance_known || g_numa_nodes == 0)
     return (from == to) ? 0u : 1u;
@@ -1907,18 +1928,19 @@ unsigned int arts_regpool_node_order(int from, int *out, unsigned int max) {
   unsigned n = g_numa_nodes ? g_numa_nodes : 1u;
   if (n > REGPOOL_MAX_NODES)
     n = REGPOOL_MAX_NODES;
-  if (from < 0 || (unsigned)from >= n)
-    from = 0;
+  from = regpool_asking_node(from);
   /* One availability reading per node for the whole sort: a comparator that
    * re-read it could order the same pair both ways as the machine moves. */
   size_t avail[REGPOOL_MAX_NODES];
-  for (unsigned i = 0; i < n; i++)
-    avail[i] = regpool_node_avail_bytes((int)i);
+  for (unsigned i = 0; i < n; i++) {
+    if (regpool_is_node((int)i))
+      avail[i] = regpool_node_avail_bytes((int)i);
+  }
   int order[REGPOOL_MAX_NODES];
   unsigned cnt = 0;
   order[cnt++] = from;
   for (unsigned i = 0; i < n; i++) {
-    if ((int)i != from)
+    if ((int)i != from && regpool_is_node((int)i))
       order[cnt++] = (int)i;
   }
   /* The requesting node stays first whatever the keys say — it is the one
@@ -2568,12 +2590,22 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
 
   /* An explicit argument wins (a test naming its own topology), then what
    * the caller discovered, then what the pool can count for itself. */
+  uint64_t nodes = g_req_nodes;
   if (numa_nodes == 0)
     numa_nodes = g_req_node_count;
-  if (numa_nodes == 0)
-    numa_nodes = regpool_detect_nodes();
+  if (numa_nodes == 0) {
+    nodes = regpool_detect_nodes();
+    numa_nodes = 64u - (unsigned)__builtin_clzll(nodes);
+  } else if (nodes != 0 && g_req_node_count < REGPOOL_MAX_NODES) {
+    /* An init that counts more nodes than the caller described takes the
+     * numbers the caller said nothing about as nodes. */
+    nodes |= ~(uint64_t)0 << g_req_node_count;
+  }
   if (numa_nodes > REGPOOL_MAX_NODES)
     numa_nodes = REGPOOL_MAX_NODES;
+  uint64_t below =
+      (numa_nodes >= 64) ? ~(uint64_t)0 : (((uint64_t)1 << numa_nodes) - 1);
+  nodes &= below;
 
   /* The configured slab is carried on the allocator's slice granule, and no
    * single slab exceeds one table slot's worth — see REGPOOL_SLAB_GRANULE /
@@ -2597,10 +2629,9 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
     uint64_t set = g_req_node_set;
     if (set == 0)
       set = regpool_affinity_node_set(numa_nodes);
-    uint64_t all = (numa_nodes >= 64) ? ~(uint64_t)0
-                                      : (((uint64_t)1 << numa_nodes) - 1);
-    set &= all;
-    g_node_set = (set != 0) ? set : all;
+    g_nodes = nodes != 0 ? nodes : below;
+    set &= g_nodes;
+    g_node_set = (set != 0) ? set : g_nodes;
   }
   atomic_store_explicit(&g_slab_count, 0, memory_order_relaxed);
   for (unsigned i = 0; i < REGPOOL_MAX_NODES; i++) {
@@ -2644,9 +2675,10 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
                      "is not a node number",
                      len, p);
         }
-        if (v < 0 || v >= (long)g_numa_nodes) {
+        if (v < 0 || v >= (long)g_numa_nodes || !regpool_is_node((int)v)) {
           ARTS_ERROR("regpool: ARTS_REGPOOL_FORCE_FULL_NODES names node %ld, "
-                     "but this machine has %u",
+                     "which is not a node of this machine (its node numbers "
+                     "are below %u)",
                      v, g_numa_nodes);
         }
         forced |= 1ULL << (unsigned)v;
@@ -2672,9 +2704,7 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
    * carved, the others nearest-first until one can: the node carved instead
    * is the one the initializing node's threads are then served from.  ZERO
    * carved nodes is an init failure, loudly. */
-  int first = regpool_current_node();
-  if ((unsigned)first >= numa_nodes)
-    first = 0;
+  int first = regpool_asking_node(regpool_current_node());
   int order[REGPOOL_MAX_NODES];
   unsigned cnt = arts_regpool_node_order(first, order, REGPOOL_MAX_NODES);
   bool any = false;
@@ -2709,6 +2739,8 @@ static void regpool_report_locked(FILE *out) {
   size_t direct_live_bytes = 0, direct_retired_bytes = 0;
 
   for (unsigned node = 0; node < g_numa_nodes; node++) {
+    if (!regpool_is_node((int)node))
+      continue;
     unsigned arenas = 0;
     size_t mapped = 0;
     for (size_t i = 0; i < n; i++) {
@@ -2826,18 +2858,18 @@ void arts_regpool_report(FILE *out) {
 #ifdef ARTS_DEBUG_INJECTION
 void arts_regpool_set_forced_full(uint64_t node_mask) {
   pthread_mutex_lock(&g_lock);
-  if (g_numa_nodes < 64u && (node_mask >> g_numa_nodes) != 0) {
+  if ((node_mask & ~g_nodes) != 0) {
     ARTS_ERROR("regpool: force-full mask 0x%llx names a node this machine "
-               "(%u nodes) lacks",
-               (unsigned long long)node_mask, g_numa_nodes);
+               "lacks (its nodes: mask 0x%llx)",
+               (unsigned long long)node_mask, (unsigned long long)g_nodes);
   }
   regpool_store_forced_full_locked(node_mask);
   pthread_mutex_unlock(&g_lock);
 }
 #endif
 
-void arts_regpool_set_topology(unsigned int node_count, uint64_t node_set,
-                               const uint32_t *distance) {
+void arts_regpool_set_topology(unsigned int node_count, uint64_t nodes,
+                               uint64_t node_set, const uint32_t *distance) {
   pthread_mutex_lock(&g_lock);
   if (g_inited) {
     /* The values are CONSUMED by init: the node set is resolved there and
@@ -2855,6 +2887,7 @@ void arts_regpool_set_topology(unsigned int node_count, uint64_t node_set,
     node_count = REGPOOL_MAX_NODES;
   g_req_node_count = node_count;
   g_req_node_set = node_set;
+  g_req_nodes = node_count != 0 ? nodes : 0;
   g_distance_known = false;
   if (distance != NULL && node_count > 0) {
     /* Copied, not referenced: the table outlives whatever the caller built
@@ -2936,9 +2969,11 @@ void arts_regpool_cleanup(void) {
   g_ep = NULL;
   g_slab_bytes = 0;
   g_numa_nodes = 0;
+  g_nodes = 0;
   g_node_set = 0;
   g_req_node_set = 0;
   g_req_node_count = 0;
+  g_req_nodes = 0;
   g_distance_known = false;
   g_distance_nodes = 0;
   g_inited = false;
@@ -3019,8 +3054,7 @@ bool arts_regpool_unregister(void) {
 }
 
 bool arts_regpool_grow(int numa_node) {
-  if (numa_node < 0 || (unsigned)numa_node >= g_numa_nodes)
-    numa_node = 0;
+  numa_node = regpool_asking_node(numa_node);
   /* The current table length asks for a slab unconditionally — this entry
    * point is a request to grow, not a reaction to an exhausted arena. */
   regpool_cascade_t asks = {false, 0};
@@ -3040,9 +3074,7 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
   if ((align & (align - 1)) != 0)
     ARTS_ERROR("regpool: alignment %zu is not a power of two", align);
 
-  int node = regpool_current_node();
-  if ((unsigned)node >= g_numa_nodes)
-    node = 0;
+  int node = regpool_asking_node(regpool_current_node());
 
   /* A request the arena would serve out of whole chunks, or that no two of
    * which could share a slab, is cheaper in a mapping of its own, and one
@@ -3176,10 +3208,11 @@ void arts_regpool_set_forced_full(uint64_t node_mask) {
   }
 }
 #endif
-void arts_regpool_set_topology(unsigned int node_count, uint64_t node_set,
-                               const uint32_t *distance) {
+void arts_regpool_set_topology(unsigned int node_count, uint64_t nodes,
+                               uint64_t node_set, const uint32_t *distance) {
   /* Nothing places memory here, so the topology has nothing to steer. */
   (void)node_count;
+  (void)nodes;
   (void)node_set;
   (void)distance;
 }

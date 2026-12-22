@@ -50,7 +50,7 @@ int main(void) {
 
   /* Every node in the set: the order is then distance, with free memory
    * separating only equals, which cannot break monotonicity. */
-  arts_regpool_set_topology(NODES, /*node_set=*/0xFu, dist);
+  arts_regpool_set_topology(NODES, 0, /*node_set=*/0xFu, dist);
   bool inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 0);
   assert(inited);
   for (unsigned k = 0; k < NODES; k++) {
@@ -85,7 +85,7 @@ int main(void) {
   /* A set of {0, 2}: from node 0, node 2 is the far one (32) and node 1 the
    * near one (12), but node 1 is not this caller's — a mapping the caller's
    * own nodes cannot serve is the last resort, however near it looks. */
-  arts_regpool_set_topology(NODES, /*node_set=*/0x5u, dist);
+  arts_regpool_set_topology(NODES, 0, /*node_set=*/0x5u, dist);
   inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 0);
   assert(inited);
   {
@@ -102,7 +102,7 @@ int main(void) {
   /* The table describes four nodes and init counts three: each pair keeps
    * the distance the table gives it.  From node 1, node 0 (12) precedes
    * node 2 (32). */
-  arts_regpool_set_topology(NODES, /*node_set=*/0x7u, dist);
+  arts_regpool_set_topology(NODES, 0, /*node_set=*/0x7u, dist);
   inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, NODES - 1);
   assert(inited);
   {
@@ -121,7 +121,7 @@ int main(void) {
   {
     const uint32_t two[4] = {10, 40, 40, 10};
     regpool_sim_set_node_free(2, (size_t)8 << 30);
-    arts_regpool_set_topology(2, /*node_set=*/0x7u, two);
+    arts_regpool_set_topology(2, 0, /*node_set=*/0x7u, two);
     inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 3);
     assert(inited);
     int order[NODES];
@@ -144,7 +144,7 @@ int main(void) {
     wide[1 * WIDE + 0] = 12u;
     wide[1 * WIDE + 2] = 40u;
     wide[0 * WIDE + 64] = 40u; /* where a row read at the pool's width lands */
-    arts_regpool_set_topology(WIDE, /*node_set=*/0x7u, wide);
+    arts_regpool_set_topology(WIDE, 0, /*node_set=*/0x7u, wide);
     inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 3);
     assert(inited);
     int order[NODES];

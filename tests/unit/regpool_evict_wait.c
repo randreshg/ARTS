@@ -234,7 +234,7 @@ int main(void) {
   regpool_sim_set_node_free(0, ROOMY);
   regpool_sim_set_node_free(1, ROOMY);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 2))
     ABANDON("init failed");
 

@@ -98,9 +98,9 @@ static hwloc_obj_t ancestor_by_type(hwloc_obj_t obj, hwloc_obj_type_t type) {
 /* Read the machine's NUMA-node distances out of the loaded topology into the
  * flat row-major table `facts` carries.  hwloc reports the matrix over an
  * arbitrary object order, so every value is placed by the objects' OS
- * indices, never by their position in its array.  A machine that reports no
- * latency matrix leaves distance_known false, which its consumers read as
- * "every node equidistant" rather than as an error: distances only ORDER a
+ * indices, never by their position in its array, and a pair the matrix does
+ * not cover is farther than every pair it does.  A machine that reports no
+ * latency matrix leaves distance_known false: distances only ORDER a
  * fallback, so not knowing them costs an ordering, not a placement. */
 static void read_numa_distances(hwloc_topology_t topology,
                                 struct arts_numa_facts_s *facts) {
@@ -116,6 +116,12 @@ static void read_numa_distances(hwloc_topology_t topology,
                                   0) != 0 ||
       nr == 0 || dist == NULL) {
     return;
+  }
+  for (unsigned i = 0; i < facts->node_count; i++) {
+    for (unsigned j = 0; j < facts->node_count; j++) {
+      facts->distance[(size_t)i * facts->node_count + j] =
+          (i == j) ? 0 : UINT32_MAX;
+    }
   }
   for (unsigned i = 0; i < dist->nbobjs; i++) {
     unsigned from = dist->objs[i]->os_index;
@@ -134,6 +140,65 @@ static void read_numa_distances(hwloc_topology_t topology,
   }
   facts->distance_known = true;
   hwloc_distances_release(topology, dist);
+}
+
+/* How many containment levels separate each pair of the machine's NUMA
+ * nodes, into `apart` (node_count x node_count, row-major, 0 on the
+ * diagonal).  A node's place is the first ancestor that is not itself a
+ * memory object, and two nodes are apart by the levels between the deepest
+ * place and their places' common ancestor; a node the topology hangs on the
+ * machine itself (one with no CPU of its own) is as far as the tree goes
+ * from every other.  Returns whether any two pairs of distinct nodes of
+ * `present` differ, that is, whether the containment says anything. */
+static bool read_numa_apart(hwloc_topology_t topology, unsigned int node_count,
+                            uint64_t present, uint8_t *apart) {
+  hwloc_obj_t place[ARTS_MAX_NUMA_NODES];
+  hwloc_obj_t root = hwloc_get_root_obj(topology);
+  for (unsigned int i = 0; i < node_count; i++) {
+    place[i] = root;
+  }
+  int deepest = 0;
+  hwloc_obj_t numa = NULL;
+  while (
+      (numa = hwloc_get_next_obj_by_type(topology, HWLOC_OBJ_NUMANODE, numa))) {
+    if (numa->os_index >= node_count) {
+      continue;
+    }
+    hwloc_obj_t p = numa->parent;
+    while (p != NULL && hwloc_obj_type_is_memory(p->type)) {
+      p = p->parent;
+    }
+    if (p != NULL) {
+      place[numa->os_index] = p;
+      if (p->depth > deepest) {
+        deepest = p->depth;
+      }
+    }
+  }
+  bool differs = false;
+  unsigned int first = 0;
+  for (unsigned int i = 0; i < node_count; i++) {
+    for (unsigned int j = 0; j < node_count; j++) {
+      unsigned int levels = 0;
+      if (i != j) {
+        hwloc_obj_t common =
+            hwloc_get_common_ancestor_obj(topology, place[i], place[j]);
+        levels = (unsigned int)(deepest - common->depth) + 1u;
+        if (levels > UINT8_MAX) {
+          levels = UINT8_MAX;
+        }
+        if (((present >> i) & (present >> j) & 1u) != 0) {
+          if (first == 0) {
+            first = levels;
+          } else if (levels != first) {
+            differs = true;
+          }
+        }
+      }
+      apart[(size_t)i * node_count + j] = (uint8_t)levels;
+    }
+  }
+  return differs;
 }
 
 void arts_get_thread_mask(struct arts_config_s *config,
@@ -207,20 +272,52 @@ void arts_get_thread_mask(struct arts_config_s *config,
 
   if (facts != NULL) {
     memset(facts, 0, sizeof(*facts));
-    facts->node_count = (arts_numa_domain_count > ARTS_MAX_NUMA_NODES)
-                            ? ARTS_MAX_NUMA_NODES
-                            : arts_numa_domain_count;
+    uint64_t present = 0;
+    hwloc_obj_t node = NULL;
+    while ((node = hwloc_get_next_obj_by_type(topology, HWLOC_OBJ_NUMANODE,
+                                              node))) {
+      if (node->os_index < ARTS_MAX_NUMA_NODES) {
+        present |= (uint64_t)1 << node->os_index;
+        if (node->os_index >= facts->node_count) {
+          facts->node_count = node->os_index + 1;
+        }
+      }
+    }
+    if (facts->node_count == 0) {
+      facts->node_count = 1;
+      present = 1;
+    }
+    facts->nodes = present;
     /* The rank's nodes are exactly the ones its placed threads sit on: the
      * slice is contiguous in the base order, but which nodes that spans is a
      * property of the machine, so it is read off the placement rather than
      * derived from the slice's bounds. */
     for (unsigned int t = 0; t < config->thread_count; t++) {
       unsigned int nid = placed[t].numa_id;
-      if (nid < facts->node_count) {
+      /* A thread counts for a node only when that node holds its CPU: a CPU
+       * with no node (a memory set that excludes it) carries a number that
+       * names a node it does not sit on. */
+      hwloc_obj_t own = hwloc_get_numanode_obj_by_os_index(topology, nid);
+      if (nid < ARTS_MAX_NUMA_NODES && own != NULL &&
+          hwloc_bitmap_isset(own->cpuset, placed[t].pu_os_index)) {
         facts->rank_nodes |= (uint64_t)1 << nid;
       }
     }
+    if (facts->rank_nodes == 0) {
+      facts->rank_nodes = present;
+    }
     read_numa_distances(topology, facts);
+    uint8_t *apart =
+        (uint8_t *)arts_malloc((size_t)facts->node_count * facts->node_count);
+    bool differs = read_numa_apart(topology, facts->node_count, present, apart);
+    bool holes = present != UINT64_MAX >> (64u - facts->node_count);
+    if (facts->distance_known || differs || holes) {
+      arts_numa_nearness(facts->node_count, present, apart,
+                         facts->distance_known ? facts->distance : NULL,
+                         facts->distance);
+      facts->distance_known = true;
+    }
+    arts_free(apart);
   }
 
   arts_free(placed);

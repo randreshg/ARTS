@@ -147,7 +147,7 @@ static void *l_sweep(void *arg) {
 static void fresh_pool(void) {
   regpool_sim_declare(1, REGPOOL_SIM_FREE);
   regpool_sim_set_node_free(0, NODE_FREE);
-  arts_regpool_set_topology(1, 1, NULL);
+  arts_regpool_set_topology(1, 0, 1, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 1)) {
     printf("FAIL regpool_theap_no_room: pool init\n");
     exit(1);

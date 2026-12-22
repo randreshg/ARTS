@@ -447,7 +447,7 @@ static void leg_stepped(void) {
   regpool_sim_declare(1, REGPOOL_SIM_FREE);
   regpool_sim_set_node_free(0, ROOMY);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(1, 0x1, NULL);
+  arts_regpool_set_topology(1, 0, 0x1, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 1))
     ABANDON("stepped: init failed");
   counts_t c0 = counts();
@@ -595,7 +595,7 @@ static void leg_stepdown(void) {
   regpool_sim_set_node_free(0, ROOMY);
   regpool_sim_set_machine_available(SMALL_MACHINE);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(1, 0x1, NULL);
+  arts_regpool_set_topology(1, 0, 0x1, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 1))
     ABANDON("stepdown: init failed");
   counts_t c0 = counts();
@@ -695,7 +695,7 @@ static void leg_offnode(void) {
   regpool_sim_set_node_free(0, ROOMY);
   regpool_sim_set_node_free(1, ROOMY);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 2))
     ABANDON("offnode: init failed");
   regpool_sim_set_node_free(0, NO_ROOM);

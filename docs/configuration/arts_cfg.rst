@@ -251,7 +251,11 @@ Networking
        pinned to (one object every thread sweeps has no owning node), while a
        smaller payload comes from the allocating thread's own node. Placement
        is a preference throughout: a node that cannot take a mapping hands it
-       to the nearest one that can.
+       to another: the nodes the rank's threads run on come first, and among
+       those, as among the rest, the nearer by the machine's distance table,
+       then, where the table ties two, the one that shares more of the machine
+       with the full node (a die or group before a package before the whole
+       machine), then the one with more free memory.
    * - ``ports``
      - (see below)
      - The one port every rank listens on under a remote launcher, a number

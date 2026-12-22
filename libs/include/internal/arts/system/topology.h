@@ -66,19 +66,34 @@ extern "C" {
 
 /* What the memory subsystem needs to know about the machine's NUMA
  * topology, discovered alongside the thread placement because the same
- * traversal already answers it:
+ * traversal already answers it.
  *
- *   node_count      NUMA nodes on the machine.
+ * A node is named everywhere (these facts, the registered pool, a thread's
+ * numa_domain_id) by its OS node number: the number getcpu reports, mbind
+ * takes and sysfs lists.  The numbers need not be consecutive (a restricted
+ * memory set, a sparse firmware numbering), so node_count bounds them and
+ * does not count the nodes; a number at or above ARTS_MAX_NUMA_NODES is
+ * outside these facts.
+ *
+ *   node_count      one past the highest node number the machine has.
+ *   nodes           bitmask of the numbers that are nodes: the machine has
+ *                   the node and the process may take memory from it.
  *   rank_nodes      bitmask of the nodes carrying at least one of THIS
  *                   rank's threads — the set an object no single thread owns
- *                   should be spread across.
- *   distance_known  false when the machine reports no distances, leaving
- *                   every node equidistant.
- *   distance        node_count x node_count relative access latencies,
- *                   row-major with the requesting node as the row (stride
- *                   node_count, smallest value on the diagonal). */
+ *                   should be spread across; only nodes the machine has, and
+ *                   all of them when no thread sits on one.
+ *   distance_known  false when the machine has every node below node_count
+ *                   and neither a latency table nor containment that tells a
+ *                   pair from another, leaving every node equidistant.
+ *   distance        node_count x node_count keys, smaller for the nearer
+ *                   pair, row-major with the requesting node as the row
+ *                   (stride node_count, smallest value on the diagonal):
+ *                   the machine's latency table first, its containment among
+ *                   equal latencies, and a number with no node farther than
+ *                   every node (arts_numa_nearness). */
 struct arts_numa_facts_s {
   unsigned int node_count;
+  uint64_t nodes;
   uint64_t rank_nodes;
   bool distance_known;
   uint32_t distance[ARTS_MAX_NUMA_NODES * ARTS_MAX_NUMA_NODES];

@@ -132,6 +132,9 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     regpool_lazy_carve
     regpool_ladder
     regpool_fallback_order
+    regpool_package_order
+    regpool_topology_order
+    regpool_absent_nodes
     regpool_spill_cycle
     regpool_spill_target
     regpool_direct_oversize
@@ -1847,7 +1850,7 @@ if(ARTS_DEBUG_INJECTION)
             TIMEOUT 30
             RESOURCE_LOCK "arts_runtime"
             ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_REGPOOL_FORCE_FULL_NODES=64"
-            PASS_REGULAR_EXPRESSION "names node 64, but this machine has")
+            PASS_REGULAR_EXPRESSION "names node 64, which is not a node")
     endif()
 endif()
 
@@ -2352,7 +2355,8 @@ set_tests_properties(port_block_relocation PROPERTIES
 # fopen at link time; regpool_evict_wait also wraps munmap.
 set(_regpool_sim_wrap -Wl,--wrap=sched_getcpu,--wrap=syscall,--wrap=fopen)
 set(_regpool_sim_tests regpool_basic regpool_lazy_carve
-    regpool_ladder regpool_fallback_order regpool_spill_cycle
+    regpool_ladder regpool_fallback_order regpool_package_order
+    regpool_topology_order regpool_absent_nodes regpool_spill_cycle
     regpool_spill_target regpool_direct_oversize regpool_theap_no_room
     regpool_room_per_thread regpool_grow_helpers regpool_decline_record)
 if(ARTS_DEBUG_INJECTION)
@@ -2397,6 +2401,21 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     register_pure_unit_test(regpool_fallback_order TIMEOUT 60)
     set_tests_properties(regpool_fallback_order PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS regpool_fallback_order")
+    # A machine whose latency table ties every pair of nodes: a full node's
+    # demand goes to its own package's nodes before another package's.
+    register_pure_unit_test(regpool_package_order TIMEOUT 60)
+    set_tests_properties(regpool_package_order PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS regpool_package_order")
+    # A full node's demand on a declared machine, from the topology read to
+    # the pool: the two name a node by one numbering, holes included.
+    register_pure_unit_test(regpool_topology_order TIMEOUT 60)
+    set_tests_properties(regpool_topology_order PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS regpool_topology_order")
+    # A number below the bound that names no node is no node to the pool: it
+    # is not listed, grown or placed on.
+    register_pure_unit_test(regpool_absent_nodes TIMEOUT 60)
+    set_tests_properties(regpool_absent_nodes PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS regpool_absent_nodes")
     # Every node full to its own grow and roomy to every other reader, so the
     # node asked in a full node's stead finds itself full too: init and the
     # exhaustion cascade must still grow.
@@ -2499,7 +2518,8 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     set_tests_properties(regpool_fast_path PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS regpool_fast_path")
     set(_regpool_numa_tests regpool_basic regpool_lazy_carve
-        regpool_ladder regpool_fallback_order regpool_spill_cycle
+        regpool_ladder regpool_fallback_order regpool_package_order
+        regpool_topology_order regpool_absent_nodes regpool_spill_cycle
         regpool_spill_target regpool_direct_oversize regpool_theap_no_room
         regpool_room_per_thread regpool_grow_helpers regpool_decline_record
         regpool_fast_path ${_allocator_error_tests})

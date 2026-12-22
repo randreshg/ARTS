@@ -109,7 +109,8 @@ static void fresh_pool(int nodes, size_t other_free) {
   regpool_sim_set_node_free(0, NODE_FREE);
   for (int n = 1; n < nodes; n++)
     regpool_sim_set_node_free(n, other_free);
-  arts_regpool_set_topology((unsigned)nodes, ((uint64_t)1 << nodes) - 1, NULL);
+  arts_regpool_set_topology((unsigned)nodes, 0, ((uint64_t)1 << nodes) - 1,
+                            NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, (unsigned)nodes)) {
     printf("FAIL regpool_fast_path: pool init\n");
     exit(1);

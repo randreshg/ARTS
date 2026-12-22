@@ -114,7 +114,7 @@ static void start(int nodes, uint64_t set, int init_node, const char *leg) {
   for (int n = 0; n < nodes; n++)
     regpool_sim_set_node_free(n, ROOMY);
   regpool_sim_set_thread_node(init_node);
-  arts_regpool_set_topology((unsigned)nodes, set, NULL);
+  arts_regpool_set_topology((unsigned)nodes, 0, set, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, (unsigned)nodes)) {
     printf("FAIL regpool_spill_target: %s: init failed\n", leg);
     exit(1);
@@ -158,7 +158,7 @@ static void leg_peer_declines(void) {
   regpool_sim_set_node_mode(1, REGPOOL_SIM_SELF_FULL);
   regpool_sim_set_node_free(0, NO_ROOM);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 2)) {
     printf("FAIL regpool_spill_target: %s: init failed\n", leg);
     exit(1);
@@ -326,7 +326,7 @@ static void leg_outside_set_before_kernel(void) {
   regpool_sim_set_node_free(0, NO_ROOM);
   regpool_sim_set_node_free(2, ROOMY);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(3, 0x3, NULL);
+  arts_regpool_set_topology(3, 0, 0x3, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 3)) {
     printf("FAIL regpool_spill_target: %s: init failed\n", leg);
     exit(1);

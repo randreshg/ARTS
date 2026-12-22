@@ -208,7 +208,7 @@ int main(void) {
   regpool_sim_declare(1, REGPOOL_SIM_FREE);
   regpool_sim_set_node_free(0, ROOMY);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(1, 0x1, NULL);
+  arts_regpool_set_topology(1, 0, 0x1, NULL);
   sem_init(&g_in_reading, 0, 0);
   sem_init(&g_reading_release, 0, 0);
   regpool_sim_node_read_hook = hold_reading;

@@ -90,6 +90,12 @@ extern "C" {
  * other.  An oversize mapping the set cannot absorb goes to the nearest
  * single node that can, and failing all of them is placed by the kernel.
  *
+ * Nodes are named by OS number, below a bound; the numbers need not be
+ * consecutive.  Every node id the pool lists, grows or places on is a node of
+ * the machine, one the process may take memory from.  A number that is none,
+ * as the node a thread is found on may be, stands for the lowest node of the
+ * caller's set.
+ *
  * Reach: every arena slab holds one slot of the allocator's process-wide
  * arena table, which never gives a slot back.  Once the table refuses a
  * slab, no arena grows for the rest of the process: an arena-path request
@@ -145,7 +151,10 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
  * discovered the topology knows better than the pool can find out by itself.
  * Call BEFORE arts_regpool_init; the values are consumed there.
  *
- *   node_count  NUMA nodes on the machine (0 = let the pool count them).
+ *   node_count  one past the highest OS node number the machine has (0 = let
+ *               the pool find the nodes, and `nodes` is not read).
+ *   nodes       bit n set: the machine has node n and the process may take
+ *               memory from it.  0 = every number below node_count.
  *   node_set    the nodes carrying this caller's threads.  An oversize
  *               object is interleaved across the members of this set that
  *               can take a share of it, so it is served by memory
@@ -154,10 +163,15 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
  *               set's own before any other, and then to the kernel's choice.
  *               0 = every node the process may run on (derived from the CPU
  *               affinity mask).
- *   distance    node_count x node_count relative access latencies, row-major
- *               with the requesting node as the row and the smallest value
- *               on the diagonal; copied here.  NULL = every node
- *               equidistant, which leaves free memory the only thing
+ *   distance    node_count x node_count keys, smaller for the nearer pair,
+ *               row-major with the requesting node as the row and the
+ *               smallest value on the diagonal; copied here.  Only their
+ *               order within a row is read, so the caller composes them
+ *               from whatever tells its nodes apart: the runtime gives the
+ *               machine's latency table first and its containment among
+ *               equal latencies (arts_numa_nearness).  Among nodes on the
+ *               same side of node_set the order is by key.  NULL = every
+ *               node equidistant, which leaves free memory the only thing
  *               ordering the fallback.  A pair outside node_count (an init
  *               that counts more nodes) is farther than every pair the
  *               table describes.
@@ -167,14 +181,15 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
  * error: the node set is consumed at init and every mapping since has been
  * placed against it, so changing it would leave the pool's record of its own
  * placement describing memory it does not have. */
-void arts_regpool_set_topology(unsigned int node_count, uint64_t node_set,
-                               const uint32_t *distance);
+void arts_regpool_set_topology(unsigned int node_count, uint64_t nodes,
+                               uint64_t node_set, const uint32_t *distance);
 
 /* The order in which nodes are tried for a mapping requested from `from`:
  * `from` itself first, then the nodes inside the caller's node set before any
  * outside it, nearer before farther, and between equals the one with more
- * free memory.  Writes at most `max` node numbers into `out` and returns how
- * many it wrote.  Exposed so the order itself is testable. */
+ * free memory.  Only nodes of the machine are written.  Writes at most `max`
+ * node numbers into `out` and returns how many it wrote.  Exposed so the order
+ * itself is testable. */
 unsigned int arts_regpool_node_order(int from, int *out, unsigned int max);
 
 /* Release pool bookkeeping and unregister every slab.  Must be called only at
@@ -238,13 +253,13 @@ void arts_regpool_free(void *p);
 const arts_regpool_mr_t *arts_regpool_lookup(const void *p);
 
 /* Map, register, and publish one additional slab placed on `numa_node`,
- * half again the size of the largest one mapped for that node (a node
- * outside the pool's count means node 0).  Exposed so callers can pre-grow;
- * the allocation path grows on its own, and only it and init fall back to a
- * slab the kernel places.  Returns true when the pool's table grew since the
- * call began — this call's slab, or any entry a concurrent grow or oversize
- * allocation published — and false otherwise: the node is full (its
- * threads are served from other nodes' memory), the mapping failed, or the
+ * half again the size of the largest one mapped for that node (a number
+ * that names no node means the lowest node of the caller's set).  Exposed so
+ * callers can pre-grow; the allocation path grows on its own, and only it and
+ * init fall back to a slab the kernel places.  Returns true when the pool's
+ * table grew since the call began — this call's slab, or any entry a concurrent
+ * grow or oversize allocation published — and false otherwise: the node is full
+ * (its threads are served from other nodes' memory), the mapping failed, or the
  * allocator's arena table has refused a slab, after which no grow maps
  * again.  A call that waits on a grow of the node that reads it full takes
  * that reading instead of reading the node again, unless retired mappings'

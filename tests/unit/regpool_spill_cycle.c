@@ -81,7 +81,7 @@ static void report_lines(node_line_t *n0, node_line_t *n1, unsigned *slabs,
 
 int main(void) {
   regpool_sim_declare(2, REGPOOL_SIM_SELF_FULL);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
 
   /* Init: node 0 is full, node 1 asked in its stead finds itself full, and
    * init must still carve one of them. */

@@ -101,10 +101,11 @@ void arts_print_mask(struct thread_mask_s *t, unsigned int n) {
   (void)n;
 }
 void arts_runtime_node_init(struct arts_config_s *c) { (void)c; }
-void arts_regpool_set_topology(unsigned int node_count, uint64_t node_set,
-                               const uint32_t *distance) {
+void arts_regpool_set_topology(unsigned int node_count, uint64_t nodes,
+                               uint64_t node_set, const uint32_t *distance) {
   /* No pool in this harness: the hand-off only has to link. */
   (void)node_count;
+  (void)nodes;
   (void)node_set;
   (void)distance;
 }

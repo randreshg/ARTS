@@ -77,7 +77,7 @@ static void scenario(int nodes) {
   for (int n = 0; n < nodes; n++)
     regpool_sim_set_node_free(n, NODE_FREE);
   uint64_t all = ((uint64_t)1 << nodes) - 1;
-  arts_regpool_set_topology((unsigned)nodes, all, NULL);
+  arts_regpool_set_topology((unsigned)nodes, 0, all, NULL);
   bool inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, (unsigned)nodes);
   assert(inited);
 

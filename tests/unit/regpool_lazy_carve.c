@@ -47,7 +47,7 @@ static unsigned carved_nodes(void) {
 static void two_nodes(void) {
   regpool_sim_declare(2, REGPOOL_SIM_UNKNOWN);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   bool inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, 2);
   assert(inited);
   assert(carved_nodes() == 1 &&
@@ -88,7 +88,7 @@ static void highest_node(void) {
   const int last = 63;
   regpool_sim_declare(last + 1, REGPOOL_SIM_UNKNOWN);
   regpool_sim_set_thread_node(0);
-  arts_regpool_set_topology((unsigned)last + 1, ~(uint64_t)0, NULL);
+  arts_regpool_set_topology((unsigned)last + 1, 0, ~(uint64_t)0, NULL);
   bool inited = arts_regpool_init(NULL, NULL, SLAB_BYTES, (unsigned)last + 1);
   assert(inited);
   assert(carved_nodes() == 1);

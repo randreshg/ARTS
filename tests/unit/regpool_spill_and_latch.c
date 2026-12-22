@@ -156,7 +156,7 @@ int main(void) {
   regpool_sim_set_node_free(b, NODE_FREE);
   regpool_sim_set_thread_node(a);
   setenv("ARTS_REGPOOL_FORCE_FULL_NODES", "0", 1);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 2)) {
     printf("FAIL regpool_spill_and_latch: init failed with node %d free\n", b);
     return 1;

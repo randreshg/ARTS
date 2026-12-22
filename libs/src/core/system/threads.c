@@ -102,7 +102,8 @@ void arts_thread_init(struct arts_config_s *config) {
     struct arts_numa_facts_s *facts =
         (struct arts_numa_facts_s *)arts_malloc(sizeof(*facts));
     arts_get_thread_mask(config, arts_thread_masks, facts);
-    arts_regpool_set_topology(facts->node_count, facts->rank_nodes,
+    arts_regpool_set_topology(facts->node_count, facts->nodes,
+                              facts->rank_nodes,
                               facts->distance_known ? facts->distance : NULL);
     arts_free(facts);
   }

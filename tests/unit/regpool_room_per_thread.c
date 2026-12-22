@@ -337,7 +337,7 @@ static void rounds(const char *leg, worker_t *u, const void *u_slab,
 static void fresh_pool_one_node(void) {
   regpool_sim_declare(1, REGPOOL_SIM_FREE);
   regpool_sim_set_node_free(0, (size_t)4 << 30);
-  arts_regpool_set_topology(1, 1, NULL);
+  arts_regpool_set_topology(1, 0, 1, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 1)) {
     printf("FAIL regpool_room_per_thread: pool init\n");
     exit(1);
@@ -396,7 +396,7 @@ static void leg_spill(void) {
   regpool_sim_set_node_free(0, ARTS_REGPOOL_NODE_HEADROOM);
   regpool_sim_set_node_free(1, (size_t)64 << 30);
   regpool_sim_set_thread_node(1);
-  arts_regpool_set_topology(2, 0x3, NULL);
+  arts_regpool_set_topology(2, 0, 0x3, NULL);
   if (!arts_regpool_init(NULL, NULL, SLAB_BYTES, 2)) {
     printf("FAIL regpool_room_per_thread: pool init\n");
     exit(1);
