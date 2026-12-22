@@ -35,6 +35,7 @@ void fork_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_printf("  FAIL: fork failed\n");
     arts_test_fail();
     arts_shutdown();
+    return;
   }
   int status = 0;
   while (waitpid(child, &status, 0) < 0) {

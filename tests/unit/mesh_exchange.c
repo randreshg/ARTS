@@ -193,6 +193,11 @@ static pid_t run_rank0(const int near[3], int far_to_close[3], int *err) {
   }
   fflush(NULL);
   pid_t pid = fork();
+  /* A pid that is not a child's is never signalled. */
+  if (pid < 0) {
+    FAIL("fork: %s", strerror(errno));
+    exit(1);
+  }
   if (pid == 0) {
     close(p[0]);
     dup2(p[1], STDERR_FILENO);

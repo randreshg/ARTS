@@ -116,6 +116,7 @@ const char *const *arts_config_key_names(size_t *count) {
  * it (the spawner's own debug lines do not). */
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <string.h>
@@ -192,11 +193,12 @@ static int decode_quoted(const char *q, char *dst, size_t dstcap) {
  * `action` 'T' writes "TERM\n" to the pipe, 'E' closes it, 'N' leaves it open
  * until the shell ends.  The shell's stdout goes to `out`.  Returns its
  * status (128 + the signal for one a signal ended), or -1 when it did not end
- * within 20 s (it is then killed). */
+ * within 20 s (it is then killed) or was never started. */
 static int run_as_remote_shell(const char *command, char action, char *out,
                                size_t out_size) {
   int in[2];
   int from[2];
+  out[0] = '\0';
   if (pipe2(in, O_CLOEXEC) != 0 || pipe2(from, O_CLOEXEC) != 0) {
     return -1;
   }
@@ -207,6 +209,15 @@ static int run_as_remote_shell(const char *command, char action, char *out,
     (void)dup2(from[1], STDOUT_FILENO);
     execle("/bin/sh", "sh", "-c", command, (char *)NULL, env);
     _exit(127);
+  }
+  /* A pid that is not a child's is never signalled. */
+  if (child < 0) {
+    fprintf(stderr, "FAIL launcher_shell_quote: fork: %s\n", strerror(errno));
+    for (int i = 0; i < 2; i++) {
+      (void)close(in[i]);
+      (void)close(from[i]);
+    }
+    return -1;
   }
   (void)close(in[0]);
   (void)close(from[1]);
@@ -220,7 +231,6 @@ static int run_as_remote_shell(const char *command, char action, char *out,
   struct timespec start;
   (void)clock_gettime(CLOCK_MONOTONIC, &start);
   size_t got = 0;
-  out[0] = '\0';
   int status = 0;
   pid_t ended = 0;
   for (;;) {
