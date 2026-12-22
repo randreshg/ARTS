@@ -26,6 +26,11 @@
  * the new start to the count from before the stop, and lack the interval
  * between them.
  *
+ * Then an owner held at the clock read of a start: a reading made meanwhile
+ * waits, and what it returns counts nothing from before the start's clock.  A
+ * start that read its clock before it marked the timer as moving would leave
+ * the reading the state from before the start, to return at once.
+ *
  * Then states of a counter set by hand, each of which a schedule reaches only
  * now and then:
  *   - a timer stopped with less than a reading returned while it ran, as a
@@ -50,6 +55,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -259,6 +265,88 @@ static void check_move_between_loads(void) {
 }
 #endif
 
+/* A thread sanitizer's runtime reads clocks of its own, so the held checks
+ * run only where the faulting ones do. */
+#if FAULTING_LOADS
+static _Thread_local int t_owner_hold; /* this thread's next read is held */
+static _Thread_local int t_reader;     /* this thread's reads are counted */
+static _Atomic(unsigned int) g_held;
+static _Atomic(unsigned int) g_release;
+static _Atomic(unsigned int) g_reader_clocks;
+static _Atomic(unsigned int) g_returned;
+
+/* Every clock read of the process, the runtime's included. */
+int clock_gettime(clockid_t clock, struct timespec *ts) {
+  if (t_owner_hold != 0) {
+    t_owner_hold = 0;
+    atomic_store_explicit(&g_held, 1u, memory_order_release);
+    while (atomic_load_explicit(&g_release, memory_order_acquire) == 0u) {
+    }
+  }
+  if (t_reader != 0) {
+    atomic_fetch_add_explicit(&g_reader_clocks, 1u, memory_order_release);
+  }
+  return (int)syscall(SYS_clock_gettime, clock, ts);
+}
+
+struct held_start {
+  arts_counter_t timer;
+  uint64_t value; /* what the reading returned */
+};
+
+static void *held_owner(void *arg) {
+  t_owner_hold = 1;
+  arts_counter_timer_start(&((struct held_start *)arg)->timer);
+  return NULL;
+}
+
+static void *held_reader(void *arg) {
+  struct held_start *h = (struct held_start *)arg;
+  t_reader = 1;
+  h->value = arts_counter_value(&h->timer);
+  t_reader = 0;
+  atomic_store_explicit(&g_returned, 1u, memory_order_release);
+  return NULL;
+}
+
+static void check_held_start(void) {
+  struct held_start h = {0};
+  const uint64_t before = 7u; /* what the timer held before the start */
+  atomic_store_explicit(&h.timer.count, before, memory_order_relaxed);
+  pthread_t own;
+  pthread_t read;
+  (void)pthread_create(&own, NULL, held_owner, &h);
+  while (atomic_load_explicit(&g_held, memory_order_acquire) == 0u) {
+  }
+  (void)pthread_create(&read, NULL, held_reader, &h);
+  /* A waiting reading reads the clock once a turn; one that does not wait
+   * returns. */
+  while (atomic_load_explicit(&g_returned, memory_order_acquire) == 0u &&
+         atomic_load_explicit(&g_reader_clocks, memory_order_acquire) < 3u) {
+  }
+  const unsigned int early =
+      atomic_load_explicit(&g_returned, memory_order_acquire);
+  const uint64_t released = now_ns();
+  atomic_store_explicit(&g_release, 1u, memory_order_release);
+  (void)pthread_join(read, NULL);
+  const uint64_t after = now_ns();
+  (void)pthread_join(own, NULL);
+  if (early != 0u) {
+    printf("FAIL counter_timer_readers: a reading returned %llu while the "
+           "owner was held at the clock read of a start\n",
+           (unsigned long long)h.value);
+    arts_test_fail();
+    return;
+  }
+  if (h.value < before || h.value - before > after - released) {
+    printf("FAIL counter_timer_readers: a reading across a held start "
+           "returned %llu, %llu ns after the release\n",
+           (unsigned long long)h.value, (unsigned long long)(after - released));
+    arts_test_fail();
+  }
+}
+#endif
+
 static void check_short_stop(void) {
   arts_counter_t c = {0};
   set_timer(&c, 2u, now_ns() - 1000000000ull, 5u);
@@ -307,6 +395,7 @@ int main(int argc, char **argv) {
   }
 #if FAULTING_LOADS
   check_move_between_loads();
+  check_held_start();
 #endif
   check_short_stop();
   check_left_odd();

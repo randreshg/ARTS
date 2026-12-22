@@ -483,14 +483,19 @@ void arts_counter_raise_to(arts_counter_t *counter, uint64_t value) {
 }
 
 /* The two moves of a timer, by its thread.  Each brackets its stores with an
- * odd and an even `seq`; the orders are argued at arts_counter_value. */
+ * odd and an even `seq`; the orders are argued at arts_counter_value.  A start
+ * reads its clock after it stored the odd `seq`: a reading that still finds
+ * the state from before the start misses no more of the open interval than the
+ * time that store takes to become visible, whatever happens to the thread in
+ * between.  No fence closes that delay, since a timer adds no locked
+ * instruction to the path it measures. */
 void arts_counter_timer_start(arts_counter_t *counter) {
   if (atomic_load_explicit(&counter->start, memory_order_relaxed) != 0) {
     ARTS_ERROR("Counter timer already started");
   }
-  uint64_t now = arts_get_time_stamp();
   uint64_t seq = atomic_load_explicit(&counter->seq, memory_order_relaxed);
   atomic_store_explicit(&counter->seq, seq + 1, memory_order_relaxed);
+  uint64_t now = arts_get_time_stamp();
   atomic_store_explicit(&counter->start, now, memory_order_release);
   atomic_store_explicit(&counter->seq, seq + 2, memory_order_release);
 }
