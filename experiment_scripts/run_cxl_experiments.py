@@ -123,7 +123,7 @@ EXTRA_ENV: dict[str, str] = {
     "ARTS_FLUSH_LOG": "/dev/null",
 }
 
-# After a timeout, ssh to every node of the cell and pkill the binary so a
+# After a timeout, reap the cell's ranks on every node of the cell so a
 # wedged remote rank cannot hold ports or CXL regions into the next run.
 CLEANUP_ON_TIMEOUT = True
 
@@ -472,12 +472,23 @@ def launch_argv(args_json: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def kill_remote(cell):
-    """Best-effort cleanup of a timed-out cell's ranks on every node."""
-    name = cell["executable"][:15]  # pkill matches the 15-char comm name
+    """Best-effort cleanup of a timed-out cell's ranks on every node.
+
+    A rank is a process of this user whose executable is the cell's binary:
+    a name or a command-line pattern can match a process the cell never
+    started, and an empty one matches every process.
+    """
+    exe = (APP_BUILD_DIR / cell["executable"]).resolve()
+    if not exe.is_file():
+        return
+    reap = (f"exe={shlex.quote(str(exe))}; "
+            'for p in $(pgrep -u "$(id -u)"); do '
+            '[ "$(readlink "/proc/$p/exe" 2>/dev/null)" = "$exe" ] '
+            '&& kill -9 "$p"; done; true')
     for host in NODES[:cell["nodes"]]:
-        cmd = ["pkill", "-9", name]
+        cmd = ["sh", "-c", reap]
         if host != socket.gethostname():
-            cmd = ["ssh", "-o", "BatchMode=yes", host, *cmd]
+            cmd = ["ssh", "-o", "BatchMode=yes", host, reap]
         subprocess.run(cmd, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=30)
 
