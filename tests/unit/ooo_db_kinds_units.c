@@ -1290,10 +1290,13 @@ static void kinds_ran(void *item, ooo_kind_t kind, unsigned int id) {
    * it. */
   arts_route_item_t *home = (arts_route_item_t *)arts_shared_home(db->self_cb);
   bool tagged = arts_shared_tag(db->self_cb) == (uint64_t)g;
-  bool held = home != NULL &&
-              atomic_load_explicit(&home->key, memory_order_acquire) == g &&
-              atomic_load_explicit(&home->value, memory_order_acquire).cb ==
-                  db->self_cb;
+  bool held = false;
+  if (home != NULL &&
+      atomic_load_explicit(&home->key, memory_order_acquire) == g) {
+    arts_shared_slot_t v =
+        atomic_load_explicit(&home->value, memory_order_acquire);
+    held = v.cb == db->self_cb;
+  }
   if (!tagged || home == NULL || !held) {
     failf("node %u of %lx ran on its block while that block is not live "
           "(tag %lx, home %s, %s by its name's slot)",
