@@ -25,7 +25,8 @@
  *
  * Then K lock-step rounds (U one block, then T one block; in sizes, one
  * 1 KiB block, then one 2 KiB block) and, in the first three legs, K
- * allocations of each thread at once.  Exact counts from the pool's report:
+ * allocations of each thread at once.  Exact counts of the pool's
+ * events (regpool_counted.h):
  * in theap the first round's two cascades (U refused by A2's theap, T by its
  * spent A1 binding) and one refused bind, and nothing else anywhere; no slab
  * added; every block from the slab where its thread and size have room.
@@ -34,7 +35,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "arts/memory/regpool.h"
+#include "regpool_counted.h"
 #include "regpool_numa_sim.h"
 
 #include <pthread.h>
@@ -64,7 +65,7 @@ static int g_failed;
     }                                                                          \
   } while (0)
 
-/* ---- the pool's report ------------------------------------------------- */
+/* ---- the pool's counts ------------------------------------------------- */
 
 typedef struct {
   unsigned cascades, spills, refusals, slabs;
@@ -90,14 +91,10 @@ static counts_t counts(int node) {
     abort();
   arts_regpool_report(f);
   fclose(f);
-  char line[32];
-  snprintf(line, sizeof line, "[REGPOOL] node %d:", node);
-  counts_t c = {field(buf, line, " cascades="), field(buf, line, " spills="),
-                field(buf, "[REGPOOL] total:", " theap_refusals="),
+  counts_t c = {pool_cascades(node), pool_spills(node), pool_refused_binds(),
                 field(buf, "[REGPOOL] total:", " slabs=")};
   free(buf);
-  if (c.cascades == ~0u || c.spills == ~0u || c.refusals == ~0u ||
-      c.slabs == ~0u) {
+  if (c.slabs == ~0u) {
     printf("FAIL regpool_room_per_thread: the report lacks a field\n");
     exit(1);
   }

@@ -141,8 +141,6 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     regpool_spill_cycle
     regpool_spill_target
     regpool_direct_oversize
-    regpool_theap_no_room
-    regpool_room_per_thread
     regpool_grow_helpers
     regpool_decline_record
     rdzv_payload_flood
@@ -2707,8 +2705,8 @@ set(_regpool_sim_wrap -Wl,--wrap=sched_getcpu,--wrap=syscall,--wrap=fopen)
 set(_regpool_sim_tests regpool_basic regpool_lazy_carve
     regpool_ladder regpool_fallback_order regpool_package_order
     regpool_topology_order regpool_absent_nodes regpool_spill_cycle
-    regpool_spill_target regpool_direct_oversize regpool_theap_no_room
-    regpool_room_per_thread regpool_grow_helpers regpool_decline_record)
+    regpool_spill_target regpool_direct_oversize regpool_grow_helpers
+    regpool_decline_record)
 if(ARTS_DEBUG_INJECTION)
     list(APPEND _regpool_sim_tests ${ARTS_REGPOOL_INJECTION_TESTS})
 endif()
@@ -2784,17 +2782,30 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     register_pure_unit_test(regpool_direct_oversize TIMEOUT 60)
     set_tests_properties(regpool_direct_oversize PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS regpool_direct_oversize")
+    # The tests that count the pool's cascades, spills or refused binds compile
+    # its source with the counting sites recorded (unit/regpool_counted.h), so
+    # they link the allocator and the fabric library directly, never the
+    # runtime.
+    function(add_regpool_counted_test name)
+        add_executable(${name} unit/${name}.c)
+        target_include_directories(${name} PRIVATE
+            ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
+            ${ARTS_BUILD_INTERNAL_INCLUDE_DIR})
+        arts_apply_protocol(${name} ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
+        target_link_libraries(${name} PRIVATE
+            Threads::Threads mimalloc-static arts::libfabric ${RT_LIBRARY})
+        target_link_options(${name} PRIVATE ${_regpool_sim_wrap})
+        register_pure_unit_test(${name} TIMEOUT 60)
+        set_tests_properties(${name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS ${name}")
+    endfunction()
     # A thread with no part of its heap in a full arena is served from
     # another slab: an allocation never aborts on the room an arena lacks.
-    register_pure_unit_test(regpool_theap_no_room TIMEOUT 60)
-    set_tests_properties(regpool_theap_no_room PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_theap_no_room")
+    add_regpool_counted_test(regpool_theap_no_room)
     # Room in an arena is per thread and per request class: a refused class
     # moves alone, and its node's other threads and classes stay where they
     # have room.
-    register_pure_unit_test(regpool_room_per_thread TIMEOUT 60)
-    set_tests_properties(regpool_room_per_thread PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_room_per_thread")
+    add_regpool_counted_test(regpool_room_per_thread)
     # Threads that find a grow in flight populate its slab's chunks, none
     # sleeps while a chunk is unclaimed, a failed chunk steps the grow down,
     # and a thread of another node does not populate a kernel-placed slab.
@@ -2854,19 +2865,8 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
         RESOURCE_LOCK "pure_unit_test"
         PASS_REGULAR_EXPRESSION "PASS allocator_error_abort: all [0-9]+ modes")
     # The arena path's uniform binding and slab-range guard, read against
-    # the pool's own state: it includes the pool's source, so it links the
-    # allocator and the fabric library directly, never the runtime.
-    add_executable(regpool_fast_path unit/regpool_fast_path.c)
-    target_include_directories(regpool_fast_path PRIVATE
-        ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
-        ${ARTS_BUILD_INTERNAL_INCLUDE_DIR})
-    arts_apply_protocol(regpool_fast_path ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
-    target_link_libraries(regpool_fast_path PRIVATE
-        Threads::Threads mimalloc-static arts::libfabric ${RT_LIBRARY})
-    target_link_options(regpool_fast_path PRIVATE ${_regpool_sim_wrap})
-    register_pure_unit_test(regpool_fast_path TIMEOUT 60)
-    set_tests_properties(regpool_fast_path PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_fast_path")
+    # the pool's own state.
+    add_regpool_counted_test(regpool_fast_path)
     set(_regpool_numa_tests regpool_basic regpool_lazy_carve
         regpool_ladder regpool_fallback_order regpool_package_order
         regpool_topology_order regpool_absent_nodes regpool_spill_cycle
@@ -2893,22 +2893,9 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
         set_tests_properties(regpool_lookup_vs_rewrite PROPERTIES
             PASS_REGULAR_EXPRESSION "PASS regpool_lookup_vs_rewrite")
         # A full node's demand served from the other node, and the pool's end
-        # at the allocator's arena table: it fills the table itself, so it
-        # links the pool's object and the allocator directly (one table
-        # between them), never the runtime archive, whose allocator copy is
-        # its own.
-        add_executable(regpool_spill_and_latch unit/regpool_spill_and_latch.c
-            $<TARGET_OBJECTS:arts_regpool>)
-        target_include_directories(regpool_spill_and_latch PRIVATE
-            ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
-            ${ARTS_BUILD_INTERNAL_INCLUDE_DIR})
-        arts_apply_protocol(regpool_spill_and_latch ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
-        target_link_libraries(regpool_spill_and_latch PRIVATE
-            Threads::Threads mimalloc-static arts::libfabric ${RT_LIBRARY})
-        target_link_options(regpool_spill_and_latch PRIVATE ${_regpool_sim_wrap})
-        register_pure_unit_test(regpool_spill_and_latch TIMEOUT 60)
-        set_tests_properties(regpool_spill_and_latch PROPERTIES
-            PASS_REGULAR_EXPRESSION "PASS regpool_spill_and_latch")
+        # at the allocator's arena table: it fills the table itself, so the
+        # pool and it share one allocator.
+        add_regpool_counted_test(regpool_spill_and_latch)
         list(APPEND _regpool_numa_tests ${ARTS_REGPOOL_INJECTION_TESTS}
             regpool_spill_and_latch)
     endif()

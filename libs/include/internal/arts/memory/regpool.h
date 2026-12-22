@@ -303,9 +303,7 @@ void arts_regpool_set_forced_full(uint64_t node_mask);
  * for it, wherever they landed), the milliseconds its grows spent mapping, the
  * number and milliseconds of waits (grow attempts that slept on the node's
  * grow in flight, or on the process-wide turn of a kernel-placed grow),
- * spills (allocations of its threads that the exhaustion cascade served from
- * another node's arena because it could not grow), cascades (allocations of
- * its threads that left the fast path for that cascade), sleeps (the times
+ * sleeps (the times
  * those attempts fell asleep), helpers (grow attempts that populated part of
  * a slab another thread's grow reserved) and help_chunks (the parts they
  * populated), chunks (every part populated for the node's slabs), declines
@@ -314,9 +312,9 @@ void arts_regpool_set_forced_full(uint64_t node_mask);
  * cascade the grow ended in, instead of reading the node again); the
  * direct mappings live, retired, where they landed (per node, interleaved,
  * or unplaced) and the free slots; and the totals, with the arena-table
- * slots the pool's slabs hold, the slabs the table refused, and the binds
- * since init that found an arena with no free slice for the calling thread's
- * part of its heap (theap_refusals; that thread was then served elsewhere).
+ * slots the pool's slabs hold and the slabs the table refused.  The
+ * allocations that left the fast path, and those another node's memory served,
+ * are the counters NUM_POOL_CASCADE and NUM_POOL_SPILL.
  * Takes the pool lock, so the lines are consistent with each other.
  * Printed to stderr at the rank's end when ARTS_REGPOOL_REPORT is set in the
  * environment (arts_regpool_report_at_exit), and before the fatal error of an

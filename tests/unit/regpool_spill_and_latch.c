@@ -3,7 +3,7 @@
  * The machine is declared (regpool_numa_sim.h): two nodes with room, the
  * calling thread on node 0, and node 0 forced full, so the test runs and
  * asserts the same on any host.  Asserted through the pool's own report and
- * lookup:
+ * lookup and the spills it counts (regpool_counted.h):
  *
  *   (i)   the full node takes no slab at all — no placed one, and no
  *         kernel-placed one — and its demand is served from the other
@@ -21,8 +21,9 @@
  *         oversize mapping in place: giving it back cannot let a grow map.
  *
  * The table is filled with uncommitted exclusive reservations, so the test
- * holds a few hundred MiB of resident memory at most.  It links the pool's
- * object and the allocator directly, so both share one arena table.
+ * holds a few hundred MiB of resident memory at most.  It includes
+ * the pool's source and links the allocator directly, so both share one arena
+ * table.
  *
  * Whitebox unit test: no ARTS runtime, no ports, no config. */
 #ifndef _GNU_SOURCE
@@ -39,18 +40,9 @@
 
 #include <mimalloc.h>
 
-#include "arts/memory/regpool.h"
-#include "arts/runtime_state.h"
-#include "arts/system/identity.h"
 #include "arts/system/shutdown.h"
 #include "regpool_numa_sim.h"
 
-/* What the pool's log and fatal paths and its per-thread tables reference. */
-unsigned int arts_global_rank_id = 0;
-ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
-void *arts_calloc(size_t nmemb, size_t size) { return mi_calloc(nmemb, size); }
-void arts_free(void *ptr) { mi_free(ptr); }
-#define FATAL_STATUS 3
 /* The fatal path also reports how many placement policies the process set,
  * so a process that dies on it can still be checked for maps it made. */
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
@@ -60,8 +52,10 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
           atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed));
   fflush(stdout);
   fflush(stderr);
-  _exit(FATAL_STATUS);
+  _exit(3); /* FATAL_STATUS */
 }
+#define REGPOOL_COUNTED_OWN_EXIT
+#include "regpool_counted.h"
 
 #define SLAB_BYTES ((size_t)32 * 1024 * 1024)
 #define BLOCK ((size_t)1 << 20)
@@ -80,7 +74,7 @@ static int g_failed;
 
 typedef struct {
   char state[16];
-  unsigned arenas, mapped, grows, spills;
+  unsigned arenas, mapped, grows;
 } node_line_t;
 
 typedef struct {
@@ -104,10 +98,8 @@ static bool parse_node(const char *buf, int node, node_line_t *out) {
   const char *line = strstr(buf, key);
   return line != NULL &&
          sscanf(line,
-                "[REGPOOL] node %*u: state=%15s arenas=%u mapped=%u grows=%u "
-                "grow_ms=%*u waits=%*u wait_ms=%*u spills=%u",
-                out->state, &out->arenas, &out->mapped, &out->grows,
-                &out->spills) == 5;
+                "[REGPOOL] node %*u: state=%15s arenas=%u mapped=%u grows=%u",
+                out->state, &out->arenas, &out->mapped, &out->grows) == 4;
 }
 
 static bool parse_total(const char *buf, total_line_t *out) {
@@ -185,10 +177,10 @@ int main(void) {
   CHECK(na.arenas == 0 && t.unplaced == 0,
         "the full node took a slab (arenas=%u, unplaced=%u MiB)", na.arenas,
         t.unplaced);
-  CHECK(na.spills == 1,
+  CHECK(pool_spills(a) == 1,
         "node %d spilled %u times for 8 blocks one arena "
         "holds, expected once",
-        a, na.spills);
+        a, pool_spills(a));
   /* And the slab serving it was placed on the other node by the policy the
    * pool handed the kernel, before any of its pages existed. */
   {
@@ -253,7 +245,7 @@ int main(void) {
    * refuse, so an unlatched pool would map again on its behalf.  40 blocks
    * overrun the first serving arena (32 MiB) into the second, so its thread
    * moves exactly once more and is otherwise served on the fast path. */
-  unsigned spills0 = na.spills;
+  unsigned spills0 = pool_spills(a);
   alloc_on(40, b, "after the refusal");
   snapshot(a, b, &na, &nb, &t);
   CHECK(t.refusals == 1,
@@ -262,10 +254,10 @@ int main(void) {
         t.refusals);
   CHECK(t.slabs == t0.slabs && t.mapped == t0.mapped && t.unplaced == 0,
         "the pool grew after the refusal (slabs %u -> %u)", t0.slabs, t.slabs);
-  CHECK(na.spills == spills0 + 1,
+  CHECK(pool_spills(a) == spills0 + 1,
         "node %d spilled %u times for 40 blocks over two arenas, expected "
         "once",
-        a, na.spills - spills0);
+        a, pool_spills(a) - spills0);
   CHECK(atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed) ==
             maps_latched,
         "%u slabs mapped by allocations after the refusal",

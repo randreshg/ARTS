@@ -6,7 +6,8 @@
  * never drew from it.  That is ordinary exhaustion: the pool must serve the
  * thread elsewhere, never abort.  Two legs, each in a fresh pool on a
  * declared machine (regpool_numa_sim.h: one node with room, 32 MiB slabs),
- * both asserted through the pool's report:
+ * both asserted through the pool's report and the binds it refused
+ * (regpool_counted.h):
  *
  *   first  F fills the first arena until the pool grows a second, frees one
  *          first-arena block and allocates until the sweep serves a block
@@ -23,7 +24,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
-#include "arts/memory/regpool.h"
+#include "regpool_counted.h"
 #include "regpool_numa_sim.h"
 
 #include <pthread.h>
@@ -69,7 +70,6 @@ static unsigned total_field(const char *key) {
 }
 
 static unsigned slabs(void) { return total_field(" slabs="); }
-static unsigned refusals(void) { return total_field(" theap_refusals="); }
 
 static void *alloc_block(void) {
   void *p = arts_regpool_alloc_aligned(BLOCK, 64);
@@ -152,6 +152,7 @@ static void fresh_pool(void) {
     printf("FAIL regpool_theap_no_room: pool init\n");
     exit(1);
   }
+  pool_counts_reset();
 }
 
 /* F runs until it parks, alive; then L runs to its end; then F ends. */
@@ -168,11 +169,11 @@ static void run_leg(const char *leg, void *(*f)(void *), void *(*l)(void *),
   pthread_join(lt, NULL);
   pthread_barrier_wait(&g_release);
   pthread_join(ft, NULL);
-  unsigned s = slabs(), r = refusals();
+  unsigned s = slabs(), r = pool_refused_binds();
   CHECK(g_f_ok, "%s: the first thread did not reach its setup", leg);
   CHECK(g_l_ok, "%s: the later thread was not served from a new slab", leg);
   CHECK(s == 3, "%s: slabs=%u, want 3", leg, s);
-  CHECK(r == want_refusals, "%s: theap_refusals=%u, want %u", leg, r,
+  CHECK(r == want_refusals, "%s: %u refused binds, want %u", leg, r,
         want_refusals);
   arts_regpool_cleanup();
 }

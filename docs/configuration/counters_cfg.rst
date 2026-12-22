@@ -562,6 +562,31 @@ Memory — Bytes
        zero (a value near 2\ :sup:`64`): the rows are not read at one instant.
        The value once nothing allocates or frees is exact.
 
+Memory — Registered Pool
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+How often the pool that holds the data-block payloads and the transport's
+buffers served a request outside its fast path.  Both are counted on the
+allocating thread and are 0 in an ``ARTS_MALLOC=system`` build.  What the pool
+has mapped is the ``ARTS_REGPOOL_REPORT`` marker's, below.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Counter
+     - Description
+   * - ``NUM_POOL_CASCADE``
+     - Allocations that left the fast path because the arena the thread
+       draws from refused them: each searched the node's other arenas, grew
+       the node, or went to another node's memory.
+   * - ``NUM_POOL_SPILL``
+     - The allocations ``NUM_POOL_CASCADE`` counts that another NUMA node's
+       arena served because the thread's own node could not grow.  The
+       thread's later requests of that size draw from the same arena on the
+       fast path and are not counted, so this counts moves, not remote
+       allocations.
+
 Network — Bytes
 ~~~~~~~~~~~~~~~
 
@@ -981,10 +1006,7 @@ under the owner bit), and the request stays out in the same way.
    the next), once every part is claimed, for the parts in flight and the
    registration, or, on a kernel-placed slab, which carries no placement
    policy and so is populated only by its grower and the node's own
-   threads, as any other thread — ``spills``, the allocations of its threads
-   that the exhaustion cascade served from another node's arena because the
-   node could not grow, ``cascades``, the allocations of its threads that
-   left the fast path for that cascade, ``sleeps``, the times those attempts
+   threads, as any other thread — ``sleeps``, the times those attempts
    fell asleep, ``helpers``, the grow attempts that populated part of a slab
    another thread's grow reserved, ``help_chunks``, the 2 MiB parts they
    populated, ``chunks``, every part populated for the node's slabs,
@@ -998,11 +1020,8 @@ under the owner bit), and the request stays out in the same way.
    landed on a single ``node<k>``, or were left ``unplaced`` for the kernel
    to position) and ``[REGPOOL] total:`` (with ``arena_slots``, the
    allocator arena-table slots the pool's slabs hold out of the table's
-   size, ``table_refusals``, the slabs the full table refused — nonzero
-   means the pool stopped growing its arenas for the rest of the run — and
-   ``theap_refusals``, the binds since the pool's init that found an arena
-   with no free slice for the calling thread's part of its heap; the thread
-   was served from another arena or a fresh one).  The
+   size, and ``table_refusals``, the slabs the full table refused — nonzero
+   means the pool stopped growing its arenas for the rest of the run).  The
    pool's resident set is its mapped capacity, so these lines are what a
    memory measurement is read against; they cost nothing when the variable
    is unset.

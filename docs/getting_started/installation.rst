@@ -496,9 +496,8 @@ found by the owner's later allocation, sweep or exit.  To decode it:
   carries a block address and size for some classes only, and it changes the
   timing that produced the error.
 
-The pool's report counts the binds that found an arena with no room for the
-thread (``theap_refusals``; see :doc:`../configuration/counters_cfg`).  It is
-printed once by every rank as its run ends when ``ARTS_REGPOOL_REPORT`` is
+The pool's report shows what the pool had mapped, per NUMA node (see
+:doc:`../configuration/counters_cfg`).  It is printed once by every rank as its run ends when ``ARTS_REGPOOL_REPORT`` is
 set, before the counter files are written; a rank whose pool lock another
 thread holds then prints one ``[REGPOOL] report skipped`` line instead.
 

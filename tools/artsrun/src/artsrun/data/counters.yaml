@@ -220,6 +220,16 @@ counters:
     unit: bytes
     help: 'Usable bytes held through the runtime''s arts_malloc family (control structures, not DB payloads or the registered pool); a thread''s value wraps when another thread frees what it allocated, so read it as a node SUM, or as the SUM over ranks that artsrun''s c.json holds'
 
+  NUM_POOL_CASCADE:
+    group: 'Memory'
+    unit: count
+    help: 'Allocations of the registered pool (data-block payloads, transport buffers) that left its fast path because the arena the thread draws from refused them'
+
+  NUM_POOL_SPILL:
+    group: 'Memory'
+    unit: count
+    help: 'The allocations NUM_POOL_CASCADE counts that another NUMA node''s memory served because the thread''s own node could not grow; later requests served there on the fast path are not counted'
+
   BYTES_REMOTE_SENT:
     group: 'Network bytes'
     unit: bytes

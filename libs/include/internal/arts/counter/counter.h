@@ -131,6 +131,11 @@ extern "C" {
   X(TIME_DB_PAYLOAD_PUT)                                                       \
   /* Bytes: memory */                                                          \
   X(BYTES_MEMORY_FOOTPRINT)                                                    \
+  /* Num: allocations of the registered pool that left its fast path (the      \
+   * thread's arena refused them), and those among them another NUMA node's    \
+   * memory served because the thread's own node could not grow. */            \
+  X(NUM_POOL_CASCADE)                                                          \
+  X(NUM_POOL_SPILL)                                                            \
   /* Bytes: network — two-sided messages and one-sided payloads together */    \
   X(BYTES_REMOTE_SENT)                                                         \
   X(BYTES_REMOTE_RECEIVED)                                                     \

@@ -92,6 +92,7 @@
 
 #include "arts/memory/regpool.h"
 
+#include "arts/counter/Preamble.h"
 #include "arts/memory/regpool_entry.h"
 #include "arts/utils/stdatomic_compat.h"
 #include <assert.h>
@@ -400,15 +401,6 @@ static uint64_t regpool_now_ns(void) {
  * the next rung is derived from (0 = none yet).  Guarded by g_lock. */
 static size_t g_node_last_slab[REGPOOL_MAX_NODES];
 
-/* Allocations of a node's threads that a cascade served from another node's
- * arena because the node could not grow.  Diagnostic only, for the report:
- * only its own value. */
-static _Atomic(unsigned) g_node_spills[REGPOOL_MAX_NODES];
-
-/* Allocations of a node's threads that left the fast path for the exhaustion
- * cascade.  Diagnostic only, for the report: only its own value. */
-static _Atomic(unsigned) g_node_cascades[REGPOOL_MAX_NODES];
-
 /* Whether a node's memory has been carved yet.  A node is carved when a
  * thread on it first allocates (or another node's demand grows it), so an
  * UNTRIED node is memory that exists and has simply not been asked for; a
@@ -606,11 +598,6 @@ typedef struct {
 } regpool_theap_slot_t;
 static __thread regpool_theap_slot_t t_heap_cache[REGPOOL_THREAD_HEAP_SLOTS];
 static __thread unsigned t_heap_cache_count;
-
-/* Binds that found the arena with no room for the thread's part of its heap,
- * since this pool's init (cleanup resets it, as it does the spill counts).
- * Diagnostic only, for the report: only its own value. */
-static _Atomic(unsigned) g_theap_refusals;
 
 /* ------------------------------------------------------------------------- */
 /* allocator error report                                                      */
@@ -2158,10 +2145,8 @@ static regpool_bind_t regpool_thread_bind(mi_arena_id_t arena, uint64_t entry,
   (void)mi_heap_theap(h);
   bool refused = t_theap_window != REGPOOL_WINDOW_OPEN;
   t_theap_window = REGPOOL_WINDOW_CLOSED;
-  if (refused) {
-    atomic_fetch_add_explicit(&g_theap_refusals, 1, memory_order_relaxed);
+  if (refused)
     return REGPOOL_BIND_NO_ROOM;
-  }
   out->heap = h;
   out->arena = arena;
   /* The arena's entry is published before the arena can be bound: a grow
@@ -2255,7 +2240,7 @@ static void *regpool_serve_elsewhere(size_t size, size_t align, int node,
                                      regpool_binding_t *w) {
   void *p = regpool_sweep_other_nodes(size, align, node, refused, w);
   if (p != NULL) {
-    atomic_fetch_add_explicit(&g_node_spills[node], 1, memory_order_relaxed);
+    INCREMENT_NUM_POOL_SPILL_BY(1);
     mi_arena_id_t expect = NULL;
     (void)atomic_compare_exchange_strong_explicit(&g_node_arena[node], &expect,
                                                   w->arena,
@@ -2484,7 +2469,7 @@ static void *regpool_alloc_arena_slow(size_t size, size_t align, int node,
                                       regpool_class_t *c,
                                       mi_arena_id_t refused,
                                       mi_arena_id_t seen) {
-  atomic_fetch_add_explicit(&g_node_cascades[node], 1, memory_order_relaxed);
+  INCREMENT_NUM_POOL_CASCADE_BY(1);
   regpool_binding_t w = {NULL, NULL, 0, 0};
   void *p = regpool_cascade(size, align, node, refused, &w);
   if (p != NULL) {
@@ -2638,8 +2623,6 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
     atomic_store_explicit(&g_node_arena[i], NULL, memory_order_relaxed);
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
                           memory_order_relaxed);
-    atomic_store_explicit(&g_node_spills[i], 0, memory_order_relaxed);
-    atomic_store_explicit(&g_node_cascades[i], 0, memory_order_relaxed);
     g_node_last_slab[i] = 0;
     g_node_grow_count[i] = 0;
     g_node_grow_ns[i] = 0;
@@ -2757,7 +2740,7 @@ static void regpool_report_locked(FILE *out) {
                                       memory_order_relaxed);
     fprintf(out,
             "[REGPOOL] node %u: state=%s arenas=%u mapped=%zu grows=%u "
-            "grow_ms=%llu waits=%u wait_ms=%llu spills=%u cascades=%u "
+            "grow_ms=%llu waits=%u wait_ms=%llu "
             "sleeps=%u helpers=%u help_chunks=%u chunks=%u declines=%u "
             "decline_reuses=%u\n",
             node,
@@ -2768,8 +2751,6 @@ static void regpool_report_locked(FILE *out) {
             (unsigned long long)(g_node_grow_ns[node] / 1000000ull),
             g_node_wait_count[node],
             (unsigned long long)(g_node_wait_ns[node] / 1000000ull),
-            atomic_load_explicit(&g_node_spills[node], memory_order_relaxed),
-            atomic_load_explicit(&g_node_cascades[node], memory_order_relaxed),
             g_node_sleeps[node], g_node_helpers[node], g_node_help_chunks[node],
             g_node_chunks[node], g_node_declines[node],
             g_node_decline_reuses[node]);
@@ -2840,10 +2821,9 @@ static void regpool_report_locked(FILE *out) {
   }
   fprintf(out,
           "[REGPOOL] total: slabs=%zu/%u mapped=%zu unplaced=%zu base=%zu "
-          "arena_slots=%u/%u table_refusals=%u theap_refusals=%u\n",
+          "arena_slots=%u/%u table_refusals=%u\n",
           n, REGPOOL_MAX_SLABS, total >> 20, unplaced >> 20, g_slab_bytes >> 20,
-          g_pool_slots, (unsigned)MI_MAX_ARENAS, g_table_refusals,
-          atomic_load_explicit(&g_theap_refusals, memory_order_relaxed));
+          g_pool_slots, (unsigned)MI_MAX_ARENAS, g_table_refusals);
 }
 
 void arts_regpool_report(FILE *out) {
@@ -2939,8 +2919,6 @@ void arts_regpool_cleanup(void) {
     atomic_store_explicit(&g_node_arena[i], NULL, memory_order_release);
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
                           memory_order_release);
-    atomic_store_explicit(&g_node_spills[i], 0, memory_order_relaxed);
-    atomic_store_explicit(&g_node_cascades[i], 0, memory_order_relaxed);
     g_node_last_slab[i] = 0;
     g_node_grow_count[i] = 0;
     g_node_grow_ns[i] = 0;
@@ -2957,7 +2935,6 @@ void arts_regpool_cleanup(void) {
     g_node_growing[i] = false;
   }
   g_unplaced_growing = false;
-  atomic_store_explicit(&g_theap_refusals, 0, memory_order_relaxed);
   /* The table-slot count and the refusal latch are not reset: arena slabs
    * outlive the pool and keep their slots, so both describe the process's
    * arena table, which no cleanup gives back. */

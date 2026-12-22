@@ -64,6 +64,7 @@
 
 #include <mimalloc.h>
 
+#include "arts/counter/counter.h"
 #include "arts/memory/regpool.h"
 #include "arts/runtime_state.h"
 #include "arts/system/identity.h"
@@ -73,6 +74,8 @@
 /* What the pool's log and fatal paths and its per-thread tables reference. */
 unsigned int arts_global_rank_id = 0;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
+ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
+arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
 void *arts_calloc(size_t nmemb, size_t size) { return mi_calloc(nmemb, size); }
 void arts_free(void *ptr) { mi_free(ptr); }
 #define FATAL_STATUS 3
