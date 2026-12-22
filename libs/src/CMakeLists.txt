@@ -46,6 +46,46 @@ target_include_directories(arts_interface INTERFACE
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
+# A Release build assumes no definition of the library is replaced from outside
+# it (a weak one stays replaceable).  Per unit, that lets an exported function be
+# inlined into, or called directly by, its callers in the same unit.  With the
+# bytecode ARTS_RUNTIME_LTO adds, a static library's partial link does the same
+# across units.  A shared library gets the per-unit effect only: its calls
+# between units still bind through the PLT.  The flags are the C and C++ units':
+# a unit of the CUDA library that is compiled as CUDA takes neither.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fno-semantic-interposition>)
+endif()
+if(ARTS_RUNTIME_LTO)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-flto>
+                        $<$<COMPILE_LANGUAGE:C>:-ffat-lto-objects>)
+    # The bytecode's section names carry a seed, random unless one is given:
+    # the object's own path keeps an object a function of its inputs, as it is
+    # without bytecode.
+    string(APPEND CMAKE_C_COMPILE_OBJECT " -frandom-seed=<OBJECT>")
+
+    # The partial link's driver reaches the merge script as a file, one bracket
+    # argument a word; a ';' inside a word is escaped, so the script's expansion
+    # of the list keeps the word whole.
+    set(_arts_lto_words "")
+    foreach(_word IN LISTS ARTS_LTO_DRIVER)
+        string(REPLACE "${ARTS_LTO_SEMICOLON}" "\\;" _word "${_word}")
+        string(APPEND _arts_lto_words " [==[${_word}]==]")
+    endforeach()
+    set(ARTS_LTO_COMMAND_FILE "${CMAKE_CURRENT_BINARY_DIR}/lto_partial_link.cmake")
+    arts_write_if_changed("${ARTS_LTO_COMMAND_FILE}"
+        "set(MERGE_LTO_COMMAND${_arts_lto_words})\n")
+    # An optimising partial link holds the whole library in memory and runs
+    # parallel jobs of its own, so only this many of them run at a time.  CMake
+    # reads CMAKE_JOB_POOLS only while the property is unset, so a user's pools
+    # are copied into it before this one is added.
+    get_property(_arts_pools_set GLOBAL PROPERTY JOB_POOLS SET)
+    if(NOT _arts_pools_set AND CMAKE_JOB_POOLS)
+        set_property(GLOBAL PROPERTY JOB_POOLS ${CMAKE_JOB_POOLS})
+    endif()
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS arts_runtime_lto=2)
+endif()
+
 # --- Coherence-protocol helpers (shared by main lib + benchmark variants) -----
 # Every helper takes the axes in the order validity, retention, read source and
 # refuses a value outside an axis's set, so a call that swaps two of them
@@ -204,17 +244,20 @@ function(arts_depend_on_vendored target)
     endif()
 endfunction()
 
-# Folds the vendored archives into <target>'s own archive and localizes their
-# symbols, so a consumer that links its own copy of one of them keeps it.  The
-# static-library rule recreates the archive from its objects before POST_BUILD
-# runs, so the merge starts from the same inputs on every build instead of
-# compounding -- and the archive holds exactly this target's own objects at that
-# moment, which is what the script reads its keep-global allowlist from.
-function(arts_bundle_vendored_archives target)
-    if(NOT ARTS_VENDORED_ARCHIVES)
-        return()
+# Makes <target>'s own archive hold one relocatable object: its units, with the
+# vendored archives named after it folded in and their symbols localized.  With
+# ARTS_RUNTIME_LTO the partial link that makes the object also optimises the
+# units as one and writes machine code only.  The static-library rule recreates
+# the archive from its objects before POST_BUILD runs, so the merge starts from
+# the same inputs on every build instead of compounding -- and the archive holds
+# exactly this target's own objects at that moment, which is what the script
+# reads its keep-global allowlist from.
+function(arts_merge_archive target)
+    set(_lto "")
+    if(ARTS_RUNTIME_LTO)
+        set(_lto "-DMERGE_LTO_COMMAND_FILE=${ARTS_LTO_COMMAND_FILE}")
+        set_property(TARGET ${target} PROPERTY JOB_POOL_LINK arts_runtime_lto)
     endif()
-    arts_depend_on_vendored(${target})
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             -DMERGE_AR=${CMAKE_AR}
@@ -222,11 +265,23 @@ function(arts_bundle_vendored_archives target)
             -DMERGE_NM=${CMAKE_NM}
             -DMERGE_LD=${CMAKE_LINKER}
             -DMERGE_OBJCOPY=${CMAKE_OBJCOPY}
+            -DMERGE_OBJDUMP=${CMAKE_OBJDUMP}
             -DMERGE_ARCHIVE=$<TARGET_FILE:${target}>
+            ${_lto}
             -P ${PROJECT_SOURCE_DIR}/cmake/MergeStaticArchives.cmake
-            -- ${ARTS_VENDORED_ARCHIVES}
-        COMMENT "Bundling vendored archives into $<TARGET_FILE_NAME:${target}>"
+            -- ${ARGN}
+        COMMENT "Merging $<TARGET_FILE_NAME:${target}> into one object"
         VERBATIM)
+endfunction()
+
+# Folds the vendored archives into <target>'s own archive, so a consumer that
+# links its own copy of one of them keeps it.
+function(arts_bundle_vendored_archives target)
+    if(NOT ARTS_VENDORED_ARCHIVES)
+        return()
+    endif()
+    arts_depend_on_vendored(${target})
+    arts_merge_archive(${target} ${ARTS_VENDORED_ARCHIVES})
 endfunction()
 
 # An executable linking an installed runtime library is built non-PIE (see
@@ -682,6 +737,12 @@ if(ARTS_BUILD_BENCHMARKS)
         arts_apply_variant_protocol(arts_static_${suffix} ${suffix})
         if(NOT cxl_residency STREQUAL "OFF")
             target_link_libraries(arts_static_${suffix} PRIVATE ${ARTS_CXL_LIB_PATH} ${ARTS_CXL_RAPID_LIBS})
+        endif()
+        # A variant's executable links the vendored libraries itself; its own
+        # units are merged only where they carry bytecode, which must not
+        # reach that link.
+        if(ARTS_RUNTIME_LTO)
+            arts_merge_archive(arts_static_${suffix})
         endif()
     endfunction()
 

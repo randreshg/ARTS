@@ -41,6 +41,23 @@ ARTS *requires* the Ninja generator. Make is not supported.
    ninja
    ninja install   # installs to CMAKE_INSTALL_PREFIX (default: project/install)
 
+A Release build compiles the runtime for the build host (``-march=native``)
+and assumes that no definition of the library is replaced from outside it
+(``-fno-semantic-interposition``), so within one source file a call to an
+exported function may be direct or inlined.  Under GCC 10 or newer each static
+runtime library is also optimised across its C source files when its one object
+is made (a GCC built without link-time optimisation is detected at configure and
+gets the per-file effect only).  The shared library is optimised file by file only: its calls between
+source files still go through the procedure linkage table, so preloading another
+definition of a runtime function changes some of the library's own calls and not
+others, and is not a way to replace one.  The weak defaults a program may
+define, such as ``arts_app_exit_status``, stay replaceable.
+
+Link-time optimisation requested for the whole tree
+(``CMAKE_INTERPROCEDURAL_OPTIMIZATION``, or ``-flto`` in the compiler or linker
+flags) is refused at configure: an optimising link over the runtime's source
+files can discard a program's own definition of a weak default.
+
 Debug build, here with AddressSanitizer (every debug facility is an
 ``ARTS_DEBUG_*`` option, OFF by default; a Release build carries none):
 

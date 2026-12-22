@@ -170,6 +170,41 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "^(Debug|Release)$")
         "CMAKE_BUILD_TYPE='${CMAKE_BUILD_TYPE}': ARTS builds Debug or Release")
 endif()
 
+# The runtime library chooses its own link-time optimisation (libs/src).  A
+# request for it over the whole tree is refused: an optimiser run at a final
+# link over the library's units may fold a weak default of the library
+# (arts_app_exit_status) into its callers although the program defines its own,
+# and the static library's partial link reads machine code from any compiler
+# but GCC.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _arts_config)
+set(_arts_lto_requests "")
+foreach(_var CMAKE_INTERPROCEDURAL_OPTIMIZATION
+             CMAKE_INTERPROCEDURAL_OPTIMIZATION_${_arts_config})
+    if(${_var})
+        list(APPEND _arts_lto_requests ${_var})
+    endif()
+endforeach()
+foreach(_var CMAKE_C_COMPILER_ARG1 CMAKE_CXX_COMPILER_ARG1
+             CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS
+             CMAKE_SHARED_LINKER_FLAGS)
+    foreach(_each ${_var} ${_var}_${_arts_config})
+        if("${${_each}}" MATCHES "(^|[ \t])-flto($|[ \t=])")
+            list(APPEND _arts_lto_requests ${_each})
+        endif()
+    endforeach()
+endforeach()
+if(_arts_lto_requests)
+    list(JOIN _arts_lto_requests ", " _arts_lto_requests)
+    message(FATAL_ERROR
+        "ARTS cannot be built with link-time optimisation requested by "
+        "${_arts_lto_requests}: optimising the library at a program's link can "
+        "discard the program's own definition of a weak default of the "
+        "library (arts_app_exit_status).  A Release build under GCC already "
+        "optimises each static runtime library across its own C source files.")
+endif()
+unset(_arts_lto_requests)
+unset(_arts_config)
+
 # Include utilities for modern CMake
 include(GNUInstallDirs)
 include(CheckLanguage)
@@ -717,7 +752,83 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     endif()
 else()
     message(STATUS "Configuring Release build")
-    add_compile_options(-march=native -mtune=native)
+    set(ARTS_RELEASE_ARCH_OPTIONS -march=native -mtune=native)
+    add_compile_options(${ARTS_RELEASE_ARCH_OPTIONS})
+endif()
+
+# NO ARCHIVE AND NO SHARED OBJECT THAT A LIBRARY TARGET BUILDS CARRIES
+# LINK-TIME-OPTIMISATION BYTECODE.  In a Release GCC tree each runtime unit
+# carries bytecode beside its code, and each static runtime library is optimised
+# across its own units once, by its own partial link, which keeps machine code
+# only (libs/src).  The units' objects keep their bytecode, and the shared
+# library and some test programs link those objects directly, so every link of
+# the tree takes their code: an optimiser run at a final link may fold a weak
+# default of the library into its callers there, whatever definition of it the
+# program supplies.  Only a link whose runtime is archives of machine code alone
+# may do without that option, as a test does to link the way an outside program
+# does.
+set(ARTS_RUNTIME_LTO OFF)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        message(STATUS
+            "Runtime link-time optimisation: off (${CMAKE_C_COMPILER_ID}: no "
+            "partial link that optimises)")
+    elseif(CMAKE_C_COMPILER_VERSION VERSION_LESS 10)
+        message(STATUS
+            "Runtime link-time optimisation: off (GCC "
+            "${CMAKE_C_COMPILER_VERSION}: the optimising partial link needs "
+            "GCC 10)")
+    else()
+        # The optimising partial link is the compiler driver's, under the units'
+        # own code generation options.  A ';' inside an option would split it as
+        # a CMake list, so ARTS_LTO_DRIVER holds ARTS_LTO_SEMICOLON in its place
+        # until the list is expanded.
+        string(ASCII 31 ARTS_LTO_SEMICOLON)
+        string(REPLACE ";" "${ARTS_LTO_SEMICOLON}" _arts_cc_options
+               "${CMAKE_C_COMPILER_ARG1} ${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE}")
+        separate_arguments(_arts_cc_options UNIX_COMMAND "${_arts_cc_options}")
+        set(ARTS_LTO_DRIVER ${CMAKE_C_LINKER_LAUNCHER} "${CMAKE_C_COMPILER}"
+            ${_arts_cc_options} ${ARTS_RELEASE_ARCH_OPTIONS}
+            -fPIC -fno-semantic-interposition)
+        # A GCC can be built without link-time optimisation: try the compile and
+        # the partial link before the build depends on them.
+        string(REPLACE "${ARTS_LTO_SEMICOLON}" "\\;" _arts_driver "${ARTS_LTO_DRIVER}")
+        set(_arts_probe "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/arts_lto_probe")
+        file(REMOVE_RECURSE "${_arts_probe}")
+        file(WRITE "${_arts_probe}/unit.c" "int arts_lto_probe(void) { return 0; }\n")
+        execute_process(
+            COMMAND ${_arts_driver} -flto -ffat-lto-objects -c unit.c -o unit.o
+            WORKING_DIRECTORY "${_arts_probe}"
+            RESULT_VARIABLE _arts_probe_rc OUTPUT_QUIET ERROR_QUIET)
+        if(_arts_probe_rc EQUAL 0)
+            execute_process(
+                COMMAND ${_arts_driver} -flto=auto -flinker-output=nolto-rel
+                        -r -nostdlib -o merged.o unit.o
+                WORKING_DIRECTORY "${_arts_probe}"
+                RESULT_VARIABLE _arts_probe_rc OUTPUT_QUIET ERROR_QUIET)
+        endif()
+        set(_arts_probe_sections "")
+        if(_arts_probe_rc EQUAL 0)
+            execute_process(
+                COMMAND "${CMAKE_OBJDUMP}" -h merged.o
+                WORKING_DIRECTORY "${_arts_probe}"
+                RESULT_VARIABLE _arts_probe_rc
+                OUTPUT_VARIABLE _arts_probe_sections ERROR_QUIET)
+        endif()
+        if(_arts_probe_rc EQUAL 0 AND NOT _arts_probe_sections MATCHES "\\.gnu\\.lto_")
+            set(ARTS_RUNTIME_LTO ON)
+            add_link_options(-fno-lto)
+        else()
+            message(STATUS
+                "Runtime link-time optimisation: off (${CMAKE_C_COMPILER} does not "
+                "make an optimising partial link; a GCC built without LTO cannot)")
+        endif()
+        unset(_arts_cc_options)
+        unset(_arts_driver)
+        unset(_arts_probe)
+        unset(_arts_probe_rc)
+        unset(_arts_probe_sections)
+    endif()
 endif()
 
 # The unused-* family is suppressed tree-wide: it flags dead locals and

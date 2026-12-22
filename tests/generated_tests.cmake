@@ -1208,6 +1208,24 @@ if(TARGET arts_shared)
         PASS_REGULAR_EXPRESSION "APP_STATUS_RECORDED app_status_reaches_exit")
 endif()
 
+# The same through a benchmark variant's library, linked as a program built
+# outside the tree links it: without the tree's -fno-lto.  Over an archive of
+# machine code that changes nothing; over one that carried bytecode the link
+# would optimise the library and discard the program's definition.
+if(TARGET arts_static_ocr_inv_retain_owner)
+    add_arts_test(app_status_reaches_exit_variant
+                  SOURCE app_status_reaches_exit
+                  RUNTIME arts_static_ocr_inv_retain_owner)
+    get_target_property(_options app_status_reaches_exit_variant LINK_OPTIONS)
+    list(REMOVE_ITEM _options -fno-lto)
+    set_property(TARGET app_status_reaches_exit_variant
+                 PROPERTY LINK_OPTIONS ${_options})
+    register_single_node_test(app_status_reaches_exit_variant TIMEOUT 30
+                              STATUS 1)
+    set_tests_properties(app_status_reaches_exit_variant PROPERTIES
+        PASS_REGULAR_EXPRESSION "APP_STATUS_RECORDED app_status_reaches_exit")
+endif()
+
 add_arts_test(runtime_barrier_counts)
 register_single_node_test(runtime_barrier_counts TIMEOUT 60)
 

@@ -303,7 +303,17 @@ function(add_arts_test test_name)
     # globally) so it cannot collide with the per-variant benchmark libraries;
     # apply this build's option-selected protocol to the test the same way the
     # ARTS library targets receive it.
-    arts_apply_protocol(${test_name} ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
+    # A benchmark variant's library has its own cell, which its programs take.
+    set(_variant_cell "")
+    if(ARG_RUNTIME MATCHES "^arts_static_(.+)$")
+        get_property(_variant_cell GLOBAL PROPERTY
+                     ARTS_VARIANT_CELL_${CMAKE_MATCH_1})
+    endif()
+    if(_variant_cell)
+        arts_apply_protocol(${test_name} ${_variant_cell})
+    else()
+        arts_apply_protocol(${test_name} ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
+    endif()
 
     # Non-PIE, like every program that runs on ARTS
     # (ARTS_NON_PIE_COMPILE_OPTIONS).

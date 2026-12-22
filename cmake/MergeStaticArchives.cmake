@@ -17,8 +17,19 @@
 #
 # Script mode:
 #   cmake -DMERGE_AR=<ar> -DMERGE_RANLIB=<ranlib> -DMERGE_NM=<nm>
-#         -DMERGE_LD=<ld> -DMERGE_OBJCOPY=<objcopy> -DMERGE_ARCHIVE=<out.a>
-#         -P MergeStaticArchives.cmake -- <in.a>...
+#         -DMERGE_LD=<ld> -DMERGE_OBJCOPY=<objcopy> -DMERGE_OBJDUMP=<objdump>
+#         -DMERGE_ARCHIVE=<out.a>
+#         [-DMERGE_LTO_COMMAND_FILE=<file>]
+#         -P MergeStaticArchives.cmake -- [<in.a>...]
+#
+# With MERGE_LTO_COMMAND_FILE, which sets MERGE_LTO_COMMAND to a compiler driver
+# and its options, the library's own objects carry link-time-optimisation
+# bytecode, and the partial link runs through that driver, which optimises them
+# as one program and emits machine code; the result must still define every name
+# the library exported.  On either path the merged object carries no bytecode: a
+# consumer's link must not optimise the library again, under that link's own
+# resolutions.  With no input archive the library's own objects alone are
+# merged.
 #
 # The output archive is both an input and the result: the allowlist is read from
 # it before anything is added, so it must hold exactly the library's own objects
@@ -27,7 +38,8 @@
 
 cmake_minimum_required(VERSION 3.16)
 
-foreach(_var MERGE_AR MERGE_RANLIB MERGE_NM MERGE_LD MERGE_OBJCOPY MERGE_ARCHIVE)
+foreach(_var MERGE_AR MERGE_RANLIB MERGE_NM MERGE_LD MERGE_OBJCOPY MERGE_OBJDUMP
+             MERGE_ARCHIVE)
     if(NOT ${_var})
         message(FATAL_ERROR "MergeStaticArchives: ${_var} not set")
     endif()
@@ -46,9 +58,6 @@ foreach(_i RANGE 0 ${_argc_last})
         set(_after_separator TRUE)
     endif()
 endforeach()
-if(NOT inputs)
-    message(FATAL_ERROR "MergeStaticArchives: no input archives given")
-endif()
 
 set(_work "${MERGE_ARCHIVE}.merge")
 set(_mri_file "${MERGE_ARCHIVE}.mri")
@@ -177,10 +186,49 @@ endif()
 # table entry that defines it, so demoting that entry afterwards cannot break
 # the binding.  --whole-archive is required -- a partial link otherwise pulls
 # only members that resolve something already undefined.
-execute_process(COMMAND "${MERGE_LD}" -r -o "${_merged_obj}" --whole-archive "${_work}"
-                RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+if(MERGE_LTO_COMMAND_FILE)
+    include("${MERGE_LTO_COMMAND_FILE}")
+    execute_process(COMMAND ${MERGE_LTO_COMMAND}
+                            -flto=auto -flinker-output=nolto-rel
+                            -r -nostdlib -o "${_merged_obj}"
+                            -Wl,--whole-archive "${_work}" -Wl,--no-whole-archive
+                    RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "MergeStaticArchives: optimising partial link failed (${_rc}): ${_err}")
+    endif()
+    if(_err)
+        message(WARNING "MergeStaticArchives: optimising partial link: ${_err}")
+    endif()
+    _merge_defined_globals(_kept "${_merged_obj}")
+    set(_lost "")
+    foreach(_sym IN LISTS _exports)
+        if(NOT "${_sym}" IN_LIST _kept)
+            list(APPEND _lost "${_sym}")
+        endif()
+    endforeach()
+    if(_lost)
+        list(JOIN _lost " " _lost)
+        message(FATAL_ERROR
+            "MergeStaticArchives: the optimising partial link dropped exported "
+            "names: ${_lost}")
+    endif()
+else()
+    execute_process(COMMAND "${MERGE_LD}" -r -o "${_merged_obj}" --whole-archive "${_work}"
+                    RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+        message(FATAL_ERROR "MergeStaticArchives: ld -r failed (${_rc}): ${_err}")
+    endif()
+endif()
+
+execute_process(COMMAND "${MERGE_OBJDUMP}" -h "${_merged_obj}"
+                OUTPUT_VARIABLE _sections RESULT_VARIABLE _rc ERROR_VARIABLE _err)
 if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "MergeStaticArchives: ld -r failed (${_rc}): ${_err}")
+    message(FATAL_ERROR "MergeStaticArchives: objdump -h failed (${_rc}): ${_err}")
+endif()
+if(_sections MATCHES "\\.gnu\\.lto_")
+    message(FATAL_ERROR
+        "MergeStaticArchives: ${_merged_obj} carries link-time-optimisation "
+        "bytecode")
 endif()
 
 execute_process(COMMAND "${MERGE_OBJCOPY}" "--keep-global-symbols=${_allow_file}"
