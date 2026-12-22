@@ -10,11 +10,12 @@
  * Per block g (home H): an EDT on H creates it (hint H), writes it, releases
  * it and creates, with the name as a parameter, a setup EDT on rank C != H.
  * The setup EDT makes readers and writers ready on g through a trigger EDT
- * that runs on another worker of C, so C's first touch races its own cache
- * install and both axes' requests are out together; a spin (a different
- * length per block) lets the setup's remaining work run beside the first
- * touches.  Each acquirer is closed by its own answer: a writer by the write
- * grant of C's shared turn, a reader by its read request's answer.
+ * that runs on another worker of C and satisfies each of them itself, one
+ * after another, so C's first touch races its own cache install and both
+ * axes' requests are out together; a spin (a different length per block)
+ * lets the setup's remaining work run beside the first touches.  Each
+ * acquirer is closed by its own answer: a writer by the write grant of C's
+ * shared turn, a reader by its read request's answer.
  * A reader on H acquires each block once C's holds are released, and the
  * destroy, by H or by C, follows the reader's release.  After every block is
  * destroyed, each rank polls the route table for the blocks it homed or
@@ -31,8 +32,8 @@
  * included (a first-touch stub that lost its install, a create's descriptor
  * whose install failed); it is exact here because each rank builds one
  * descriptor per block: H's is its maker's, and C's first touches of a block
- * all run on the trigger's thread, whose satisfy readies every acquirer, so
- * none races another's install.  None ends before the run starts (the main
+ * all run on the trigger's thread, whose own satisfies ready every acquirer,
+ * so none races another's install.  None ends before the run starts (the main
  * task checks that on its own rank); a count left on a home or a cache keeps
  * its descriptor.  An acquire that is never answered stops the dataflow
  * before the poll, and the run then ends at the test's TIMEOUT.  Run with
@@ -45,8 +46,9 @@
  * its return; the reader checks that its rank's cache word holds such a
  * grant, which the destroy's own cancel at H then closes.
  *
- * Arguments: [readers writers [blocks]] (0, 6, 32); with `wfirst` before them
- * the writers are made ready first.  Needs two ranks.
+ * Arguments: [readers writers [blocks]] (0, 6, 32), at most 64 readers and
+ * writers together; with `wfirst` before them the writers are made ready
+ * first.  Needs two ranks.
  */
 
 #include <stdatomic.h>
@@ -75,6 +77,7 @@
 #endif
 
 #define SETTLE_MS 20000L
+#define MAX_USERS 64u
 #define SPIN_US 200L
 
 #define MAX_SEEN 65536u
@@ -148,13 +151,14 @@ static void user(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* paramv: e */
+/* paramv: the acquirers */
 static void trigger(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                     arts_edt_dep_t depv[]) {
-  (void)paramc;
   (void)depc;
   (void)depv;
-  arts_event_satisfy((arts_guid_t)paramv[0], NULL_GUID);
+  for (uint32_t i = 0; i < paramc; i++) {
+    arts_edt_satisfy_slot((arts_guid_t)paramv[i], 1, NULL_GUID, DB_MODE_NULL);
+  }
 }
 
 /* paramv: g, all */
@@ -214,18 +218,15 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   bool wfirst = paramv[7] != 0u;
   unsigned int here = arts_get_current_rank();
   note_seen(g);
-  arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
-  eh.rank = here;
-  arts_guid_t e = arts_event_create(&eh);
+  uint64_t tpv[MAX_USERS];
   for (unsigned int i = 0; i < nr + nw; i++) {
     uint64_t upv[1] = {(uint64_t)g};
     arts_guid_t u = edt_on(user, here, 1, upv, 2, latch);
     bool ro = wfirst ? (i >= nw) : (i < nr);
     arts_add_dependence(g, u, 0, ro ? DB_MODE_RO : DB_MODE_RW);
-    arts_add_dependence(e, u, 1, DB_MODE_NULL);
+    tpv[i] = (uint64_t)u;
   }
-  uint64_t tpv[1] = {(uint64_t)e};
-  (void)edt_on(trigger, here, 1, tpv, 0, latch);
+  (void)edt_on(trigger, here, nr + nw, tpv, 0, latch);
   spin_us((long)paramv[4]);
   unsigned int where = (unsigned int)paramv[2];
   arts_guid_t read = latch_on(where, 1);
@@ -393,6 +394,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   if (argc > a) {
     g_blocks = (unsigned int)strtoul(argv[a], NULL, 10);
+  }
+  if (readers + writers > MAX_USERS) {
+    arts_printf("FAIL: db_first_touch_settles takes at most %u acquirers\n",
+                MAX_USERS);
+    arts_test_fail();
+    arts_shutdown();
+    return;
   }
   unsigned int n = arts_get_total_ranks();
   if (n < 2u) {

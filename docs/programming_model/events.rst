@@ -68,6 +68,12 @@ registered dependent; it never fires at creation or on an increment, so a latch
 created at zero or below fires only once increments have lifted it above zero
 and a decrement brings it back.
 
+A fire's deliveries to EDTs are made by the thread that fires and by idle
+workers of its rank, side by side: the deliveries of one fire have no order
+among themselves, and the satisfy that fires may return before its
+dependents' slots are satisfied.  A delivery to an EDT on another rank is a
+message, as any satisfy of such an EDT is.
+
 Firing is a state transition — *fire is not destroy*.  A fired event
 **lingers**: any :c:func:`arts_add_dependence` registered after the fire is
 satisfied immediately from the stored fire data, until the event is reclaimed:

@@ -115,6 +115,11 @@ counters:
     unit: count
     help: 'The largest depth of an EDT created on this rank. A largest value, not a count: reduce it with MAX (NODE,MAX); a SUM over threads or ranks means nothing'
 
+  NUM_EDT_FANOUT_HELPED:
+    group: 'EDT counts'
+    unit: count
+    help: 'Deliveries of another thread''s event fire that this thread performed: when a fire has several EDT dependents, an idle worker takes one of them and makes that dependent''s satisfy, and its acquisitions when the satisfy is its last; counted on the helping thread'
+
   TIME_DB_CREATE:
     group: 'DB time'
     unit: ns

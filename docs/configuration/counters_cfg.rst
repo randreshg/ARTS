@@ -185,6 +185,21 @@ counters sum to ``NUM_EDT_CREATE``.
        (``NUM_EDT_MAX_DEPTH=ONCE,NODE,MAX``), which artsrun's ``c.json``
        carries across ranks; a ``SUM`` of it means nothing.
 
+Event Fire — Shared Deliveries
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Counter
+     - Description
+   * - ``NUM_EDT_FANOUT_HELPED``
+     - Deliveries of another thread's event fire that this thread performed:
+       when a fire has several EDT dependents, an idle worker takes one of
+       them and makes that dependent's satisfy, and its acquisitions when the
+       satisfy is its last; counted on the helping thread.
+
 DataBlock Lifecycle — Time
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

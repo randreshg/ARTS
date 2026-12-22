@@ -243,6 +243,12 @@ void arts_runtime_node_init(struct arts_config_s *config) {
                   : NULL;
   arts_node_info.local_spin =
       (_Atomic(bool) **)arts_calloc(tc, sizeof(_Atomic(bool) *));
+  arts_node_info.offer = (arts_gated_mpsc_t *)arts_calloc_aligned(
+      tc, sizeof(arts_gated_mpsc_t), sizeof(arts_gated_mpsc_t));
+  for (unsigned int t = 0; t < tc; t++) {
+    arts_gated_mpsc_init(&arts_node_info.offer[t]);
+  }
+  atomic_init(&arts_node_info.fanout_active, 0u);
   arts_node_info.thread_stop = (struct arts_thread_stop_s *)arts_calloc_aligned(
       tc, sizeof(struct arts_thread_stop_s), sizeof(struct arts_thread_stop_s));
   for (unsigned int t = 0; t < tc; t++) {
@@ -713,6 +719,7 @@ void arts_runtime_private_init(struct thread_mask_s *thread,
                                struct arts_config_s *config) {
   arts_node_info.deque[thread->id] = arts_thread_info.my_deque =
       arts_deque_new(config->deque_size);
+  arts_thread_info.my_offer = &arts_node_info.offer[thread->id];
   arts_node_info.gpu_deque[thread->id] = arts_thread_info.my_gpu_deque =
       (config->gpu && thread->role == ARTS_ROLE_WORKER)
           ? arts_deque_new(config->deque_size)
@@ -828,6 +835,7 @@ static unsigned int arts_runtime_delete_deques(void) {
    * of its own that freeing it would lose.  The pointers are cleared, so a
    * stray push or steal faults instead of writing freed memory. */
   for (unsigned int i = 0; i < arts_node_info.total_thread_count; i++) {
+    arts_event_fanout_discard(&arts_node_info.offer[i]);
     if (arts_node_info.deque[i] != NULL) {
       abandoned += arts_count_abandoned_edts(arts_node_info.deque[i]);
       arts_deque_delete(arts_node_info.deque[i]);
@@ -842,7 +850,10 @@ static unsigned int arts_runtime_delete_deques(void) {
   for (unsigned int p = 0; p < arts_node_info.progress_thread_count; p++) {
     arts_node_info.progress_deque[p] = NULL;
   }
+  arts_free(arts_node_info.offer);
+  arts_node_info.offer = NULL;
   arts_thread_info.my_deque = NULL;
+  arts_thread_info.my_offer = NULL;
   arts_thread_info.my_gpu_deque = NULL;
   return abandoned;
 }

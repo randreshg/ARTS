@@ -51,6 +51,7 @@
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_set/unset_thread_local_edt_info */
 #include "arts/edt_queue.h"   /* the end's operations and END claim */
+#include "arts/event.h"       /* arts_event_fanout_deliver */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/system/print.h"
@@ -61,8 +62,8 @@
 #include "arts/transport/protocol.h"
 #include "arts/transport/socket.h"
 #include "arts/utils/array_list.h"
-#include "arts/utils/random.h"
 #include "arts/utils/deque.h"
+#include "arts/utils/random.h"
 
 #ifdef ARTS_USE_GPU
 #include "arts/gpu/gpu_internal.h"
@@ -275,6 +276,34 @@ inline struct arts_edt_s *arts_runtime_steal_from_network() {
   return edt;
 }
 
+/* One delivery of another thread's fire in progress, performed here.  Whether
+ * one was performed. */
+static bool sched_help_fanout(void) {
+  if (atomic_load_explicit(&arts_node_info.fanout_active,
+                           memory_order_relaxed) == 0u) {
+    return false;
+  }
+  const unsigned int me = arts_thread_info.thread_id;
+  const unsigned int tc = arts_node_info.total_thread_count;
+  const unsigned int start = (unsigned int)arts_thread_safe_random() % tc;
+  for (unsigned int k = 0; k < tc; k++) {
+    const unsigned int v = (start + k) % tc;
+    if (v == me) {
+      continue;
+    }
+    arts_lf_link_t *n = arts_gated_mpsc_take(&arts_node_info.offer[v]);
+    if (n != NULL) {
+      INCREMENT_NUM_EDT_FANOUT_HELPED_BY(1);
+      arts_event_fanout_deliver(n);
+      return true;
+    }
+  }
+  return false;
+}
+
+/* An EDT from another thread's deque; failing that, a delivery of a fire in
+ * progress made here, and then the EDT that delivery left on this thread's
+ * own deque, if it left one. */
 inline struct arts_edt_s *arts_runtime_steal_from_worker() {
   struct arts_edt_s *edt = NULL;
   if (arts_node_info.total_thread_count > 1) {
@@ -290,6 +319,9 @@ inline struct arts_edt_s *arts_runtime_steal_from_worker() {
         arts_node_info.deque[steal_loc]);
     if (edt) {
       INCREMENT_NUM_STEAL_SUCCESS_BY(1);
+    } else if (sched_help_fanout()) {
+      edt =
+          (struct arts_edt_s *)arts_deque_pop_front(arts_thread_info.my_deque);
     }
   }
   return edt;

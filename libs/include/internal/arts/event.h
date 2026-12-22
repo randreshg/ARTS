@@ -42,6 +42,7 @@
 extern "C" {
 #endif
 #include "arts/runtime_types.h"
+#include "arts/utils/gated_mpsc.h"
 #include "arts/utils/lockfree_lifo.h" /* arts_lf_link_t */
 #include <assert.h>                   /* static_assert */
 #include <stddef.h>                   /* offsetof */
@@ -75,6 +76,13 @@ struct arts_event_dep_s {
 };
 static_assert(offsetof(struct arts_event_dep_s, link) == 0,
               "link must be first for arts_lf_link_t round-tripping");
+
+/* A delivery to an EDT that a fire in progress offered (the node's `data` is
+ * what the EDT's slot is satisfied with): makes it and frees the node.  Any
+ * thread that took the node from the offer may call it. */
+void arts_event_fanout_deliver(arts_lf_link_t *n);
+/* Frees the nodes an offer still holds; only where no thread can take one. */
+void arts_event_fanout_discard(arts_gated_mpsc_t *offer);
 
 /* OoO replay handlers (g_ooo_table) — operate on the acquired event. */
 void arts_handler_event_satisfy_slot(void *item, void *args);

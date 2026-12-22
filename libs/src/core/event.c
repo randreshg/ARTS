@@ -75,8 +75,10 @@ static ARTS_ALWAYS_INLINE void event_simple_step(struct arts_event_s *e,
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/ooo.h"
+#include "arts/runtime_state.h"
 #include "arts/system/print.h"
 #include "arts/system/schedfuzz.h"
+#include "arts/system/threads.h"   /* arts_runtime_idle_pause */
 #include "arts/transport/net.h"    /* outbound send helpers */
 #include "arts/transport/protocol.h"  /* wire packet structs */
 #include "arts/utils/lockfree_lifo.h" /* arts_lf_stack_init / drain */
@@ -121,9 +123,10 @@ static uint64_t event_free_chain(arts_lf_link_t *chain) {
  * with a chain, and returns once every one of them has run.  First in, first
  * out, so that what one thread delivers to one channel arrives there in the
  * order it was delivered.  A satisfy and a registration take a list of their
- * own (event_operation_begin) and return with their deliveries made, since
- * they can run inside a delivery: readying an EDT can close a record another
- * EDT waits behind and run that EDT's queued operations. */
+ * own (event_operation_begin) and return with their deliveries to events
+ * made, since they can run inside a delivery: readying an EDT can close a
+ * record another EDT waits behind and run that EDT's queued operations.
+ * Their deliveries to EDTs are not this list's (event_fanout_shared). */
 struct event_deliveries_s {
   struct arts_event_dep_s *head;
   struct arts_event_dep_s *tail;
@@ -488,6 +491,74 @@ static struct arts_event_dep_s *event_node_alloc(arts_guid_kind_t kind,
 
 /* ── Non-CHANNEL drain ───────────────────────────────────────────────── */
 
+void arts_event_fanout_deliver(arts_lf_link_t *n) {
+  struct arts_event_dep_s *d = (struct arts_event_dep_s *)n;
+  arts_edt_satisfy_slot_deliver(d->target, d->slot, d->data, d->mode);
+  event_node_free(&d->link);
+}
+
+void arts_event_fanout_discard(arts_gated_mpsc_t *offer) {
+  arts_lf_link_t *n = arts_mpsc_drain_remaining(&offer->q);
+  while (n != NULL) {
+    arts_lf_link_t *next = atomic_load_explicit(&n->next, memory_order_relaxed);
+    event_node_free(n);
+    n = next;
+  }
+}
+
+/* Whether the calling thread may share a batch's deliveries to EDTs: it has
+ * an offer, and no EDT it runs holds its deliveries back. */
+static bool event_fanout_shares(void) {
+  return arts_thread_info.my_offer != NULL &&
+         (arts_current_edt == NULL || arts_current_edt->invalidate_count == 0);
+}
+
+/* Set while this thread empties its offer: a fire inside one of that loop's
+ * deliveries only offers. */
+static ARTS_THREAD_LOCAL bool tl_fanout_running;
+
+/* Deliver a detached batch whose EDT dependents are offered to idle workers
+ * while this thread delivers them too; a delivery to an event stays on this
+ * thread, in order.  What the caller has when this returns: from the
+ * outermost call on a thread, every node on its offer taken, by this thread
+ * or another, the taker's delivery possibly not yet made; from a call inside
+ * one of that loop's deliveries, its nodes only offered, which the loop has
+ * taken before it returns in turn, so the stack does not grow with a
+ * fan-out's width.  No order is kept among deliveries to EDTs: each satisfies
+ * a slot of its own and reads only its node, and nothing a program can
+ * observe orders one with another. */
+static void event_fanout_shared(arts_lf_link_t *fifo, arts_guid_t data) {
+  arts_gated_mpsc_t *offer = arts_thread_info.my_offer;
+  atomic_fetch_add_explicit(&arts_node_info.fanout_active, 1u,
+                            memory_order_relaxed);
+  while (fifo) {
+    arts_lf_link_t *next =
+        atomic_load_explicit(&fifo->next, memory_order_relaxed);
+    struct arts_event_dep_s *dep = (struct arts_event_dep_s *)fifo;
+    if (dep->kind == ARTS_GUID_EDT) {
+      dep->data = data; /* the node is a delivery to an EDT from here on */
+      arts_gated_mpsc_push(offer, &dep->link);
+    } else {
+      event_signal_one(dep, data);
+    }
+    fifo = next;
+  }
+  if (!tl_fanout_running) {
+    tl_fanout_running = true;
+    while (arts_gated_mpsc_has(offer)) {
+      arts_lf_link_t *n = arts_gated_mpsc_take(offer);
+      if (n != NULL) {
+        arts_event_fanout_deliver(n);
+      } else {
+        arts_runtime_idle_pause();
+      }
+    }
+    tl_fanout_running = false;
+  }
+  atomic_fetch_sub_explicit(&arts_node_info.fanout_active, 1u,
+                            memory_order_relaxed);
+}
+
 /*
  * drain_simple_chain — idempotent, multi-caller drain of simple.deps_stack
  * once the payload is published (fire_st == FIRED).  Invoked by:
@@ -513,6 +584,15 @@ static void drain_simple_chain(struct arts_event_s *e, arts_guid_t event_guid) {
     arts_lf_link_t *fifo = arts_lf_stack_reverse_drain(&e->simple.deps_stack);
     if (!fifo) {
       return; /* drain complete */
+    }
+    unsigned int edts = 0;
+    for (arts_lf_link_t *n = fifo; n != NULL && edts < 2u;
+         n = atomic_load_explicit(&n->next, memory_order_relaxed)) {
+      edts += ((struct arts_event_dep_s *)n)->kind == ARTS_GUID_EDT ? 1u : 0u;
+    }
+    if (edts >= 2u && event_fanout_shares()) {
+      event_fanout_shared(fifo, data);
+      continue;
     }
     while (fifo) {
       arts_lf_link_t *next =

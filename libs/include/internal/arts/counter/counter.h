@@ -77,6 +77,8 @@ extern "C" {
   X(NUM_EDT_DEPTH_8_15)                                                        \
   X(NUM_EDT_DEPTH_16_UP)                                                       \
   X(NUM_EDT_MAX_DEPTH)                                                         \
+  /* Num: deliveries of a fire made by another thread than the firing one */   \
+  X(NUM_EDT_FANOUT_HELPED)                                                     \
   /* Time: DB lifecycle */                                                     \
   X(TIME_DB_CREATE)                                                            \
   X(TIME_DB_ACQUIRE_LOCAL)                                                     \
@@ -95,7 +97,7 @@ extern "C" {
   X(NUM_DB_DESTROY)                                                            \
   X(NUM_DB_ACQUIRE_READ)                                                       \
   X(NUM_DB_ACQUIRE_WRITE)                                                      \
-  /* Num: coherence — every acquisition READ and WRITE count, classified       \
+  /* Num: coherence — every acquisition READ and WRITE count, classified     \
    * once on its rank by where what it needs is: LOCAL_HIT when this rank      \
    * holds the write right (a write) or a valid copy or right covering the     \
    * read (a read), REMOTE when it had to come from another rank.  Under the   \
@@ -124,10 +126,10 @@ extern "C" {
   /* Num: network — two-sided messages only */                                 \
   X(NUM_REMOTE_SEND)                                                           \
   X(NUM_REMOTE_RECEIVE)                                                        \
-  /* Num/Bytes/Time: CXL data-block flushes, counted where every one of them \
-   * runs (arts_cxl_store_flush): the sweep and its fence, never the staged  \
-   * copy beside it.  PRODUCER is the purge that publishes a turn's writes,  \
-   * CONSUMER the fetch that drops stale private lines before a grant is     \
+  /* Num/Bytes/Time: CXL data-block flushes, counted where every one of them   \
+   * runs (arts_cxl_store_flush): the sweep and its fence, never the staged    \
+   * copy beside it.  PRODUCER is the purge that publishes a turn's writes,    \
+   * CONSUMER the fetch that drops stale private lines before a grant is       \
    * read; the bytes are the block's declared size.  The flushes of the        \
    * arena table's own metadata and of the tournament lock are not counted.    \
    * Inert in a build without a CXL store. */                                  \
@@ -159,40 +161,40 @@ extern "C" {
   X(NUM_SNAPSHOT_HEADER_ONLY)                                                  \
   X(NUM_RO_COMBINE_WINDOW)                                                     \
   X(NUM_RO_COMBINE_JOINED)                                                     \
-  /* Num: invalidation arm — the rounds this rank ran (the home under HOME,    \
+  /* Num: invalidation arm — the rounds this rank ran (the home under HOME,  \
    * the write grant's holder under OWNER), each covering at least one         \
    * release (a round batches every release queued when it starts), and the    \
    * copies they targeted, one ack each. */                                    \
   X(NUM_INVALIDATE_ROUND)                                                      \
   X(NUM_INVALIDATE_ACK)                                                        \
-  /* Num: migrating write permission — a write request a rank committed        \
+  /* Num: migrating write permission — a write request a rank committed      \
    * versus a write turn a later local writer took on a grant it still held    \
    * (the sticky grant).  Live in the arms whose ownership migrates. */        \
   X(NUM_GRANT_MIGRATE)                                                         \
   X(NUM_GRANT_LOCAL_REUSE)                                                     \
-  /* Num: exclusion arm — requests, read or write, the home could not grant    \
+  /* Num: exclusion arm — requests, read or write, the home could not grant  \
    * at its decision and queued: the reader/writer serialization its           \
    * philosophy pays for. */                                                   \
   X(NUM_EXCL_QUEUE_WAIT)                                                       \
   /* Num: retention arm — the cost of making the relinquish involuntary.     \
-   * RECALL_SENT counts every "give the read grant back" the home fans out;  \
-   * RECALL_EARLY counts the subset that landed on a request still in flight \
-   * and had to be remembered rather than acted on.  Their ratio is the      \
-   * erosion metric: a recall that retires a live grant is the protocol      \
-   * working, while one that demotes a later, unrelated grant is a re-fetch  \
-   * RETAIN exists to avoid.  A campaign where RECALL_SENT stays zero        \
-   * recalled no retained read grant at all.                                 \
-   */                                                                        \
+   * RECALL_SENT counts every "give the read grant back" the home fans out;    \
+   * RECALL_EARLY counts the subset that landed on a request still in flight   \
+   * and had to be remembered rather than acted on.  Their ratio is the        \
+   * erosion metric: a recall that retires a live grant is the protocol        \
+   * working, while one that demotes a later, unrelated grant is a re-fetch    \
+   * RETAIN exists to avoid.  A campaign where RECALL_SENT stays zero          \
+   * recalled no retained read grant at all.                                   \
+   */                                                                          \
   X(NUM_EXCL_RECALL_SENT)                                                      \
   X(NUM_EXCL_RECALL_EARLY)                                                     \
-  /* Num: write-through publish flight machine.  These count the RARE        \
+  /* Num: write-through publish flight machine.  These count the RARE          \
    * transitions a green suite cannot prove exercised — a campaign where one \
-   * stays zero ran no coverage of that path, not a healthy path.  FLIGHT =  \
-   * payload/control flights launched; JOIN = releases coalesced into an     \
-   * open flight (the write-combining win); TRAILING = relaunches for        \
-   * waiters the ACK left uncovered; CTS_FALLBACK = credit-less announce     \
-   * legs (steady nonzero = the credit teachers are not covering a           \
-   * workload). */                                                           \
+   * stays zero ran no coverage of that path, not a healthy path.  FLIGHT =    \
+   * payload/control flights launched; JOIN = releases coalesced into an       \
+   * open flight (the write-combining win); TRAILING = relaunches for          \
+   * waiters the ACK left uncovered; CTS_FALLBACK = credit-less announce       \
+   * legs (steady nonzero = the credit teachers are not covering a             \
+   * workload). */                                                             \
   X(NUM_PUB_FLIGHT)                                                            \
   X(NUM_PUB_FLIGHT_JOIN)                                                       \
   X(NUM_PUB_FLIGHT_TRAILING)                                                   \
@@ -206,17 +208,17 @@ extern "C" {
   X(NUM_GRANT_BATON_RECLAIM)                                                   \
   X(NUM_GRANT_HOME_DATALESS)                                                   \
   /* Num: the PURGE retention.  RETURN = write rights handed                   \
-   * back at a holder's own idle edge in a message of their own; FLAG =       \
-   * hand-backs that rode a release's own publish instead.  RETURN and FLAG   \
-   * are the two vehicles and do not overlap: their sum is every hand-back,   \
-   * and RETURN alone is what the fallback still costs.  ACCEPT = hand-backs  \
-   * the home took, so RETURN plus FLAG minus ACCEPT across the cluster is    \
-   * what is still in flight; LATCHED = hand-backs parked because another     \
-   * thread was inside the home's serving tail, the contended hand-off the    \
-   * single-slot latch exists for.                                            \
-   * REGRANT_DEDUP = grants served with the permission alone because the      \
-   * requester's own copy was already the current one — the payload a         \
-   * re-acquisition would otherwise have re-sent to its last writer. */       \
+   * back at a holder's own idle edge in a message of their own; FLAG =        \
+   * hand-backs that rode a release's own publish instead.  RETURN and FLAG    \
+   * are the two vehicles and do not overlap: their sum is every hand-back,    \
+   * and RETURN alone is what the fallback still costs.  ACCEPT = hand-backs   \
+   * the home took, so RETURN plus FLAG minus ACCEPT across the cluster is     \
+   * what is still in flight; LATCHED = hand-backs parked because another      \
+   * thread was inside the home's serving tail, the contended hand-off the     \
+   * single-slot latch exists for.                                             \
+   * REGRANT_DEDUP = grants served with the permission alone because the       \
+   * requester's own copy was already the current one — the payload a        \
+   * re-acquisition would otherwise have re-sent to its last writer. */        \
   X(NUM_GRANT_PURGE_RETURN)                                                    \
   X(NUM_GRANT_PURGE_FLAG)                                                      \
   X(NUM_GRANT_PURGE_ACCEPT)                                                    \

@@ -12,8 +12,8 @@
  * the C runtime.  The two compilations must therefore lay every struct out
  * byte for byte alike: a member whose `std::atomic<T>` differs from
  * `_Atomic(T)` in size or alignment silently corrupts whatever the two sides
- * share.  Covered: the lock-free primitives (link, stack, MPSC queue,
- * shared-pointer slot, rank bit-set), the EDT and event descriptors,
+ * share.  Covered: the lock-free primitives (link, stack, MPSC queue, gated
+ * queue, shared-pointer slot, rank bit-set), the EDT and event descriptors,
  * the dependence slot and its acquire record, the event dependence node, the
  * route table and its items, the runtime's shared, per-thread and shutdown
  * state, and the counter cell.  The DB descriptors depend on the coherence
@@ -41,6 +41,7 @@
 #include "arts/rank_bitset.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
+#include "arts/utils/gated_mpsc.h"
 #include "arts/utils/mpsc.h"
 #include "arts/utils/shared.h"
 
@@ -202,6 +203,10 @@ static void print_fingerprint(void) {
   MEMBER(arts_mpsc_t, head);
   MEMBER(arts_mpsc_t, tail);
   MEMBER(arts_mpsc_t, stub);
+  TYPE(arts_gated_mpsc_t);
+  MEMBER(arts_gated_mpsc_t, q);
+  MEMBER(arts_gated_mpsc_t, pending);
+  MEMBER(arts_gated_mpsc_t, gate);
   TYPE(arts_shared_slot_t);
   TYPE(_Atomic(arts_shared_slot_t));
   TYPE(rank_bitset_t);
@@ -277,6 +282,7 @@ static void print_fingerprint(void) {
 
   TYPE(runtime_shared_t);
   MEMBER(runtime_shared_t, scheduler);
+  MEMBER(runtime_shared_t, offer);
   MEMBER(runtime_shared_t, route_table);
   MEMBER(runtime_shared_t, local_spin);
   MEMBER(runtime_shared_t, thread_stop);
@@ -290,8 +296,10 @@ static void print_fingerprint(void) {
   MEMBER(runtime_shared_t, nohint_edt_spread_depth);
   MEMBER(runtime_shared_t, keys);
   MEMBER(runtime_shared_t, counter_capture_interval);
+  MEMBER(runtime_shared_t, fanout_active);
   TYPE(runtime_private_t);
   MEMBER(runtime_private_t, my_deque);
+  MEMBER(runtime_private_t, my_offer);
   MEMBER(runtime_private_t, alive);
   MEMBER(runtime_private_t, rng_key);
   TYPE(thread_stop_t);

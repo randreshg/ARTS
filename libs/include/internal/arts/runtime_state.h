@@ -47,6 +47,7 @@ extern "C" {
 #include "arts/runtime_types.h"
 #include "arts/system/topology.h"
 #include "arts/utils/array_list.h"
+#include "arts/utils/gated_mpsc.h"
 #include "arts/utils/stdatomic_compat.h"
 #include "arts/utils/vector.h"
 #ifdef ARTS_USE_CXL
@@ -57,6 +58,9 @@ extern "C" {
 struct arts_runtime_shared_s {
   bool (*scheduler)();
   struct arts_deque_s **deque;
+  /* [thread_id] -> the deliveries to EDTs of the fires that thread has in
+   * progress (struct arts_event_dep_s nodes); empty outside a fire. */
+  arts_gated_mpsc_t *offer;
   struct arts_deque_s **progress_deque;
   struct arts_deque_s **gpu_deque;
 #ifdef ARTS_USE_CXL
@@ -136,10 +140,16 @@ struct arts_runtime_shared_s {
   arts_array_list_t ***capture_arrays; // [thread_id][counter_index] - capture
                                        // history (PERIODIC)
   uint64_t counter_capture_interval;
+  /* The fires in progress that offered deliveries (one inside a delivery
+   * counts again): relaxed, only its own value, a hint for whether an idle
+   * worker need look.  Every such fire writes it, so it has a cache line of
+   * its own, off the members every thread reads at every turn. */
+  _Atomic(unsigned int) fanout_active ARTS_ALIGNED(64);
 } ARTS_ALIGNED(64);
 
 struct arts_runtime_private_s {
   struct arts_deque_s *my_deque;
+  arts_gated_mpsc_t *my_offer;
   struct arts_deque_s *my_gpu_deque;
   unsigned int pu_id;
   unsigned int thread_id;

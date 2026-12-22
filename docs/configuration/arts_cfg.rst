@@ -69,8 +69,10 @@ Scheduling
        thread's deque (progress threads included), then scans the progress
        threads' deques; ``1`` its own deque, then the progress threads', then
        one random steal; ``2`` the progress threads', then its own, then one
-       random steal.  A GPU build adds its GPU loops at ``3``-``5``.  An
-       index the build does not have is refused at load.
+       random steal.  A steal that finds nothing takes one delivery of
+       another thread's event fire in progress, if there is one, and then
+       takes its own deque again.  A GPU build adds its GPU loops at
+       ``3``-``5``.  An index the build does not have is refused at load.
    * - ``worker_init_deque_size``
      - 4096
      - Initial size of each worker's Chase-Lev deque, at least 1; ``0`` is

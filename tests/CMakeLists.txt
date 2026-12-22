@@ -84,6 +84,7 @@ set(TEST_PROGRAMS
     # --- EDT and DB API ---
     edt_create_basic
     edt_dep_slot_handoff
+    edt_fanout_share
     db_null_control
     db_no_acquire_lazy
     db_no_acquire_remote_first_writer
@@ -141,6 +142,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     cut_record_units
     edt_queue_seq
     edt_queue_mt
+    gated_mpsc_mt
 )
 
 # Pins an assertion of the runtime (edt.c's remote group guard), which
@@ -1078,6 +1080,42 @@ foreach(_t edt_dep_slot_handoff edt_dep_slot_handoff_2n_9w_1p
         PASS_REGULAR_EXPRESSION "PASS: edt_dep_slot_handoff"
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
+
+# edt_fanout_share: one fire readies 64 EDTs that hold blocks, through three
+# linked latches, fired by a worker and, on several ranks, by the thread that
+# handles the satisfy's message; every EDT runs once with its blocks.  Every
+# cell acquires the blocks its own way from the threads that deliver.  Where
+# the tree captures the count, each rank's idle workers must have made some of
+# the deliveries of the fires of that rank, and no more than those fires
+# offered (64 a round, 20 rounds dealt round-robin over the ranks).
+arts_counters_captured(_c NUM_EDT_FANOUT_HELPED)
+set(_helped_1 "")
+set(_helped_2 "")
+set(_helped_4 "")
+if(_c)
+    set(_helped_1 RECORDS 1 RECORD_CHECK record_values.cmake
+        0:NUM_EDT_FANOUT_HELPED=1..1280)
+    set(_helped_2 RECORDS 2 RECORD_CHECK record_values.cmake
+        0:NUM_EDT_FANOUT_HELPED=1..640 1:NUM_EDT_FANOUT_HELPED=1..640)
+    set(_helped_4 RECORDS 4 RECORD_CHECK record_values.cmake
+        0:NUM_EDT_FANOUT_HELPED=1..320 1:NUM_EDT_FANOUT_HELPED=1..320
+        2:NUM_EDT_FANOUT_HELPED=1..320 3:NUM_EDT_FANOUT_HELPED=1..320)
+endif()
+register_single_node_test(edt_fanout_share TIMEOUT 60 ${_helped_1})
+register_multinode_test(edt_fanout_share TIMEOUT 90 VARIANTS 2n_9w_1p 2n_8w_2p
+                        ${_helped_2})
+register_multinode_test(edt_fanout_share TIMEOUT 90 VARIANTS 4n_4w_1p
+                        ${_helped_4})
+foreach(_t edt_fanout_share edt_fanout_share_2n_9w_1p
+        edt_fanout_share_2n_8w_2p edt_fanout_share_4n_4w_1p)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: edt_fanout_share"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endforeach()
+unset(_c)
+unset(_helped_1)
+unset(_helped_2)
+unset(_helped_4)
 
 # A dependence satisfied with NULL_GUID keeps its read or write mode: the
 # acquire phase skips the slot, and so does the EDT's release, which tests
@@ -2239,6 +2277,12 @@ set_tests_properties(edt_queue_seq PROPERTIES
 register_pure_unit_test(edt_queue_mt TIMEOUT 300)
 set_tests_properties(edt_queue_mt PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS edt_queue_mt")
+# The gated queue as a thread's offer of deliveries: pushed by its thread,
+# also from inside a delivery, and taken by that thread and by every other;
+# every node is delivered once.
+register_pure_unit_test(gated_mpsc_mt TIMEOUT 120)
+set_tests_properties(gated_mpsc_mt PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS gated_mpsc_mt")
 # Occupies one port of a block, declared through its own bind and by a real
 # listener, and checks the claim moves off the block and holds the block it
 # takes.  It wraps bind at link time.

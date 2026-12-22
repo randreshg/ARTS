@@ -469,6 +469,7 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
         "NUM_EDT_DEPTH_0", "NUM_EDT_DEPTH_1", "NUM_EDT_DEPTH_2",
         "NUM_EDT_DEPTH_3", "NUM_EDT_DEPTH_4_7", "NUM_EDT_DEPTH_8_15",
         "NUM_EDT_DEPTH_16_UP", "NUM_EDT_MAX_DEPTH",
+        "NUM_EDT_FANOUT_HELPED",
         "NUM_DB_CREATE", "NUM_DB_CREATE_NO_ACQUIRE", "NUM_DB_DESTROY",
         "NUM_DB_ACQUIRE_READ", "NUM_DB_ACQUIRE_WRITE",
         "NUM_DB_ACQUIRE_LOCAL_HIT", "NUM_DB_ACQUIRE_REMOTE",
