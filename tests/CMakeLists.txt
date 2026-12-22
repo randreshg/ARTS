@@ -6609,9 +6609,13 @@ if(ARTS_CXL_TREE_RESIDENCY)
     # A block nobody has written is acquirable by a first user on every rank,
     # and one write turn then defines what all of them see.
     register_cxl_multinode_test(cxl_no_acquire_first_use TIMEOUT 60)
-    # One fetch and one purge per turn, on either residency.  One rank,
-    # because that is where every turn is home-local.
-    register_cxl_single_node_test(cxl_home_turn_costs TIMEOUT 30)
+    # One fetch and one purge per turn, on either residency, as the flush
+    # counters report them.  One rank, because that is where every turn is
+    # home-local.
+    arts_counters_captured(_c NUM_CXL_FLUSH_CONSUMER NUM_CXL_FLUSH_PRODUCER)
+    if(_c)
+        register_cxl_single_node_test(cxl_home_turn_costs TIMEOUT 30)
+    endif()
     # The arm's teardown walk: six blocks, every one released and every
     # dependence satisfied, must leave the walk silent -- a QUIESCENCE-DEBUG
     # marker on this shape is the oracle catching a real defect, not a test

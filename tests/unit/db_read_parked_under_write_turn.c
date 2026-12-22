@@ -91,8 +91,11 @@
 #include "../test_failure_status.h"
 
 #include "arts/coherence/excl/types.h"
+#include "arts/counter/Preamble.h"
 #include "arts/gas/route_table.h"
 #include "arts/utils/shared.h"
+
+#include "../counter_rows.h"
 
 #define B_WORDS 32u
 #define SPAN 8u
@@ -291,9 +294,9 @@ static void c_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     nap();
   }
   arts_shared_release(&h);
-#ifdef ARTS_USE_CXL
-  uint64_t fetches =
-      atomic_load_explicit(&arts_cxl_fetches, memory_order_relaxed);
+#if defined(ARTS_USE_CXL) && ENABLE_NUM_CXL_FLUSH_CONSUMER
+  /* A fetch is one consumer flush of the block's store. */
+  uint64_t fetches = arts_test_counter_sum(NUM_CXL_FLUSH_CONSUMER);
   if (fetches != 1u) {
     arts_printf("FAIL: db_read_parked_under_write_turn C: rank %u fetched B "
                 "%llu times, expected once (its write grant; the read grant "

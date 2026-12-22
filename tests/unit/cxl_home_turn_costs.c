@@ -2,10 +2,11 @@
 /// @brief A turn taken on the block's own home costs the same as any other:
 /// one read of the block's store and one write back.
 ///
-/// Whitebox, because the tallies are the arm's own observables and no public
-/// call reports them.  Single rank on purpose: with one rank every turn is
-/// home-local, so the numbers measure exactly the path a home-side shortcut
-/// would make free.
+/// Whitebox, because the tallies are the rank's counter rows and no public call
+/// reports them: a fetch is one consumer flush of the block's store and a purge
+/// one producer flush, and nothing else flushes a block.  Single rank on
+/// purpose: with one rank every turn is home-local, so the numbers measure
+/// exactly the path a home-side shortcut would make free.
 ///
 /// The turns are counted, not merely non-zero: the writer's RW turn is one
 /// fetch and one purge, and the checker's own RO turn is one more fetch taken
@@ -15,8 +16,7 @@
 
 #include "arts.h"
 
-#include "arts/coherence/excl/types.h"
-
+#include "../counter_rows.h"
 #include "../test_failure_status.h"
 
 #include <stdint.h>
@@ -51,10 +51,8 @@ static void check_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)fprintf(stderr, "FAIL: the home's own turn lost its bytes\n");
     arts_test_fail();
   }
-  uint64_t f =
-      atomic_load_explicit(&arts_cxl_fetches, memory_order_relaxed) - g_fetch0;
-  uint64_t pu =
-      atomic_load_explicit(&arts_cxl_purges, memory_order_relaxed) - g_purge0;
+  uint64_t f = arts_test_counter_sum(NUM_CXL_FLUSH_CONSUMER) - g_fetch0;
+  uint64_t pu = arts_test_counter_sum(NUM_CXL_FLUSH_PRODUCER) - g_purge0;
   if (f != 2u || pu != 1u) {
     (void)fprintf(stderr,
                   "FAIL: a home-local write turn plus a read turn cost %llu "
@@ -74,8 +72,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  g_fetch0 = atomic_load_explicit(&arts_cxl_fetches, memory_order_relaxed);
-  g_purge0 = atomic_load_explicit(&arts_cxl_purges, memory_order_relaxed);
+  g_fetch0 = arts_test_counter_sum(NUM_CXL_FLUSH_CONSUMER);
+  g_purge0 = arts_test_counter_sum(NUM_CXL_FLUSH_PRODUCER);
 
   /* Acquiring nothing, so the create itself takes no turn and the tallies
    * start where they were read. */

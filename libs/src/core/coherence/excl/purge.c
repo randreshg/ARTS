@@ -831,10 +831,6 @@ static void lock_drain_pending(arts_lf_stack_t *q, uint32_t expected) {
  * residency; what "bring" and "write back" mean is the two bodies at the end
  * of this block. */
 
-/* The arm's own observables. */
-_Atomic(uint64_t) arts_cxl_fetches;
-_Atomic(uint64_t) arts_cxl_purges;
-
 /* The residency seam: declared once here, defined exactly once per residency,
  * and called only from the two shared funnels below — which have already
  * validated the store, taken the buffer ref and read the size. */
@@ -886,7 +882,6 @@ static void cxl_fetch_working_copy(struct arts_db_cache_s *cache) {
   }
   cxl_fetch_body(cache, buf);
   arts_db_buf_release(&h);
-  atomic_fetch_add_explicit(&arts_cxl_fetches, 1u, memory_order_relaxed);
 }
 
 /* Return this rank's turn's bytes to the block's slot.
@@ -916,7 +911,6 @@ static void cxl_purge_working_copy(struct arts_db_cache_s *cache) {
   }
   cxl_purge_body(cache, buf);
   arts_db_buf_release(&h);
-  atomic_fetch_add_explicit(&arts_cxl_purges, 1u, memory_order_relaxed);
 }
 
 #ifdef ARTS_CXL_STAGED

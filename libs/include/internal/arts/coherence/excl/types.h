@@ -709,16 +709,6 @@ struct arts_db_cache_s {
 #endif
 };
 
-#ifdef ARTS_USE_CXL
-/* The arm's own observables: one read of the block's slot and one write back
- * per turn.  Statistics, relaxed throughout: only their own value.  Read only
- * by tests — the counter subsystem is compiled out by the tree's counters-off
- * default, and a counter-based oracle would change what the whole suite runs
- * under. */
-extern _Atomic(uint64_t) arts_cxl_fetches;
-extern _Atomic(uint64_t) arts_cxl_purges;
-#endif
-
 /** Internal DataBlock descriptor (EXCL protocol).
  *
  *  The per-rank coherence cache (struct arts_db_cache_s) is embedded by value

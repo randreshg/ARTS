@@ -14,8 +14,7 @@
  *      bytes
  *   2. one > inject_size send -> registered bounce + fi_send -> TX completion
  *      frees the bounce (net_tx_outstanding() returns to 0)
- *   3. 200 rapid sends -> all delivered; report any EAGAIN-ring passes (soft:
- *      the tcp provider rarely back-pressures a loopback, so this only logs)
+ *   3. 200 rapid sends -> all delivered
  *   4. the ack class (the transmit class with reserved retry-ring slots) is
  *      exactly the five answers a worker sleeps for, an EDT's queue waits
  *      behind or a release's registered continuation runs on, over every
@@ -256,9 +255,7 @@ int main(void) {
     ++failures;
   }
 
-  /* --- (3) 200 rapid sends: no loss; observe (soft) EAGAIN rings ------ */
-  uint64_t eagain_before =
-      atomic_load_explicit(&g_net.eagain_count, memory_order_relaxed);
+  /* --- (3) 200 rapid sends: no loss; a refused post queues ----------- */
   const int burst = 200;
   for (int i = 0; i < burst; i++) {
     struct arts_msg_time_sync_req_packet_s q;
@@ -280,11 +277,6 @@ int main(void) {
   } else {
     printf("PASS net_selfsend: burst of %d messages all delivered\n", burst);
   }
-  uint64_t eagain_after =
-      atomic_load_explicit(&g_net.eagain_count, memory_order_relaxed);
-  printf("INFO net_selfsend: EAGAIN-ring passes during burst = %llu "
-         "(soft; provider back-pressure is opportunistic)\n",
-         (unsigned long long)(eagain_after - eagain_before));
 
   /* Final drain so no TX is left outstanding before teardown. */
   for (int i = 0; i < 2000; i++) {

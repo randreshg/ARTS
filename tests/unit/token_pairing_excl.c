@@ -5933,10 +5933,6 @@ static void end_store(int wakes) {
   end(wakes);
 }
 
-static uint64_t fetches_now(void) {
-  return atomic_load_explicit(&arts_cxl_fetches, memory_order_relaxed);
-}
-
 /* The grant as the home sends it on this arm: the slot and the size, no
  * payload. */
 static void store_grant(arts_db_access_mode_t mode) {
@@ -5977,11 +5973,10 @@ static void store_copy_in(void) {
               "read grant that finds nobody none");
   acquire(DB_MODE_RO);
   acquire(DB_MODE_RW);
-  uint64_t f0 = fetches_now();
   g_ensure_hook = fetch_sees_word;
   store_grant(DB_MODE_RW);
   check_wakes(2);
-  if (fetches_now() != f0 + 1u || g_consumer_flushes != 1 ||
+  if (g_consumer_flushes != 1 ||
       g_word_in_fetch != CACHE_MAKE(ST_Q, ST_Q, 1u, 1u)) {
     fail("the write grant did not fetch once, before its step admitted");
   }
@@ -5998,7 +5993,7 @@ static void store_copy_in(void) {
   }
   g_ensure_hook = NULL;
   store_grant(DB_MODE_RO);
-  if (fetches_now() != f0 + 1u || g_consumer_flushes != 1) {
+  if (g_consumer_flushes != 1) {
     fail("a read grant that found nobody fetched");
   }
   check_released(2, DB_MODE_RO);
@@ -6010,7 +6005,7 @@ static void store_copy_in(void) {
   }
   g_ensure_hook = reader_joins_in_fetch;
   store_grant(DB_MODE_RO);
-  if (fetches_now() != f0 + 2u || g_consumer_flushes != 2 ||
+  if (g_consumer_flushes != 2 ||
       g_word_in_fetch != CACHE_MAKE(ST_I, ST_Q, 0u, 1u)) {
     fail("the read grant did not fetch once, before its step admitted");
   }
@@ -6047,12 +6042,12 @@ static void store_no_reader_on_unfetched(void) {
   store_grant(DB_MODE_RW);
   arts_db_release_ro(&g_db->cache);
   arts_db_release_rw(&g_db->cache, NULL);
-  uint64_t f = fetches_now();
+  int f = g_consumer_flushes;
   int w = g_wakes;
   g_fuzz_hook = reader_at_fuzz;
   store_grant(DB_MODE_RO);
   g_fuzz_hook = NULL;
-  if (g_wakes != w && fetches_now() == f) {
+  if (g_wakes != w && g_consumer_flushes == f) {
     fail("a reader was served under a read grant that fetched nothing");
   }
   uint64_t cw =

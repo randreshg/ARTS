@@ -485,7 +485,8 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
         "NUM_RO_COMBINE_WINDOW", "NUM_RO_COMBINE_JOINED",
         "NUM_INVALIDATE_ROUND", "NUM_GRANT_MIGRATE",
         "NUM_EXCL_RECALL_SENT",
-        "NUM_PURGE_RETURN", "NUM_ROUTE_PROBE", "NUM_ROUTE_PIN"}
+        "NUM_PURGE_RETURN", "NUM_ROUTE_PROBE", "NUM_ROUTE_PIN",
+        "NUM_CXL_FLUSH_PRODUCER", "NUM_CXL_FLUSH_CONSUMER"}
     # A largest value is reduced with MAX; every count is summed.
     assert settings["NUM_EDT_MAX_DEPTH"] == "ONCE,NODE,MAX"
     assert {settings[k] for k in captured

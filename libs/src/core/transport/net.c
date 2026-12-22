@@ -250,8 +250,8 @@ static struct {
    * completions and ends with one release store, which the next holder's
    * token CAS carries on.  Its acquire load in net_tx_outstanding makes every
    * counted completion's post, and that post's `posted` store, visible.  It
-   * heads the line of the token-owned and refused-post words, apart from the
-   * fields every send reads. */
+   * heads the line of the token-owned words, apart from the fields every send
+   * reads. */
   _Alignas(ARTS_CACHE_LINE_SIZE) _Atomic(uint64_t) tx_completed;
   /* Bitmask of landing buffers whose FI_MULTI_RECV repost returned -FI_EAGAIN
    * (provider queues momentarily full — a legal transient, NOT an error).  The
@@ -261,8 +261,6 @@ static struct {
    * by the teardown reap once every other runtime thread has stored its stop,
    * so a plain unsigned suffices. */
   unsigned rx_repost_pending;
-  /* Posts the provider refused with EAGAIN: only its own value. */
-  _Atomic(uint64_t) eagain_count;
 } g_net;
 
 #ifndef NDEBUG
@@ -602,7 +600,6 @@ static bool net_submit(struct net_txn_s *txn, bool is_ack) {
     if (rc == 0) {
       return true;
     }
-    atomic_fetch_add_explicit(&g_net.eagain_count, 1, memory_order_relaxed);
   }
   if (net_ring_try_enqueue(r, txn, is_ack)) {
     return true;
@@ -670,7 +667,6 @@ static void net_inject_header(fi_addr_t addr, const void *buf, size_t len,
     if (rc != -FI_EAGAIN) {
       ARTS_ERROR("arts_net: fi_inject failed: %s", fi_strerror((int)-rc));
     }
-    atomic_fetch_add_explicit(&g_net.eagain_count, 1, memory_order_relaxed);
   }
   void *b = net_bounce(len);
   memcpy(b, buf, len);
