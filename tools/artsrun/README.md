@@ -511,7 +511,10 @@ that wrote no usable file), `pre_arm` (files written before the run id
 existed; not reduced), `origin` (rank 0's), `synced` and `t0_offset_ns` (per
 rank, from the synchronised start stamp only when every rank's clock sync
 was `rtt`, else from the wall-clock one), and `counters`: each counter's
-`reduce` method, `value` and, for a PERIODIC counter, its `captureHistory`
+`reduce` method (a SUM, of values, histories and marks alike, is taken modulo
+2^64, the runtime's own arithmetic, so a rank whose sum wrapped below zero and
+one whose did not combine to the true total), `value` and, for a PERIODIC
+counter, its `captureHistory`
 merged by epoch (an epoch names one instant on every rank when `synced` is
 true; a rank whose clock sync timed out counts epochs of its own). The
 merged history spans the epochs every rank's history has, from the latest

@@ -41,6 +41,22 @@ def test_each_reduce_method_tells_master_from_min(tmp_path):
     assert got["NUM_REMOTE_SEND"]["value"] == 5
 
 
+def test_a_sum_over_ranks_is_taken_modulo_the_counter_word(tmp_path):
+    # Rank 0 holds 100 below zero, wrapped as the runtime's sum leaves it.
+    wrapped = (1 << 64) - 100
+    for rank, value in ((0, wrapped), (1, 300)):
+        put_marked(tmp_path, rank,
+                   {"X": c(value, [[0, value]]), "Y": c(value, method="MAX")},
+                   [(1, {"X": value, "Y": value})])
+    got = reduce_folder(tmp_path)
+    assert got["counters"]["X"]["value"] == 200
+    assert got["counters"]["X"]["captureHistory"] == [[0, 200]]
+    assert got["marks"][0]["counters"]["X"] == 200
+    # A largest value is compared as it stands.
+    assert got["counters"]["Y"]["value"] == wrapped
+    assert got["marks"][0]["counters"]["Y"] == wrapped
+
+
 def test_min_and_master_histories(tmp_path):
     names = {"NUM_DB_CREATE": "MIN", "NUM_REMOTE_SEND": "MASTER"}
     for rank, h in ((0, [[0, 9], [1, 8]]), (1, [[0, 4], [1, 7], [2, 1]])):

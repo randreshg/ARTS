@@ -1093,7 +1093,10 @@ rounded down; a rank whose ``clock_sync`` is ``timeout`` has no
 
 ``artsrun`` writes ``c.json`` beside a cell's rank files after the cell runs
 (``artsrun counters reduce <run_dir>`` rebuilds it).  It reduces each counter
-by the method its rank files record, merges ``PERIODIC`` histories by epoch
+by the method its rank files record (a ``SUM`` modulo 2\ :sup:`64`, the
+runtime's own arithmetic over a rank's threads, so a rank whose sum wrapped
+below zero and one whose did not combine to the true total), merges
+``PERIODIC`` histories by epoch
 over the epochs every rank's history spans (rank 0's history alone under
 ``MASTER``), and states the run id, the ranks that wrote no usable file (``missing``, for
 which each counter is marked ``partial``), the files written before the run id

@@ -38,9 +38,15 @@ class MixedRunError(ReduceError):
     """The folder holds files of more than one run."""
 
 
-def _combine(method: Reduce, values: list[int | float]) -> int | float:
+# A rank sums its threads' values in unsigned 64-bit arithmetic, and one of
+# them, or a rank's own sum, may stand below zero by wrapping: a SUM over
+# ranks is taken modulo 2^64 too, so that such terms combine to the total.
+_WORD = 1 << 64
+
+
+def _combine(method: Reduce, values: list[int]) -> int:
     if method is Reduce.SUM:
-        return sum(values)
+        return sum(values) % _WORD
     if method is Reduce.MAX:
         return max(values)
     if method is Reduce.MIN:
