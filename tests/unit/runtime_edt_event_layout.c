@@ -84,6 +84,26 @@ static_assert(alignof(struct arts_edt_s) == ARTS_CACHE_LINE_SIZE,
 static_assert(sizeof(struct arts_edt_s) == 2 * ARTS_CACHE_LINE_SIZE,
               "an EDT's fixed prefix is two cache lines");
 
+/* The words of the shared state that many threads write as they run lie on
+ * lines of their own, at its end: beside a member read at every scheduler
+ * turn, each write would take that member's line from every reader. */
+static_assert(offsetof(struct arts_runtime_shared_s, fanout_active) %
+                      ARTS_CACHE_LINE_SIZE ==
+                  0,
+              "fanout_active begins a cache line");
+static_assert(offsetof(struct arts_runtime_shared_s, edt_rr_route) ==
+                  offsetof(struct arts_runtime_shared_s, fanout_active) +
+                      ARTS_CACHE_LINE_SIZE,
+              "fanout_active has a cache line of its own");
+static_assert(offsetof(struct arts_runtime_shared_s, db_rr_route) ==
+                  offsetof(struct arts_runtime_shared_s, edt_rr_route) +
+                      ARTS_CACHE_LINE_SIZE,
+              "edt_rr_route has a cache line of its own");
+static_assert(sizeof(struct arts_runtime_shared_s) ==
+                  offsetof(struct arts_runtime_shared_s, db_rr_route) +
+                      ARTS_CACHE_LINE_SIZE,
+              "db_rr_route has a cache line of its own");
+
 static void check_event_layout(void) {
   /* Structural facts that pin the layout regardless of host: the whole
    * struct is a multiple of its alignment, cache-line aligned, and at least

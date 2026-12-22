@@ -103,15 +103,6 @@ struct arts_runtime_shared_s {
    * the start stamp is published by node_ready. */
   uint64_t e2e_start_stamp;
   int e2e_marker_enabled;
-  /* Round-robin counter used by arts_db_create when the caller passes
-   * NULL hint (no node preference) — distributes home rank across all
-   * nodes so DBs aren't all pinned to the creator.  Only its own value. */
-  _Atomic(unsigned int) db_rr_route;
-  /* Rotation over the ranks for an EDT created with no placement preference
-   * (NULL hint or ARTS_HINT_ANY_RANK) while its creator's depth is below
-   * nohint_edt_spread_depth; moved by those creations alone.  Only its own
-   * value. */
-  _Atomic(unsigned int) edt_rr_route;
   unsigned int gpu;
   unsigned int gpu_locality;
   unsigned int gpu_fit;
@@ -148,6 +139,14 @@ struct arts_runtime_shared_s {
    * worker need look.  Every such fire writes it, so it has a cache line of
    * its own, off the members every thread reads at every turn. */
   _Atomic(unsigned int) fanout_active ARTS_ALIGNED(64);
+  /* Rotation over the ranks for an EDT created with no placement preference
+   * (NULL hint or ARTS_HINT_ANY_RANK) while its creator's depth is below
+   * nohint_edt_spread_depth; moved by those creations alone.  Only its own
+   * value.  Every such creation writes it, so it too has a line of its own. */
+  _Atomic(unsigned int) edt_rr_route ARTS_ALIGNED(64);
+  /* The same for arts_db_create with a NULL hint (no node preference), where
+   * the build spreads those over the ranks. */
+  _Atomic(unsigned int) db_rr_route ARTS_ALIGNED(64);
 } ARTS_ALIGNED(64);
 
 struct arts_runtime_private_s {
