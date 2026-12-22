@@ -1259,15 +1259,18 @@ if(ARTS_BUILD_BENCHMARKS AND ARTS_BUILD_OCR_APPS)
   if(NOT CMAKE_BUILD_PARALLEL_LEVEL)
     set(CMAKE_BUILD_PARALLEL_LEVEL 4)
   endif()
+  # Both goals archive into one library, and a parallel make runs the goals of
+  # its command line concurrently: each goal takes its own make.
+  set(OPENBLAS_MAKE make -j${CMAKE_BUILD_PARALLEL_LEVEL}
+      USE_THREAD=0 USE_LOCKING=1 NO_SHARED=1 NO_FORTRAN=0)
   ExternalProject_Add(openblas_ep
     DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E remove_directory ${OPENBLAS_SRC_DIR}
               COMMAND ${CMAKE_COMMAND} -E copy_directory ${OPENBLAS_SUBMODULE_DIR} ${OPENBLAS_SRC_DIR}
     SOURCE_DIR ${OPENBLAS_SRC_DIR}
     CONFIGURE_COMMAND ""
     BUILD_IN_SOURCE 1
-    BUILD_COMMAND make -j${CMAKE_BUILD_PARALLEL_LEVEL}
-        USE_THREAD=0 USE_LOCKING=1 NO_SHARED=1 NO_FORTRAN=0
-        libs netlib
+    BUILD_COMMAND ${OPENBLAS_MAKE} libs
+    COMMAND ${OPENBLAS_MAKE} netlib
     INSTALL_COMMAND make PREFIX=${OPENBLAS_PREFIX} NO_SHARED=1 install
     LOG_BUILD 1 LOG_INSTALL 1
     BUILD_BYPRODUCTS ${OPENBLAS_PREFIX}/lib/libopenblas.a
