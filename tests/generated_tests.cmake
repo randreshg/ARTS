@@ -1788,6 +1788,38 @@ if(ARTS_TEST_REFERENCE_TREE)
     endif()
 endif()
 
+# A satisfy that runs another satisfy on its thread, where the satisfy's timer
+# is captured: an EDT releases a block another rank holds a copy of, then
+# satisfies an event with an EDT dependent and then an EDT, and the release's
+# answer arrives as its thread issues the last.  Whether the thread then
+# advances its own queue from inside that satisfy is a race, which the
+# scheduling fuzz widens: 512 rounds a run, the delay before the last satisfy
+# differing from round to round.  A timer started twice ends the run with an
+# error; the record check holds each rank's TIME_EDT_SIGNAL above zero and
+# below the two seconds the run's last EDT spins before it ends the run, which
+# a timer left running on any thread would exceed.  No cell compiles the
+# satisfy differently; the release awaits another rank's answer on the
+# reference cell.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
+    arts_counters_captured(_c TIME_EDT_SIGNAL)
+    if(_c)
+        add_arts_test(signal_timer_nested)
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            arts_add_multinode_test(signal_timer_nested_${_v} RECORDS 2
+                RECORD_CHECK record_values.cmake
+                    0:TIME_EDT_SIGNAL=100000..1500000000
+                    1:TIME_EDT_SIGNAL=10000..1500000000
+                COMMAND signal_timer_nested 512)
+            arts_test_properties(signal_timer_nested_${_v} PROPERTIES
+                LABELS "multinode" TIMEOUT 120 RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_SCHED_FUZZ=25"
+                PASS_REGULAR_EXPRESSION "PASS signal_timer_nested"
+                FAIL_REGULAR_EXPRESSION "FAIL;Counter timer")
+        endforeach()
+    endif()
+endif()
+
 # The record of a run's end: every rank's counter file names the run, its
 # rank's end and the time it began.  A run on one rank, on two and on four
 # ends at rank 0's arts_shutdown; each file names one run and status 0, and

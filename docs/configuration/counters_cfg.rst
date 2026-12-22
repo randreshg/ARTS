@@ -113,7 +113,11 @@ EDT Lifecycle — Time
    * - ``TIME_EDT_SIGNAL``
      - Wall time of ``arts_edt_satisfy_slot()`` on the satisfying thread,
        including readying the EDT and starting its DB acquires when the
-       satisfy is its last; a satisfy of a remote EDT is only the send.
+       satisfy is its last; a satisfy of a remote EDT is only the send.  A
+       satisfy that runs inside another on its thread (a satisfy queued
+       behind its EDT's release can run the EDT's earlier queued operations,
+       which satisfy in turn) is in the outer one's time and not counted
+       again.
 
 EDT Lifecycle — Count
 ~~~~~~~~~~~~~~~~~~~~~

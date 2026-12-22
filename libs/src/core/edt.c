@@ -723,6 +723,14 @@ static ARTS_ATTRIBUTE(__noinline__) void edt_satisfy_queued(
                        sizeof(a));
 }
 
+#if ENABLE_TIME_EDT_SIGNAL
+/* The satisfies this thread is inside.  A satisfy can run another on its
+ * thread: queued behind its EDT's wait, it advances the queue when it finds
+ * the wait answered, and the operations it runs there satisfy in turn.  The
+ * timer runs for the outermost, whose span holds the others'. */
+static ARTS_THREAD_LOCAL unsigned int tl_satisfy_depth;
+#endif
+
 /* Supply depv[slot] on an EDT; with `op`, as an operation of the running EDT.
  *   NULL_GUID as the EDT → nothing, before any count: it names no EDT, and
  *                  nothing is routed by it;
@@ -742,7 +750,11 @@ edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid,
   if (edt_guid == NULL_GUID) {
     return;
   }
-  TIME_EDT_SIGNAL_START();
+#if ENABLE_TIME_EDT_SIGNAL
+  if (tl_satisfy_depth++ == 0u) {
+    TIME_EDT_SIGNAL_START();
+  }
+#endif
   INCREMENT_NUM_EDT_SIGNAL_BY(1);
   if (data_guid == NULL_GUID) {
     INCREMENT_NUM_EDT_SIGNAL_NULL_GUID_BY(1);
@@ -763,7 +775,11 @@ edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid,
   } else {
     edt_satisfy_route(edt_guid, slot, data_guid, mode);
   }
-  TIME_EDT_SIGNAL_STOP();
+#if ENABLE_TIME_EDT_SIGNAL
+  if (--tl_satisfy_depth == 0u) {
+    TIME_EDT_SIGNAL_STOP();
+  }
+#endif
 }
 
 /* arts_edt_satisfy_slot — OCR-standard API: supply depv[slot] on an EDT, as

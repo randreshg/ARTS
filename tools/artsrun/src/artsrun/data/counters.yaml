@@ -23,7 +23,7 @@ counters:
   TIME_EDT_SIGNAL:
     group: 'EDT time'
     unit: ns
-    help: 'Wall time of arts_edt_satisfy_slot on the satisfying thread, including readying the EDT and starting its DB acquires when the satisfy is its last; a satisfy of a remote EDT is only the send'
+    help: 'Wall time of arts_edt_satisfy_slot on the satisfying thread, including readying the EDT and starting its DB acquires when the satisfy is its last; a satisfy of a remote EDT is only the send; a satisfy that runs inside another on its thread is in the outer one''s time and not counted again'
 
   NUM_EDT_CREATE:
     group: 'EDT counts'
