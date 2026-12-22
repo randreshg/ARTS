@@ -17,10 +17,10 @@ The default, ``configs/counters_off.cfg``, turns every counter off;
 ``configs/counters.cfg`` is the profiling example a campaign opts into, and
 ``configs/counters_validation.cfg`` is the validation trees' set, which
 captures only the counters a test reads back.  The reference validation tree
-and its sanitizer twins use ``configs/counters_validation_capture.cfg``, the
-same set plus one PERIODIC counter whose value no test reads (the
-capture-epoch test reads its epochs), which starts the capture thread and, on
-a run of several ranks, the counters' time sync.
+and its sanitizer twins use ``configs/counters_validation_capture.cfg``, which
+differs from that set by its PERIODIC counters (``NUM_STEAL_SUCCESS``,
+``BYTES_DB_HELD_HOME`` and ``BYTES_DB_HELD_COPY``): they start the capture
+thread and, on a run of several ranks, the counters' time sync.
 After editing, re-run ``cmake`` to regenerate counter code.
 
 Each line follows the format:
@@ -364,6 +364,56 @@ DataBlock Lifecycle — Bytes
      - Description
    * - ``BYTES_DB_CREATE``
      - Declared bytes of the blocks ``NUM_DB_CREATE`` counts.
+   * - ``BYTES_DB_HELD_HOME``
+     - Payload bytes this rank holds of data blocks homed on it.  Every
+       payload buffer counts from its allocation to its return: the
+       installed copy, a replaced one a reader still holds, a landing a
+       payload is on its way to, a private copy.  The bytes are the
+       buffer's payload capacity.  A buffer drawn before the rank knows
+       the block's size (a first fetch's landing) has the bound of the
+       name's size class for its capacity, and counts at that bound for as
+       long as it stays installed.  A thread's own value wraps when another
+       thread drops what it drew, so read it as a node ``SUM``, or as the
+       ``SUM`` over ranks that artsrun's ``c.json`` holds.
+   * - ``BYTES_DB_HELD_COPY``
+     - The same of data blocks homed on other ranks, read the same way.
+
+The payload a rank holds is the sum of these two, which a reader adds.  The
+record's values are exact once no buffer is being drawn or returned.  A value
+read while threads run (a ``PERIODIC`` capture) is a sum of rows read one
+after another, not one cut: a buffer drawn on one thread and returned on
+another between two of the reads is counted on one side only, so such a value
+can be off by the buffers that moved, and one that would be below zero reads
+as a value near 2\ :sup:`64`.  The largest value a run reached is read from
+the ``PERIODIC`` history of the two, which holds what the captures met: a peak
+between two captures is not in it.
+
+What the held bytes say.  They say which blocks the bytes belong to, not how
+much memory the registered pool has mapped (``ARTS_REGPOOL_REPORT``, below):
+the pool keeps what it mapped.  How long a rank holds another rank's block
+is its arm's own:
+
+- On the validation, invalidation and exclusion arms a rank holds a block's
+  bytes from the first time it needs them until the block's destroy reaches
+  it.  A copy that another rank's write made stale stays allocated, so
+  ``BYTES_DB_HELD_COPY`` at the end of a run that destroyed nothing is every
+  block of another rank that this rank ever read or wrote.
+- On the validation and invalidation arms a fetch draws a fresh landing
+  before its request leaves, while the stale copy is still installed: for
+  that time the block has two buffers on the rank.  On the exclusion arm
+  every payload lands in the block's one buffer.
+- Under ``FLUSH`` an acquisition of another rank's block has a private copy,
+  held from the acquisition to the end of its EDT: a rank holds copies only
+  for EDTs that acquired them and have not ended.  A creator on another
+  rank also holds the copy its create made until it releases the block.
+
+After a destroy a rank holds the block's bytes until the destroy's round has
+reached it, so a record written while a round is still under way counts them.
+A data block of a GPU kind keeps its payload in its descriptor and is not
+counted.  A CXL store's ``DIRECT`` residency keeps payloads in the store, so
+the two read 0 there, and ``STAGED`` counts the rank's staged buffers.  With
+either compiled in, each draw and each return of a payload buffer adds to the
+calling thread's own row.
 
 Coherence — Payload
 ~~~~~~~~~~~~~~~~~~~

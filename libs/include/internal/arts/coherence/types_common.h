@@ -296,6 +296,15 @@ struct arts_home_grantreq_queue_s {
   struct arts_home_grantreq_node_s stub;            /* permanent sentinel */
 };
 
+/* The held-bytes counters need a buffer to carry what it added. */
+#define ARTS_DB_HELD_COUNTED                                                   \
+  (ENABLE_BYTES_DB_HELD_HOME || ENABLE_BYTES_DB_HELD_COPY)
+enum {
+  ARTS_DB_HELD_NONE = 0, /* not yet given its block's class */
+  ARTS_DB_HELD_HOME,     /* a block homed on this rank */
+  ARTS_DB_HELD_COPY,     /* a block homed on another rank */
+};
+
 /*--- Buffer ---------------------------------------------------------------
  * Holds version + user-visible data bytes.  Lifetime is managed by an
  * arts_shared_ptr_t control block (cache.buffer is the atomic slot; each
@@ -324,7 +333,16 @@ struct arts_home_grantreq_queue_s {
 struct arts_db_buffer_s {
   _Atomic(uint64_t) version; /* monotonic per buffer */
   arts_shared_ptr_t cb; /* this buffer's control block */
+#if ARTS_DB_HELD_COUNTED
+  /* What the buffer adds to its rank's held payload bytes, and under which
+   * class: its return names no block, so the buffer says it.  Written before
+   * the buffer is shared, read at its return. */
+  uint64_t held_bytes;
+  uint8_t held_class;
+  char _pad[39]; /* the payload member lands at offset 64 */
+#else
   char _pad[48]; /* the payload member lands at offset 64 */
+#endif
 #ifdef ARTS_CXL_DIRECT
   char *data; /* storage this descriptor refers to and does not own */
 #else

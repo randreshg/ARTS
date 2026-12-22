@@ -1094,7 +1094,8 @@ void arts_send_db_inv_request(struct arts_db_cache_s *cache,
    * on whatever stale copy it already had. */
   uint64_t fetch_size = arts_db_first_fetch_size(cache);
   if (fetch_size != 0 && arts_global_rank_count > 1) {
-    (void)arts_db_buf_landing_alloc(fetch_size, &rdzv);
+    arts_db_buf_held(arts_db_buf_landing_alloc(fetch_size, &rdzv),
+                     cache->db_guid);
   }
   uint64_t token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {

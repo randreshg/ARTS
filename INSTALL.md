@@ -222,10 +222,11 @@ A test that needs a debug facility registers only in a tree that turns it on
 the tree's counter config captures it
 (`-DARTS_COUNTER_CONFIG=$PWD/configs/counters_validation.cfg`).  The
 reference tree (INV·RETAIN·OWNER) and its sanitizer twins pass
-`configs/counters_validation_capture.cfg` instead: the same set plus one
-PERIODIC counter, which starts the capture thread its tests need and, on a
-run of several ranks, the counters' time sync, whose request a test that
-counts messages there allows for.
+`configs/counters_validation_capture.cfg` instead, which differs by its
+PERIODIC counters (`NUM_STEAL_SUCCESS`, off in the validation set, and
+`BYTES_DB_HELD_HOME` and `BYTES_DB_HELD_COPY`, captured once there): they start the capture thread its tests
+need and, on a run of several ranks, the counters' time sync, whose request a
+test that counts messages there allows for.
 
 Configuration
 =============

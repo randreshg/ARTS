@@ -28,9 +28,26 @@
 #include "arts/utils/malloc.h"
 #include "arts/utils/shared.h"
 
+#if ARTS_DB_HELD_COUNTED
+static void buf_unheld(const struct arts_db_buffer_s *b) {
+  /* Every draw is given its class before the buffer can be returned. */
+  assert(b->held_class != ARTS_DB_HELD_NONE);
+  if (b->held_class == ARTS_DB_HELD_HOME) {
+    DECREMENT_BYTES_DB_HELD_HOME_BY(b->held_bytes);
+  } else {
+    DECREMENT_BYTES_DB_HELD_COPY_BY(b->held_bytes);
+  }
+}
+#else
+static inline void buf_unheld(const struct arts_db_buffer_s *b) { (void)b; }
+#endif
+
 /* cb deleter — runs once, on the last strong drop, which can come after the
  * block's descriptor was destroyed. */
-static void buffer_deleter(void *obj) { arts_regpool_free(obj); }
+static void buffer_deleter(void *obj) {
+  buf_unheld((const struct arts_db_buffer_s *)obj);
+  arts_regpool_free(obj);
+}
 
 /* 64-byte aligned so buf->data (offset 64) lands on a cache-line boundary.
  * Drawn from the registered pool so every DB payload buffer falls inside a
@@ -47,11 +64,23 @@ static struct arts_db_buffer_s *buf_alloc(uint64_t db_size) {
           sizeof(struct arts_db_buffer_s), 64);
   if (b != NULL) {
     b->data = NULL;
+#if ARTS_DB_HELD_COUNTED
+    b->held_bytes = 0; /* the payload is the store's, not this rank's */
+    b->held_class = ARTS_DB_HELD_NONE;
+#endif
   }
   return b;
 #else
-  return (struct arts_db_buffer_s *)arts_regpool_alloc_aligned(
-      sizeof(struct arts_db_buffer_s) + db_size, 64);
+  struct arts_db_buffer_s *b =
+      (struct arts_db_buffer_s *)arts_regpool_alloc_aligned(
+          sizeof(struct arts_db_buffer_s) + db_size, 64);
+#if ARTS_DB_HELD_COUNTED
+  if (b != NULL) {
+    b->held_bytes = db_size;
+    b->held_class = ARTS_DB_HELD_NONE;
+  }
+#endif
+  return b;
 #endif
 }
 
@@ -113,6 +142,7 @@ bool arts_db_buf_adopt_external(struct arts_db_cache_s *cache, void *payload,
   if (nb == NULL) {
     return false; /* OOM — caller decides how to surface. */
   }
+  arts_db_buf_held(nb, cache->db_guid);
   atomic_init(&nb->version, version);
   nb->data = (char *)payload;
   arts_shared_ptr_t cb = arts_shared_make(nb, buffer_deleter);
@@ -185,6 +215,7 @@ bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
   if (nb == NULL) {
     return false; /* OOM — caller decides how to surface. */
   }
+  arts_db_buf_held(nb, cache->db_guid);
   /* Version 1, not 0: the block's first image is its VALUE, served like any
    * published copy, and the first real bytes arrive above it (see
    * buf_publish). */
@@ -290,6 +321,7 @@ struct arts_db_buffer_s *arts_db_buf_install(struct arts_db_cache_s *cache,
   if (new_buf == NULL) {
     return NULL; /* OOM — caller decides how to surface. */
   }
+  arts_db_buf_held(new_buf, cache->db_guid);
   atomic_init(&new_buf->version, new_version);
   /* Publish bytes into the buffer's payload (canonical user-visible storage). */
   if (db_size > 0 && data_payload != NULL) {
@@ -476,6 +508,7 @@ void arts_db_buf_prepare_inplace(struct arts_db_cache_s *cache,
   if (nb == NULL) {
     return; /* OOM — caller decides how to surface. */
   }
+  arts_db_buf_held(nb, cache->db_guid);
   atomic_init(&nb->version, 0);
   arts_shared_ptr_t cb = arts_shared_make(nb, buffer_deleter);
   nb->cb = cb;
@@ -525,6 +558,7 @@ void arts_db_buf_write_inplace(struct arts_db_cache_s *cache, const void *data,
   if (nb == NULL) {
     return; /* OOM — caller decides how to surface. */
   }
+  arts_db_buf_held(nb, cache->db_guid);
   atomic_init(&nb->version, 0);
   if (db_size > 0 && data != NULL) {
     memcpy(nb->data, data, (size_t)db_size);

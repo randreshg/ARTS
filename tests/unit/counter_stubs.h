@@ -5,7 +5,7 @@
  * clock a timed span of it reads, resolve here, so the test links under
  * whatever counter set the tree enables.
  *
- * Including this header DEFINES the three symbols; include it in exactly one
+ * Including this header DEFINES these symbols; include it in exactly one
  * translation unit of a program that links neither the counter translation
  * unit nor the one that defines arts_get_time_stamp.
  */
@@ -21,6 +21,11 @@ ARTS_THREAD_LOCAL_IE arts_counter_t
     arts_thread_local_counters[NUM_COUNTER_TYPES];
 
 void arts_counter_increment_by(arts_counter_t *counter, uint64_t num) {
+  (void)counter;
+  (void)num;
+}
+
+void arts_counter_decrement_by(arts_counter_t *counter, uint64_t num) {
   (void)counter;
   (void)num;
 }

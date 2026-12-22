@@ -89,6 +89,7 @@ set(TEST_PROGRAMS
     db_no_acquire_lazy
     db_no_acquire_remote_first_writer
     db_first_touch_matrix
+    db_held_bytes
 )
 
 # Test programs registered in the reference tree only.
@@ -1141,6 +1142,148 @@ unset(_c)
 unset(_helped_1)
 unset(_helped_2)
 unset(_helped_4)
+
+# db_held_bytes: what a rank holds of 1 MiB blocks as the held-bytes counters
+# report it (tests/ocr/db_held_bytes.c), read as each rank's SUM at the run's
+# end.  A buffer is drawn where its cell's protocol needs one, so the values
+# are each cell's own.  One rank holds exactly the blocks created on it in
+# every cell that keeps payloads in the rank's memory: eight that one EDT
+# creates, or sixteen that sixteen EDTs create at once on whichever workers
+# run them.  In `cross` one EDT's thread draws eight buffers and a concurrent
+# EDT's returns them, so the two rows are each other's negation and the sum is
+# back at 0.  On two ranks the reading rank's copies are drawn by a worker and
+# returned by its progress thread.  A tree whose store holds the payloads (the
+# DIRECT residency) draws no payload buffer: both counters read 0 there, on
+# every rank and in every mode; a tree that stages them in the rank's memory
+# counts the staged buffers as the exclusion arm's.
+arts_counters_captured(_c BYTES_DB_HELD_HOME BYTES_DB_HELD_COPY)
+if(_c AND ARTS_CXL_TREE_RESIDENCY STREQUAL "DIRECT")
+    foreach(_r 0 1)
+        set(_none_${_r} ${_r}:BYTES_DB_HELD_HOME=0 ${_r}:BYTES_DB_HELD_COPY=0)
+    endforeach()
+    arts_test_cfg(_cfg 1n_20w)
+    foreach(_m keep destroy wide cross)
+        arts_add_test(db_held_bytes_${_m}_1n_20w RECORDS 1
+            RECORD_CHECK record_values.cmake ${_none_0}
+            COMMAND db_held_bytes ${_m})
+        arts_test_properties(db_held_bytes_${_m}_1n_20w PROPERTIES
+            LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: db_held_bytes"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        foreach(_m keep destroy mixed)
+            arts_add_multinode_test(db_held_bytes_${_m}_${_v} RECORDS 2
+                RECORD_CHECK record_values.cmake ${_none_0} ${_none_1}
+                COMMAND db_held_bytes ${_m})
+            arts_test_properties(db_held_bytes_${_m}_${_v} PROPERTIES
+                LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                PASS_REGULAR_EXPRESSION "PASS: db_held_bytes"
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endforeach()
+    endforeach()
+    unset(_none_0)
+    unset(_none_1)
+elseif(_c)
+    set(_4m 4194304)
+    set(_6m 6291456)
+    set(_8m 8388608)
+    set(_16m 16777216)
+    arts_test_cfg(_cfg 1n_20w)
+    foreach(_m keep destroy wide cross)
+        if(_m STREQUAL "keep")
+            set(_home ${_8m})
+        elseif(_m STREQUAL "wide")
+            set(_home ${_16m})
+        else()
+            set(_home 0)
+        endif()
+        arts_add_test(db_held_bytes_${_m}_1n_20w RECORDS 1
+            RECORD_CHECK record_values.cmake
+                0:BYTES_DB_HELD_HOME=${_home} 0:BYTES_DB_HELD_COPY=0
+            COMMAND db_held_bytes ${_m})
+        arts_test_properties(db_held_bytes_${_m}_1n_20w PROPERTIES
+            LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: db_held_bytes"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    # Where the held bytes are captured periodically: a capture every 20 ms
+    # while one EDT spins for 300 ms with the eight blocks held and nothing
+    # moving, so some entry of the history is the eight.  A capture taken
+    # while buffers move is no one cut and nothing is asked of it.  It assumes
+    # the host lets the capture thread run during the spin.
+    arts_counter_periodic_node(_p BYTES_DB_HELD_HOME)
+    if(_p)
+        arts_add_test(db_held_bytes_linger_1n_20w RECORDS 1
+            RECORD_CHECK record_history.cmake
+                0:BYTES_DB_HELD_HOME:entries=5..100000
+                0:BYTES_DB_HELD_HOME:some=${_8m}
+            COMMAND db_held_bytes linger)
+        arts_test_properties(db_held_bytes_linger_1n_20w PROPERTIES
+            LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};counter_capture_interval=20"
+            PASS_REGULAR_EXPRESSION "PASS: db_held_bytes"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endif()
+    unset(_p)
+    unset(_home)
+    # Two ranks: rank 0 holds its eight blocks throughout, and what the last
+    # rank holds at the end is its arm's own.  On the validation, invalidation
+    # and exclusion arms it keeps a copy of each block; under FLUSH an
+    # acquisition's private copy is returned at its EDT's end.  After the
+    # destroys, a rank with one progress thread dispatches one sender's
+    # messages in the order they were sent (the transport stamps no per-sender
+    # sequence), so each rank handled them before the end reached it and holds
+    # nothing; with two progress threads the end can overtake a destroy's
+    # round, whose bytes are then still held.
+    #
+    # `mixed`: rank 0 holds four blocks of its own and six copies when its
+    # reader ends the run, after having returned four of eight of its own (or
+    # fewer of them, where the end's order leaves a destroy unhandled).
+    if(ARTS_VALIDITY STREQUAL "FLUSH")
+        set(_far_kept 0)
+    else()
+        set(_far_kept ${_8m})
+    endif()
+    set(_two 0:BYTES_DB_HELD_COPY=0 1:BYTES_DB_HELD_HOME=0)
+    set(_mixed 0:BYTES_DB_HELD_COPY=${_6m} 1:BYTES_DB_HELD_HOME=${_6m}
+               1:BYTES_DB_HELD_COPY=0)
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        if(_v STREQUAL "2n_9w_1p")
+            set(_end 0:BYTES_DB_HELD_HOME=0 1:BYTES_DB_HELD_COPY=0)
+            set(_mixed_end 0:BYTES_DB_HELD_HOME=${_4m})
+        else()
+            set(_end 0:BYTES_DB_HELD_HOME=0..${_8m}
+                     1:BYTES_DB_HELD_COPY=0..${_far_kept})
+            set(_mixed_end 0:BYTES_DB_HELD_HOME=${_4m}..${_8m})
+        endif()
+        arts_add_multinode_test(db_held_bytes_keep_${_v} RECORDS 2
+            RECORD_CHECK record_values.cmake ${_two}
+                0:BYTES_DB_HELD_HOME=${_8m} 1:BYTES_DB_HELD_COPY=${_far_kept}
+            COMMAND db_held_bytes keep)
+        arts_add_multinode_test(db_held_bytes_destroy_${_v} RECORDS 2
+            RECORD_CHECK record_values.cmake ${_two} ${_end}
+            COMMAND db_held_bytes destroy)
+        arts_add_multinode_test(db_held_bytes_mixed_${_v} RECORDS 2
+            RECORD_CHECK record_values.cmake ${_mixed} ${_mixed_end}
+            COMMAND db_held_bytes mixed)
+        arts_test_properties(db_held_bytes_keep_${_v}
+            db_held_bytes_destroy_${_v} db_held_bytes_mixed_${_v} PROPERTIES
+            LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: db_held_bytes"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    foreach(_u _two _mixed _end _mixed_end _far_kept _4m _6m _8m _16m)
+        unset(${_u})
+    endforeach()
+endif()
+unset(_c)
 
 # A dependence satisfied with NULL_GUID keeps its read or write mode: the
 # acquire phase skips the slot, and so does the EDT's release, which tests

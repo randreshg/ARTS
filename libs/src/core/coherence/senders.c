@@ -196,7 +196,7 @@ void arts_send_db_snapshot_request(struct arts_db_cache_s *cache) {
   struct arts_rdzv_landing_s rdzv = ARTS_RDZV_NO_LANDING;
   uint64_t fetch_size = arts_db_first_fetch_size(cache);
   if (fetch_size > 0) {
-    (void)arts_db_buf_landing_alloc(fetch_size, &rdzv);
+    arts_db_buf_held(arts_db_buf_landing_alloc(fetch_size, &rdzv), db_guid);
   }
   struct arts_msg_snapshot_request_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_SNAPSHOT_REQUEST);

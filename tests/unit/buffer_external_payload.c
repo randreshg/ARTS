@@ -142,6 +142,7 @@ void arts_regpool_free(void *p) {
 #include "arts/system/shutdown.h"
 #include "arts/system/threads.h"
 unsigned int arts_global_rank_id = 0;
+#include "counter_stubs.h"
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   (void)origin;

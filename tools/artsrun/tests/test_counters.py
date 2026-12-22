@@ -476,7 +476,8 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
         "NUM_DB_ACQUIRE_LOCAL_HIT", "NUM_DB_ACQUIRE_REMOTE",
         "TIME_EDT_SIGNAL",
         "TIME_DB_ACQUIRE_LOCAL", "TIME_DB_ACQUIRE_REMOTE",
-        "BYTES_DB_CREATE", "BYTES_DB_PAYLOAD_SENT", "NUM_DB_PAYLOAD_SENT",
+        "BYTES_DB_CREATE", "BYTES_DB_HELD_HOME", "BYTES_DB_HELD_COPY",
+        "BYTES_DB_PAYLOAD_SENT", "NUM_DB_PAYLOAD_SENT",
         "BYTES_REMOTE_SENT", "BYTES_REMOTE_RECEIVED",
         "NUM_REMOTE_SEND", "NUM_REMOTE_RECEIVE",
         "NUM_SNAPSHOT_REQUEST", "NUM_SNAPSHOT_HEADER_ONLY",
@@ -490,10 +491,11 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
             if k != "NUM_EDT_MAX_DEPTH"} == {"ONCE,NODE"}
 
 
-def test_the_capture_cfg_is_the_validation_cfg_plus_one_periodic_node_line():
-    # The reference tree starts the capture path with the validation set plus
-    # one PERIODIC counter no test reads back, so every exact value checked in
-    # the other trees holds there too.
+def test_the_capture_cfg_differs_from_the_validation_cfg_by_its_periodic_counters():
+    # The reference tree starts the capture path with the validation set, some
+    # of whose counters it captures PERIODIC.  A PERIODIC counter still writes
+    # its final value, so every exact value checked in the other trees holds
+    # there too.
     def settings(name):
         cfg = (repo_root() / "configs" / name).read_text()
         return dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(\S+)$", cfg,
@@ -502,11 +504,11 @@ def test_the_capture_cfg_is_the_validation_cfg_plus_one_periodic_node_line():
     base = settings("counters_validation.cfg")
     capture = settings("counters_validation_capture.cfg")
     assert set(capture) == set(base)
-    differ = {k for k in base if base[k] != capture[k]}
-    assert len(differ) == 1
-    (name,) = differ
-    assert base[name] == "OFF"
-    assert capture[name] == "PERIODIC,NODE"
+    differ = {k: (base[k], capture[k]) for k in base if base[k] != capture[k]}
+    assert differ == {
+        "NUM_STEAL_SUCCESS": ("OFF", "PERIODIC,NODE"),
+        "BYTES_DB_HELD_HOME": ("ONCE,NODE", "PERIODIC,NODE"),
+        "BYTES_DB_HELD_COPY": ("ONCE,NODE", "PERIODIC,NODE")}
 
 
 def test_the_build_defaults_to_the_all_off_counter_file():

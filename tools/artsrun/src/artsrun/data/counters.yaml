@@ -180,6 +180,16 @@ counters:
     unit: bytes
     help: 'Declared bytes of the blocks NUM_DB_CREATE counts'
 
+  BYTES_DB_HELD_HOME:
+    group: 'DB bytes'
+    unit: bytes
+    help: 'Payload bytes this rank holds of data blocks homed on it: each payload buffer from its allocation to its return, so the installed copy, a replaced one a reader still holds, a landing a payload is on its way to and a private copy; the bytes are the buffer''s payload capacity. A thread''s value wraps when another thread drops what it drew, so read it as a node SUM, or as the SUM over ranks that artsrun''s c.json holds'
+
+  BYTES_DB_HELD_COPY:
+    group: 'DB bytes'
+    unit: bytes
+    help: 'Payload bytes this rank holds of data blocks homed on other ranks, counted as BYTES_DB_HELD_HOME is; read it as a node SUM, or as the SUM over ranks'
+
   BYTES_DB_PAYLOAD_SENT:
     group: 'Coherence: payload'
     unit: bytes

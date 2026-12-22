@@ -110,6 +110,12 @@ extern "C" {
   X(NUM_DB_ACQUIRE_REMOTE)                                                     \
   /* Bytes: DB data */                                                         \
   X(BYTES_DB_CREATE)                                                           \
+  /* Bytes: the payload buffers a rank holds, by where their block is homed.   \
+   * The thread that comes to hold a buffer adds its bytes to its own row      \
+   * and the thread that drops it subtracts them from its own: a thread's      \
+   * value wraps, and the rank's is the SUM of the rows. */                    \
+  X(BYTES_DB_HELD_HOME)                                                        \
+  X(BYTES_DB_HELD_COPY)                                                        \
   /* Bytes/Num/Time: datablock payloads put on the fabric one-sided, one per   \
    * payload however many pieces the provider's ceiling cut it into.  The      \
    * time runs from the PUT's post to its last piece's local completion --     \

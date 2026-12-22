@@ -170,6 +170,7 @@ static void fetch_send(struct arts_db_cache_s *cache, struct fetch_waiter_s w) {
   if (size > 0) {
     struct arts_db_buffer_s *copy = NULL;
     (void)arts_db_buf_detached(size, &copy);
+    arts_db_buf_held(copy, cache->db_guid);
     uint64_t addr = 0, key = 0;
     if (!arts_net_rdzv_local(copy->data, size, &addr, &key)) {
       ARTS_ERROR("coherence: private copy is not fabric-registered — "

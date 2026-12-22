@@ -640,7 +640,8 @@ void arts_send_db_grant_request(struct arts_db_cache_s *cache) {
 #endif
   uint64_t fetch_size = arts_db_first_fetch_size(cache);
   if (wants_payload && fetch_size > 0 && arts_global_rank_count > 1) {
-    (void)arts_db_buf_landing_alloc(fetch_size, &rdzv);
+    arts_db_buf_held(arts_db_buf_landing_alloc(fetch_size, &rdzv),
+                     cache->db_guid);
   } else if (!wants_payload) {
     INCREMENT_NUM_GRANT_HOME_DATALESS_BY(1);
   }

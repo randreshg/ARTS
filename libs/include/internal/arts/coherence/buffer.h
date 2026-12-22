@@ -47,8 +47,35 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+#include <assert.h>
+
+#include "arts.h" /* arts_db_home */
 #include "arts/coherence/coherence.h"
-#include "arts/utils/shared.h" /* arts_shared_ptr_t */
+#include "arts/counter/counter.h" /* the held-bytes counters */
+#include "arts/system/identity.h" /* arts_global_rank_id */
+#include "arts/utils/shared.h"    /* arts_shared_ptr_t */
+
+/* Add a buffer drawn for the block `db_guid` to the held payload bytes of
+ * that block's class, on the calling thread's row; the thread that returns the
+ * buffer takes it out on its own.  Whoever draws a buffer without naming a
+ * cache (a detached buffer, a fresh landing) calls it before the buffer is
+ * shared; a buffer drawn for a cache is counted by the draw. */
+static inline void arts_db_buf_held(struct arts_db_buffer_s *b,
+                                    arts_guid_t db_guid) {
+#if ARTS_DB_HELD_COUNTED
+  assert(b->held_class == ARTS_DB_HELD_NONE);
+  if (arts_db_home(db_guid) == arts_global_rank_id) {
+    b->held_class = ARTS_DB_HELD_HOME;
+    INCREMENT_BYTES_DB_HELD_HOME_BY(b->held_bytes);
+  } else {
+    b->held_class = ARTS_DB_HELD_COPY;
+    INCREMENT_BYTES_DB_HELD_COPY_BY(b->held_bytes);
+  }
+#else
+  (void)b;
+  (void)db_guid;
+#endif
+}
 
 /* A buffer installed in no slot, stamped version 0: its last drop returns it
  * to the registered pool.  The caller owns the one strong ref and reads the

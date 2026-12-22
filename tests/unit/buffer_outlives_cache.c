@@ -182,6 +182,7 @@ int main(void) {
   /* 5 */
   struct arts_rdzv_landing_s rdzv;
   struct arts_db_buffer_s *l = arts_db_buf_landing_alloc(DB_SIZE, &rdzv);
+  arts_db_buf_held(l, NULL_GUID);
   check(pool_out() == 1, "a landing was not drawn from the registered pool");
   arts_db_buf_landing_return(l);
   check(pool_out() == 0, "a landing returned unused was kept");
@@ -191,10 +192,12 @@ int main(void) {
   db = new_db();
   install(db, 3u);
   l = arts_db_buf_landing_alloc(DB_SIZE, &rdzv);
+  arts_db_buf_held(l, db->cache.db_guid);
   check(!arts_db_buf_adopt_landing(&db->cache, 1u, l, DB_SIZE),
         "a landing was adopted over an installed buffer");
   check(pool_out() == 1, "a landing adopted over a buffer was kept");
   l = arts_db_buf_landing_alloc(DB_SIZE, &rdzv);
+  arts_db_buf_held(l, db->cache.db_guid);
   check(arts_db_buf_install_landed(&db->cache, 2u, l, DB_SIZE) != l,
         "a stale landing displaced a newer buffer");
   check(pool_out() == 1, "a stale landing was kept");
@@ -235,6 +238,7 @@ void arts_regpool_free(void *p) {
 #include "arts/system/shutdown.h"
 #include "arts/system/threads.h"
 unsigned int arts_global_rank_id = 0;
+#include "counter_stubs.h"
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   (void)origin;
