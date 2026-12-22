@@ -1790,6 +1790,24 @@ if(ARTS_TEST_REFERENCE_TREE)
         FAIL_REGULAR_EXPRESSION "FAIL counter_timer_readers")
 endif()
 
+# A thread that is no worker or progress thread updates counters and then ends
+# the run, so on two ranks it sends the shutdown message: no count of any row
+# moves.  No cell counts differently.
+if(ARTS_TEST_REFERENCE_TREE)
+    arts_counters_captured(_c NUM_EDT_CREATE BYTES_REMOTE_SENT NUM_REMOTE_SEND
+                           NUM_EDT_MAX_DEPTH TIME_EDT_EXEC)
+    if(_c)
+        add_arts_test(counter_helper_thread)
+        register_single_node_test(counter_helper_thread TIMEOUT 60)
+        register_multinode_test(counter_helper_thread TIMEOUT 60
+                                VARIANTS 2n_9w_1p)
+        arts_test_properties(counter_helper_thread
+            counter_helper_thread_2n_9w_1p PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS counter_helper_thread"
+            FAIL_REGULAR_EXPRESSION "FAIL")
+    endif()
+endif()
+
 # --- public-API surface ---
 # An argument vector packed into parameters reads back the same on the last
 # rank, and every malformed block is refused without a read past it.

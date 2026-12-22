@@ -302,18 +302,21 @@ typedef enum arts_counter_level_t {
   ARTS_COUNTER_LEVEL_NODE = 1,   // Per-node output (reduce across threads)
 } arts_counter_level_t;
 
-/* A thread's counter.  A timer's `start` and `count` have one writer, its
- * thread, which writes them between an odd `seq` and the next even one.  Any
- * thread reads the value with arts_counter_value.  `seen` is the readers'
- * word: the largest value one of them returned for the timer while it ran.
- * Only readers write it, it only rises, every reading returns at least it,
- * and no start or stop loads it.  A count that is no timer's is added
- * to with no `seq` and carries only its own value. */
+/* One counter of a thread's row.
+ *
+ * A row has exactly one writer, its worker or progress thread.  So an update
+ * is a load, an add and a store: no other store of the word can fall between
+ * the two, and the load reads the thread's own last one.  The words are atomic
+ * for the readers: a load of a count returns a value its writer stored, whole,
+ * and never an older one than a load before it did (C11's coherence of one
+ * word).  A count orders nothing but itself, so its accesses are relaxed.
+ *
+ * A timer's thread writes `start` and `count` between an odd `seq` and the
+ * next even one.  Any thread reads a value with arts_counter_value. */
 typedef struct {
   _Atomic(uint64_t) count;
   _Atomic(uint64_t) start; /* 0 = timer stopped, else its start stamp */
   _Atomic(uint64_t) seq;
-  _Atomic(uint64_t) seen;
 } arts_counter_t;
 
 // Captured counter value with epoch information for PERIODIC mode.
@@ -324,11 +327,13 @@ typedef struct {
   uint64_t value; // Counter value at this epoch
 } arts_counter_capture_t;
 
-// Thread-local counter storage - simple array of counters only.
-// Each thread updates these directly. No captures here.
-// Defined in Counter.c, each thread has its own copy.
-extern ARTS_THREAD_LOCAL_IE arts_counter_t
-    arts_thread_local_counters[NUM_COUNTER_TYPES];
+/* The calling thread's counters, on cache lines no other thread writes.  They
+ * are a row of the rank's statistics once arts_node_info.live_counters names
+ * them, which only a worker or progress thread's registration does; what any
+ * other thread (the capture thread, the signal watcher) adds to its own is
+ * read by nobody. */
+extern ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
+    arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
 
 // Note: the capture history (PERIODIC) is stored directly in arts_node_info:
 // - capture_arrays[thread_id][counter_index]
@@ -357,11 +362,25 @@ extern void (*arts_capture_started_hook)(void);
 /* The capture word: 0 not started, 1 running, 2 stopped (acquire load). */
 unsigned int arts_counter_capture_state(void);
 #endif
-void arts_counter_increment_by(arts_counter_t *counter, uint64_t num);
-void arts_counter_decrement_by(arts_counter_t *counter, uint64_t num);
+/* The updates, by the row's thread alone. */
+static inline void arts_counter_increment_by(arts_counter_t *counter,
+                                             uint64_t num) {
+  uint64_t count = atomic_load_explicit(&counter->count, memory_order_relaxed);
+  atomic_store_explicit(&counter->count, count + num, memory_order_relaxed);
+}
+static inline void arts_counter_decrement_by(arts_counter_t *counter,
+                                             uint64_t num) {
+  uint64_t count = atomic_load_explicit(&counter->count, memory_order_relaxed);
+  atomic_store_explicit(&counter->count, count - num, memory_order_relaxed);
+}
 /* The counter becomes `value` if that is larger: the largest value its thread
  * has seen, which a MAX reduction carries to the node and across ranks. */
-void arts_counter_raise_to(arts_counter_t *counter, uint64_t value);
+static inline void arts_counter_raise_to(arts_counter_t *counter,
+                                         uint64_t value) {
+  if (atomic_load_explicit(&counter->count, memory_order_relaxed) < value) {
+    atomic_store_explicit(&counter->count, value, memory_order_relaxed);
+  }
+}
 void arts_counter_timer_start(arts_counter_t *counter);
 void arts_counter_timer_end(arts_counter_t *counter);
 /* The counter's value, from any thread: its count and, for a timer its thread
@@ -371,9 +390,18 @@ void arts_counter_timer_end(arts_counter_t *counter);
  * counter is only added to.  A call that has found no state of the timer
  * between two moves for ARTS_COUNTER_READ_WAIT_NS stops looking and leaves the
  * open interval out: the timer's thread ended or lost its CPU inside a move,
- * or the caller itself did not run. */
+ * or the caller itself did not run.
+ *
+ * `seen` is the counter's readers' word: the largest value one of them returned
+ * for the timer while it ran.  Every reading of one counter, on whatever
+ * thread, passes the same one, 0 before the first: each raises it by
+ * compare-exchange before it returns and returns no less than it, so of
+ * readings made at once none lowers it, and one that happens after another
+ * finds that one's value there.  Only readers write it, and it lies off the
+ * row, so no reading writes a line the counter's thread writes. */
 #define ARTS_COUNTER_READ_WAIT_NS 1000000000ull
-uint64_t arts_counter_value(arts_counter_t *counter);
+uint64_t arts_counter_value(const arts_counter_t *counter,
+                            _Atomic(uint64_t) *seen);
 /* The rank's counter record, on the thread that took its shutdown point,
  * after the capture thread's stop, each value as of the instant it is read (a
  * timer still running counts up to it): n<rank>.json whenever a counter is

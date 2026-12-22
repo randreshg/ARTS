@@ -359,6 +359,9 @@ void arts_runtime_node_init(struct arts_config_s *config) {
 
   arts_node_info.live_counters =
       (arts_counter_t **)arts_calloc(tc, sizeof(arts_counter_t *));
+  arts_node_info.counter_seen = (_Atomic(uint64_t) *)arts_calloc_aligned(
+      (size_t)tc * NUM_COUNTER_TYPES, sizeof(_Atomic(uint64_t)),
+      ARTS_CACHE_LINE_SIZE);
 
   arts_node_info.capture_arrays =
       (arts_array_list_t ***)arts_calloc(tc, sizeof(arts_array_list_t **));
@@ -565,6 +568,7 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
   }
   arts_free(arts_node_info.capture_arrays);
   arts_free(arts_node_info.live_counters);
+  arts_free((void *)arts_node_info.counter_seen);
 #if ARTS_COUNTERS_ENABLED
   arts_counter_marks_destroy();
 #endif

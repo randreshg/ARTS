@@ -472,28 +472,16 @@ static void exit_marker(bool ready) {
   }
 }
 
-/* Step 4: the one post, counted as every accepted two-sided message is.  A
- * thread with no counter row of its own adds to thread 0's, which exists once
- * the node is ready. */
-static void exit_post(enum arts_exit_origin origin, bool ready) {
+/* Step 4: the one post, counted as every accepted two-sided message is: by the
+ * thread that makes it, in its row if it has one. */
+static void exit_post(enum arts_exit_origin origin) {
   if (arts_exit_origin_originates(origin) && arts_socket_armed()) {
     unsigned int posted = arts_net_post_shutdown();
-    uint64_t bytes = (uint64_t)posted * sizeof(struct arts_msg_header_s);
     ARTS_INFO("arts_exit: posted SHUTDOWN to %u peer(s)", posted);
-    if (arts_thread_stop_slot != NULL) {
-      INCREMENT_NUM_REMOTE_SEND_BY(posted);
-      INCREMENT_BYTES_REMOTE_SENT_BY(bytes);
-    } else if (ready) {
-#if ENABLE_NUM_REMOTE_SEND
-      arts_counter_increment_by(
-          &arts_node_info.live_counters[0][NUM_REMOTE_SEND], posted);
-#endif
-#if ENABLE_BYTES_REMOTE_SENT
-      arts_counter_increment_by(
-          &arts_node_info.live_counters[0][BYTES_REMOTE_SENT], bytes);
-#endif
-    }
-    (void)bytes;
+    INCREMENT_NUM_REMOTE_SEND_BY(posted);
+    INCREMENT_BYTES_REMOTE_SENT_BY((uint64_t)posted *
+                                   sizeof(struct arts_msg_header_s));
+    (void)posted;
   }
   arts_net_owner_posted();
 }
@@ -508,7 +496,7 @@ _Noreturn void arts_exit_resume(void) {
   ARTS_INFO("arts_exit: rank=%u origin=%s rc=%d", arts_global_rank_id,
             arts_exit_origin_name(origin), exit_owner_rc());
   exit_marker(ready);
-  exit_post(origin, ready);
+  exit_post(origin);
   exit_phase(EXIT_PHASE_CAPTURE);
   arts_counter_capture_stop();
   exit_phase(EXIT_PHASE_REGPOOL);

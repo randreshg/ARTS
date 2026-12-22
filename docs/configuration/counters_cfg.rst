@@ -91,6 +91,19 @@ The list below follows the ``ARTS_COUNTER_LIST`` X-macro in
 truth the enum, the string table, and ``artsrun``'s catalog are all
 derived from.  Grouping follows the header's own comments.
 
+Every counter is kept per thread: the thread that does the event adds to its
+own row, which no other thread writes, and a node value is the reduction of
+the rows, made when the value is read.  The threads of the statistics are a
+rank's worker and progress threads.  Any other thread that runs the runtime's
+code (the one that captures ``PERIODIC`` counters, the one that receives a
+termination signal, a GPU stream's callback thread) has no row, and nothing it
+does is in any counter.  The shutdown messages of a run that a signal ended
+are in neither ``NUM_REMOTE_SEND`` nor ``BYTES_REMOTE_SENT``; the memory the
+capture thread takes for its history is not in ``BYTES_MEMORY_FOOTPRINT``;
+what a GPU task's end does on the callback thread (its releases, its
+completion's satisfies) is not counted, and memory that a worker allocated and
+that thread frees stays in ``BYTES_MEMORY_FOOTPRINT`` for the rest of the run.
+
 EDT Lifecycle — Time
 ~~~~~~~~~~~~~~~~~~~~
 

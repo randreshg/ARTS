@@ -73,8 +73,8 @@ void arts_free(void *p) { free(p); }
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 ARTS_THREAD_LOCAL_IE struct arts_thread_stop_s *arts_thread_stop_slot;
 struct arts_runtime_shared_s arts_node_info;
-ARTS_THREAD_LOCAL_IE arts_counter_t
-    arts_thread_local_counters[NUM_COUNTER_TYPES];
+ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
+arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
 
 void arts_get_thread_mask(struct arts_config_s *config,
                           struct thread_mask_s *flat,

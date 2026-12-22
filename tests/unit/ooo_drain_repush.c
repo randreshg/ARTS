@@ -157,11 +157,8 @@ ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt;
 
 /* The engine's counter increments, recorded so part 3 can count the pins a
  * drain spends where the tree captures NUM_ROUTE_PIN. */
-ARTS_THREAD_LOCAL_IE arts_counter_t
-    arts_thread_local_counters[NUM_COUNTER_TYPES];
-void arts_counter_increment_by(arts_counter_t *counter, uint64_t num) {
-  atomic_fetch_add_explicit(&counter->count, num, memory_order_relaxed);
-}
+ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
+arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
 static uint64_t pins_now(void) {
   return atomic_load_explicit(&arts_thread_local_counters[NUM_ROUTE_PIN].count,
                               memory_order_relaxed);

@@ -65,6 +65,7 @@
 #define TURNS 200000
 
 static arts_counter_t g_timer;
+static _Atomic(uint64_t) g_seen; /* its readers' word */
 static _Atomic(unsigned int) g_done;
 /* The largest value any reader has read; a reader raises it (release) after
  * its call and loads it (acquire) before the next. */
@@ -119,7 +120,7 @@ static void *reader(void *arg) {
     unsigned int done = atomic_load_explicit(&g_done, memory_order_acquire);
     uint64_t before = atomic_load_explicit(&g_largest, memory_order_acquire);
     uint64_t inner = atomic_load_explicit(&g_inner, memory_order_acquire);
-    uint64_t v = arts_counter_value(&g_timer);
+    uint64_t v = arts_counter_value(&g_timer, &g_seen);
     uint64_t t = now_ns();
     reads++;
     if (v < before) {
@@ -185,9 +186,9 @@ static void set_timer(arts_counter_t *c, uint64_t seq, uint64_t start,
   atomic_store_explicit(&c->count, count, memory_order_relaxed);
 }
 
-static void check_no_less(arts_counter_t *c, uint64_t before,
-                          const char *what) {
-  uint64_t v = arts_counter_value(c);
+static void check_no_less(const arts_counter_t *c, _Atomic(uint64_t) *seen,
+                          uint64_t before, const char *what) {
+  uint64_t v = arts_counter_value(c, seen);
   if (v < before) {
     printf("FAIL counter_timer_readers: %s read %llu after %llu\n", what,
            (unsigned long long)v, (unsigned long long)before);
@@ -253,7 +254,8 @@ static void check_move_between_loads(void) {
   while ((held = now_ns() - since) < 1000000u) {
   }
   (void)mprotect(g_pages, g_page, PROT_NONE);
-  uint64_t v = arts_counter_value(g_split);
+  _Atomic(uint64_t) seen = 0;
+  uint64_t v = arts_counter_value(g_split, &seen);
   (void)sigaction(SIGSEGV, &old, NULL);
   if (g_faults != 2 || v < held) {
     printf("FAIL counter_timer_readers: a timer that held %llu ns and moved "
@@ -291,7 +293,8 @@ int clock_gettime(clockid_t clock, struct timespec *ts) {
 
 struct held_start {
   arts_counter_t timer;
-  uint64_t value; /* what the reading returned */
+  _Atomic(uint64_t) seen; /* its readers' word */
+  uint64_t value;         /* what the reading returned */
 };
 
 static void *held_owner(void *arg) {
@@ -303,7 +306,7 @@ static void *held_owner(void *arg) {
 static void *held_reader(void *arg) {
   struct held_start *h = (struct held_start *)arg;
   t_reader = 1;
-  h->value = arts_counter_value(&h->timer);
+  h->value = arts_counter_value(&h->timer, &h->seen);
   t_reader = 0;
   atomic_store_explicit(&g_returned, 1u, memory_order_release);
   return NULL;
@@ -355,25 +358,27 @@ static void check_held_start(void) {
 
 static void check_short_stop(void) {
   arts_counter_t c = {0};
+  _Atomic(uint64_t) seen = 0;
   set_timer(&c, 2u, now_ns() - 1000000000ull, 5u);
-  uint64_t open = arts_counter_value(&c);
+  uint64_t open = arts_counter_value(&c, &seen);
   if (open < 1000000005ull) {
     printf("FAIL counter_timer_readers: a second's open interval read %llu\n",
            (unsigned long long)open);
     arts_test_fail();
   }
   set_timer(&c, 4u, 0u, 1000000000ull);
-  check_no_less(&c, open, "a timer stopped short of a reading");
+  check_no_less(&c, &seen, open, "a timer stopped short of a reading");
   set_timer(&c, 6u, now_ns() + 3600000000000ull, 1000000000ull);
-  check_no_less(&c, open, "a timer started ahead of the reader's clock");
+  check_no_less(&c, &seen, open, "a timer started ahead of the reader's clock");
 }
 
 static void check_left_odd(void) {
   arts_counter_t c = {0};
+  _Atomic(uint64_t) seen = 0;
   set_timer(&c, 1u, now_ns(), 123u);
   for (uint64_t want = 123u; want <= 456u; want += 333u) {
     uint64_t t0 = now_ns();
-    uint64_t v = arts_counter_value(&c);
+    uint64_t v = arts_counter_value(&c, &seen);
     uint64_t waited = now_ns() - t0;
     if (v != want || waited < ARTS_COUNTER_READ_WAIT_NS ||
         waited > 4u * ARTS_COUNTER_READ_WAIT_NS) {
@@ -383,7 +388,7 @@ static void check_left_odd(void) {
              (unsigned long long)waited);
       arts_test_fail();
     }
-    atomic_store_explicit(&c.seen, 456u, memory_order_relaxed);
+    atomic_store_explicit(&seen, 456u, memory_order_relaxed);
   }
 }
 

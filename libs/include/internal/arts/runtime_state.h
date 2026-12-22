@@ -137,6 +137,9 @@ struct arts_runtime_shared_s {
    * capture thread starts after the last startup barrier, and a runtime
    * thread never exits, so every row stays alive. */
   arts_counter_t **live_counters;
+  /* [thread_id * NUM_COUNTER_TYPES + counter] -> the readers' word of that
+   * thread's counter (arts_counter_value): written by readers alone. */
+  _Atomic(uint64_t) *counter_seen;
   arts_array_list_t ***capture_arrays; // [thread_id][counter_index] - capture
                                        // history (PERIODIC)
   uint64_t counter_capture_interval;

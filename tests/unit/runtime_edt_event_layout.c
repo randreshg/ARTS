@@ -295,6 +295,7 @@ static void print_fingerprint(void) {
   MEMBER(runtime_shared_t, edt_rr_route);
   MEMBER(runtime_shared_t, nohint_edt_spread_depth);
   MEMBER(runtime_shared_t, keys);
+  MEMBER(runtime_shared_t, counter_seen);
   MEMBER(runtime_shared_t, counter_capture_interval);
   MEMBER(runtime_shared_t, fanout_active);
   TYPE(runtime_private_t);
@@ -310,7 +311,6 @@ static void print_fingerprint(void) {
   MEMBER(arts_counter_t, count);
   MEMBER(arts_counter_t, start);
   MEMBER(arts_counter_t, seq);
-  MEMBER(arts_counter_t, seen);
 
   printf("\n");
 }

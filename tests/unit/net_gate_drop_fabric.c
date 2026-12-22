@@ -139,11 +139,8 @@ void arts_sched_fuzz_point(void) {
 }
 #endif
 
-ARTS_THREAD_LOCAL_IE arts_counter_t
-    arts_thread_local_counters[NUM_COUNTER_TYPES];
-void arts_counter_increment_by(arts_counter_t *counter, uint64_t num) {
-  atomic_fetch_add_explicit(&counter->count, num, memory_order_relaxed);
-}
+ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
+arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
 
 /* The order in which the entry and the dispatcher saw their frames. */
 static _Atomic(int) g_seq;

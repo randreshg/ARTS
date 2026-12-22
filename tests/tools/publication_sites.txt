@@ -785,3 +785,9 @@ reference  arts_edt_queue_sweep     load   done            -/1  -
 reference  arts_edt_queue_unit      rmw    due             1/1  acq_rel
 reference  arts_edt_queue_cts_unit  rmw    cts             1/1  acq_rel
 reference  arts_edt_queue_continue  call   arts_cut_close  -/1  -
+
+# ---- The counters' readers' words (libs/src/core/counter/counter.c) -------
+#
+# The largest value a reading returned: only its own value, which rises.
+reference  arts_counter_value  load  seen  -/1  -
+reference  arts_counter_value  rmw   seen  -/1  -
