@@ -1864,6 +1864,53 @@ if(ARTS_TEST_REFERENCE_TREE)
     endif()
 endif()
 
+# An instant has one capture epoch on every rank.  A run whose every rank has
+# run an EDT, and so has its time-sync request out, before its ender starts,
+# captured every 10 ms, on one rank, on two and on four.  Every rank's file
+# names the one instant the run's epochs count from, and the rank's last
+# epoch, counted from it, names an instant within one interval of the rank's
+# own shutdown point on rank 0's clock, give or take a second for a capture
+# thread that ran late.  Where the injection hooks are compiled the runs on
+# several ranks hold every rank but rank 0 two seconds before it sends its
+# time-sync request: those ranks' histories then begin near epoch 200, a rank
+# that numbered from its own start would end two seconds short, outside the
+# second, and one that counted from an instant of its own would name another
+# than rank 0's.  Registered where the counter the check reads is captured
+# PERIODIC at NODE level.
+if(ARTS_TEST_REFERENCE_TREE)
+    arts_counter_periodic_node(_c NUM_STEAL_SUCCESS)
+    if(_c)
+        add_arts_test(capture_epoch_base)
+        arts_test_cfg(_cfg 1n_20w)
+        arts_add_test(capture_epoch_base_1n_20w RECORDS 1
+                      RECORD_CHECK record_epochs.cmake NUM_STEAL_SUCCESS 1000 0
+                      COMMAND capture_epoch_base 400)
+        set_tests_properties(capture_epoch_base_1n_20w PROPERTIES
+            LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};counter_capture_interval=10")
+        if(ARTS_DEBUG_INJECTION)
+            set(_late 100)
+            set(_hold ";ARTS_CAPTURE_START_HOLD_MS=2000")
+        else()
+            set(_late 0)
+            set(_hold "")
+        endif()
+        foreach(_v 2n_9w_1p 4n_4w_1p)
+            string(REGEX MATCH "^[0-9]+" _ranks ${_v})
+            arts_test_cfg(_cfg ${_v})
+            arts_add_multinode_test(capture_epoch_base_${_v} RECORDS ${_ranks}
+                RECORD_CHECK record_epochs.cmake NUM_STEAL_SUCCESS 1000 ${_late}
+                COMMAND capture_epoch_base 1000)
+            arts_test_properties(capture_epoch_base_${_v} PROPERTIES
+                LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT
+                "ARTS_CONFIG=${_cfg};counter_capture_interval=10${_hold}")
+        endforeach()
+        unset(_late)
+        unset(_hold)
+    endif()
+endif()
+
 # A stop that comes first against the capture start, registered in the
 # reference tree where the injection hooks and a periodic counter are on: the
 # hook, which sits between the start's handle store and its transition of the

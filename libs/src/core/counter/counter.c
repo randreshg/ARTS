@@ -44,6 +44,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -120,6 +121,15 @@ static _Atomic(unsigned int) time_sync_state = TIME_SYNC_WAITING;
 /* Written once, by the response that claims time_sync_state. */
 static _Atomic(int64_t) time_sync_offset = 0;
 
+/* The instant the run's capture epochs count from, 0 until decided.  The
+ * master rank takes it on its own clock before any of its threads can answer
+ * a request (arts_counter_capture_sync_begin), and every response carries it:
+ * the response's handler stores it with the offset, before it publishes
+ * RECEIVED.  A rank whose wait timed out has no master clock and takes its
+ * own instant.  The capture thread reads it after its creation, which comes
+ * after the decision. */
+static _Atomic(uint64_t) capture_base = 0;
+
 // Timestamp on the master node's clock; called only once the time sync has
 // decided.
 static inline uint64_t arts_get_synced_time_stamp(void) {
@@ -184,6 +194,13 @@ static struct timespec arts_capture_deadline(uint64_t ns) {
                            .tv_nsec = (long)(at % 1000000000ULL)};
 }
 
+/* The instant of capture epoch 0 for captures interval_ns apart: the interval
+ * boundary at or before the capture base. */
+static uint64_t arts_capture_epoch0(uint64_t interval_ns) {
+  uint64_t base = atomic_load_explicit(&capture_base, memory_order_relaxed);
+  return (base / interval_ns) * interval_ns;
+}
+
 static void *arts_counter_capture_thread(void *args) {
   (void)args; // Unused - capture thread doesn't need its own counters
 
@@ -202,28 +219,19 @@ static void *arts_counter_capture_thread(void *args) {
   // milli to nano
   uint64_t interval_ns = arts_node_info.counter_capture_interval * 1000000;
 
-  // Time synchronization: align captures to synchronized time.
-  // All nodes use master node's time (via arts_get_synced_time_stamp) so they
-  // all capture at the same logical time, preventing drift between nodes. A
-  // rank whose time sync timed out uses its own clock instead, so its capture
-  // instants do not line up with those of ranks on other hosts.
-  //
-  // Epochs are RELATIVE to capture thread start, not absolute timestamps.
-  // This makes epoch numbers small (0, 1, 2...) and meaningful for comparing
-  // captures across different runs. All nodes use the same baseline alignment
-  // so their epoch numbers match.
+  // Captures fall on whole intervals of the synced clock, which is the master
+  // rank's on every rank whose time sync completed.  Epoch 0 is the interval
+  // boundary at or before the run's capture base, and capture k is the one
+  // due k intervals after it: an instant has one epoch number on every rank
+  // that shares the master's clock, whenever each rank's captures began.  A
+  // rank whose time sync timed out counts on its own clock from its own
+  // instant: its epochs line up with no other rank's, and its capture
+  // instants with those of no rank on another host.
+  uint64_t epoch0_time = arts_capture_epoch0(interval_ns);
   uint64_t synced_time = arts_get_synced_time_stamp();
-
-  // Compute baseline: align to the current interval boundary
-  // This ensures all nodes that start within the same interval get the same
-  // baseline, producing identical epoch numbers across the cluster.
-  uint64_t baseline_time = (synced_time / interval_ns) * interval_ns;
-
-  // Calculate the capture epoch relative to baseline (starts at 0)
-  uint64_t capture_epoch = 0;
-  // Next capture will be at the first interval boundary after baseline
-  // (i.e., baseline + interval_ns for epoch 0)
-  uint64_t next_capture_time = baseline_time + interval_ns;
+  uint64_t capture_epoch =
+      synced_time > epoch0_time ? (synced_time - epoch0_time) / interval_ns : 0;
+  uint64_t next_capture_time = epoch0_time + (capture_epoch + 1) * interval_ns;
 
   pthread_mutex_lock(&capture_mutex);
   for (;;) {
@@ -300,11 +308,54 @@ static bool arts_counter_capture_needed(void) {
   return false;
 }
 
+#ifdef ARTS_DEBUG_INJECTION
+/* ARTS_CAPTURE_START_HOLD_MS=<n> holds every rank but the master n ms before
+ * it sends its time-sync request, and with it every thread of the rank, so
+ * that its response arrives and its captures begin that far after the
+ * master's.  It acts where a periodic counter is compiled in and the run has a
+ * rank to hold; set anywhere else it would leave the run as it is, and the run
+ * is refused. */
+static void arts_capture_start_hold(void) {
+  const char *env = getenv("ARTS_CAPTURE_START_HOLD_MS");
+  if (env == NULL || env[0] == '\0') {
+    return;
+  }
+  char *end = NULL;
+  long ms = -1;
+  if (env[0] >= '0' && env[0] <= '9') {
+    ms = strtol(env, &end, 10);
+  }
+  if (end == NULL || *end != '\0' || ms > 60000) {
+    ARTS_ERROR("ARTS_CAPTURE_START_HOLD_MS=\"%s\" is not a hold of 0-60000 ms",
+               env);
+  }
+  if (!arts_counter_capture_needed() || arts_global_rank_count < 2) {
+    ARTS_ERROR("ARTS_CAPTURE_START_HOLD_MS is set, but this run %s",
+               arts_global_rank_count < 2 ? "has one rank and none to hold"
+                                          : "captures no counter periodically");
+  }
+  if (arts_global_rank_id != arts_global_master_rank_id) {
+    struct timespec left = {.tv_sec = ms / 1000,
+                            .tv_nsec = (ms % 1000) * 1000000L};
+    while (clock_nanosleep(CLOCK_MONOTONIC, 0, &left, &left) == EINTR) {
+    }
+  }
+}
+#endif
+
 void arts_counter_capture_sync_begin(void) {
-  // The request leaves before any EDT of this rank can end the run, so no
-  // closed send gate drops it, whatever the program does.
-  if (arts_counter_capture_needed() &&
-      arts_global_rank_id != arts_global_master_rank_id) {
+#ifdef ARTS_DEBUG_INJECTION
+  arts_capture_start_hold();
+#endif
+  if (!arts_counter_capture_needed()) {
+    return;
+  }
+  if (arts_global_rank_id == arts_global_master_rank_id) {
+    atomic_store_explicit(&capture_base, arts_get_time_stamp(),
+                          memory_order_relaxed);
+  } else {
+    // The request leaves before any EDT of this rank can end the run, so no
+    // closed send gate drops it, whatever the program does.
     arts_send_time_sync_request();
   }
 }
@@ -334,9 +385,12 @@ void arts_counter_capture_start() {
       if (atomic_compare_exchange_strong_explicit(
               &time_sync_state, &state, TIME_SYNC_TIMED_OUT,
               memory_order_acquire, memory_order_acquire)) {
+        atomic_store_explicit(&capture_base, arts_get_time_stamp(),
+                              memory_order_relaxed);
         ARTS_WARN("Time sync: Timeout waiting for master response, "
-                  "using local time (offset=0); this rank's capture instants "
-                  "will not line up with those of ranks on other hosts");
+                  "using local time (offset=0); this rank's capture epochs "
+                  "will not line up with the other ranks', nor its capture "
+                  "instants with those of ranks on other hosts");
       } else {
         /* A response claimed the word: it publishes RECEIVED next. */
         while (state != TIME_SYNC_RECEIVED) {
@@ -604,6 +658,16 @@ static void arts_write_common_metadata(arts_json_writer_t *writer,
   }
   arts_json_writer_write_string(writer, "clock_sync",
                                 arts_clock_sync_name(sync));
+  /* The base is read after the clock's state, whose RECEIVED publishes it;
+   * one not stored yet reads 0. */
+  uint64_t interval_ms =
+      arts_exit_node_ready() ? arts_node_info.counter_capture_interval : 0;
+  if (sync != ARTS_CLOCK_SYNC_NONE && interval_ms != 0 &&
+      interval_ms <= UINT64_MAX / 1000000 &&
+      atomic_load_explicit(&capture_base, memory_order_relaxed) != 0) {
+    arts_json_writer_write_u_int64(writer, "capture_epoch0_ns",
+                                   arts_capture_epoch0(interval_ms * 1000000));
+  }
 }
 
 // Helper: check if any counters exist at given level, return count
@@ -1025,6 +1089,7 @@ void arts_handler_time_sync_request(void *pack) {
   struct arts_msg_time_sync_resp_packet_s resp;
   resp.worker_send_time = req->worker_send_time; // Echo T1
   resp.master_recv_time = master_recv_time;      // T2
+  resp.capture_base = atomic_load_explicit(&capture_base, memory_order_relaxed);
   arts_fill_packet_header(&resp.header, sizeof(resp), MSG_TIME_SYNC_RESPONSE);
 
   // Send response back to the requesting worker
@@ -1059,6 +1124,8 @@ void arts_handler_time_sync_response(void *pack) {
     return;
   }
   atomic_store_explicit(&time_sync_offset, offset, memory_order_relaxed);
+  atomic_store_explicit(&capture_base, resp->capture_base,
+                        memory_order_relaxed);
   atomic_store_explicit(&time_sync_state, TIME_SYNC_RECEIVED,
                         memory_order_release);
 

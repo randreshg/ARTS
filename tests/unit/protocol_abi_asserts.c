@@ -206,7 +206,7 @@ _Static_assert(sizeof(struct arts_msg_event_satisfy_slot_packet_s) == 36,
                "event_satisfy_slot sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_time_sync_req_packet_s) == 24,
                "time_sync_req sizeof drifted");
-_Static_assert(sizeof(struct arts_msg_time_sync_resp_packet_s) == 32,
+_Static_assert(sizeof(struct arts_msg_time_sync_resp_packet_s) == 40,
                "time_sync_resp sizeof drifted");
 /* GRANT_RESPONSE's count of the trailer that follows it, in every cell. */
 _Static_assert(offsetof(struct arts_msg_grant_response_packet_s,

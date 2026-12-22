@@ -512,7 +512,13 @@ existed; not reduced), `origin` (rank 0's), `synced` and `t0_offset_ns` (per
 rank, from the synchronised start stamp only when every rank's clock sync
 was `rtt`, else from the wall-clock one), and `counters`: each counter's
 `reduce` method, `value` and, for a PERIODIC counter, its `captureHistory`
-merged by epoch. When a rank is missing every counter carries `partial:
+merged by epoch (an epoch names one instant on every rank when `synced` is
+true; a rank whose clock sync timed out counts epochs of its own). The
+merged history spans the epochs every rank's history has, from the latest
+first epoch to the earliest last one, since a rank's history starts when its
+captures began; inside that span an epoch one rank skipped is reduced over
+the ranks that have it, and under MASTER the history is rank 0's. When a
+rank is missing every counter carries `partial:
 true`: a SUM over fewer ranks is not the run's total. A MASTER counter is
 `null` without rank 0. Files of two different runs, an unreadable file, or
 a file whose name and stated rank disagree refuse the cell (no `c.json`; a

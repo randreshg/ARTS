@@ -259,11 +259,13 @@ struct ARTS_PACKED arts_msg_time_sync_req_packet_s {
   uint64_t worker_send_time; // T1: worker's local time when sending request
 };
 
-// Master responds with T1 (echoed) and T2 (master's receive time)
+// Master responds with T1 (echoed), T2 (master's receive time) and the
+// instant, on its clock, the run's capture epochs count from
 struct ARTS_PACKED arts_msg_time_sync_resp_packet_s {
   struct arts_msg_header_s header;
   uint64_t worker_send_time; // T1: echoed back
   uint64_t master_recv_time; // T2: master's local time when receiving request
+  uint64_t capture_base;     // the same value in every response of a run
 };
 
 /* ===== coherence wire packets =======================

@@ -275,7 +275,11 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        answer to a rank's request; a rank's teardown, in a tree built with
        ``ARTS_DEBUG_TEARDOWN``, frees, unsent, the messages its holds still
        have, and without it they stay to the process exit; any other
-       non-empty value is refused).
+       non-empty value is refused),
+       ``ARTS_CAPTURE_START_HOLD_MS=<n>`` (hold every rank but rank 0 for n ms
+       before it asks rank 0 for the capture clock and lets its threads run, so
+       that the ranks begin their ``PERIODIC`` captures that far apart; a run of one rank, or one that captures no
+       counter periodically, refuses it).
        A Debug build without this option refuses a run that sets one of these
        variables, and a run of one rank, which brings no fabric up, refuses
        every hook that acts on the fabric (all but ``ARTS_SCHED_FUZZ`` and

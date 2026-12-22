@@ -588,6 +588,17 @@ function(arts_counters_captured out)
     set(${out} ${_all} PARENT_SCOPE)
 endfunction()
 
+# arts_counter_periodic_node(out NAME) is TRUE when the config captures NAME
+# PERIODIC at NODE level, so every rank's node file holds its history.
+function(arts_counter_periodic_node out name)
+    arts_parse_counter_config("${COUNTER_CONFIG_FILE}")
+    if(COUNTER_MODE_${name} EQUAL 2 AND COUNTER_LEVEL_${name} EQUAL 1)
+        set(${out} TRUE PARENT_SCOPE)
+    else()
+        set(${out} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
 # arts_counters_periodic(out) is TRUE when the config captures some counter
 # PERIODIC, so every run starts the capture thread and, on a run of several
 # ranks, the counters' time sync, whose request is one more message from every
@@ -1643,7 +1654,8 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT ARTS_DEBUG_INJECTION)
             ARTS_CACHE_DESTROY_ACK_HOLD
             ARTS_DB_CREATE_HOLD
             ARTS_DB_CREATE_RETURN_HOLD
-            ARTS_DB_NAME_BATCH_HOLD)
+            ARTS_DB_NAME_BATCH_HOLD
+            ARTS_CAPTURE_START_HOLD_MS)
         arts_add_test(injection_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
         set_tests_properties(injection_hook_refused_${_hook} PROPERTIES
@@ -1678,6 +1690,15 @@ if(ARTS_DEBUG_INJECTION)
         ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_SCHED_FUZZ=+25"
         PASS_REGULAR_EXPRESSION
         "ARTS_SCHED_FUZZ=\"[+]25\" is not a percentage")
+    arts_add_test(injection_refused_capture_hold_one_rank STATUS 1
+                  COMMAND term_shutdown)
+    set_tests_properties(injection_refused_capture_hold_one_rank PROPERTIES
+        LABELS "single_node"
+        TIMEOUT 30
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_CAPTURE_START_HOLD_MS=10"
+        PASS_REGULAR_EXPRESSION
+        "ARTS_CAPTURE_START_HOLD_MS is set, but this run has one rank")
     arts_add_multinode_test(injection_value_refused_net_max_msg STATUS 1
                             COMMAND multinode_edt)
     arts_test_properties(injection_value_refused_net_max_msg PROPERTIES

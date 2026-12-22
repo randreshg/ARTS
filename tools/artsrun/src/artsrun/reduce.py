@@ -78,19 +78,27 @@ def _reduce_value(method: Reduce, entries: dict[int, dict]):
 
 
 def _reduce_history(method: Reduce, entries: dict[int, dict]) -> list:
-    by_epoch: dict[int, dict[int, int]] = {}
-    for rank, entry in entries.items():
-        for epoch, value in entry.get("captureHistory", []):
-            by_epoch.setdefault(epoch, {})[rank] = value
-    merged = []
-    for epoch in sorted(by_epoch):
-        at = by_epoch[epoch]
-        if method is Reduce.MASTER:
-            if 0 in at:
-                merged.append([epoch, at[0]])
-        else:
-            merged.append([epoch, _combine(method, list(at.values()))])
-    return merged
+    """Rank 0's history under MASTER.  Under the other methods the ranks'
+    histories merged by epoch over the epochs every history spans: a rank's
+    history starts at the first epoch due after its captures began and ends
+    with its run, so an epoch before the latest start or after the earliest
+    end would combine some of the ranks only."""
+    histories = {rank: entry["captureHistory"]
+                 for rank, entry in entries.items()
+                 if entry.get("captureHistory")}
+    if method is Reduce.MASTER:
+        return [list(pair) for pair in histories.get(0, [])]
+    if not histories:
+        return []
+    first = max(h[0][0] for h in histories.values())
+    last = min(h[-1][0] for h in histories.values())
+    by_epoch: dict[int, list[int]] = {}
+    for history in histories.values():
+        for epoch, value in history:
+            if first <= epoch <= last:
+                by_epoch.setdefault(epoch, []).append(value)
+    return [[epoch, _combine(method, by_epoch[epoch])]
+            for epoch in sorted(by_epoch)]
 
 
 def _load(path: Path) -> dict:

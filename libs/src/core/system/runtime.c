@@ -119,7 +119,7 @@ void arts_runtime_node_init(struct arts_config_s *config) {
       "ARTS_REQUEST_DELAY_MS",    "ARTS_NET_RDZV_CUT",
       "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD",
       "ARTS_DB_CREATE_HOLD",      "ARTS_DB_CREATE_RETURN_HOLD",
-      "ARTS_DB_NAME_BATCH_HOLD"};
+      "ARTS_DB_NAME_BATCH_HOLD",  "ARTS_CAPTURE_START_HOLD_MS"};
   for (size_t i = 0; i < sizeof(hook_vars) / sizeof(hook_vars[0]); i++) {
     const char *v = getenv(hook_vars[i]);
     if (v != NULL && v[0] != '\0') {

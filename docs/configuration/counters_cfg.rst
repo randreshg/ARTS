@@ -18,8 +18,9 @@ The default, ``configs/counters_off.cfg``, turns every counter off;
 ``configs/counters_validation.cfg`` is the validation trees' set, which
 captures only the counters a test reads back.  The reference validation tree
 and its sanitizer twins use ``configs/counters_validation_capture.cfg``, the
-same set plus one PERIODIC counter no test reads back, which starts the
-capture thread and, on a run of several ranks, the counters' time sync.
+same set plus one PERIODIC counter whose value no test reads (the
+capture-epoch test reads its epochs), which starts the capture thread and, on
+a run of several ranks, the counters' time sync.
 After editing, re-run ``cmake`` to regenerate counter code.
 
 Each line follows the format:
@@ -874,15 +875,29 @@ file) and these fields about the run and the rank's end:
        request went unanswered for 500 ms, ``none`` when it did not run or
        had not finished when the rank ended; the sync runs only with a
        ``PERIODIC`` counter.
+   * - ``capture_epoch0_ns``
+     - The instant of capture epoch 0, on the clock the rank captured on:
+       rank 0's when ``clock_sync`` is ``rtt``, where every rank's file holds
+       the same value, and the rank's own when it is ``timeout``.  Present
+       only with a ``PERIODIC`` counter, once the rank's clock was decided.
 
 A node file also holds ``captureInterval`` and ``total_threads``, and a thread
 file ``counter_capture_interval``.  ``PERIODIC`` counters include a
-``captureHistory`` array of ``[epoch, value]`` pairs.
+``captureHistory`` array of ``[epoch, value]`` pairs.  The capture with epoch
+*e* was due *e* capture intervals after ``capture_epoch0_ns``, an instant rank
+0 fixes once for the run: an epoch names one instant on every rank whose
+``clock_sync`` is ``rtt``, and a rank's history starts at the first epoch due
+after its captures began, which need not be 1.  A rank whose ``clock_sync`` is
+``timeout`` counts from an instant of its own on its own clock, so its epochs
+do not line up with the other ranks'.
 
 ``artsrun`` writes ``c.json`` beside a cell's rank files after the cell runs
 (``artsrun counters reduce <run_dir>`` rebuilds it).  It reduces each counter
-by the method its rank files record, merges ``PERIODIC`` histories by epoch,
-and states the run id, the ranks that wrote no usable file (``missing``, for
+by the method its rank files record, merges ``PERIODIC`` histories by epoch
+over the epochs every rank's history spans (rank 0's history alone under
+``MASTER``), and states the run id, the ranks that wrote no usable file (``missing``, for
 which each counter is marked ``partial``), the files written before the run id
-existed (``pre_arm``, not reduced), rank 0's ``origin`` and each
-rank's ``t0`` offset.  Files of two different runs refuse the cell.
+existed (``pre_arm``, not reduced), rank 0's ``origin``, whether every rank's
+clock sync was ``rtt`` (``synced``, without which the merged histories mix
+epochs that name different instants) and each rank's ``t0`` offset.  Files of
+two different runs refuse the cell.

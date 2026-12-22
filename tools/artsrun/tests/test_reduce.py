@@ -46,7 +46,7 @@ def test_min_and_master_histories(tmp_path):
     for rank, h in ((0, [[0, 9], [1, 8]]), (1, [[0, 4], [1, 7], [2, 1]])):
         put(tmp_path, rank, {n: c(0, h, m) for n, m in names.items()})
     got = reduce_folder(tmp_path)["counters"]
-    assert got["NUM_DB_CREATE"]["captureHistory"] == [[0, 4], [1, 7], [2, 1]]
+    assert got["NUM_DB_CREATE"]["captureHistory"] == [[0, 4], [1, 7]]
     assert got["NUM_REMOTE_SEND"]["captureHistory"] == [[0, 9], [1, 8]]
 
 
@@ -196,6 +196,25 @@ def test_epochs_merge_with_a_missing_epoch(tmp_path):
     put(tmp_path, 1, {"X": c(0, [[0, 10], [2, 40]])})
     hist = reduce_folder(tmp_path)["counters"]["X"]["captureHistory"]
     assert hist == [[0, 11], [1, 2], [2, 44]]
+
+
+def test_a_merged_history_spans_the_epochs_every_rank_has(tmp_path):
+    # Rank 1's captures began three epochs after rank 0's and rank 0's run
+    # ended one epoch before rank 1's: a sum over one rank is not the run's.
+    put(tmp_path, 0, {"X": c(0, [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5]]),
+                      "M": c(0, [[1, 7], [5, 9]], "MASTER")})
+    put(tmp_path, 1, {"X": c(0, [[4, 40], [5, 50], [6, 60]]),
+                      "M": c(0, [[4, 1], [6, 2]], "MASTER")})
+    put(tmp_path, 2, {"X": c(0), "M": c(0, method="MASTER")})
+    got = reduce_folder(tmp_path)["counters"]
+    assert got["X"]["captureHistory"] == [[4, 44], [5, 55]]
+    assert got["M"]["captureHistory"] == [[1, 7], [5, 9]]
+
+
+def test_histories_that_share_no_epoch_merge_to_nothing(tmp_path):
+    put(tmp_path, 0, {"X": c(0, [[1, 1], [2, 2]])})
+    put(tmp_path, 1, {"X": c(0, [[5, 50], [6, 60]])})
+    assert reduce_folder(tmp_path)["counters"]["X"]["captureHistory"] == []
 
 
 def test_missing_rank_is_reported(tmp_path):
