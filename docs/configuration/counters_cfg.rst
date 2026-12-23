@@ -492,9 +492,8 @@ the ``PERIODIC`` history of the two, which holds what the captures met: a peak
 between two captures is not in it.
 
 What the held bytes say.  They say which blocks the bytes belong to, not how
-much memory the registered pool has mapped (``ARTS_REGPOOL_REPORT``, below):
-the pool keeps what it mapped.  How long a rank holds another rank's block
-is its arm's own:
+much memory the registered pool has mapped: the pool keeps what it mapped.
+How long a rank holds another rank's block is its arm's own:
 
 - On the validation, invalidation and exclusion arms a rank holds a block's
   bytes from the first time it needs them until the block's destroy reaches
@@ -572,7 +571,9 @@ Memory — Registered Pool
 How often the pool that holds the data-block payloads and the transport's
 buffers served a request outside its fast path.  Both are counted on the
 allocating thread and are 0 in an ``ARTS_MALLOC=system`` build.  What the pool
-has mapped is the ``ARTS_REGPOOL_REPORT`` marker's, below.
+has mapped is in neither: ``/proc/<pid>/numa_maps`` shows it from outside the
+process, per NUMA node, and a Debug build prints it at the rank's end
+(``ARTS_REGPOOL_REPORT``, below).
 
 .. list-table::
    :header-rows: 1
@@ -994,8 +995,9 @@ under the owner bit), and the request stays out in the same way.
    harness parses all three identically.  A run that ends with a non-zero
    status prints ``[SHUTDOWN] rc=<rc>`` there instead.
 
-   ``ARTS_REGPOOL_REPORT`` is the other env-gated marker: set it and every
-   rank in a ``mimalloc`` build prints the registered pool's shape to stderr
+   ``ARTS_REGPOOL_REPORT`` is a diagnosis of Debug builds, not a marker of
+   Release ones, where the variable does nothing: set it and every rank of a
+   Debug ``mimalloc`` build prints the registered pool's shape to stderr
    once, as its run ends and before its counter files are written.  A rank
    whose pool lock another thread holds prints
    ``[REGPOOL] report skipped: the pool lock is held`` instead, and a rank
@@ -1026,9 +1028,7 @@ under the owner bit), and the request stays out in the same way.
    allocator arena-table slots the pool's slabs hold out of the table's
    size, and ``table_refusals``, the slabs the full table refused — nonzero
    means the pool stopped growing its arenas for the rest of the run).  The
-   pool's resident set is its mapped capacity, so these lines are what a
-   memory measurement is read against; they cost nothing when the variable
-   is unset.
+   pool's resident set is its mapped capacity.
 
 Output
 ------

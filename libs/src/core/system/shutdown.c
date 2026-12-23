@@ -140,7 +140,9 @@ static_assert(ATOMIC_BOOL_LOCK_FREE == 2,
 enum exit_phase {
   EXIT_PHASE_POST,
   EXIT_PHASE_CAPTURE,
+#if ARTS_REGPOOL_REPORTS
   EXIT_PHASE_REGPOOL,
+#endif
   EXIT_PHASE_RECORD,
 #ifdef ARTS_DEBUG_TEARDOWN
   EXIT_PHASE_ORACLE,
@@ -499,10 +501,12 @@ _Noreturn void arts_exit_resume(void) {
   exit_post(origin);
   exit_phase(EXIT_PHASE_CAPTURE);
   arts_counter_capture_stop();
+#if ARTS_REGPOOL_REPORTS
   exit_phase(EXIT_PHASE_REGPOOL);
   if (ready) {
     arts_regpool_report_at_exit();
   }
+#endif
   exit_phase(EXIT_PHASE_RECORD);
   exit_watchdog_extend(arts_counter_record_estimate());
   arts_counter_record();
@@ -558,8 +562,10 @@ static const char *exit_phase_name(unsigned int phase) {
     return "post";
   case EXIT_PHASE_CAPTURE:
     return "capture";
+#if ARTS_REGPOOL_REPORTS
   case EXIT_PHASE_REGPOOL:
     return "regpool";
+#endif
   case EXIT_PHASE_RECORD:
     return "record";
 #ifdef ARTS_DEBUG_TEARDOWN

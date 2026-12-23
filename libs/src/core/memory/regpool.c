@@ -255,11 +255,13 @@ _Static_assert(REGPOOL_SLAB_GRANULE == MI_ARENA_MIN_SIZE &&
  * fields drive free() and growth. */
 typedef struct regpool_slab_s {
   arts_regpool_mr_t mr;   /* public: base, len, mr, rkey, numa_node          */
+#if ARTS_REGPOOL_REPORTS
   bool interleaved;       /* true = spread over a node set rather than
                            * placed on mr.numa_node, which is then -1: the
                            * two together are the three placements a mapping
                            * can have (a node, a set, or the kernel's
                            * choice)                                        */
+#endif
   /* is_direct, arena and owner are written once, when the entry is
    * appended, and never again: an arena slab is never retired, and a free
    * slot is only ever rewritten as a direct one.  That is what lets the arena
@@ -370,6 +372,7 @@ static _Atomic(uint_least64_t) g_mr_key_next;
  * to the value acquires. */
 static _Atomic(mi_arena_id_t) g_node_arena[REGPOOL_MAX_NODES];
 
+#if ARTS_REGPOOL_REPORTS
 /* Per-node grow count, for the report (guarded by g_lock). */
 static unsigned g_node_grow_count[REGPOOL_MAX_NODES];
 
@@ -391,11 +394,28 @@ static unsigned g_node_chunks[REGPOOL_MAX_NODES];
 static unsigned g_node_declines[REGPOOL_MAX_NODES];
 static unsigned g_node_decline_reuses[REGPOOL_MAX_NODES];
 
+/* Caller holds g_lock. */
+static void regpool_tallies_clear_locked(void) {
+  for (unsigned i = 0; i < REGPOOL_MAX_NODES; i++) {
+    g_node_grow_count[i] = 0;
+    g_node_grow_ns[i] = 0;
+    g_node_wait_ns[i] = 0;
+    g_node_wait_count[i] = 0;
+    g_node_sleeps[i] = 0;
+    g_node_helpers[i] = 0;
+    g_node_help_chunks[i] = 0;
+    g_node_chunks[i] = 0;
+    g_node_declines[i] = 0;
+    g_node_decline_reuses[i] = 0;
+  }
+}
+
 static uint64_t regpool_now_ns(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
+#endif /* ARTS_REGPOOL_REPORTS */
 
 /* Size in bytes of the largest arena slab MAPPED for a node, which is what
  * the next rung is derived from (0 = none yet).  Guarded by g_lock. */
@@ -495,8 +515,10 @@ static void regpool_store_forced_full_locked(uint64_t mask) {
 }
 #endif
 
+#if ARTS_REGPOOL_REPORTS
 /* Read at init: print the pool's shape at teardown. */
 static bool g_report_enabled;
+#endif
 
 /* Kernels predating the populate advice report EINVAL; there a slab is
  * populated by a write per page instead, for the process lifetime.  Latched
@@ -507,11 +529,13 @@ static _Atomic(bool) g_populate_unsupported;
 /* Set once the allocator's arena table refuses a slab.  The table never
  * gives a slot back and a slab the pool hands it can be refused for no other
  * reason, so nothing later can be published: no later grow maps, populates or
- * registers anything.  Guarded by g_lock, with the count of refused slabs
- * for the report — at most one per grow already mapping when the first
- * refusal landed. */
+ * registers anything.  Guarded by g_lock. */
 static bool g_table_exhausted;
+#if ARTS_REGPOOL_REPORTS
+/* The refused slabs, for the report (guarded by g_lock): at most one per grow
+ * already mapping when the first refusal landed. */
 static unsigned g_table_refusals;
+#endif
 
 /* Arena-table slots the pool's arena slabs hold (a direct slab is a plain
  * mapping and holds none).  Never reset: an arena slab outlives the pool.
@@ -1121,7 +1145,11 @@ static void regpool_write_slot_locked(regpool_slab_t *s, void *base, size_t len,
   s->mr.mr = mr;
   s->mr.rkey = rkey;
   s->mr.numa_node = node;
+#if ARTS_REGPOOL_REPORTS
   s->interleaved = interleaved;
+#else
+  (void)interleaved;
+#endif
   s->align = align;
   s->mr_kept = false;
   atomic_store_explicit(&g_slab_word[s - g_slabs], w, memory_order_release);
@@ -1394,7 +1422,9 @@ typedef struct {
   size_t floor_bytes;
   size_t node_avail; /* the readings the sizing took, for the warnings */
   size_t mach_avail;
+#if ARTS_REGPOOL_REPORTS
   uint64_t t0; /* when its mapping began, for the report */
+#endif
   bool open;   /* a round of this grow is open */
   char *base;
   size_t len;
@@ -1449,6 +1479,7 @@ typedef enum {
 /* Sleep on g_grow_cv, counted for `node`'s report (*slept: this attempt
  * slept before).  Caller holds g_lock. */
 static void regpool_sleep_locked(int node, bool *slept) {
+#if ARTS_REGPOOL_REPORTS
   if (!*slept) {
     *slept = true;
     g_node_wait_count[node]++;
@@ -1457,6 +1488,11 @@ static void regpool_sleep_locked(int node, bool *slept) {
   uint64_t t0 = regpool_now_ns();
   pthread_cond_wait(&g_grow_cv, &g_lock);
   g_node_wait_ns[node] += regpool_now_ns() - t0;
+#else
+  (void)node;
+  (void)slept;
+  pthread_cond_wait(&g_grow_cv, &g_lock);
+#endif
 }
 
 /* End `node`'s grow: publish the slab a MAPPED outcome handed to `arena`,
@@ -1470,13 +1506,17 @@ static void regpool_grow_end(int node, regpool_grow_outcome_t outcome,
   bool mapped = outcome == REGPOOL_GROW_MAPPED;
   pthread_mutex_lock(&g_lock);
   g_grows_ended++;
+#if ARTS_REGPOOL_REPORTS
   g_node_grow_ns[node] += regpool_now_ns() - g->t0;
+#endif
   if (g->placed < 0)
     g_unplaced_growing = false;
   if (mapped)
     g_pool_slots++;
   if (outcome == REGPOOL_GROW_REFUSED) {
+#if ARTS_REGPOOL_REPORTS
     g_table_refusals++;
+#endif
     if (!g_table_exhausted) {
       g_table_exhausted = true;
       ARTS_WARN("regpool: the allocator's arena table is full (%u slots held "
@@ -1503,7 +1543,9 @@ static void regpool_grow_end(int node, regpool_grow_outcome_t outcome,
       } else {
         if (len > g_node_last_slab[node])
           g_node_last_slab[node] = len;
+#if ARTS_REGPOOL_REPORTS
         g_node_grow_count[node]++;
+#endif
         if (g->placed == node)
           g_node_full_warned[node] = 0;
         atomic_store_explicit(&g_node_state[node], REGPOOL_NODE_CARVED,
@@ -1524,7 +1566,9 @@ static void regpool_grow_end(int node, regpool_grow_outcome_t outcome,
         g_node_declined[node] = g->seen_slabs + 1;
         g_node_declined_end[node] = g_grows_ended;
       }
+#if ARTS_REGPOOL_REPORTS
       g_node_declines[node]++;
+#endif
     }
     /* Warned once per outcome per exhaustion (cleared when a placed slab
      * lands on the node again), by the node's own demand: a peer's request
@@ -1784,13 +1828,17 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
   }
   if (mode != REGPOOL_GROW_LAST && g_node_declined[node] == seen_slabs + 1 &&
       regpool_ended_after(g_node_declined_end[node], asks->grows_ended)) {
+#if ARTS_REGPOOL_REPORTS
     g_node_decline_reuses[node]++;
+#endif
     goto out;
   }
   g_node_growing[node] = true;
   g->cleared = g_declines_cleared;
   unsigned my_end = g_node_grow_ends[node];
+#if ARTS_REGPOOL_REPORTS
   uint64_t g0 = regpool_now_ns();
+#endif
   size_t rung = regpool_next_slab_locked(node);
   size_t want = rung;
   unsigned slots_held = g_pool_slots;
@@ -1833,10 +1881,14 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
      * since the caller looked: the cascade's last step must see it first. */
     pthread_mutex_lock(&g_lock);
     if (unplaced && g_unplaced_growing && !g_table_exhausted) {
+#if ARTS_REGPOOL_REPORTS
       uint64_t t0 = regpool_now_ns();
+#endif
       while (g_unplaced_growing && !g_table_exhausted)
         regpool_sleep_locked(node, &slept);
+#if ARTS_REGPOOL_REPORTS
       g0 += regpool_now_ns() - t0;
+#endif
     }
     superseded =
         unplaced &&
@@ -1869,7 +1921,9 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
   g->floor_bytes = floor_bytes;
   g->node_avail = node_avail;
   g->mach_avail = mach_avail;
+#if ARTS_REGPOOL_REPORTS
   g->t0 = g0;
+#endif
   if (!map || !regpool_round_open(node, want))
     regpool_grow_end(node, REGPOOL_GROW_NOTHING, NULL, 0, NULL, 0, NULL);
 
@@ -1882,11 +1936,16 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
   answer = g_inited && atomic_load_explicit(&g_slab_count,
                                             memory_order_relaxed) != seen_slabs;
 out:
+#if ARTS_REGPOOL_REPORTS
   if (helped != 0) {
     g_node_helpers[node]++;
     g_node_help_chunks[node] += helped;
   }
   g_node_chunks[node] += helped + own;
+#else
+  (void)helped;
+  (void)own;
+#endif
   pthread_mutex_unlock(&g_lock);
   return answer;
 }
@@ -2624,22 +2683,15 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
                           memory_order_relaxed);
     g_node_last_slab[i] = 0;
-    g_node_grow_count[i] = 0;
-    g_node_grow_ns[i] = 0;
-    g_node_wait_ns[i] = 0;
-    g_node_wait_count[i] = 0;
-    g_node_sleeps[i] = 0;
-    g_node_helpers[i] = 0;
-    g_node_help_chunks[i] = 0;
-    g_node_chunks[i] = 0;
-    g_node_declines[i] = 0;
-    g_node_decline_reuses[i] = 0;
     g_node_declined[i] = 0;
     g_node_full_warned[i] = 0;
     g_node_growing[i] = false;
   }
   g_unplaced_growing = false;
+#if ARTS_REGPOOL_REPORTS
+  regpool_tallies_clear_locked();
   g_report_enabled = getenv("ARTS_REGPOOL_REPORT") != NULL;
+#endif
 #ifdef ARTS_DEBUG_INJECTION
   {
     uint64_t forced = 0;
@@ -2711,6 +2763,7 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
   return true;
 }
 
+#if ARTS_REGPOOL_REPORTS
 /* Print the pool's shape: one line per node, one for the direct mappings,
  * one total.  Caller holds g_lock — the counts must be consistent with each
  * other, and taking the lock is also what lets the fields be read straight
@@ -2834,6 +2887,7 @@ void arts_regpool_report(FILE *out) {
   pthread_mutex_unlock(&g_lock);
   fflush(out);
 }
+#endif /* ARTS_REGPOOL_REPORTS */
 
 #ifdef ARTS_DEBUG_INJECTION
 void arts_regpool_set_forced_full(uint64_t node_mask) {
@@ -2920,16 +2974,6 @@ void arts_regpool_cleanup(void) {
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
                           memory_order_release);
     g_node_last_slab[i] = 0;
-    g_node_grow_count[i] = 0;
-    g_node_grow_ns[i] = 0;
-    g_node_wait_ns[i] = 0;
-    g_node_wait_count[i] = 0;
-    g_node_sleeps[i] = 0;
-    g_node_helpers[i] = 0;
-    g_node_help_chunks[i] = 0;
-    g_node_chunks[i] = 0;
-    g_node_declines[i] = 0;
-    g_node_decline_reuses[i] = 0;
     g_node_declined[i] = 0;
     g_node_full_warned[i] = 0;
     g_node_growing[i] = false;
@@ -2941,7 +2985,10 @@ void arts_regpool_cleanup(void) {
 #ifdef ARTS_DEBUG_INJECTION
   regpool_store_forced_full_locked(0);
 #endif
+#if ARTS_REGPOOL_REPORTS
+  regpool_tallies_clear_locked();
   g_report_enabled = false;
+#endif
   g_domain = NULL;
   g_ep = NULL;
   g_slab_bytes = 0;
@@ -2957,6 +3004,7 @@ void arts_regpool_cleanup(void) {
   pthread_mutex_unlock(&g_lock);
 }
 
+#if ARTS_REGPOOL_REPORTS
 void arts_regpool_report_at_exit(void) {
   if (!g_report_enabled)
     return;
@@ -2984,6 +3032,7 @@ void arts_regpool_report_at_exit(void) {
   if (len != 0)
     arts_write_all(STDERR_FILENO, buf, len);
 }
+#endif /* ARTS_REGPOOL_REPORTS */
 
 bool arts_regpool_unregister(void) {
   pthread_mutex_lock(&g_lock);
@@ -3066,11 +3115,12 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
                 : regpool_alloc_arena(size, align, node, &b);
 
   /* Fail loudly: an allocation that could not be satisfied even after a grow
-   * cannot be papered over — the payload it would back has nowhere to live.
-   * Print the pool's shape first so exhaustion is distinguishable from an
-   * allocator-path defect in the field. */
+   * cannot be papered over — the payload it would back has nowhere to live. */
   if (p == NULL) {
+#if ARTS_REGPOOL_REPORTS
+    /* The pool's shape tells exhaustion from an allocator-path defect. */
     arts_regpool_report(stderr);
+#endif
     ARTS_ERROR("regpool: could not satisfy %zu-byte allocation (align %zu)",
                size, align);
   }
@@ -3169,6 +3219,7 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
 }
 void arts_regpool_cleanup(void) {}
 bool arts_regpool_unregister(void) { return true; }
+#if ARTS_REGPOOL_REPORTS
 void arts_regpool_report_at_exit(void) {}
 void arts_regpool_report(FILE *out) {
   /* No slabs, no nodes, no direct mappings to describe — say so rather than
@@ -3176,6 +3227,7 @@ void arts_regpool_report(FILE *out) {
   if (out != NULL)
     fprintf(out, "[REGPOOL] no arena allocator: pass-through allocation\n");
 }
+#endif
 #ifdef ARTS_DEBUG_INJECTION
 void arts_regpool_set_forced_full(uint64_t node_mask) {
   /* No placement here for the mask to exhaust. */

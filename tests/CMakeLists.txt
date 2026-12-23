@@ -132,17 +132,8 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     port_block_relocation
     regpool_basic
     regpool_node_avail
-    regpool_lazy_carve
-    regpool_ladder
     regpool_fallback_order
-    regpool_package_order
     regpool_topology_order
-    regpool_absent_nodes
-    regpool_spill_cycle
-    regpool_spill_target
-    regpool_direct_oversize
-    regpool_grow_helpers
-    regpool_decline_record
     rdzv_payload_flood
     cut_record_units
     edt_queue_seq
@@ -158,10 +149,20 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
          edt_create_remote_group_rejected)
 endif()
 
+# Read the pool's shape from its report (arts_regpool_report), which only a
+# Debug build's pool has.
+set(ARTS_REGPOOL_REPORT_TESTS regpool_lazy_carve regpool_ladder
+    regpool_package_order regpool_absent_nodes regpool_spill_cycle
+    regpool_spill_target regpool_direct_oversize regpool_grow_helpers
+    regpool_decline_record)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    list(APPEND ARTS_REFERENCE_TREE_PROGRAMS ${ARTS_REGPOOL_REPORT_TESTS})
+endif()
+
 # Driven by the pool's injected exhaustion (ARTS_REGPOOL_FORCE_FULL_NODES and
 # arts_regpool_set_forced_full), which only ARTS_DEBUG_INJECTION compiles.
 # regpool_direct_oversize compiles its full-node legs only there and runs the
-# rest in every mimalloc reference tree.
+# rest in every Debug mimalloc reference tree.
 set(ARTS_REGPOOL_INJECTION_TESTS regpool_evict_retired regpool_evict_wait
     regpool_lookup_vs_rewrite)
 if(ARTS_DEBUG_INJECTION)
@@ -2702,11 +2703,11 @@ set_tests_properties(port_block_relocation PROPERTIES
 # Programs including unit/regpool_numa_sim.h wrap sched_getcpu, syscall and
 # fopen at link time; regpool_evict_wait also wraps munmap.
 set(_regpool_sim_wrap -Wl,--wrap=sched_getcpu,--wrap=syscall,--wrap=fopen)
-set(_regpool_sim_tests regpool_basic regpool_lazy_carve
-    regpool_ladder regpool_fallback_order regpool_package_order
-    regpool_topology_order regpool_absent_nodes regpool_spill_cycle
-    regpool_spill_target regpool_direct_oversize regpool_grow_helpers
-    regpool_decline_record)
+set(_regpool_sim_tests regpool_basic regpool_fallback_order
+    regpool_topology_order)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    list(APPEND _regpool_sim_tests ${ARTS_REGPOOL_REPORT_TESTS})
+endif()
 if(ARTS_DEBUG_INJECTION)
     list(APPEND _regpool_sim_tests ${ARTS_REGPOOL_INJECTION_TESTS})
 endif()
@@ -2718,8 +2719,10 @@ if(ARTS_DEBUG_INJECTION)
 endif()
 # regpool_grow_helpers holds a grow's reservation and population calls,
 # fails one, and counts the pool's sleeps and the ranges it gives up.
-target_link_options(regpool_grow_helpers PRIVATE
-    -Wl,--wrap=madvise,--wrap=mprotect,--wrap=munmap,--wrap=pthread_cond_wait)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_link_options(regpool_grow_helpers PRIVATE
+        -Wl,--wrap=madvise,--wrap=mprotect,--wrap=munmap,--wrap=pthread_cond_wait)
+endif()
 
 # The pool tests below assert the arena/slab machinery and the confinement
 # invariant (every returned pointer resolves through arts_regpool_lookup to a
@@ -2735,53 +2738,67 @@ target_link_options(regpool_grow_helpers PRIVATE
 # and none has a SKIP.
 if(ARTS_MALLOC STREQUAL "mimalloc")
     register_pure_unit_test(regpool_basic TIMEOUT 60)
-    # Lazy carving: exactly one node carved at init, another carved by the
-    # first allocation of a thread on it.
-    register_pure_unit_test(regpool_lazy_carve TIMEOUT 60)
-    set_tests_properties(regpool_lazy_carve PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_lazy_carve")
-    # The slab ladder's exact rungs (a node's next slab is half again the
-    # largest one mapped for it, on the allocator's granule).
-    register_pure_unit_test(regpool_ladder TIMEOUT 60)
-    set_tests_properties(regpool_ladder PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_ladder")
     # The candidate order itself, against a supplied distance table.
     register_pure_unit_test(regpool_fallback_order TIMEOUT 60)
     set_tests_properties(regpool_fallback_order PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS regpool_fallback_order")
-    # A machine whose latency table ties every pair of nodes: a full node's
-    # demand goes to its own package's nodes before another package's.
-    register_pure_unit_test(regpool_package_order TIMEOUT 60)
-    set_tests_properties(regpool_package_order PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_package_order")
     # A full node's demand on a declared machine, from the topology read to
     # the pool: the two name a node by one numbering, holes included.
     register_pure_unit_test(regpool_topology_order TIMEOUT 60)
     set_tests_properties(regpool_topology_order PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS regpool_topology_order")
-    # A number below the bound that names no node is no node to the pool: it
-    # is not listed, grown or placed on.
-    register_pure_unit_test(regpool_absent_nodes TIMEOUT 60)
-    set_tests_properties(regpool_absent_nodes PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_absent_nodes")
-    # Every node full to its own grow and roomy to every other reader, so the
-    # node asked in a full node's stead finds itself full too: init and the
-    # exhaustion cascade must still grow.
-    register_pure_unit_test(regpool_spill_cycle TIMEOUT 60)
-    set_tests_properties(regpool_spill_cycle PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_spill_cycle")
-    # What serves a full node's demand, in order: other nodes' arenas, then
-    # slabs placed on other nodes (the caller's set first), then a slab the
-    # kernel places.
-    register_pure_unit_test(regpool_spill_target TIMEOUT 60)
-    set_tests_properties(regpool_spill_target PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_spill_target")
-    # Oversize requests take mappings of their own, retired at free and
-    # handed back to the same shape; where the injected exhaustion is
-    # compiled, a full node moves their placement.
-    register_pure_unit_test(regpool_direct_oversize TIMEOUT 60)
-    set_tests_properties(regpool_direct_oversize PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_direct_oversize")
+    # The tests that read the pool's shape from its report.
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        # Lazy carving: exactly one node carved at init, another carved by the
+        # first allocation of a thread on it.
+        register_pure_unit_test(regpool_lazy_carve TIMEOUT 60)
+        set_tests_properties(regpool_lazy_carve PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_lazy_carve")
+        # The slab ladder's exact rungs (a node's next slab is half again the
+        # largest one mapped for it, on the allocator's granule).
+        register_pure_unit_test(regpool_ladder TIMEOUT 60)
+        set_tests_properties(regpool_ladder PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_ladder")
+        # A machine whose latency table ties every pair of nodes: a full node's
+        # demand goes to its own package's nodes before another package's.
+        register_pure_unit_test(regpool_package_order TIMEOUT 60)
+        set_tests_properties(regpool_package_order PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_package_order")
+        # A number below the bound that names no node is no node to the pool: it
+        # is not listed, grown or placed on.
+        register_pure_unit_test(regpool_absent_nodes TIMEOUT 60)
+        set_tests_properties(regpool_absent_nodes PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_absent_nodes")
+        # Every node full to its own grow and roomy to every other reader, so the
+        # node asked in a full node's stead finds itself full too: init and the
+        # exhaustion cascade must still grow.
+        register_pure_unit_test(regpool_spill_cycle TIMEOUT 60)
+        set_tests_properties(regpool_spill_cycle PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_spill_cycle")
+        # What serves a full node's demand, in order: other nodes' arenas, then
+        # slabs placed on other nodes (the caller's set first), then a slab the
+        # kernel places.
+        register_pure_unit_test(regpool_spill_target TIMEOUT 60)
+        set_tests_properties(regpool_spill_target PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_spill_target")
+        # Oversize requests take mappings of their own, retired at free and
+        # handed back to the same shape; where the injected exhaustion is
+        # compiled, a full node moves their placement.
+        register_pure_unit_test(regpool_direct_oversize TIMEOUT 60)
+        set_tests_properties(regpool_direct_oversize PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_direct_oversize")
+        # Threads that find a grow in flight populate its slab's chunks, none
+        # sleeps while a chunk is unclaimed, a failed chunk steps the grow down,
+        # and a thread of another node does not populate a kernel-placed slab.
+        register_pure_unit_test(regpool_grow_helpers TIMEOUT 60)
+        set_tests_properties(regpool_grow_helpers PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_grow_helpers")
+        # A full node is read once per cascade: an ask waiting on the declining
+        # grow takes its reading, and memory given back clears it.
+        register_pure_unit_test(regpool_decline_record TIMEOUT 60)
+        set_tests_properties(regpool_decline_record PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS regpool_decline_record")
+    endif()
     # The tests that count the pool's cascades, spills or refused binds compile
     # its source with the counting sites recorded (unit/regpool_counted.h), so
     # they link the allocator and the fabric library directly, never the
@@ -2806,17 +2823,6 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     # moves alone, and its node's other threads and classes stay where they
     # have room.
     add_regpool_counted_test(regpool_room_per_thread)
-    # Threads that find a grow in flight populate its slab's chunks, none
-    # sleeps while a chunk is unclaimed, a failed chunk steps the grow down,
-    # and a thread of another node does not populate a kernel-placed slab.
-    register_pure_unit_test(regpool_grow_helpers TIMEOUT 60)
-    set_tests_properties(regpool_grow_helpers PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_grow_helpers")
-    # A full node is read once per cascade: an ask waiting on the declining
-    # grow takes its reading, and memory given back clears it.
-    register_pure_unit_test(regpool_decline_record TIMEOUT 60)
-    set_tests_properties(regpool_decline_record PROPERTIES
-        PASS_REGULAR_EXPRESSION "PASS regpool_decline_record")
     # The allocator serves or refuses two requests of one class alike.  It
     # links the allocator directly, with neither the pool nor the runtime.
     add_executable(regpool_request_classes unit/regpool_request_classes.c)
@@ -2867,12 +2873,12 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     # The arena path's uniform binding and slab-range guard, read against
     # the pool's own state.
     add_regpool_counted_test(regpool_fast_path)
-    set(_regpool_numa_tests regpool_basic regpool_lazy_carve
-        regpool_ladder regpool_fallback_order regpool_package_order
-        regpool_topology_order regpool_absent_nodes regpool_spill_cycle
-        regpool_spill_target regpool_direct_oversize regpool_theap_no_room
-        regpool_room_per_thread regpool_grow_helpers regpool_decline_record
+    set(_regpool_numa_tests regpool_basic regpool_fallback_order
+        regpool_topology_order regpool_theap_no_room regpool_room_per_thread
         regpool_fast_path ${_allocator_error_tests})
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        list(APPEND _regpool_numa_tests ${ARTS_REGPOOL_REPORT_TESTS})
+    endif()
     if(ARTS_DEBUG_INJECTION)
         # Eviction of retired mappings and the unplaced fallback behind it,
         # driven by the force-full override on one node and on two.

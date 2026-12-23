@@ -1698,15 +1698,17 @@ endif()
 
 # The pool's report at the rank's end, from every rank (ARTS_REGPOOL_REPORT):
 # its totals line, or the one line saying it was skipped, legal where another
-# thread held the pool's lock at the end.
-arts_test_cfg(_cfg 2n_9w_1p)
-set(_rp "\\[REGPOOL\\] (total:|report skipped: the pool lock is held)")
-arts_add_multinode_test(regpool_report_at_exit_2n_9w_1p COMMAND term_shutdown)
-arts_test_properties(regpool_report_at_exit_2n_9w_1p PROPERTIES
-    LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
-    ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_REGPOOL_REPORT=1"
-    PASS_REGULAR_EXPRESSION "${_rp}.*${_rp}")
-unset(_rp)
+# thread held the pool's lock at the end.  Only a Debug build has the report.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    arts_test_cfg(_cfg 2n_9w_1p)
+    set(_rp "\\[REGPOOL\\] (total:|report skipped: the pool lock is held)")
+    arts_add_multinode_test(regpool_report_at_exit_2n_9w_1p COMMAND term_shutdown)
+    arts_test_properties(regpool_report_at_exit_2n_9w_1p PROPERTIES
+        LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_REGPOOL_REPORT=1"
+        PASS_REGULAR_EXPRESSION "${_rp}.*${_rp}")
+    unset(_rp)
+endif()
 
 # A thread the program starts, not the runtime, ends the run: where the
 # teardown runs, it stops every runtime thread, runs whole and finds the

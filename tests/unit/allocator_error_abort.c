@@ -99,26 +99,20 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
 
 static void *g_block;
 
-static unsigned slabs(void) {
-  char *buf = NULL;
-  size_t len = 0;
-  FILE *f = open_memstream(&buf, &len);
-  if (f == NULL)
-    abort();
-  arts_regpool_report(f);
-  fclose(f);
-  unsigned v = ~0u;
-  const char *line = strstr(buf, "[REGPOOL] total: slabs=");
-  if (line == NULL ||
-      sscanf(line + strlen("[REGPOOL] total: slabs="), "%u", &v) != 1)
-    v = ~0u;
-  free(buf);
-  return v;
-}
-
+/* Allocates until its blocks have come from n slabs, over every call. */
 static void fill_until(unsigned n) {
-  for (unsigned i = 0; i < MAX_FILL && slabs() < n; i++)
-    memset(arts_regpool_alloc_aligned(FILL_BLOCK, 64), 0x11, 64);
+  static const arts_regpool_mr_t *met[3];
+  static unsigned count;
+  for (unsigned i = 0; i < MAX_FILL && count < n; i++) {
+    void *p = arts_regpool_alloc_aligned(FILL_BLOCK, 64);
+    memset(p, 0x11, 64);
+    const arts_regpool_mr_t *slab = arts_regpool_lookup(p);
+    unsigned k = 0;
+    while (k < count && met[k] != slab)
+      k++;
+    if (k == count)
+      met[count++] = slab;
+  }
 }
 
 static void on_other_thread(void *(*fn)(void *)) {

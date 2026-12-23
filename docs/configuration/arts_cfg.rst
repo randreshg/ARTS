@@ -481,10 +481,10 @@ Every step after the shutdown point is bounded by a **watchdog** inside the
 rank.  When the bound passes it prints
 ``[ARTS] shutdown watchdog: rank <r> stuck in phase <p>`` (the spawner's line
 reads ``spawner`` in place of ``rank <r>``), where the phase is one of
-``post``, ``capture``, ``regpool``, ``record``, ``oracle`` (only in a tree
-built with ``ARTS_DEBUG_TEARDOWN``), ``leak`` (only under AddressSanitizer) or
-``flush``, and ends the process: a rank whose end began from a fault raises
-the fault's signal; a rank stuck in phase ``record`` ends with its own status,
+``post``, ``capture``, ``regpool`` (only in a Debug build), ``record``,
+``oracle`` (only in a tree built with ``ARTS_DEBUG_TEARDOWN``), ``leak`` (only
+under AddressSanitizer) or ``flush``, and ends the process: a rank whose end
+began from a fault raises the fault's signal; a rank stuck in phase ``record`` ends with its own status,
 0 included, the line adds ``; the counter record is lost``, and the counter
 files are lost; any other rank ends with its status, or with 71 when that is
 0.  The bound is 10 s, or 60 s in a tree built with a sanitizer or

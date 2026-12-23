@@ -197,11 +197,21 @@ unsigned int arts_regpool_node_order(int from, int *out, unsigned int max);
  * pointer freed after it resolves to no slab, which is fatal. */
 void arts_regpool_cleanup(void);
 
+/* Whether the pool can print its shape and keeps the words only that print
+ * reads: a Debug build's diagnosis.  A Release build has neither. */
+#ifdef NDEBUG
+#define ARTS_REGPOOL_REPORTS 0
+#else
+#define ARTS_REGPOOL_REPORTS 1
+#endif
+
+#if ARTS_REGPOOL_REPORTS
 /* At the rank's end, on the thread that owns it: when ARTS_REGPOOL_REPORT was
  * set at init, the report (see arts_regpool_report) written whole to stderr
  * from one buffer, or one line saying it was skipped when another thread
  * holds the pool lock; otherwise nothing.  It waits for no lock. */
 void arts_regpool_report_at_exit(void);
+#endif
 
 /* Close every live slab registration and detach the pool from the fabric
  * (domain and endpoint references cleared): later allocations still succeed
@@ -298,6 +308,7 @@ size_t arts_regpool_parse_node_avail(FILE *f);
 void arts_regpool_set_forced_full(uint64_t node_mask);
 #endif
 
+#if ARTS_REGPOOL_REPORTS
 /* Print the pool's shape to `out`: per node its carve state, arena count,
  * mapped MiB (of the arena slabs placed on it), grow count (of the slabs grown
  * for it, wherever they landed), the milliseconds its grows spent mapping, the
@@ -320,6 +331,7 @@ void arts_regpool_set_forced_full(uint64_t node_mask);
  * environment (arts_regpool_report_at_exit), and before the fatal error of an
  * allocation the pool could not satisfy. */
 void arts_regpool_report(FILE *out);
+#endif
 
 #ifdef __cplusplus
 }
