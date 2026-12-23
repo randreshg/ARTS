@@ -9,6 +9,11 @@
  *                          path (NUM_POOL_CASCADE's events);
  *   pool_spills(node)      those among them another node's arena served
  *                          (NUM_POOL_SPILL's);
+ *   pool_node_fulls()      grows that read a node with no room for a slab
+ *                          (NUM_POOL_NODE_FULL's events);
+ *   pool_mapped(),
+ *   pool_mapped_outside()  the bytes BYTES_POOL_MAPPED and
+ *                          BYTES_POOL_MAPPED_OUTSIDE hold;
  *   pool_refused_binds()   binds that found an arena with no room for the
  *                          thread's part of its heap.
  * pool_counts_reset() sets all to 0.
@@ -48,6 +53,9 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
 static _Atomic(unsigned) g_pool_cascades[POOL_COUNTED_NODES];
 static _Atomic(unsigned) g_pool_spills[POOL_COUNTED_NODES];
 static _Atomic(unsigned) g_pool_refused_binds;
+static _Atomic(unsigned) g_pool_node_fulls;
+static _Atomic(uint64_t) g_pool_mapped;
+static _Atomic(uint64_t) g_pool_mapped_outside;
 
 /* Both sites have the asking thread's node in scope. */
 #undef INCREMENT_NUM_POOL_CASCADE_BY
@@ -56,6 +64,21 @@ static _Atomic(unsigned) g_pool_refused_binds;
 #undef INCREMENT_NUM_POOL_SPILL_BY
 #define INCREMENT_NUM_POOL_SPILL_BY(v)                                         \
   atomic_fetch_add_explicit(&g_pool_spills[node], (v), memory_order_relaxed)
+#undef INCREMENT_NUM_POOL_NODE_FULL_BY
+#define INCREMENT_NUM_POOL_NODE_FULL_BY(v)                                     \
+  atomic_fetch_add_explicit(&g_pool_node_fulls, (v), memory_order_relaxed)
+#undef INCREMENT_BYTES_POOL_MAPPED_BY
+#define INCREMENT_BYTES_POOL_MAPPED_BY(v)                                      \
+  atomic_fetch_add_explicit(&g_pool_mapped, (v), memory_order_relaxed)
+#undef DECREMENT_BYTES_POOL_MAPPED_BY
+#define DECREMENT_BYTES_POOL_MAPPED_BY(v)                                      \
+  atomic_fetch_sub_explicit(&g_pool_mapped, (v), memory_order_relaxed)
+#undef INCREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY
+#define INCREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY(v)                              \
+  atomic_fetch_add_explicit(&g_pool_mapped_outside, (v), memory_order_relaxed)
+#undef DECREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY
+#define DECREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY(v)                              \
+  atomic_fetch_sub_explicit(&g_pool_mapped_outside, (v), memory_order_relaxed)
 
 /* A bind makes the thread's part of the heap inside its window, which reads
  * other than open afterwards when the arena had no room. */
@@ -78,12 +101,24 @@ static inline unsigned pool_spills(int node) {
 static inline unsigned pool_refused_binds(void) {
   return atomic_load_explicit(&g_pool_refused_binds, memory_order_relaxed);
 }
+static inline unsigned pool_node_fulls(void) {
+  return atomic_load_explicit(&g_pool_node_fulls, memory_order_relaxed);
+}
+static inline uint64_t pool_mapped(void) {
+  return atomic_load_explicit(&g_pool_mapped, memory_order_relaxed);
+}
+static inline uint64_t pool_mapped_outside(void) {
+  return atomic_load_explicit(&g_pool_mapped_outside, memory_order_relaxed);
+}
 static inline void pool_counts_reset(void) {
   for (int n = 0; n < POOL_COUNTED_NODES; n++) {
     atomic_store_explicit(&g_pool_cascades[n], 0, memory_order_relaxed);
     atomic_store_explicit(&g_pool_spills[n], 0, memory_order_relaxed);
   }
   atomic_store_explicit(&g_pool_refused_binds, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_pool_node_fulls, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_pool_mapped, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_pool_mapped_outside, 0, memory_order_relaxed);
 }
 
 #endif /* ARTS_TESTS_REGPOOL_COUNTED_H */

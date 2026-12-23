@@ -568,12 +568,13 @@ Memory — Bytes
 Memory — Registered Pool
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-How often the pool that holds the data-block payloads and the transport's
-buffers served a request outside its fast path.  Both are counted on the
-allocating thread and are 0 in an ``ARTS_MALLOC=system`` build.  What the pool
-has mapped is in neither: ``/proc/<pid>/numa_maps`` shows it from outside the
-process, per NUMA node, and a Debug build prints it at the rank's end
-(``ARTS_REGPOOL_REPORT``, below).
+The pool that holds the data-block payloads and the transport's buffers: how
+often it served a request outside its fast path, and what it has mapped.  Each
+is counted on the thread that does it, on no path a request the thread's arena
+serves takes, and is 0 in an ``ARTS_MALLOC=system`` build.  They name no NUMA
+node: ``/proc/<pid>/numa_maps`` shows from outside the process on which node its
+pages are, and a Debug build prints at the rank's end what the pool asked for
+on each node (``ARTS_REGPOOL_REPORT``, below).
 
 .. list-table::
    :header-rows: 1
@@ -591,6 +592,29 @@ process, per NUMA node, and a Debug build prints it at the rank's end
        thread's later requests of that size draw from the same arena on the
        fast path and are not counted, so this counts moves, not remote
        allocations.
+   * - ``NUM_POOL_NODE_FULL``
+     - Times the pool, growing, found a NUMA node with no room for a slab:
+       one for each reading of a node that says so, whichever node's
+       threads asked.  A request that waited for such a reading and took its
+       answer adds nothing.  The pool's "no room" warning is latched: one
+       line a rank when a node's own threads first find it full, and no more
+       until a slab has landed there again.  This counter is not, so it is at
+       least the number of those lines, and 0 when there is none to print
+       and no other node was found full either.
+   * - ``BYTES_POOL_MAPPED``
+     - Bytes the pool has mapped: its slabs and the mapping of its own that
+       an oversize request takes.  A freed oversize mapping stays mapped for
+       the next request of its shape, and is taken out when the pool unmaps
+       it to make room; a slab is never unmapped.  The thread that maps adds
+       and the one that unmaps takes out, so read it as a node ``SUM``.
+   * - ``BYTES_POOL_MAPPED_OUTSIDE``
+     - Those of them the pool asked for on a NUMA node outside the rank's own
+       set (the nodes of the CPUs its threads are bound to), or left to the
+       kernel to place.  It counts what the pool asked for, not where the
+       kernel put the pages: a placement is a preference, and the kernel may
+       put a part of a slab on another node with no refusal, no warning and
+       nothing counted here.  Where the pages lie is read from
+       ``/proc/<pid>/numa_maps``.
 
 Network — Bytes
 ~~~~~~~~~~~~~~~

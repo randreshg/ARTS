@@ -1,0 +1,38 @@
+name: memory
+description: what a rank's memory holds at its end - the control structures, the
+  payloads of its own blocks and of copies, and what the registered pool has
+  mapped for them, with how often it left the thread's NUMA node
+capture_interval: 250
+counters:
+  BYTES_MEMORY_FOOTPRINT:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  BYTES_DB_HELD_HOME:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  BYTES_DB_HELD_COPY:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  BYTES_POOL_MAPPED:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  BYTES_POOL_MAPPED_OUTSIDE:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  NUM_POOL_NODE_FULL:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  NUM_POOL_CASCADE:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  NUM_POOL_SPILL:
+    mode: ONCE
+    level: NODE
+    reduce: SUM

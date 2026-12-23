@@ -267,6 +267,7 @@ typedef struct regpool_slab_s {
    * slot is only ever rewritten as a direct one.  That is what lets the arena
    * sweep read them after the state check alone. */
   bool is_direct;         /* true = oversize single-allocation direct slab   */
+  bool outside;           /* counted in BYTES_POOL_MAPPED_OUTSIDE            */
   mi_arena_id_t arena;    /* backing arena (arena slabs only; NULL if direct) */
   int owner;              /* node whose grow made this arena slab — its
                            * placement, or the node it was made for when the
@@ -1131,6 +1132,25 @@ static bool regpool_map_slab(int node, uint64_t set, size_t len, size_t align,
   return true;
 }
 
+/* The pool mapped the range of `s`, or gave it back: added and taken out by
+ * the thread that does it, so the rank's value is the sum of its threads'.  A
+ * range counts as outside when the pool asked for a node outside the rank's
+ * set or left the choice to the kernel, wherever its pages then are; a spread
+ * one was asked for on nodes of the set.  A retired
+ * range is still mapped, and so is one whose registration did not close. */
+static void regpool_count_mapped(regpool_slab_t *s, bool interleaved) {
+  s->outside = !interleaved && !regpool_node_in_set(s->mr.numa_node);
+  INCREMENT_BYTES_POOL_MAPPED_BY(s->mr.len);
+  if (s->outside)
+    INCREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY(s->mr.len);
+}
+static void regpool_count_unmapped(size_t len, bool outside) {
+  DECREMENT_BYTES_POOL_MAPPED_BY(len);
+  if (outside)
+    DECREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY(len);
+  (void)len;
+}
+
 /* Write an entry's per-mapping fields and publish it live.  Caller holds
  * g_lock and the slot must be unreachable to readers — either past the
  * published count, or REGPOOL_SLOT_FREE.  A range the entry word cannot name
@@ -1249,6 +1269,7 @@ static size_t regpool_evict_retired_locked(size_t need) {
      * released, the range forgotten and left to the process exit. */
     if (regpool_mr_close(s->mr.mr)) {
       munmap(s->mr.base, s->mr.len);
+      regpool_count_unmapped(s->mr.len, s->outside);
       freed += s->mr.len;
     }
     atomic_store_explicit(&g_slab_word[i], 0, memory_order_release);
@@ -1280,6 +1301,7 @@ static size_t regpool_evict_retired(size_t need) {
     void *base = s->mr.base;
     size_t len = s->mr.len;
     struct fid_mr *mr = s->mr.mr;
+    bool outside = s->outside;
     atomic_store_explicit(&g_slab_word[i], 0, memory_order_release);
     g_evicting++;
     pthread_mutex_unlock(&g_lock);
@@ -1288,6 +1310,7 @@ static size_t regpool_evict_retired(size_t need) {
     bool gave = regpool_mr_close(mr);
     if (gave) {
       munmap(base, len);
+      regpool_count_unmapped(len, outside);
       freed += len;
     }
     pthread_mutex_lock(&g_lock);
@@ -1533,14 +1556,16 @@ static void regpool_grow_end(int node, regpool_grow_outcome_t outcome,
     (void)regpool_mr_close(mr);
   } else {
     if (mapped) {
-      if (regpool_append(base, len, mr, rkey, g->placed,
-                         /*interleaved=*/false, false, arena, node,
-                         regpool_arena_align()) == NULL) {
+      regpool_slab_t *s =
+          regpool_append(base, len, mr, rkey, g->placed, /*interleaved=*/false,
+                         false, arena, node, regpool_arena_align());
+      if (s == NULL) {
         (void)regpool_mr_close(mr);
         /* Arena metadata now references this range; the OS reclaims it at
          * exit. */
         mapped = false;
       } else {
+        regpool_count_mapped(s, /*interleaved=*/false);
         if (len > g_node_last_slab[node])
           g_node_last_slab[node] = len;
 #if ARTS_REGPOOL_REPORTS
@@ -1869,6 +1894,8 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
       want = regpool_step_down(want, floor_bytes);
     fits_node = want <= usable;
   }
+  if (!fits_node)
+    INCREMENT_NUM_POOL_NODE_FULL_BY(1);
 
   bool unplaced = !fits_node && mode == REGPOOL_GROW_LAST &&
                   (mach_avail == SIZE_MAX || mach_avail >= floor_bytes);
@@ -2156,6 +2183,8 @@ static void *regpool_alloc_direct(size_t size, size_t align, int node) {
     s = regpool_publish_direct_locked(base, len, mr, rkey, used_node,
                                       interleaved, a);
   }
+  if (s != NULL)
+    regpool_count_mapped(s, interleaved);
   pthread_mutex_unlock(&g_lock);
   if (s == NULL) {
     if (regpool_mr_close(mr)) {
@@ -2964,8 +2993,10 @@ void arts_regpool_cleanup(void) {
      * exposes no public arena-unload, so unmapping one out from under it would
      * dangle its metadata.  The OS reclaims those ranges at process exit — the
      * pool's lifetime is the process lifetime. */
-    if (s->is_direct && closed)
+    if (s->is_direct && closed) {
       munmap(s->mr.base, s->mr.len);
+      regpool_count_unmapped(s->mr.len, s->outside);
+    }
     atomic_store_explicit(&g_slab_word[i], 0, memory_order_release);
   }
   atomic_store_explicit(&g_slab_count, 0, memory_order_release);

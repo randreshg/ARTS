@@ -2823,6 +2823,11 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     # moves alone, and its node's other threads and classes stay where they
     # have room.
     add_regpool_counted_test(regpool_room_per_thread)
+    # The bytes the pool has mapped, those outside the rank's node set, and the
+    # times a node was full, which are the pool's "no room" warnings: compiled
+    # in at every level a tree may have.
+    add_regpool_counted_test(regpool_mapped_bytes)
+    set_test_log_level(regpool_mapped_bytes 1)
     # The allocator serves or refuses two requests of one class alike.  It
     # links the allocator directly, with neither the pool nor the runtime.
     add_executable(regpool_request_classes unit/regpool_request_classes.c)
@@ -2875,6 +2880,7 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     add_regpool_counted_test(regpool_fast_path)
     set(_regpool_numa_tests regpool_basic regpool_fallback_order
         regpool_topology_order regpool_theap_no_room regpool_room_per_thread
+        regpool_mapped_bytes
         regpool_fast_path ${_allocator_error_tests})
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         list(APPEND _regpool_numa_tests ${ARTS_REGPOOL_REPORT_TESTS})

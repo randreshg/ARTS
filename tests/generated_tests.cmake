@@ -1696,6 +1696,24 @@ if(ARTS_DEBUG_SANITIZER STREQUAL "ADDRESS" AND ARTS_MALLOC STREQUAL "system")
         PASS_REGULAR_EXPRESSION "PASS lsan_check_runs")
 endif()
 
+# What the pool mapped is in the rank's record: a run that asks for no payload
+# holds the one slab its main thread mapped before the threads' rows existed.
+arts_counters_captured(_c BYTES_POOL_MAPPED)
+if(_c AND ARTS_TEST_REFERENCE_TREE AND ARTS_MALLOC STREQUAL "mimalloc")
+    arts_test_cfg(_cfg 1n_20w)
+    file(STRINGS "${_cfg}" _slab REGEX "^regpool_slab_mb=")
+    string(REGEX REPLACE "^regpool_slab_mb=" "" _slab "${_slab}")
+    math(EXPR _slab "${_slab} * 1048576")
+    arts_add_test(pool_mapped_record RECORDS 1
+        RECORD_CHECK record_values.cmake 0:BYTES_POOL_MAPPED=${_slab}
+        COMMAND term_shutdown)
+    arts_test_properties(pool_mapped_record PROPERTIES
+        LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+    unset(_slab)
+endif()
+unset(_c)
+
 # The pool's report at the rank's end, from every rank (ARTS_REGPOOL_REPORT):
 # its totals line, or the one line saying it was skipped, legal where another
 # thread held the pool's lock at the end.  Only a Debug build has the report.

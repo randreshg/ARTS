@@ -136,6 +136,13 @@ extern "C" {
    * memory served because the thread's own node could not grow. */            \
   X(NUM_POOL_CASCADE)                                                          \
   X(NUM_POOL_SPILL)                                                            \
+  /* Num: grows of the pool that read a node with no room for a slab.  Bytes:  \
+   * what the pool has mapped, added by the thread that maps and taken out by  \
+   * the one that unmaps, and the part of it asked for outside the rank's own  \
+   * node set. */                                                              \
+  X(NUM_POOL_NODE_FULL)                                                        \
+  X(BYTES_POOL_MAPPED)                                                         \
+  X(BYTES_POOL_MAPPED_OUTSIDE)                                                 \
   /* Bytes: network — two-sided messages and one-sided payloads together */    \
   X(BYTES_REMOTE_SENT)                                                         \
   X(BYTES_REMOTE_RECEIVED)                                                     \

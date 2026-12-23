@@ -230,6 +230,21 @@ counters:
     unit: count
     help: 'The allocations NUM_POOL_CASCADE counts that another NUMA node''s memory served because the thread''s own node could not grow; later requests served there on the fast path are not counted'
 
+  NUM_POOL_NODE_FULL:
+    group: 'Memory'
+    unit: count
+    help: 'Times the registered pool, growing, found a NUMA node with no room for a slab; not latched, as the pool''s "no room" warning is, which prints once a node until a slab lands there again'
+
+  BYTES_POOL_MAPPED:
+    group: 'Memory'
+    unit: bytes
+    help: 'Bytes the registered pool has mapped, freed oversize mappings it keeps for reuse included; a thread''s value wraps when it unmaps what another mapped, so read it as a node SUM'
+
+  BYTES_POOL_MAPPED_OUTSIDE:
+    group: 'Memory'
+    unit: bytes
+    help: 'The bytes BYTES_POOL_MAPPED counts that the pool asked for on a NUMA node outside the rank''s own set, or left to the kernel to place; where the pages lie is read from numa_maps; read it as a node SUM'
+
   BYTES_REMOTE_SENT:
     group: 'Network bytes'
     unit: bytes
