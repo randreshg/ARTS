@@ -288,7 +288,7 @@ static void run_round(const uint64_t *paramv) {
             (unsigned int)((unsigned)d + r + (unsigned)(w / WRITER_RUN(d))) %
             nranks;
         arts_guid_t we =
-            arts_edt_create(writer_edt, 2, pv, 1,
+            arts_edt_create(writer_edt, 2, pv, 1, NULL,
                             &(arts_edt_hint_t){.rank = wr, .group = group});
         arts_add_dependence(dbs[d], we, 0, DB_MODE_RW);
         w++;
@@ -300,7 +300,7 @@ static void run_round(const uint64_t *paramv) {
         unsigned int rr =
             (unsigned int)((unsigned)d + (r / 2u) + (unsigned)(k % 2)) % nranks;
         arts_guid_t re =
-            arts_edt_create(reader_edt, 2, pv, 1,
+            arts_edt_create(reader_edt, 2, pv, 1, NULL,
                             &(arts_edt_hint_t){.rank = rr, .group = group});
         arts_add_dependence(dbs[d], re, 0, DB_MODE_RO);
         k++;
@@ -313,7 +313,7 @@ static void run_round(const uint64_t *paramv) {
   for (int d = 0; d < N_DBS; d++) {
     next[1 + d] = (uint64_t)dbs[d];
   }
-  arts_guid_t n = arts_edt_create(round_edt, 1 + N_DBS, next, 1,
+  arts_guid_t n = arts_edt_create(round_edt, 1 + N_DBS, next, 1, NULL,
                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -353,7 +353,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(db);
     pv[1 + d] = (uint64_t)db;
   }
-  arts_guid_t first = arts_edt_create(round_edt, 1 + N_DBS, pv, 1,
+  arts_guid_t first = arts_edt_create(round_edt, 1 + N_DBS, pv, 1, NULL,
                                       &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_SCALAR);
 }
@@ -375,7 +375,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t started = arts_event_create(&sh);
   uint64_t sp = (uint64_t)started;
   (void)arts_edt_create(
-      setup_edt, 1, &sp, 0,
+      setup_edt, 1, &sp, 0, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = started});
 }
 

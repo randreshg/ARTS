@@ -174,12 +174,12 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   switch (idx % SHAPES) {
   case SHAPE_DESTROY: {
     uint64_t name = (uint64_t)db;
-    arts_edt_create(destroyer_edt, 1, &name, 0,
+    arts_edt_create(destroyer_edt, 1, &name, 0, NULL,
                     &(arts_edt_hint_t){.rank = there});
     break;
   }
   case SHAPE_READ: {
-    arts_guid_t r = arts_edt_create(reader_edt, S_COUNT, pv, 1,
+    arts_guid_t r = arts_edt_create(reader_edt, S_COUNT, pv, 1, NULL,
                                     &(arts_edt_hint_t){.rank = there});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
     break;
@@ -187,11 +187,11 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   default: {
     arts_guid_t done = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
     arts_guid_t w = arts_edt_create(
-        writer_edt, S_COUNT, pv, 1,
+        writer_edt, S_COUNT, pv, 1, NULL,
         &(arts_edt_hint_t){.rank = self, .completion_event = done});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
     pv[S_SET] = 1u;
-    arts_guid_t r = arts_edt_create(reader_edt, S_COUNT, pv, 2,
+    arts_guid_t r = arts_edt_create(reader_edt, S_COUNT, pv, 2, NULL,
                                     &(arts_edt_hint_t){.rank = there});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
     arts_add_dependence(done, r, 1, DB_MODE_SCALAR);
@@ -219,13 +219,13 @@ static void open_round(uint64_t round) {
   arts_guid_t group = arts_event_create(&gh);
   for (uint64_t i = 0; i < PER_ROUND; i++) {
     uint64_t pv[2] = {round, i};
-    arts_edt_create(creator_edt, 2, pv, 0,
-                    &(arts_edt_hint_t){.rank = away_rank(i, nranks),
-                                       .group = group});
+    arts_edt_create(
+        creator_edt, 2, pv, 0, NULL,
+        &(arts_edt_hint_t){.rank = away_rank(i, nranks), .group = group});
   }
   uint64_t next = round + 1u;
-  arts_guid_t n =
-      arts_edt_create(round_edt, 1, &next, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t n = arts_edt_create(round_edt, 1, &next, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

@@ -18,17 +18,17 @@ counters:
   TIME_EDT_CREATE:
     group: 'EDT time'
     unit: ns
-    help: 'Wall time of arts_edt_create on the creating thread: placement, allocation, GUID, task-group join, and the ship to a remote home or the local install (readying the EDT and starting its DB acquires when its dependences are already met)'
+    help: 'Wall time of arts_edt_create on the creating thread: placement, allocation, GUID, task-group join, the dependences its depv gives, and the ship to a remote home or the local install (readying the EDT and starting its DB acquires when the creation leaves no slot open)'
 
   TIME_EDT_SIGNAL:
     group: 'EDT time'
     unit: ns
-    help: 'Wall time of arts_edt_satisfy_slot on the satisfying thread, including readying the EDT and starting its DB acquires when the satisfy is its last; a satisfy of a remote EDT is only the send; a satisfy that runs inside another on its thread is in the outer one''s time and not counted again'
+    help: 'Wall time of the satisfactions NUM_EDT_SIGNAL counts, on the satisfying thread, including readying the EDT and starting its DB acquires when the satisfy is its last; a satisfy of a remote EDT is only the send; a satisfy that runs inside another on its thread is in the outer one''s time and not counted again'
 
   TIME_EDT_READY:
     group: 'EDT time'
     unit: ns
-    help: 'A thread''s time making EDTs runnable: from an EDT''s last satisfy, or the create of an EDT with no slot, until the EDT is queued or its walk stops at something it has to wait for. Thread time, not a latency: the wait is not in it (TIME_DB_ACQUIRE_LOCAL and TIME_DB_ACQUIRE_REMOTE time the acquisitions), and the rest of the walk, resumed by whichever thread completes the awaited acquisition, is in it only where that thread is in a walk of its own. A walk begun beneath another on the same thread is in the outer one, once. When the last satisfy or the create is made on this rank the time is also inside TIME_EDT_SIGNAL or TIME_EDT_CREATE'
+    help: 'A thread''s time making EDTs runnable: from an EDT''s last satisfy, or the create of an EDT that leaves no slot open, until the EDT is queued or its walk stops at something it has to wait for. Thread time, not a latency: the wait is not in it (TIME_DB_ACQUIRE_LOCAL and TIME_DB_ACQUIRE_REMOTE time the acquisitions), and the rest of the walk, resumed by whichever thread completes the awaited acquisition, is in it only where that thread is in a walk of its own. A walk begun beneath another on the same thread is in the outer one, once. When the last satisfy or the create is made on this rank and takes effect in its call, the time is also inside TIME_EDT_SIGNAL or TIME_EDT_CREATE; one that waited behind its EDT''s open release takes effect at its turn and is not in that call''s time'
 
   TIME_EDT_SORT:
     group: 'EDT time'
@@ -53,7 +53,7 @@ counters:
   NUM_EDT_SIGNAL:
     group: 'EDT counts'
     unit: count
-    help: 'EDT dependence-slot satisfactions (arts_edt_satisfy_slot calls), counted on the rank that issues them'
+    help: 'EDT dependence-slot satisfactions (arts_edt_satisfy_slot calls, an event''s delivery to an EDT and arts_add_dependence of a value included), counted on the rank that issues them; a slot the EDT''s own creation satisfies is no such call'
 
   NUM_EDT_SIGNAL_NULL_GUID:
     group: 'EDT counts'

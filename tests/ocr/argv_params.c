@@ -303,7 +303,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t unpacked = arts_event_create(&gh);
   arts_guid_t done =
-      arts_edt_create(done_edt, 0, NULL, 1, &ARTS_EDT_HINT_DEFAULTS);
+      arts_edt_create(done_edt, 0, NULL, 1, NULL, &ARTS_EDT_HINT_DEFAULTS);
   arts_add_dependence(unpacked, done, 0, DB_MODE_SCALAR);
 
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
@@ -317,7 +317,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     check_unpacks(&lists[k], k, block, lists[k].paramc);
     arts_guid_t edt =
-        arts_edt_create(unpack_edt, lists[k].paramc, block, 1, &h);
+        arts_edt_create(unpack_edt, lists[k].paramc, block, 1, NULL, &h);
     arts_edt_satisfy_slot(edt, 0, (arts_guid_t)k, DB_MODE_SCALAR);
     free(block);
   }

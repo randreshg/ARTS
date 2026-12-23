@@ -164,7 +164,7 @@ void multiply_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t args[] = {tile_size, to_signal, k, c_tile_guid};
   arts_hint_t hint_0 = {arts_get_current_node(), 0};
   arts_guid_t mul_gpu_guid =
-      arts_edt_create(mm_kernel_cpu, 4, args, 3, &hint_0);
+      arts_edt_create(mm_kernel_cpu, 4, args, 3, NULL, &hint_0);
   arts_signal_edt(mul_gpu_guid, 0, a_tile_guid, DB_MODE_RW);
   arts_signal_edt(mul_gpu_guid, 1, b_tile_guid, DB_MODE_RW);
   arts_signal_edt(mul_gpu_guid, 2, c_tile_guid, DB_MODE_RW);
@@ -329,13 +329,13 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       uint64_t sum_args[] = {done_guid, i, j};
       arts_hint_t hint_1 = {node_id, 0};
       arts_guid_t sum_guid =
-          arts_edt_create(sum_mm, 3, sum_args, num_blocks, &hint_1);
+          arts_edt_create(sum_mm, 3, sum_args, num_blocks, NULL, &hint_1);
 #endif
       for (unsigned int k = 0; k < num_blocks; k++) {
         uint64_t args[] = {(uint64_t)sum_guid, i, j, k};
         arts_hint_t hint_2 = {node_id, 0};
         arts_guid_t mul_guid =
-            arts_edt_create(multiply_mm, 4, args, 2, &hint_2);
+            arts_edt_create(multiply_mm, 4, args, 2, NULL, &hint_2);
         arts_signal_edt(mul_guid, 0, a_mat_guid, DB_MODE_RW);
         arts_signal_edt(mul_guid, 1, b_mat_guid, DB_MODE_RW);
       }

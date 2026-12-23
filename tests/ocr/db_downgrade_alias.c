@@ -124,28 +124,29 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(db);
 
   uint64_t fparam = (uint64_t)db;
-  arts_guid_t fin = arts_edt_create(finale_edt, 1, &fparam, 1,
+  arts_guid_t fin = arts_edt_create(finale_edt, 1, &fparam, 1, NULL,
                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
 
   /* Both completions gate the writer, so its writes race neither read. */
   arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(2);
   arts_guid_t done = arts_event_create(&ch);
-  arts_guid_t w = arts_edt_create(
-      writer_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = dr, .group = group});
+  arts_guid_t w =
+      arts_edt_create(writer_edt, 0, NULL, 2, NULL,
+                      &(arts_edt_hint_t){.rank = dr, .group = group});
   arts_add_dependence(done, w, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, w, 1, DB_MODE_RW);
 
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t wake = arts_event_create(&eh);
   arts_guid_t r = arts_edt_create(
-      reader_edt, 0, NULL, 1,
+      reader_edt, 0, NULL, 1, NULL,
       &(arts_edt_hint_t){.rank = 0u, .group = group, .completion_event = done});
   arts_add_dependence(wake, r, 0, DB_MODE_RO);
 
   uint64_t dparam = (uint64_t)wake;
   arts_guid_t d = arts_edt_create(
-      downgrader_edt, 1, &dparam, 3,
+      downgrader_edt, 1, &dparam, 3, NULL,
       &(arts_edt_hint_t){.rank = dr, .group = group, .completion_event = done});
   arts_add_dependence(db, d, 0, DB_MODE_RW);
   arts_add_dependence(db, d, 1, DB_MODE_RW);

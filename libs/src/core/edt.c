@@ -194,6 +194,78 @@ static inline void edt_count_depth(uint32_t depth) {
   RAISE_NUM_EDT_MAX_DEPTH_TO(depth);
 }
 
+/* Hold a satisfy back until the running EDT `self`, a GPU wrapper, has drained
+ * its device invalidations: on the wrapper's own slot, which replays it
+ * then. */
+static void edt_hold_satisfy(const struct arts_edt_s *self,
+                             arts_guid_t edt_guid, uint32_t slot,
+                             arts_guid_t data_guid,
+                             arts_db_access_mode_t mode) {
+  struct arts_ooo_args_edt_satisfy_s a = {
+      .edt_guid = edt_guid, .data_guid = data_guid, .slot = slot, .mode = mode};
+  arts_ooo_push_guid(self->guid, OOO_EDT_SATISFY_SLOT, &a, sizeof(a));
+}
+
+/* Does an entry of a creation's depv give its slot?  In DB_MODE_NULL it does
+ * not; in any other mode it is a satisfaction, and held to one's modes. */
+static bool edt_dep_given(arts_guid_t edt, uint32_t slot, arts_guid_t word,
+                          arts_db_access_mode_t mode) {
+  if (arts_db_mode_satisfies(mode)) {
+    return true;
+  }
+  if (mode != DB_MODE_NULL) {
+    arts_edt_refuse_mode("arts_edt_create", edt, slot, word, mode);
+  }
+  return false;
+}
+
+/* The one read of a creation's `depv`, made while the EDT is still the
+ * create's alone: each given word goes into the EDT's own slot, as a satisfy
+ * would write it, whatever its bits.  A slot not given stays zero, which is a
+ * slot that holds nothing, and is what a later satisfaction is written over.
+ * Returns the slots left open. */
+static ARTS_ATTRIBUTE(__noinline__) uint32_t
+    edt_take_depv(struct arts_edt_s *edt, const arts_edt_dep_t *depv) {
+  const uint32_t depc = edt->depc;
+  arts_edt_dep_t *dep = (arts_edt_dep_t *)arts_get_depv(edt);
+  uint32_t owed = depc;
+  for (uint32_t i = 0; i < depc; i++) {
+    const arts_edt_dep_t given = {.guid = depv[i].guid, .mode = depv[i].mode};
+    if (edt_dep_given(edt->guid, i, given.guid, given.mode)) {
+      dep[i] = given;
+      owed--;
+    }
+  }
+  return owed;
+}
+
+/* An EDT's size is the PROGRAM's choice.  One for another rank travels in one
+ * control message, which bounds it; one for this rank is held to what 32 bits
+ * count.  An EDT past its bound ends the run before anything is allocated. */
+#define EDT_MESSAGE_SPACE_MAX                                                  \
+  (ARTS_NET_MSG_MAX - sizeof(struct arts_msg_object_blob_packet_s))
+static_assert(ARTS_NET_MSG_MAX <= UINT32_MAX,
+              "a message's bound is the smaller of the two");
+static ARTS_ATTRIBUTE(__noinline__)
+    ARTS_ATTRIBUTE(__cold__) void edt_judge_size(unsigned int rank,
+                                                 arts_guid_t guid,
+                                                 uint32_t paramc, uint32_t depc,
+                                                 size_t edt_space) {
+  if (rank != arts_global_rank_id) {
+    ARTS_ERROR(
+        "EDT[Guid:%lu] paramc=%u depc=%u serializes to %llu bytes, "
+        "over the %llu-byte control-message bound",
+        guid, paramc, depc,
+        (unsigned long long)(sizeof(struct arts_msg_object_blob_packet_s) +
+                             edt_space),
+        (unsigned long long)ARTS_NET_MSG_MAX);
+  } else if (edt_space > UINT32_MAX) {
+    ARTS_ERROR("EDT[Guid:%lu] paramc=%u depc=%u takes %llu bytes, over the "
+               "%u-byte bound of an EDT",
+               guid, paramc, depc, (unsigned long long)edt_space, UINT32_MAX);
+  }
+}
+
 /*
  * arts_edt_create_core — build an EDT (header + paramv + depv), assign its
  * GUID, copy its parameters and join its group, then hand it to its
@@ -202,29 +274,21 @@ static inline void edt_count_depth(uint32_t depth) {
  * installs it (or parks it behind a live occupant of the GUID).  The hand-off
  * is a synchronizing operation of the creating EDT on the new GUID; the rest,
  * the group's join INCR included, runs at the call.
+ *
+ * `depv`, when given, holds an entry a slot and is read once, here, before the
+ * hand-off (edt_take_depv): the hand-off is where the EDT can first run, and
+ * the array may lie in a block the EDT writes.  A given word is written into
+ * the object's depv and left out of depc_needed while the object is still the
+ * create's alone, so it reaches the home with the object (its image, on another
+ * rank) and no satisfy names the EDT for it.
  */
 bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
                           arts_guid_t *guid, unsigned int rank,
-                          unsigned int edt_space, arts_edt_t func_ptr,
+                          size_t edt_space, arts_edt_t func_ptr,
                           uint32_t paramc, const uint64_t *paramv,
-                          uint32_t depc, arts_guid_t hint_group,
+                          uint32_t depc, const arts_edt_dep_t *depv,
+                          arts_guid_t hint_group,
                           arts_guid_t hint_completion_event, uint32_t flags) {
-  if (!edt) {
-    edt = (struct arts_edt_s *)arts_calloc_aligned(1, edt_space,
-                                                 ARTS_CACHE_LINE_SIZE);
-  }
-  if (!edt) {
-    ARTS_ERROR("EDT allocation failed (size=%u)", edt_space);
-  }
-
-  /* lifecycle/deleter handled by the route_table cb (deleter-by-kind) on
-   * install.  The only per-object shared field is self_cb (a non-owning alias
-   * to that cb): zero-initialised here (calloc / left NULL on a caller-provided
-   * buffer) and armed by the create body from its install handle.  The kind
-   * is the EDT's, which the create body passes to the install; total size from
-   * arts_edt_total_size(paramc/depc) — no per-object header stores them. */
-  (void)edt_space;
-
   if (*guid != NULL_GUID && arts_guid_get_kind(*guid) != guid_kind) {
     ARTS_ERROR("arts_edt_create: GUID %lu cannot name an EDT: its kind is %u, "
                "and an EDT is created under an EDT GUID or NULL_GUID",
@@ -234,6 +298,25 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   if (minted) {
     *guid = arts_guid_create_for_rank(rank, guid_kind);
   }
+
+  if (edt_space > EDT_MESSAGE_SPACE_MAX) {
+    edt_judge_size(rank, *guid, paramc, depc, edt_space);
+  }
+
+  if (!edt) {
+    edt = (struct arts_edt_s *)arts_calloc_aligned(1, edt_space,
+                                                 ARTS_CACHE_LINE_SIZE);
+  }
+  if (!edt) {
+    ARTS_ERROR("EDT allocation failed (size=%zu)", edt_space);
+  }
+
+  /* lifecycle/deleter handled by the route_table cb (deleter-by-kind) on
+   * install.  The only per-object shared field is self_cb (a non-owning alias
+   * to that cb): zero-initialised here (calloc / left NULL on a caller-provided
+   * buffer) and armed by the create body from its install handle.  The kind
+   * is the EDT's, which the create body passes to the install; total size from
+   * arts_edt_total_size(paramc/depc) — no per-object header stores them. */
   edt->guid = *guid;
 
   const struct arts_edt_s *creator = arts_current_edt;
@@ -248,7 +331,11 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   edt->func_ptr = func_ptr;
   edt->depc = depc;
   edt->paramc = paramc;
-  atomic_store_explicit(&edt->depc_needed, depc, memory_order_relaxed);
+  uint32_t owed = depc;
+  if (depv != NULL) {
+    owed = edt_take_depv(edt, depv);
+  }
+  atomic_store_explicit(&edt->depc_needed, owed, memory_order_relaxed);
 
   /* Determine group for this EDT.
    *
@@ -334,7 +421,7 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
     }
 #endif
     ARTS_DEBUG("EDT paramv copy: edt=%p offset=%u paramc=%u depc=%u "
-               "edt_space=%u dep_size=%zu",
+               "edt_space=%zu dep_size=%zu",
                (void *)edt, offset, paramc, depc, edt_space,
                depc * sizeof(arts_edt_dep_t));
     char *tmp = (char *)edt + offset;
@@ -357,18 +444,7 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   edt_count_depth(edt->depth);
   struct arts_edt_queue_s *q = creator != NULL ? creator->q : NULL;
   if (rank != arts_global_rank_id) {
-    /* Remote EDT: serialise and send to the target node.  A task's
-     * serialized form is the one control message whose size the PROGRAM
-     * chooses, so the bound is stated here, where the counts that set it are
-     * in scope — the transport's own ceiling would report only bytes. */
-    uint64_t wire_total =
-        sizeof(struct arts_msg_object_blob_packet_s) + arts_edt_total_size(edt);
-    if (wire_total > ARTS_NET_MSG_MAX) {
-      ARTS_ERROR("EDT[Guid:%lu] paramc=%u depc=%u serializes to %llu bytes, "
-                 "over the %llu-byte control-message bound",
-                 *guid, paramc, depc, (unsigned long long)wire_total,
-                 (unsigned long long)ARTS_NET_MSG_MAX);
-    }
+    /* Remote EDT: serialise and send to the target node. */
     ARTS_INFO("EDT[Guid:%lu] remote move to rank %u", *guid, rank);
     if (q != NULL) {
       edt_install_queued(q, edt, NULL, *guid, rank);
@@ -401,11 +477,9 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   return true;
 }
 
-arts_guid_t arts_edt_create(arts_edt_t func_ptr, uint32_t paramc,
-                            const uint64_t *paramv, uint32_t depc,
-                            const arts_edt_hint_t *hint) {
-  TIME_EDT_CREATE_START();
-
+static ARTS_ALWAYS_INLINE arts_guid_t edt_create(
+    arts_edt_t func_ptr, uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+    const arts_edt_dep_t *depv, const arts_edt_hint_t *hint) {
   /* Snapshot hint (NULL = ARTS_EDT_HINT_DEFAULTS).  After this all optional
    * fields are well-defined and follow the documented precedence:
    *   - if .guid != NULL_GUID, the GUID's home overrides .rank
@@ -444,14 +518,51 @@ arts_guid_t arts_edt_create(arts_edt_t func_ptr, uint32_t paramc,
     rank = arts_global_rank_id;
   }
 
-  unsigned int edt_space = sizeof(struct arts_edt_s) +
+  const size_t edt_space = sizeof(struct arts_edt_s) +
                            (paramc * sizeof(uint64_t)) +
                            (depc * sizeof(arts_edt_dep_t));
-  bool ok = arts_edt_create_core(
-      NULL, ARTS_GUID_EDT, &guid, rank, edt_space, func_ptr, paramc, paramv,
-      depc, snap.group, snap.completion_event, snap.flags);
-  TIME_EDT_CREATE_STOP();
+  bool ok = arts_edt_create_core(NULL, ARTS_GUID_EDT, &guid, rank, edt_space,
+                                 func_ptr, paramc, paramv, depc, depv,
+                                 snap.group, snap.completion_event, snap.flags);
   return ok ? guid : NULL_GUID;
+}
+
+/* A create whose creator, a GPU wrapper, holds its satisfies back until its
+ * device invalidations have drained: the given words are held with them, from
+ * a copy, since the array may not be read once the EDT can run. */
+static ARTS_ATTRIBUTE(__noinline__) arts_guid_t
+    edt_create_held(arts_edt_t func_ptr, uint32_t paramc,
+                    const uint64_t *paramv, uint32_t depc,
+                    const arts_edt_dep_t *depv, const arts_edt_hint_t *hint) {
+  arts_edt_dep_t *given =
+      (arts_edt_dep_t *)arts_malloc((size_t)depc * sizeof(*given));
+  for (uint32_t i = 0; i < depc; i++) {
+    given[i] = depv[i];
+    (void)edt_dep_given(NULL_GUID, i, given[i].guid, given[i].mode);
+  }
+  const arts_guid_t guid =
+      edt_create(func_ptr, paramc, paramv, depc, NULL, hint);
+  for (uint32_t i = 0; i < depc; i++) {
+    if (given[i].mode != DB_MODE_NULL) {
+      edt_hold_satisfy(arts_current_edt, guid, i, given[i].guid, given[i].mode);
+    }
+  }
+  arts_free(given);
+  return guid;
+}
+
+arts_guid_t arts_edt_create(arts_edt_t func_ptr, uint32_t paramc,
+                            const uint64_t *paramv, uint32_t depc,
+                            const arts_edt_dep_t *depv,
+                            const arts_edt_hint_t *hint) {
+  TIME_EDT_CREATE_START();
+  const bool held = depv != NULL && depc != 0u && arts_current_edt != NULL &&
+                    arts_current_edt->invalidate_count > 0;
+  const arts_guid_t guid =
+      held ? edt_create_held(func_ptr, paramc, paramv, depc, depv, hint)
+           : edt_create(func_ptr, paramc, paramv, depc, depv, hint);
+  TIME_EDT_CREATE_STOP();
+  return guid;
 }
 
 /* Register the running EDT's result GUID — delivered as the payload when the
@@ -763,14 +874,7 @@ edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid,
 
   struct arts_edt_s *self = arts_current_edt;
   if (self && self->invalidate_count > 0) {
-    /* GPU LC: hold the satisfy until the GPU wrapper EDT's invalidations
-     * drain — force-push on the wrapper's slot so the re-signal of this EDT
-     * replays only after the wrapper's invalidations drain. */
-    struct arts_ooo_args_edt_satisfy_s a = {.edt_guid = edt_guid,
-                                            .data_guid = data_guid,
-                                            .slot = slot,
-                                            .mode = mode};
-    arts_ooo_push_guid(self->guid, OOO_EDT_SATISFY_SLOT, &a, sizeof(a));
+    edt_hold_satisfy(self, edt_guid, slot, data_guid, mode);
   } else if (op && self != NULL && self->q != NULL) {
     edt_satisfy_queued(self->q, edt_guid, slot, data_guid, mode);
   } else {
@@ -867,7 +971,8 @@ void (*arts_edt_installed_hook)(struct arts_edt_s *edt) = NULL;
  * final before the install, self_cb included: a satisfy or destroy dispatched
  * on another thread, or replayed by the install's own drain, can act on the
  * EDT from that point on, and the satisfy whose decrement reads 1 readies it
- * there.  An EDT with no dependence has no satisfier, so the body readies it.
+ * there.  An EDT whose creation left no dependence open (it has none, or its
+ * creation satisfied each) has no satisfier, so the body readies it.
  * A lost install means the slot left the empty state the engine saw (another
  * create filled it, or a retire in flight took it between the engine's key
  * check and its value load), so this one re-enters the engine by GUID with
@@ -894,9 +999,21 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
     edt = (struct arts_edt_s *)arts_malloc_aligned(size, ARTS_CACHE_LINE_SIZE);
     memcpy(edt, packet + sizeof(struct arts_msg_object_blob_packet_s), size);
     /* A fresh object built from an image: its atomic members are initialized
-     * here, not inherited.  An image is never satisfied before it ships (its
-     * satisfies go to this home), so every dependence is still owed. */
-    atomic_store_explicit(&edt->depc_needed, edt->depc, memory_order_relaxed);
+     * here, not inherited.  The image's depc_needed bytes are the count of
+     * dependences its creation left open (the others are in its depv); no
+     * satisfy reaches an image before it ships, since they go to this home. */
+    static_assert(sizeof(_Atomic(unsigned int)) == sizeof(unsigned int),
+                  "an image's depc_needed reads as its value");
+    unsigned int owed;
+    memcpy(&owed,
+           packet + sizeof(struct arts_msg_object_blob_packet_s) +
+               offsetof(struct arts_edt_s, depc_needed),
+           sizeof(owed));
+    if (owed > edt->depc) {
+      ARTS_ERROR("EDT[Guid:%lu] image owes %u of %u dependence(s)",
+                 (unsigned long)guid, owed, edt->depc);
+    }
+    atomic_store_explicit(&edt->depc_needed, owed, memory_order_relaxed);
     atomic_store_explicit(&edt->acquire_remaining, 0u, memory_order_relaxed);
     /* Address-carrying words of the building rank start empty here. */
     edt->dep_acq = NULL;
@@ -922,6 +1039,11 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
     assert(edt->group_ref == NULL);
     edt->group_ref = proxy_ref;
   }
+  /* Read while the EDT is still this body's alone: once installed, a
+   * satisfier's decrement may have brought an EDT with open dependences to 0
+   * on its own thread, and that satisfier readies it there. */
+  const bool owes_none =
+      atomic_load_explicit(&edt->depc_needed, memory_order_relaxed) == 0u;
   /* self_cb is a non-owning alias of the cb this body installs, armed from
    * the handle itself (a lookup could return a later generation's cb) before
    * the install's release publishes the EDT, since a satisfier that readies
@@ -948,9 +1070,7 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
     arts_edt_installed_hook(edt);
   }
 #endif
-  /* Keyed on the immutable depc: depc_needed of an EDT with dependences may
-   * already have reached 0 on a satisfier's thread. */
-  if (edt->depc == 0u) {
+  if (owes_none) {
     arts_handle_ready_edt(edt);
   }
   arts_shared_release(&pin);

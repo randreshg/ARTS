@@ -74,10 +74,10 @@ static void arm(unsigned int peer, unsigned int lane, unsigned int round) {
   arts_guid_t ev = arts_event_create(&eh);
   uint64_t cp[3] = {peer, lane, round};
   arts_guid_t c =
-      arts_edt_create(consumer, 3, cp, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(consumer, 3, cp, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(ev, c, 0, DB_MODE_SCALAR);
   uint64_t sp[1] = {(uint64_t)ev};
-  arts_edt_create(satisfier, 1, sp, 0, &(arts_edt_hint_t){.rank = peer});
+  arts_edt_create(satisfier, 1, sp, 0, NULL, &(arts_edt_hint_t){.rank = peer});
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

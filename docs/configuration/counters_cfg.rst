@@ -120,30 +120,34 @@ EDT Lifecycle — Time
        the value is read is counted up to then.
    * - ``TIME_EDT_CREATE``
      - Wall time of ``arts_edt_create()`` on the creating thread:
-       placement, allocation, GUID, task-group join, and either the ship
-       to a remote home or the local install, which readies the EDT and
-       starts its DB acquires when its dependences are already met.
+       placement, allocation, GUID, task-group join, the slots its ``depv``
+       gives, and either the ship to a remote home or the local install,
+       which readies the EDT and starts its DB acquires when the creation
+       leaves no slot open.
    * - ``TIME_EDT_SIGNAL``
-     - Wall time of ``arts_edt_satisfy_slot()`` on the satisfying thread,
-       including readying the EDT and starting its DB acquires when the
-       satisfy is its last; a satisfy of a remote EDT is only the send.  A
+     - Wall time of the satisfactions ``NUM_EDT_SIGNAL`` counts, on the
+       satisfying thread, including readying the EDT and starting its DB
+       acquires when the satisfy is its last; a satisfy of a remote EDT is only the send.  A
        satisfy that runs inside another on its thread (a satisfy queued
        behind its EDT's release can run the EDT's earlier queued operations,
        which satisfy in turn) is in the outer one's time and not counted
        again.
    * - ``TIME_EDT_READY``
      - A thread's time making EDTs runnable: from an EDT's last satisfy, or
-       the create of an EDT with no slot, until the EDT is queued or its
-       walk stops at something it has to wait for.  It is thread time, not
-       a latency: the wait is not in it (``TIME_DB_ACQUIRE_LOCAL`` and
+       the create of an EDT that leaves no slot open (it has none, or its
+       ``depv`` satisfies each), until the EDT is queued or its walk stops
+       at something it has to wait for.  It is thread time, not a latency:
+       the wait is not in it (``TIME_DB_ACQUIRE_LOCAL`` and
        ``TIME_DB_ACQUIRE_REMOTE`` time the acquisitions), and the rest of
        the walk, resumed by whichever thread completes the awaited
-       acquisition, is in it only where that thread is in a walk of its
-       own.  A walk begun beneath another on the same thread is in the
-       outer one, once.  When the last satisfy or the create is
-       made on this rank the time is also inside ``TIME_EDT_SIGNAL`` or
-       ``TIME_EDT_CREATE``; a last satisfy that arrives in a message is in
-       this counter alone.
+       acquisition, is in it only where that thread is in a walk of its own.
+       A walk begun beneath another on the same thread is in the outer one,
+       once.  When the last satisfy or the create is made on this rank and
+       takes effect in its call, the time is also inside ``TIME_EDT_SIGNAL``
+       or ``TIME_EDT_CREATE``; one that waited behind its EDT's open release
+       takes effect at its turn, possibly on another thread and after its
+       call returned, and is not in that call's time; a last satisfy or a
+       create that arrives in a message is in this counter alone.
    * - ``TIME_EDT_SORT``
      - The part of ``TIME_EDT_READY`` that orders an EDT's slots and finds
        the slots that name one block, once for each EDT that has slots.
@@ -174,7 +178,13 @@ EDT Lifecycle — Count
        later caller of ``arts_shutdown``, never returns, so it is not counted.
    * - ``NUM_EDT_SIGNAL``
      - EDT dependence-slot satisfactions (``arts_edt_satisfy_slot()``
-       calls), counted on the rank that issues them.
+       calls, an event's delivery to an EDT and ``arts_add_dependence()`` of
+       a value included), counted on the rank that issues them.  A slot the
+       EDT's own creation satisfies (an entry of ``arts_edt_create()``'s
+       ``depv``) is no such call and is not counted here, nor in
+       ``NUM_EDT_SIGNAL_NULL_GUID`` or ``TIME_EDT_SIGNAL``: it is part of the
+       creation, timed by ``TIME_EDT_CREATE``.  ``NUM_EDT_SLOT`` counts every
+       slot, however it is satisfied.
    * - ``NUM_EDT_SIGNAL_NULL_GUID``
      - The satisfactions ``NUM_EDT_SIGNAL`` counts whose data is
        ``NULL_GUID``.

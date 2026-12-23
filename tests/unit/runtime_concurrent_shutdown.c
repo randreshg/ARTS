@@ -62,7 +62,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(ctr_db);
 
   for (int i = 0; i < N_INITIATORS; i++) {
-    arts_guid_t e = arts_edt_create(initiator_edt, 0, NULL, 1,
+    arts_guid_t e = arts_edt_create(initiator_edt, 0, NULL, 1, NULL,
                                     &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(ctr_db, e, 0, DB_MODE_RW);
   }

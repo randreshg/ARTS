@@ -32,7 +32,7 @@ void ready_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  arts_edt_create(exit_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(exit_edt, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 1});
 }
 
 void pid_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -53,12 +53,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   unsigned int total = arts_get_total_ranks();
   arts_guid_t all = arts_event_create(&ARTS_EVENT_HINT_LATCH(total));
-  arts_guid_t ready =
-      arts_edt_create(ready_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t ready = arts_edt_create(ready_edt, 0, NULL, 1, NULL,
+                                      &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(all, ready, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < total; r++) {
     uint64_t latch = (uint64_t)all;
-    arts_edt_create(pid_edt, 1, &latch, 0, &(arts_edt_hint_t){.rank = r});
+    arts_edt_create(pid_edt, 1, &latch, 0, NULL, &(arts_edt_hint_t){.rank = r});
   }
 }
 

@@ -127,16 +127,16 @@ static void start_round(uint64_t r, uint64_t rounds) {
   arts_guid_t f_done = arts_event_create(&eh);
   arts_guid_t h_done = arts_event_create(&eh);
   uint64_t p[P_COUNT] = {r, rounds, (uint64_t)db};
-  arts_guid_t c =
-      arts_edt_create(checker, P_COUNT, p, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t c = arts_edt_create(checker, P_COUNT, p, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(h_done, c, 0, DB_MODE_SCALAR);
   arts_guid_t hw = arts_edt_create(
-      home_writer, P_COUNT, p, 2,
+      home_writer, P_COUNT, p, 2, NULL,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = h_done});
   arts_add_dependence(db, hw, 0, DB_MODE_RW);
   arts_add_dependence(f_done, hw, 1, DB_MODE_SCALAR);
   arts_guid_t fw = arts_edt_create(
-      far_writer, P_COUNT, p, 1,
+      far_writer, P_COUNT, p, 1, NULL,
       &(arts_edt_hint_t){.rank = far_rank_of(r), .completion_event = f_done});
   arts_add_dependence(db, fw, 0, DB_MODE_RW);
 }

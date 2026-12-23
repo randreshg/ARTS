@@ -174,7 +174,7 @@ static void check(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
          "the completion signal preceded the second generation's install");
 
   uint64_t pv[1] = {(uint64_t)g};
-  arts_guid_t d = arts_edt_create(done, 1, pv, 1, NULL);
+  arts_guid_t d = arts_edt_create(done, 1, pv, 1, NULL, NULL);
   arts_add_dependence(second_group, d, 0, DB_MODE_SCALAR);
   arts_edt_satisfy_slot(g, 0, VALUE(1), DB_MODE_SCALAR);
 }
@@ -189,19 +189,19 @@ static void edt_lane(void) {
 
   uint64_t tag0 = 0u;
   uint64_t tag1 = 1u;
-  (void)arts_edt_create(member, 1, &tag0, 1,
+  (void)arts_edt_create(member, 1, &tag0, 1, NULL,
                         &(arts_edt_hint_t){.guid = g, .group = first_group});
   expect(installed_tag(g) == 0u, lane, "the first create installed nothing");
   expect(parked_on(g) == 0u, lane, "the first create parked");
 
-  (void)arts_edt_create(member, 1, &tag1, 1,
+  (void)arts_edt_create(member, 1, &tag1, 1, NULL,
                         &(arts_edt_hint_t){.guid = g, .group = second_group});
   expect(parked_on(g) == 1u, lane, "the create of a live GUID did not park");
   expect(installed_tag(g) == 0u, lane,
          "the parked create displaced the occupant");
 
   uint64_t pv[2] = {(uint64_t)g, (uint64_t)second_group};
-  arts_guid_t c = arts_edt_create(check, 2, pv, 1, NULL);
+  arts_guid_t c = arts_edt_create(check, 2, pv, 1, NULL, NULL);
   arts_add_dependence(first_group, c, 0, DB_MODE_SCALAR);
   arts_edt_satisfy_slot(g, 0, VALUE(0), DB_MODE_SCALAR);
   /* check registers on second_group before its satisfy readies the second

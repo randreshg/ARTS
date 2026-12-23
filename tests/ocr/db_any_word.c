@@ -235,12 +235,12 @@ static arts_guid_t stage(arts_edt_t f, unsigned rank, const uint64_t *pv,
   eh.auto_destroy = true;
   arts_guid_t e = arts_event_create(&eh);
   uint64_t kp[3] = {idx, step, (uint64_t)g};
-  arts_guid_t k = arts_edt_create(k_edt, 3, kp, 1,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t k =
+      arts_edt_create(k_edt, 3, kp, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(e, k, 0, DB_MODE_SCALAR);
-  return arts_edt_create(f, NPV, pv, depc,
-                         &(arts_edt_hint_t){.rank = rank,
-                                            .completion_event = e});
+  return arts_edt_create(
+      f, NPV, pv, depc, NULL,
+      &(arts_edt_hint_t){.rank = rank, .completion_event = e});
 }
 
 static arts_guid_t make_block(unsigned home) {
@@ -464,15 +464,15 @@ static void spawn_far_and_wait(unsigned kind, arts_guid_t g, unsigned q,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   eh.auto_destroy = true;
   arts_guid_t e = arts_event_create(&eh);
-  arts_guid_t fl = arts_edt_create(
-      flag_edt, 0, NULL, 1,
-      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+  arts_guid_t fl =
+      arts_edt_create(flag_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
   arts_add_dependence(e, fl, 0, DB_MODE_SCALAR);
   uint64_t pv[NPV] = {kind, (uint64_t)g, 0, 0, 0, 0, 0, 0};
   int rw = kind == K_DEP_REL || kind == K_CRE_REL;
-  arts_guid_t t = arts_edt_create(
-      far_edt, NPV, pv, 1,
-      &(arts_edt_hint_t){.rank = q, .completion_event = e});
+  arts_guid_t t =
+      arts_edt_create(far_edt, NPV, pv, 1, NULL,
+                      &(arts_edt_hint_t){.rank = q, .completion_event = e});
   arts_edt_satisfy_slot(t, 0, rw ? g + FAR_RW_OFF : g,
                         rw ? DB_MODE_RW : DB_MODE_RO);
   long start = now_ms();
@@ -667,7 +667,7 @@ static void launch(uint64_t idx, uint64_t step, arts_guid_t g) {
       arts_add_dependence(ez, y, 1, DB_MODE_SCALAR);
       arts_edt_satisfy_slot(y, 2, g + 37, DB_MODE_SCALAR);
       arts_add_dependence(g + 64, y, 3, DB_MODE_SCALAR);
-      arts_edt_create(carry_z_edt, NPV, pv, 0,
+      arts_edt_create(carry_z_edt, NPV, pv, 0, NULL,
                       &(arts_edt_hint_t){.rank = c->q, .completion_event = ez});
       arts_event_satisfy(e, g + 3);
       return;

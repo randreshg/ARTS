@@ -55,7 +55,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           const uint64_t *paramv, uint32_t depc) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static void fail_and_end(void) {
@@ -219,7 +219,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
   ch.rank = CREATOR;
   ch.group = group;
-  (void)arts_edt_create(creator, 0, NULL, 0, &ch);
+  (void)arts_edt_create(creator, 0, NULL, 0, NULL, &ch);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1);
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

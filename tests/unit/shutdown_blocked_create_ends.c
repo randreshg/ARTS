@@ -59,7 +59,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           const uint64_t *paramv) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
-  return arts_edt_create(fn, paramc, paramv, 0, &h);
+  return arts_edt_create(fn, paramc, paramv, 0, NULL, &h);
 }
 
 static void fail_and_end(void) {

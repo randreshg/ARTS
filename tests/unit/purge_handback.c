@@ -398,7 +398,7 @@ static void gate_opener_edt(uint32_t paramc, const uint64_t *paramv,
 
 static void open_gate_later(arts_guid_t gate) {
   uint64_t p = (uint64_t)gate;
-  (void)arts_edt_create(gate_opener_edt, 1, &p, 0,
+  (void)arts_edt_create(gate_opener_edt, 1, &p, 0, NULL,
                         &(arts_edt_hint_t){.rank = arts_get_current_rank()});
 }
 

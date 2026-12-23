@@ -43,7 +43,8 @@ static void leaf(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(marker, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(marker, 0, NULL, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u});
 }
 
 static void inner_opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -65,7 +66,7 @@ static void inner_opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(g, cur, ARTS_EVENT_LATCH_DECR_SLOT, DB_MODE_NULL);
   for (unsigned int j = 0; j < J; j++) {
     unsigned int rank = (unsigned int)(paramv[0] + j) % n;
-    (void)arts_edt_create(leaf, 0, NULL, 0,
+    (void)arts_edt_create(leaf, 0, NULL, 0, NULL,
                           &(arts_edt_hint_t){.rank = rank, .group = g});
   }
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -100,11 +101,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t p = arts_event_create(&ph);
   for (unsigned int i = 0; i < M; i++) {
     uint64_t base = i;
-    (void)arts_edt_create(inner_opener, 1, &base, 0,
+    (void)arts_edt_create(inner_opener, 1, &base, 0, NULL,
                           &(arts_edt_hint_t){.rank = i % n, .group = p});
   }
-  arts_guid_t succ =
-      arts_edt_create(successor, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t succ = arts_edt_create(successor, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(p, succ, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(p, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

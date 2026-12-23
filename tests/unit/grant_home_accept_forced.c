@@ -279,7 +279,7 @@ static void observer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       failed("the home writer's re-test never refused X");
       return;
     }
-    (void)arts_edt_create(observer_edt, paramc, paramv, 0,
+    (void)arts_edt_create(observer_edt, paramc, paramv, 0, NULL,
                           &(arts_edt_hint_t){.rank = arts_get_current_rank()});
     return;
   }
@@ -297,9 +297,10 @@ static void launcher_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   g_launcher = pthread_self();
   atomic_store_explicit(&g_launcher_set, 1, memory_order_release);
   uint64_t op[2] = {paramv[2], (uint64_t)now_ms()};
-  (void)arts_edt_create(observer_edt, 2, op, 0, &(arts_edt_hint_t){.rank = me});
+  (void)arts_edt_create(observer_edt, 2, op, 0, NULL,
+                        &(arts_edt_hint_t){.rank = me});
   arts_guid_t w =
-      arts_edt_create(w_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = me});
+      arts_edt_create(w_edt, 0, NULL, 2, NULL, &(arts_edt_hint_t){.rank = me});
   arts_add_dependence((arts_guid_t)paramv[0], w, 0, DB_MODE_RW);
   arts_add_dependence((arts_guid_t)paramv[1], w, 1, DB_MODE_RW);
 }
@@ -326,7 +327,7 @@ static void r1_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     xv[0] = R1_WORD;
   }
   (void)away_steps();
-  (void)arts_edt_create(launcher_edt, paramc, paramv, 0,
+  (void)arts_edt_create(launcher_edt, paramc, paramv, 0, NULL,
                         &(arts_edt_hint_t){.rank = 0});
   if (!wait_set(&g_r1_go)) {
     failed("rank 1's writer's wait for its flag ended by its bound");
@@ -344,7 +345,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   atomic_store_explicit(&g_x, (arts_guid_t)paramv[0], memory_order_release);
   arts_guid_t r1 =
-      arts_edt_create(r1_edt, paramc, paramv, 1,
+      arts_edt_create(r1_edt, paramc, paramv, 1, NULL,
                       &(arts_edt_hint_t){.rank = arts_get_current_rank()});
   arts_add_dependence((arts_guid_t)paramv[0], r1, 0, DB_MODE_RW);
 }
@@ -432,19 +433,21 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t go = arts_event_create(&gh);
 
-  arts_guid_t shut =
-      arts_edt_create(shutdown_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(verified, shut, 0, DB_MODE_SCALAR);
-  arts_guid_t ver = arts_edt_create(
-      verify_edt, 0, NULL, 3, &(arts_edt_hint_t){.rank = 0, .group = verified});
+  arts_guid_t ver =
+      arts_edt_create(verify_edt, 0, NULL, 3, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = verified});
   arts_add_dependence(x, ver, 0, DB_MODE_RO);
   arts_add_dependence(writers, ver, 1, DB_MODE_SCALAR);
   arts_add_dependence(y, ver, 2, DB_MODE_RO);
-  arts_guid_t setter = arts_edt_create(
-      setter_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 1, .group = writers});
+  arts_guid_t setter =
+      arts_edt_create(setter_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 1, .group = writers});
   arts_add_dependence(go, setter, 0, DB_MODE_SCALAR);
   uint64_t sp[3] = {(uint64_t)x, (uint64_t)y, (uint64_t)go};
-  (void)arts_edt_create(setup_edt, 3, sp, 0,
+  (void)arts_edt_create(setup_edt, 3, sp, 0, NULL,
                         &(arts_edt_hint_t){.rank = 1, .group = writers});
   arts_event_satisfy_slot(writers, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_satisfy_slot(verified, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

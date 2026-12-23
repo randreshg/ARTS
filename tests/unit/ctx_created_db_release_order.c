@@ -121,7 +121,7 @@ void producer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   arts_edt_hint_t sh = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t s = arts_edt_create(successor, 0, NULL, NDB, &sh);
+  arts_guid_t s = arts_edt_create(successor, 0, NULL, NDB, NULL, &sh);
   for (int i = 0; i < NDB; i++) {
     arts_add_dependence(dbs[i], s, (uint32_t)i, DB_MODE_RO);
   }
@@ -133,7 +133,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  arts_edt_create(producer, 0, NULL, 0, NULL);
+  arts_edt_create(producer, 0, NULL, 0, NULL, NULL);
 }
 
 int main(int argc, char **argv) {

@@ -93,7 +93,7 @@ static void shape_create(uint64_t n) {
       printf("FAIL: route_budget create: a block create failed\n");
       arts_test_fail();
     }
-    if (arts_edt_create(create_unit_end, 0, NULL, 0, NULL) == NULL_GUID) {
+    if (arts_edt_create(create_unit_end, 0, NULL, 0, NULL, NULL) == NULL_GUID) {
       printf("FAIL: route_budget create: an EDT create failed\n");
       arts_test_fail();
     }
@@ -161,7 +161,7 @@ static void shape_remote(uint64_t n, arts_edt_t body,
     arts_edt_hint_t eh = ARTS_EDT_HINT_DEFAULTS;
     eh.rank = 1u;
     uint64_t param = i;
-    arts_guid_t edt = arts_edt_create(body, 1, &param, 1, &eh);
+    arts_guid_t edt = arts_edt_create(body, 1, &param, 1, NULL, &eh);
     if (edt == NULL_GUID) {
       printf("FAIL: route_budget: an EDT create failed\n");
       arts_test_fail();
@@ -219,7 +219,8 @@ static void group_child(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  if (arts_edt_create(group_grandchild, 0, NULL, 0, &g_here) == NULL_GUID) {
+  if (arts_edt_create(group_grandchild, 0, NULL, 0, NULL, &g_here) ==
+      NULL_GUID) {
     printf("FAIL: route_budget group: a grandchild create failed\n");
     arts_test_fail();
     unit_done();
@@ -232,7 +233,7 @@ static void group_parent(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   for (uint64_t i = 0; i < paramv[0]; i++) {
-    if (arts_edt_create(group_child, 0, NULL, 0, &g_here) == NULL_GUID) {
+    if (arts_edt_create(group_child, 0, NULL, 0, NULL, &g_here) == NULL_GUID) {
       printf("FAIL: route_budget group: a child create failed\n");
       arts_test_fail();
       unit_done();
@@ -247,7 +248,7 @@ static void shape_group(uint64_t n) {
   arts_edt_hint_t join = g_here;
   join.group = group;
   if (group == NULL_GUID ||
-      arts_edt_create(group_parent, 1, &n, 0, &join) == NULL_GUID) {
+      arts_edt_create(group_parent, 1, &n, 0, NULL, &join) == NULL_GUID) {
     printf("FAIL: route_budget group: the group or its parent failed\n");
     arts_test_fail();
     for (uint64_t i = 0; i < n; i++) {

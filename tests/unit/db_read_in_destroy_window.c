@@ -128,7 +128,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.completion_event = completion_event;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static arts_guid_t latch_here(int32_t n) {
@@ -577,12 +577,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   eh.group = group;
   uint64_t dpv[2] = {(uint64_t)b, (uint64_t)seen};
   eh.rank = HOME;
-  arts_guid_t d = arts_edt_create(destroyer, 2, dpv, 1, &eh);
+  arts_guid_t d = arts_edt_create(destroyer, 2, dpv, 1, NULL, &eh);
   if (g_mode == MODE_MARK) {
     arts_guid_t r2_done = latch_here(1);
     eh.rank = RETAINER;
     eh.completion_event = r2_done;
-    arts_guid_t r2 = arts_edt_create(retainer, 0, NULL, 2, &eh);
+    arts_guid_t r2 = arts_edt_create(retainer, 0, NULL, 2, NULL, &eh);
     eh.completion_event = NULL_GUID;
     arts_add_dependence(b, r2, 0, DB_MODE_RO);
     arts_add_dependence(rw_done, r2, 1, DB_MODE_SCALAR);
@@ -592,7 +592,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   uint64_t opv[3] = {(uint64_t)b, (uint64_t)rw_done, (uint64_t)seen};
   eh.rank = REQ_RANK;
-  (void)arts_edt_create(opener, 3, opv, 0, &eh);
+  (void)arts_edt_create(opener, 3, opv, 0, NULL, &eh);
   arts_guid_t a = edt_on(after_group, HOME, 0, NULL, 1, NULL_GUID);
   arts_add_dependence(group, a, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

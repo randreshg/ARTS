@@ -35,7 +35,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   uint64_t rc = (argc > 2) ? strtoull(argv[2], NULL, 10) : 0;
   uint64_t args[1] = {rc};
-  arts_edt_create(trigger_edt, 1, args, 0, &(arts_edt_hint_t){.rank = origin});
+  arts_edt_create(trigger_edt, 1, args, 0, NULL,
+                  &(arts_edt_hint_t){.rank = origin});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

@@ -88,7 +88,7 @@ static arts_guid_t bind_dependent(arts_guid_t rec_db, arts_guid_t ev,
                                   arts_guid_t group, uint64_t idx) {
   arts_edt_hint_t dh = ARTS_EDT_HINT_DEFAULTS;
   dh.group = group;
-  arts_guid_t d = arts_edt_create(fire_counter_edt, 1, &idx, 2, &dh);
+  arts_guid_t d = arts_edt_create(fire_counter_edt, 1, &idx, 2, NULL, &dh);
   arts_add_dependence(rec_db, d, 0, DB_MODE_RW);
   arts_add_dependence(ev, d, 1, DB_MODE_SCALAR);
   return d;
@@ -141,7 +141,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_destroy(ctl);
 
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t chk = arts_edt_create(check_edt, 0, NULL, 2, &ch);
+  arts_guid_t chk = arts_edt_create(check_edt, 0, NULL, 2, NULL, &ch);
   arts_add_dependence(rec_db, chk, 0, DB_MODE_RO);
   arts_add_dependence(group, chk, 1, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

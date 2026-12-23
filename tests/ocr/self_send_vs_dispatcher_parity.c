@@ -122,15 +122,16 @@ static arts_guid_t make_block(unsigned int bytes) {
 static void write_turn(arts_guid_t db, uint64_t *value, unsigned int rank,
                        arts_guid_t group) {
   arts_guid_t w =
-      arts_edt_create(writer_edt, 1, value, 1,
+      arts_edt_create(writer_edt, 1, value, 1, NULL,
                       &(arts_edt_hint_t){.rank = rank, .group = group});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
 }
 
 static void read_turn(arts_edt_t body, arts_guid_t db, uint64_t *value,
                       unsigned int rank, arts_guid_t group) {
-  arts_guid_t r = arts_edt_create(
-      body, 1, value, 1, &(arts_edt_hint_t){.rank = rank, .group = group});
+  arts_guid_t r =
+      arts_edt_create(body, 1, value, 1, NULL,
+                      &(arts_edt_hint_t){.rank = rank, .group = group});
   arts_add_dependence(db, r, 0, DB_MODE_RO);
 }
 
@@ -140,8 +141,8 @@ enum { P_IT, P_PERSISTENT, P_EMPTY, P_DB, P_COUNT };
 
 /// Creates phase `next` on rank 0, gated on the previous phase's group.
 static void then(arts_edt_t next, const uint64_t *pv, arts_guid_t group) {
-  arts_guid_t n =
-      arts_edt_create(next, P_COUNT, pv, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t n = arts_edt_create(next, P_COUNT, pv, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
 }
 

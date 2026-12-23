@@ -108,7 +108,7 @@ void late_dep_trampoline(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t event = (arts_guid_t)paramv[0];
   uint64_t r = 0;
   arts_guid_t late =
-      arts_edt_create(late_dep, 1, &r, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(late_dep, 1, &r, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(event, late, 0, DB_MODE_RW);
   arts_event_destroy(event);
 }
@@ -149,7 +149,7 @@ void late_dep_off_home_setup(uint32_t paramc, const uint64_t *paramv,
   (void)depc;
   (void)depv;
   uint64_t r = 1;
-  arts_guid_t late = arts_edt_create(late_dep_off_home, 1, &r, 1,
+  arts_guid_t late = arts_edt_create(late_dep_off_home, 1, &r, 1, NULL,
                                      &(arts_edt_hint_t){.rank = 1});
   arts_add_dependence((arts_guid_t)paramv[0], late, 0, DB_MODE_RW);
 }
@@ -176,7 +176,7 @@ void shutdown_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 static void satisfy_from(arts_guid_t ev, unsigned int rank, arts_guid_t group) {
   uint64_t p = (uint64_t)ev;
-  arts_edt_create(remote_satisfy, 1, &p, 0,
+  arts_edt_create(remote_satisfy, 1, &p, 0, NULL,
                   &(arts_edt_hint_t){.rank = rank, .group = group});
 }
 
@@ -195,7 +195,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
 
-  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL);
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL, NULL);
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -208,8 +208,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_hint_t h = ARTS_EVENT_HINT_DEFAULTS;
     h.rank = 0;
     arts_guid_t ev = arts_event_create(&h);
-    arts_guid_t dep = arts_edt_create(
-        fired_dep, 1, &r0, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t dep =
+        arts_edt_create(fired_dep, 1, &r0, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ev, dep, 0, DB_MODE_RW);
     satisfy_from(ev, 1, group);
   }
@@ -221,7 +222,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     h.rank = 0;
     arts_guid_t ev = arts_event_create(&h);
     arts_guid_t dep =
-        arts_edt_create(early_remote_dep, 1, &r1, 1,
+        arts_edt_create(early_remote_dep, 1, &r1, 1, NULL,
                         &(arts_edt_hint_t){.rank = 1, .group = group});
     arts_add_dependence(ev, dep, 0, DB_MODE_RW);
     satisfy_from(ev, 0, group);
@@ -235,7 +236,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t ev = arts_event_create(&h);
     uint64_t tp[1] = {(uint64_t)ev};
     arts_guid_t tramp =
-        arts_edt_create(late_dep_trampoline, 1, tp, 1,
+        arts_edt_create(late_dep_trampoline, 1, tp, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ev, tramp, 0, DB_MODE_RW);
     satisfy_from(ev, 1, group);
@@ -247,13 +248,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     h.rank = 0;
     arts_guid_t ev = arts_event_create(&h);
     arts_guid_t dep =
-        arts_edt_create(resatisfied_dep, 1, &r0, 1,
+        arts_edt_create(resatisfied_dep, 1, &r0, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ev, dep, 0, DB_MODE_RW);
     satisfy_from(ev, 1, group);
     uint64_t rp[1] = {(uint64_t)ev};
-    arts_guid_t re = arts_edt_create(
-        re_satisfy, 1, rp, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t re =
+        arts_edt_create(re_satisfy, 1, rp, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ev, re, 0, DB_MODE_RW);
   }
 
@@ -264,7 +266,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t ev = arts_event_create(&h);
     uint64_t sp[1] = {(uint64_t)ev};
     arts_guid_t setup =
-        arts_edt_create(late_dep_off_home_setup, 1, sp, 1,
+        arts_edt_create(late_dep_off_home_setup, 1, sp, 1, NULL,
                         &(arts_edt_hint_t){.rank = 1, .group = group});
     arts_add_dependence(ev, setup, 0, DB_MODE_RW);
     satisfy_from(ev, 0, group);
@@ -275,8 +277,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_hint_t h = ARTS_EVENT_HINT_LATCH(total);
     h.rank = 0;
     arts_guid_t ev = arts_event_create(&h);
-    arts_guid_t dep = arts_edt_create(
-        fan_in_dep, 1, &r0, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t dep =
+        arts_edt_create(fan_in_dep, 1, &r0, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ev, dep, 0, DB_MODE_RW);
     for (unsigned int r = 0; r < total; r++) {
       satisfy_from(ev, r, group);

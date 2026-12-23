@@ -427,27 +427,28 @@ static void round_create(uint64_t r, arts_guid_t prev_done) {
   uint64_t np[2] = {r, (uint64_t)nx_done};
   arts_edt_hint_t on1 = {.rank = 1, .group = group};
   arts_guid_t nx = arts_edt_create(
-      next_round, 2, np, prev_done != NULL_GUID ? 2u : 1u,
+      next_round, 2, np, prev_done != NULL_GUID ? 2u : 1u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = nx_done});
   arts_guid_t c1 = arts_edt_create(
-      check1, 1, &rp, 1u,
+      check1, 1, &rp, 1u, NULL,
       &(arts_edt_hint_t){.rank = 1, .completion_event = c1_done});
   arts_guid_t succ[2];
   arts_guid_t wr[2];
   for (unsigned int k = 0; k < 2u; k++) {
     uint64_t sp[2] = {r, k};
-    succ[k] = arts_edt_create(successor, 2, sp, 2u, &on1);
+    succ[k] = arts_edt_create(successor, 2, sp, 2u, NULL, &on1);
   }
   for (unsigned int k = 0; k < 2u; k++) {
     uint64_t wp[3] = {r, k, (uint64_t)succ[k]};
-    wr[k] = arts_edt_create(writer, 3, wp, 2u, &on1);
+    wr[k] = arts_edt_create(writer, 3, wp, 2u, NULL, &on1);
   }
   uint64_t up[3] = {r, (uint64_t)wr[0], (uint64_t)wr[1]};
   arts_guid_t wu = arts_edt_create(
-      warmup, 3, up, 1u,
-      &(arts_edt_hint_t){.rank = 1, .group = group, .completion_event = wu_done});
+      warmup, 3, up, 1u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 1, .group = group, .completion_event = wu_done});
   arts_guid_t am = arts_edt_create(
-      arm, 0, NULL, 1u,
+      arm, 0, NULL, 1u, NULL,
       &(arts_edt_hint_t){.rank = 1, .group = group, .completion_event = armed});
   arts_add_dependence(group, c1, 0, DB_MODE_SCALAR);
   arts_add_dependence(c1_done, nx, 0, DB_MODE_SCALAR);

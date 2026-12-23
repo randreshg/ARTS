@@ -37,7 +37,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   for (unsigned int i = 0; i < EDTS_LEFT; i++) {
-    (void)arts_edt_create(left_edt, 0, NULL, 0, NULL);
+    (void)arts_edt_create(left_edt, 0, NULL, 0, NULL, NULL);
   }
   arts_shutdown();
 }

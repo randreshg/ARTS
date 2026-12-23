@@ -118,7 +118,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Create final verify EDT with 1 dep */
   arts_edt_hint_t hint_0 = {0, 0};
   arts_guid_t verify_guid =
-      arts_edt_create(verify_passthrough, 0, NULL, 1, &hint_0);
+      arts_edt_create(verify_passthrough, 0, NULL, 1, NULL, &hint_0);
 
   dim3 threads(N_ELEMENTS, 1, 1);
   dim3 grid(1, 1, 1);

@@ -232,11 +232,11 @@ void phase_done(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   if (next_iter < NTIMES) {
     uint64_t args[2] = {next_iter, next_kernel};
-    arts_guid_t edt =
-        arts_edt_create(run_phase, 2, args, 1, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t edt = arts_edt_create(run_phase, 2, args, 1, NULL,
+                                      &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(meta_guid, edt, 0, DB_MODE_RO);
   } else {
-    arts_guid_t edt = arts_edt_create(finalize_benchmark, 0, NULL, 1,
+    arts_guid_t edt = arts_edt_create(finalize_benchmark, 0, NULL, 1, NULL,
                                       &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(meta_guid, edt, 0, DB_MODE_RO);
   }
@@ -278,7 +278,7 @@ void run_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Launch kernel EDT on each node */
   for (unsigned int n = 0; n < num_nodes; n++) {
     uint64_t args[4] = {kernel, array_elements, scalar_bits, (uint64_t)latch};
-    arts_guid_t edt = arts_edt_create(stream_kernel, 4, args, 3,
+    arts_guid_t edt = arts_edt_create(stream_kernel, 4, args, 3, NULL,
                                       &(arts_edt_hint_t){.rank = n});
     arts_add_dependence(meta->a_guids[n], edt, 0, DB_MODE_RW);
     arts_add_dependence(meta->b_guids[n], edt, 1, DB_MODE_RW);
@@ -290,7 +290,7 @@ void run_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t start_bits;
   memcpy(&start_bits, &start_time, sizeof(double));
   uint64_t done_args[4] = {iter, kernel, start_bits, (uint64_t)latch};
-  arts_guid_t done_edt = arts_edt_create(phase_done, 4, done_args, 2,
+  arts_guid_t done_edt = arts_edt_create(phase_done, 4, done_args, 2, NULL,
                                          &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(latch, done_edt, 0, DB_MODE_SCALAR);
   arts_add_dependence(meta_guid, done_edt, 1, DB_MODE_RW);
@@ -437,8 +437,8 @@ void start_benchmark(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Start first phase */
   uint64_t args[2] = {0, 0}; /* iter=0, kernel=0 */
-  arts_guid_t edt =
-      arts_edt_create(run_phase, 2, args, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t edt = arts_edt_create(run_phase, 2, args, 1, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(meta_guid, edt, 0, DB_MODE_RO);
 }
 
@@ -530,13 +530,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Collector EDT: 3 * num_nodes dep slots (a/b/c per node) */
   uint64_t collector_args[2] = {num_nodes, array_elements};
   arts_guid_t collector =
-      arts_edt_create(start_benchmark, 2, collector_args, 3 * num_nodes,
+      arts_edt_create(start_benchmark, 2, collector_args, 3 * num_nodes, NULL,
                       &(arts_edt_hint_t){.rank = 0});
 
   /* Spawn init EDT on each node */
   for (unsigned int n = 0; n < num_nodes; n++) {
     uint64_t args[3] = {n, array_elements, (uint64_t)collector};
-    arts_edt_create(init_node, 3, args, 0, &(arts_edt_hint_t){.rank = n});
+    arts_edt_create(init_node, 3, args, 0, NULL, &(arts_edt_hint_t){.rank = n});
   }
 }
 

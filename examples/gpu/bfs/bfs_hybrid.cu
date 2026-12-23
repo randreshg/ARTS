@@ -143,7 +143,7 @@ void create_first_round(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   // Create the first epoch
   arts_hint_t hint_0 = {arts_get_current_node(), 0};
   arts_guid_t launch_sort_guid =
-      arts_edt_create(launch_sort, 1, &next_level, 1, &hint_0);
+      arts_edt_create(launch_sort, 1, &next_level, 1, NULL, &hint_0);
   arts_initialize_and_start_epoch(launch_sort_guid, 0);
 
   // Launching the first bfs
@@ -164,7 +164,7 @@ void create_first_round(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_printf("LAUNCHING GPU\n");
   } else {
     arts_hint_t hint_1 = {arts_get_current_node(), 0};
-    bfs_guid = arts_edt_create(cpu_bfs, 1, &next_level, 4, &hint_1);
+    bfs_guid = arts_edt_create(cpu_bfs, 1, &next_level, 4, NULL, &hint_1);
     arts_printf("LAUNCHING CPU\n");
   }
   arts_signal_edt(bfs_guid, 0, visit_guid, DB_MODE_RW);
@@ -294,7 +294,7 @@ void launch_sort(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t next_level = local_level + 1;
   arts_hint_t hint_2 = {arts_get_current_node(), 0};
   arts_guid_t next_launch_sort_guid =
-      arts_edt_create(launch_sort, 1, &next_level, 1, &hint_2);
+      arts_edt_create(launch_sort, 1, &next_level, 1, NULL, &hint_2);
   arts_initialize_and_start_epoch(next_launch_sort_guid, 0);
 
   // While we are at it, lets create the next sync point, launch_bfs.
@@ -320,7 +320,7 @@ void launch_sort(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     // Launch CPU sort here!
     arts_hint_t hint_3 = {j, 0};
-    arts_edt_create(cpu_sort, 2, args, 0, &hint_3);
+    arts_edt_create(cpu_sort, 2, args, 0, NULL, &hint_3);
   }
 
   // This uses the LC memory model if turned on
@@ -329,7 +329,7 @@ void launch_sort(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       uint64_t sync_args[] = {local_level, (uint64_t)next_launch_bfs_guid};
       arts_hint_t hint_4 = {i, 0};
       arts_guid_t edt_guid = arts_edt_create(do_partition_sync, 2, sync_args,
-                                             part_count[i], &hint_4);
+                                             part_count[i], NULL, &hint_4);
       unsigned int slot = 0;
       for (unsigned int j = 0; j < PARTS; j++) {
         if (i == arts_guid_get_rank(visited_guid[j])) {
@@ -442,7 +442,7 @@ void cpu_sort(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
           arts_printf("CPU PART: %u\n", i);
           arts_hint_t hint_5 = {rank, 0};
           edt_guids_to_launch_bfs[i] =
-              arts_edt_create(cpu_bfs, 1, &next_level, 4, &hint_5);
+              arts_edt_create(cpu_bfs, 1, &next_level, 4, NULL, &hint_5);
         }
 
         arts_signal_edt(edt_guids_to_launch_bfs[i], 0, visited_guid[i],
@@ -571,7 +571,7 @@ void thrust_sort(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
           arts_printf("CPU PART: %u\n", i);
           arts_hint_t hint_6 = {rank, 0};
           edt_guids_to_launch_bfs[i] =
-              arts_edt_create(cpu_bfs, 1, &next_level, 4, &hint_6);
+              arts_edt_create(cpu_bfs, 1, &next_level, 4, NULL, &hint_6);
         }
 
         arts_signal_edt(edt_guids_to_launch_bfs[i], 0, visited_guid[i],
@@ -745,7 +745,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int owner_rank = get_owner_distr(source, distribution);
   uint64_t args_fr_rnd_one[] = {source};
   arts_hint_t hint_8 = {owner_rank, 0};
-  arts_edt_create(create_first_round, 1, args_fr_rnd_one, 0, &hint_8);
+  arts_edt_create(create_first_round, 1, args_fr_rnd_one, 0, NULL, &hint_8);
 }
 
 extern "C" void arts_fini_per_gpu(unsigned int node_id, int dev_id,

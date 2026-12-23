@@ -126,7 +126,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    *   slot 0: LC sync (will deliver the synced DB)
    *   slot 1: signal from GPU EDT completion
    */
-  arts_guid_t done_guid = arts_edt_create(verify_lc, 0, NULL, 2, &hint_0);
+  arts_guid_t done_guid = arts_edt_create(verify_lc, 0, NULL, 2, NULL, &hint_0);
 
   /* Wire LC sync: when done_guid's slot 0 fires, LC DB is synced from GPU */
   arts_lc_sync(done_guid, 0, lc_guid);

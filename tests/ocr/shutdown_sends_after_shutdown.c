@@ -72,12 +72,12 @@ void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int prev = (rank + ranks - 1u) % ranks;
   uint32_t senders = senders_per_rank();
   arts_guid_t s = arts_edt_create(sink, 0, NULL, senders * PER_SENDER + 1u,
-                                  &(arts_edt_hint_t){.rank = rank});
+                                  NULL, &(arts_edt_hint_t){.rank = rank});
   for (uint32_t k = 0; k < senders; k++) {
     uint64_t p[3] = {
         (uint64_t)s, k,
         (uint64_t)(prev == 0 && k == 0 ? (arts_guid_t)paramv[0] : NULL_GUID)};
-    arts_edt_create(sender, 3, p, 0, &(arts_edt_hint_t){.rank = prev});
+    arts_edt_create(sender, 3, p, 0, NULL, &(arts_edt_hint_t){.rank = prev});
   }
 }
 
@@ -108,12 +108,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
   arts_guid_t go = arts_event_create(&eh);
-  arts_guid_t succ =
-      arts_edt_create(successor, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t succ = arts_edt_create(successor, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(go, succ, 0, DB_MODE_SCALAR);
   uint64_t p[1] = {(uint64_t)go};
   for (unsigned int r = 0; r < ranks; r++) {
-    arts_edt_create(setup, 1, p, 0, &(arts_edt_hint_t){.rank = r});
+    arts_edt_create(setup, 1, p, 0, NULL, &(arts_edt_hint_t){.rank = r});
   }
 }
 

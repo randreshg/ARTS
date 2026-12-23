@@ -137,12 +137,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     if (i % 5 == 4) {
       /* every 5th is a reader. */
       arts_guid_t rd =
-          arts_edt_create(reader_edt, 0, NULL, 1,
+          arts_edt_create(reader_edt, 0, NULL, 1, NULL,
                           &(arts_edt_hint_t){.rank = r, .group = group});
       arts_add_dependence(db, rd, 0, DB_MODE_RO);
     } else {
       arts_guid_t w =
-          arts_edt_create(writer_edt, 0, NULL, 1,
+          arts_edt_create(writer_edt, 0, NULL, 1, NULL,
                           &(arts_edt_hint_t){.rank = r, .group = group});
       arts_add_dependence(db, w, 0, DB_MODE_RW);
     }
@@ -150,8 +150,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* verify_edt fires when the group fires (every participant has completed
    * AND released).  The driver DECRs the group without waiting. */
-  arts_guid_t v =
-      arts_edt_create(verify_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL,
+                                  &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, v, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

@@ -221,7 +221,7 @@ void visit_source(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     local_hint.rank = arts_get_current_rank();
     arts_guid_t find_intersection_guid =
         arts_edt_create(find_intersection, 1, &neighbor_cnt,
-                        arts_get_total_ranks(), &local_hint);
+                        arts_get_total_ranks(), NULL, &local_hint);
     /*For each rank, now spawn an edt that will perform an intersection*/
     for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
       unsigned int db_size =
@@ -245,7 +245,7 @@ void visit_source(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_hint_t hop_hint = {};
       hop_hint.rank = i;
       arts_guid_t visit_one_hop_neighbor_guid = arts_edt_create(
-          visit_one_hop_neighbor_on_rank, 0, NULL, 2, &hop_hint);
+          visit_one_hop_neighbor_on_rank, 0, NULL, 2, NULL, &hop_hint);
       arts_add_dependence(db_guid, visit_one_hop_neighbor_guid, 0, DB_MODE_RO);
       arts_event_add_dependence_to_edt(
           arts_block_dist_guid_for_partition(&distribution, i),
@@ -309,7 +309,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   reducer_hint.guid = max_reducer_guid;
   arts_edt_create(
       max_reducer, 0, NULL,
-      (uint32_t)(distribution.num_vertices + distribution.num_blocks),
+      (uint32_t)(distribution.num_vertices + distribution.num_blocks), NULL,
       &reducer_hint);
   for (arts_partition_t p = 0; p < distribution.num_blocks; ++p) {
     arts_event_add_dependence_to_edt(
@@ -324,7 +324,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_hint_t rank_hint = {};
     rank_hint.rank = rank;
     arts_guid_t visit_source_guid = arts_edt_create(
-        visit_source, 1, (uint64_t *)&packed_values, 2, &rank_hint);
+        visit_source, 1, (uint64_t *)&packed_values, 2, NULL, &rank_hint);
     arts_edt_satisfy_slot(visit_source_guid, 0, 0, DB_MODE_SCALAR);
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, rank),
@@ -370,12 +370,12 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     node_hint.rank = i;
     node_hint.group = init_done;
     arts_edt_create(init_node, (uint32_t)init_paramv.size(), init_paramv.data(),
-                    0, &node_hint);
+                    0, NULL, &node_hint);
   }
   arts_edt_hint_t cont_hint = {};
   cont_hint.rank = 0;
   arts_guid_t cont =
-      arts_edt_create(main_continue, paramc, paramv, 1, &cont_hint);
+      arts_edt_create(main_continue, paramc, paramv, 1, NULL, &cont_hint);
   arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

@@ -89,16 +89,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   arts_guid_t oe = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-  arts_guid_t w = arts_edt_create(
-      writer_edt, 0, NULL, 1,
-      &(arts_edt_hint_t){.rank = 0u, .completion_event = oe});
+  arts_guid_t w =
+      arts_edt_create(writer_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0u, .completion_event = oe});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
 
   /* The chain is explicit -- the checker's DB dependence is slot 1 behind the
    * writer's completion event in slot 0 -- because dependence ORDER is not an
    * ordering. */
-  arts_guid_t c =
-      arts_edt_create(check_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t c = arts_edt_create(check_edt, 0, NULL, 2, NULL,
+                                  &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(oe, c, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, c, 1, DB_MODE_RO);
 }

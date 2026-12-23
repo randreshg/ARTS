@@ -130,8 +130,8 @@ void joiner_writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     d[0] = JOINER_VAL;
   }
   uint64_t joined = 0u;
-  arts_guid_t rd =
-      arts_edt_create(reader_edt, 1, &joined, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t rd = arts_edt_create(reader_edt, 1, &joined, 1, NULL,
+                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence((arts_guid_t)paramv[0], rd, 0, DB_MODE_RO);
 }
 
@@ -142,7 +142,7 @@ void holder_admits_joiner(uint32_t paramc, const uint64_t *paramv,
   (void)paramc;
   (void)depc;
   (void)depv;
-  arts_guid_t jn = arts_edt_create(joiner_writer, 1, paramv, 1,
+  arts_guid_t jn = arts_edt_create(joiner_writer, 1, paramv, 1, NULL,
                                    &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence((arts_guid_t)paramv[0], jn, 0, DB_MODE_RW);
 }
@@ -151,7 +151,7 @@ void holder_admits_joiner(uint32_t paramc, const uint64_t *paramv,
 /// Every phase's paramv[0] is the DB.
 static void then(arts_edt_t next, const uint64_t *param, arts_guid_t group) {
   arts_guid_t n =
-      arts_edt_create(next, 1, param, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(next, 1, param, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
 }
 
@@ -175,7 +175,7 @@ static void read_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t e_rd = arts_event_create(&gh);
   uint64_t final_check = 1u;
   arts_guid_t rd =
-      arts_edt_create(reader_edt, 1, &final_check, 1,
+      arts_edt_create(reader_edt, 1, &final_check, 1, NULL,
                       &(arts_edt_hint_t){.rank = 0, .group = e_rd});
   arts_add_dependence((arts_guid_t)paramv[0], rd, 0, DB_MODE_RO);
   then(finale, paramv, e_rd);
@@ -193,7 +193,7 @@ static void join_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t e_jn = arts_event_create(&gh);
-  arts_guid_t h = arts_edt_create(holder_admits_joiner, 1, paramv, 1,
+  arts_guid_t h = arts_edt_create(holder_admits_joiner, 1, paramv, 1, NULL,
                                   &(arts_edt_hint_t){.rank = 0, .group = e_jn});
   arts_add_dependence((arts_guid_t)paramv[0], h, 0, DB_MODE_RW);
   then(read_phase, paramv, e_jn);
@@ -226,8 +226,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t e_cr = arts_event_create(&gh);
-  arts_guid_t cr = arts_edt_create(
-      writes_nothing, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0, .group = e_cr});
+  arts_guid_t cr =
+      arts_edt_create(writes_nothing, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = e_cr});
   arts_add_dependence(db, cr, 0, DB_MODE_RW);
   uint64_t param = (uint64_t)db;
   then(join_phase, &param, e_cr);

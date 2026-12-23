@@ -68,7 +68,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_printf("PASS runtime_gpu_scheduler_promotion: gpus=%u, driving GPU "
               "scheduler\n",
               gpus);
-  arts_edt_create(probe_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(probe_edt, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 0});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

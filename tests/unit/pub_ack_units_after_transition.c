@@ -357,17 +357,17 @@ static arts_guid_t g_block;
 static void round_create(uint64_t r) {
   bool relaunch = (r & 1u) != 0u;
   uint64_t cp = r;
-  arts_guid_t chk = arts_edt_create(checker, 1, &cp, relaunch ? 2u : 1u,
+  arts_guid_t chk = arts_edt_create(checker, 1, &cp, relaunch ? 2u : 1u, NULL,
                                     &(arts_edt_hint_t){.rank = 1});
   arts_guid_t f = NULL_GUID;
   if (relaunch) {
     uint64_t fp[2] = {r, (uint64_t)chk};
-    f = arts_edt_create(f_body, 2, fp, 2, &(arts_edt_hint_t){.rank = 1});
+    f = arts_edt_create(f_body, 2, fp, 2, NULL, &(arts_edt_hint_t){.rank = 1});
     arts_add_dependence(g_block, f, 0, DB_MODE_RW);
   }
   uint64_t ep[4] = {r, relaunch ? 1u : 0u, (uint64_t)f, (uint64_t)chk};
   arts_guid_t e =
-      arts_edt_create(e_body, 4, ep, 1, &(arts_edt_hint_t){.rank = 1});
+      arts_edt_create(e_body, 4, ep, 1, NULL, &(arts_edt_hint_t){.rank = 1});
   arts_add_dependence(g_block, e, 0, DB_MODE_RW);
 }
 
@@ -400,7 +400,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   memset(p, 0, WORDS * sizeof(uint64_t));
   arts_db_release(x);
   uint64_t xp = (uint64_t)x;
-  (void)arts_edt_create(start, 1, &xp, 0, &(arts_edt_hint_t){.rank = 1});
+  (void)arts_edt_create(start, 1, &xp, 0, NULL, &(arts_edt_hint_t){.rank = 1});
 }
 
 int main(int argc, char **argv) {

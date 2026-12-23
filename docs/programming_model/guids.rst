@@ -64,16 +64,18 @@ and then reads as an event's.
 Words of a data block
 ~~~~~~~~~~~~~~~~~~~~~
 
-Any word of a data block names the block.  Every entry that takes a data
-block accepts one: a dependence slot (``depv[i].guid`` keeps the word the slot
-was satisfied with, and ``depv[i].ptr`` is the address of the byte it names,
-the block's base plus the word's offset), :c:func:`arts_db_release`,
+Any word of a data block names the block.  Every entry that takes a data block
+accepts one: a dependence slot (``depv[i].guid`` keeps the word the slot was
+satisfied with, and ``depv[i].ptr`` is the address of the byte it names, the
+block's base plus the word's offset), :c:func:`arts_db_release`,
 :c:func:`arts_db_downgrade_release`, :c:func:`arts_db_publish` and
 :c:func:`arts_db_destroy`.  A value that only travels (a satisfy's data, an
 event's value, a task's result) is carried as given.
-:c:func:`arts_add_dependence` reads its source by the lowest bit of the word,
-so it takes a block by its start.  Two slots of one task that name one block
-by different words hold the block once.
+:c:func:`arts_add_dependence`, alone, reads its source by the lowest bit of the
+word, so it takes a block by its start.  Where a mode comes with the word (a
+satisfy, a slot given to :c:func:`arts_edt_create`), a word in ``DB_MODE_RO``
+or ``DB_MODE_RW`` is always a data block's word, at any offset.  Two slots of
+one task that name one block by different words hold the block once.
 
 Five inline queries in ``arts.h`` decode a word, pure functions of it that say
 nothing of whether the block exists:

@@ -347,7 +347,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_printf(HLINE);
 
   arts_hint_t hint_0 = {0, 0};
-  arts_edt_create(stream_driver, 0, NULL, 0, &hint_0);
+  arts_edt_create(stream_driver, 0, NULL, 0, NULL, &hint_0);
 }
 
 int main(int argc, char **argv) {

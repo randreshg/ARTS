@@ -130,17 +130,17 @@ static void generation(const uint64_t *paramv) {
   arts_guid_t group = arts_event_create(&gh);
   for (unsigned int r = 0; r < nranks; r++) {
     arts_guid_t w =
-        arts_edt_create(rw_writer_edt, 0, NULL, 1,
+        arts_edt_create(rw_writer_edt, 0, NULL, 1, NULL,
                         &(arts_edt_hint_t){.rank = r, .group = group});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
 
     arts_guid_t ro =
-        arts_edt_create(ro_reader_edt, 0, NULL, 1,
+        arts_edt_create(ro_reader_edt, 0, NULL, 1, NULL,
                         &(arts_edt_hint_t){.rank = r, .group = group});
     arts_add_dependence(db, ro, 0, DB_MODE_RO);
   }
   uint64_t next[2] = {it + 1u, (uint64_t)db};
-  arts_guid_t n = arts_edt_create(generation_edt, 2, next, 1,
+  arts_guid_t n = arts_edt_create(generation_edt, 2, next, 1, NULL,
                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

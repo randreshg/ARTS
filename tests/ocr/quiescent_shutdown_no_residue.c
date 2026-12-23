@@ -104,12 +104,12 @@ static void round_step(const uint64_t *paramv) {
       /* Writers go out in pairs, one per counter, so every rank writes
        * both counters and each counter is written from off its home. */
       arts_guid_t e = arts_edt_create(
-          bump, 0, NULL, 1,
+          bump, 0, NULL, 1, NULL,
           &(arts_edt_hint_t){.rank = (h >> 1) % nranks, .group = group});
       arts_add_dependence(ctr[h & 1u], e, 0, DB_MODE_RW);
     }
     uint64_t next[P_COUNT] = {r + 1u, paramv[P_CTR0], paramv[P_CTR1]};
-    arts_guid_t n = arts_edt_create(round_edt, P_COUNT, next, 1,
+    arts_guid_t n = arts_edt_create(round_edt, P_COUNT, next, 1, NULL,
                                     &(arts_edt_hint_t){.rank = 0u});
     arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -125,18 +125,19 @@ static void round_step(const uint64_t *paramv) {
         arts_db_create(&a, TOUCH_BYTES, ARTS_DB,
                        ARTS_DB_PROP_NO_ACQUIRE, &(arts_db_hint_t){.rank = k});
     arts_guid_t e = arts_edt_create(
-        bump, 0, NULL, 1,
+        bump, 0, NULL, 1, NULL,
         &(arts_edt_hint_t){.rank = (k + 1u) % nranks, .group = group});
     arts_add_dependence(t, e, 0, DB_MODE_RW);
   }
   for (unsigned int k = 0; k < 2u; k++) {
     uint64_t want = (uint64_t)(BURST / 2u) * ROUNDS;
-    arts_guid_t c = arts_edt_create(
-        check, 1, &want, 1, &(arts_edt_hint_t){.rank = last, .group = group});
+    arts_guid_t c =
+        arts_edt_create(check, 1, &want, 1, NULL,
+                        &(arts_edt_hint_t){.rank = last, .group = group});
     arts_add_dependence(ctr[k], c, 0, DB_MODE_RO);
   }
   arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
+      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -169,7 +170,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(ctr);
     pv[P_CTR0 + k] = (uint64_t)ctr;
   }
-  arts_guid_t first = arts_edt_create(round_edt, P_COUNT, pv, 1,
+  arts_guid_t first = arts_edt_create(round_edt, P_COUNT, pv, 1, NULL,
                                       &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_SCALAR);
 }
@@ -185,7 +186,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t started = arts_event_create(&sh);
   uint64_t sp = (uint64_t)started;
   (void)arts_edt_create(
-      setup_edt, 1, &sp, 0,
+      setup_edt, 1, &sp, 0, NULL,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = started});
 }
 

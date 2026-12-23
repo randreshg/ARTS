@@ -88,7 +88,7 @@ static void watch(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t pv[2] = {(uint64_t)b, since};
     arts_edt_hint_t eh = ARTS_EDT_HINT_DEFAULTS;
     eh.rank = arts_get_current_rank();
-    (void)arts_edt_create(watch, 2, pv, 0, &eh);
+    (void)arts_edt_create(watch, 2, pv, 0, NULL, &eh);
     return;
   }
   atomic_store_explicit(&g_judged, 1u, memory_order_relaxed);
@@ -142,7 +142,7 @@ static void body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t eh = ARTS_EDT_HINT_DEFAULTS;
   eh.rank = arts_get_current_rank();
   uint64_t pv[2] = {(uint64_t)b, 0u};
-  (void)arts_edt_create(watch, 2, pv, 0, &eh);
+  (void)arts_edt_create(watch, 2, pv, 0, NULL, &eh);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -154,13 +154,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t eh = ARTS_EDT_HINT_DEFAULTS;
   eh.rank = arts_get_current_rank();
   /* Outside the group: its acquire parks and it never completes. */
-  uint64_t t = (uint64_t)arts_edt_create(stale, 0, NULL, 1, &eh);
+  uint64_t t = (uint64_t)arts_edt_create(stale, 0, NULL, 1, NULL, &eh);
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t group = arts_event_create(&gh);
   arts_edt_hint_t bh = eh;
   bh.group = group;
-  (void)arts_edt_create(body, 1, &t, 0, &bh);
-  arts_guid_t f = arts_edt_create(finish, 0, NULL, 1, &eh);
+  (void)arts_edt_create(body, 1, &t, 0, NULL, &bh);
+  arts_guid_t f = arts_edt_create(finish, 0, NULL, 1, NULL, &eh);
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

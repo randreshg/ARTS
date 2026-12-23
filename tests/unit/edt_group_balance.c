@@ -111,13 +111,13 @@ static void after_members(uint32_t pc, const uint64_t *pv, uint32_t dc,
   gh.auto_destroy = true;
   arts_guid_t verify_group = arts_event_create(&gh);
   arts_guid_t v =
-      arts_edt_create(verifier, 0, NULL, MEMBERS,
+      arts_edt_create(verifier, 0, NULL, MEMBERS, NULL,
                       &(arts_edt_hint_t){.rank = 0, .group = verify_group});
   for (int i = 0; i < MEMBERS; i++) {
     arts_add_dependence((arts_guid_t)pv[i], v, (uint32_t)i, DB_MODE_RO);
   }
   arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(verify_group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(verify_group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -159,8 +159,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * writing its own block. */
   for (int i = 0; i < MEMBERS; i++) {
     unsigned int rank = (unsigned int)i % nranks;
-    arts_guid_t m = arts_edt_create(
-        member, 0, NULL, 1, &(arts_edt_hint_t){.rank = rank, .group = group});
+    arts_guid_t m =
+        arts_edt_create(member, 0, NULL, 1, NULL,
+                        &(arts_edt_hint_t){.rank = rank, .group = group});
     arts_add_dependence(blocks[i], m, 0, DB_MODE_RW);
   }
 
@@ -171,7 +172,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (int i = 0; i < MEMBERS; i++) {
     bv[i] = (uint64_t)blocks[i];
   }
-  arts_guid_t a = arts_edt_create(after_members, MEMBERS, bv, 1,
+  arts_guid_t a = arts_edt_create(after_members, MEMBERS, bv, 1, NULL,
                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, a, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

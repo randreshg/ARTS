@@ -152,7 +152,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.completion_event = completion_event;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 /* An EDT in `group` (NULL_GUID: the creator's current group). */
@@ -162,7 +162,7 @@ static arts_guid_t edt_in(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.group = group;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static arts_guid_t event_on(unsigned int rank, int32_t latch) {

@@ -130,9 +130,9 @@ static void start_round(const uint64_t *cfg, unsigned int r) {
   uint64_t p[P_HEAD + 1];
   fill(p, cfg, r);
   p[P_HEAD] = (uint64_t)cdone;
-  arts_edt_create(creator_edt, P_HEAD + 1u, p, 0,
-                  &(arts_edt_hint_t){.rank = CREATOR_RANK,
-                                     .completion_event = cdone});
+  arts_edt_create(
+      creator_edt, P_HEAD + 1u, p, 0, NULL,
+      &(arts_edt_hint_t){.rank = CREATOR_RANK, .completion_event = cdone});
 }
 
 /* depv: the ends of W and of the early reader, so every hold of the block is
@@ -194,11 +194,11 @@ static void after_creator_edt(uint32_t paramc, const uint64_t *paramv,
   fill(p, paramv, r);
   p[P_HEAD] = (uint64_t)b;
   arts_guid_t r2 = arts_edt_create(
-      reader2_edt, P_HEAD + 1u, p, 1,
+      reader2_edt, P_HEAD + 1u, p, 1, NULL,
       &(arts_edt_hint_t){.rank = reader, .completion_event = r2done});
   arts_add_dependence(b, r2, 0, DB_MODE_RO);
   arts_guid_t w = arts_edt_create(
-      writer_edt, P_HEAD, p, 2,
+      writer_edt, P_HEAD, p, 2, NULL,
       &(arts_edt_hint_t){.rank = writer_rank, .completion_event = wdone});
   arts_add_dependence(b, w, 0, DB_MODE_RW);
   arts_add_dependence(r2done, w, 1, DB_MODE_SCALAR);
@@ -207,7 +207,7 @@ static void after_creator_edt(uint32_t paramc, const uint64_t *paramv,
   p[P_HEAD + 2] = (uint64_t)r2done;
   p[P_HEAD + 3] = (uint64_t)wdone;
   p[P_HEAD + 4] = paramv[P_HEAD + 2];
-  arts_guid_t f = arts_edt_create(finish_edt, P_HEAD + 5u, p, 2,
+  arts_guid_t f = arts_edt_create(finish_edt, P_HEAD + 5u, p, 2, NULL,
                                   &(arts_edt_hint_t){.rank = HOME_RANK});
   arts_add_dependence(wdone, f, 0, DB_MODE_SCALAR);
   arts_add_dependence((arts_guid_t)paramv[P_HEAD + 2], f, 1, DB_MODE_SCALAR);
@@ -259,7 +259,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   fill(p, paramv, r);
   arts_guid_t notify = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   p[P_HEAD] = (uint64_t)notify;
-  arts_guid_t n = arts_edt_create(notifier_edt, P_HEAD + 1u, p, 1,
+  arts_guid_t n = arts_edt_create(notifier_edt, P_HEAD + 1u, p, 1, NULL,
                                   &(arts_edt_hint_t){.rank = CREATOR_RANK});
   arts_add_dependence(notify, n, 0, DB_MODE_SCALAR);
 
@@ -269,13 +269,13 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   p[P_HEAD] = (uint64_t)b;
   p[P_HEAD + 1] = paramv[P_HEAD];
   p[P_HEAD + 2] = (uint64_t)rdone;
-  arts_guid_t k = arts_edt_create(after_creator_edt, P_HEAD + 3u, p, 1,
+  arts_guid_t k = arts_edt_create(after_creator_edt, P_HEAD + 3u, p, 1, NULL,
                                   &(arts_edt_hint_t){.rank = HOME_RANK});
   arts_add_dependence((arts_guid_t)paramv[P_HEAD], k, 0, DB_MODE_SCALAR);
 
   p[P_HEAD + 1] = (uint64_t)notify;
   arts_guid_t rd = arts_edt_create(
-      reader_edt, P_HEAD + 2u, p, 1,
+      reader_edt, P_HEAD + 2u, p, 1, NULL,
       &(arts_edt_hint_t){.rank = reader, .completion_event = rdone});
   arts_add_dependence(b, rd, 0, DB_MODE_RO);
 

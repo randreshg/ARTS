@@ -86,7 +86,8 @@ void touch(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     unsigned int workers = arts_get_workers_per_rank();
     for (unsigned int k = 0; k < workers; k++) {
       uint64_t p[3] = {paramv[0], paramv[1], k};
-      arts_edt_create(sender, 3, p, 0, &(arts_edt_hint_t){.rank = FLOODER});
+      arts_edt_create(sender, 3, p, 0, NULL,
+                      &(arts_edt_hint_t){.rank = FLOODER});
     }
     return;
   }
@@ -104,13 +105,13 @@ void start(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH(
       (int32_t)(RANKS - 2u + arts_get_workers_per_rank()));
   arts_guid_t touched = arts_event_create(&lh);
-  arts_guid_t end = arts_edt_create(initiator, 0, NULL, 1,
+  arts_guid_t end = arts_edt_create(initiator, 0, NULL, 1, NULL,
                                     &(arts_edt_hint_t){.rank = INITIATOR});
   arts_add_dependence(touched, end, 0, DB_MODE_SCALAR);
   uint64_t p[2] = {(uint64_t)touched, paramv[0]};
   for (unsigned int r = 0; r < RANKS; r++) {
     if (r != INITIATOR) {
-      arts_edt_create(touch, 2, p, 0, &(arts_edt_hint_t){.rank = r});
+      arts_edt_create(touch, 2, p, 0, NULL, &(arts_edt_hint_t){.rank = r});
     }
   }
 }
@@ -129,10 +130,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint32_t slots = arts_get_workers_per_rank() * PER_SENDER + 1u;
-  arts_guid_t s = arts_edt_create(sink, 0, NULL, slots,
+  arts_guid_t s = arts_edt_create(sink, 0, NULL, slots, NULL,
                                   &(arts_edt_hint_t){.rank = FLOODED});
   uint64_t p[1] = {(uint64_t)s};
-  arts_edt_create(start, 1, p, 0, &(arts_edt_hint_t){.rank = INITIATOR});
+  arts_edt_create(start, 1, p, 0, NULL, &(arts_edt_hint_t){.rank = INITIATOR});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

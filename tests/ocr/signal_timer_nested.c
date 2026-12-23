@@ -101,7 +101,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const arts_edt_hint_t here = {.rank = 0};
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int64_t)(2u * rounds));
   uint64_t latch = (uint64_t)arts_event_create(&lh);
-  arts_guid_t end = arts_edt_create(finale, 0, NULL, 1, &here);
+  arts_guid_t end = arts_edt_create(finale, 0, NULL, 1, NULL, &here);
   arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_SCALAR);
 
   for (uint64_t i = 0; i < rounds; i++) {
@@ -112,14 +112,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         arts_db_create(&bytes, 64, ARTS_DB, ARTS_DB_PROP_NO_ACQUIRE, &dh);
     arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
     arts_guid_t e = arts_event_create(&eh);
-    arts_guid_t d = arts_edt_create(count_down, 1, &latch, 1, &here);
+    arts_guid_t d = arts_edt_create(count_down, 1, &latch, 1, NULL, &here);
     arts_add_dependence(e, d, 0, DB_MODE_SCALAR);
-    arts_guid_t x = arts_edt_create(count_down, 1, &latch, 1, &here);
+    arts_guid_t x = arts_edt_create(count_down, 1, &latch, 1, NULL, &here);
     uint64_t wp[3] = {(uint64_t)e, (uint64_t)x, (i % 64u) * 4000u};
-    arts_guid_t w = arts_edt_create(writer, 3, wp, 2, &here);
+    arts_guid_t w = arts_edt_create(writer, 3, wp, 2, NULL, &here);
     uint64_t rp[1] = {(uint64_t)w};
     arts_guid_t r =
-        arts_edt_create(reader, 1, rp, 1, &(arts_edt_hint_t){.rank = 1});
+        arts_edt_create(reader, 1, rp, 1, NULL, &(arts_edt_hint_t){.rank = 1});
     arts_add_dependence(b, r, 0, DB_MODE_RO);
     arts_add_dependence(b, w, 0, DB_MODE_RW);
   }

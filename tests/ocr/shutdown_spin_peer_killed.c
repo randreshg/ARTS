@@ -89,7 +89,7 @@ void relay(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint32_t senders = arts_get_workers_per_rank();
   for (uint32_t k = 0; k < senders; k++) {
     uint64_t p[2] = {paramv[0], k};
-    arts_edt_create(sender, 2, p, 0, &(arts_edt_hint_t){.rank = 0});
+    arts_edt_create(sender, 2, p, 0, NULL, &(arts_edt_hint_t){.rank = 0});
   }
 }
 
@@ -102,10 +102,10 @@ void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   uint32_t senders = arts_get_workers_per_rank();
   arts_guid_t s = arts_edt_create(sink, 0, NULL, senders * PER_SENDER + 1u,
-                                  &(arts_edt_hint_t){.rank = 1});
+                                  NULL, &(arts_edt_hint_t){.rank = 1});
   arts_printf("RANK_PID 1 %d\n", (int)getpid());
   uint64_t p[1] = {(uint64_t)s};
-  arts_edt_create(relay, 1, p, 0, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(relay, 1, p, 0, NULL, &(arts_edt_hint_t){.rank = 0});
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -121,7 +121,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   arts_printf("RANK_PID 0 %d\n", (int)getpid());
-  arts_edt_create(setup, 0, NULL, 0, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(setup, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 1});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

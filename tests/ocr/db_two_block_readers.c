@@ -121,13 +121,13 @@ static void make(uint64_t *p, uint64_t kind, uint64_t index) {
   arts_edt_hint_t h = on_rank(rank);
   h.completion_event = (arts_guid_t)p[P_LATCH];
   if (kind == KIND_X0 || kind == KIND_X1) {
-    arts_guid_t e = arts_edt_create(x_edt, P_COUNT, p, 2, &h);
+    arts_guid_t e = arts_edt_create(x_edt, P_COUNT, p, 2, NULL, &h);
     arts_guid_t mine = kind == KIND_X0 ? b : c;
     arts_guid_t other = kind == KIND_X0 ? c : b;
     arts_add_dependence(mine, e, 0, DB_MODE_RW);
     arts_add_dependence(other, e, 1, DB_MODE_RO);
   } else {
-    arts_guid_t e = arts_edt_create(z_edt, P_COUNT, p, 1, &h);
+    arts_guid_t e = arts_edt_create(z_edt, P_COUNT, p, 1, NULL, &h);
     arts_add_dependence(kind == KIND_Z0 ? c : b, e, 0, DB_MODE_RW);
   }
 }
@@ -149,7 +149,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   p[P_ROUND] += 1;
   if (p[P_ROUND] < p[P_ROUNDS]) {
     arts_edt_hint_t h = on_rank(0u);
-    arts_edt_create(round_edt, P_COUNT, p, 0, &h);
+    arts_edt_create(round_edt, P_COUNT, p, 0, NULL, &h);
   }
 }
 
@@ -213,11 +213,11 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               " B %" PRIu64 " C %" PRIu64 "\n",
               p[P_ROUNDS], p[P_K], (uint64_t)bg, (uint64_t)cg);
   arts_edt_hint_t h = on_rank(0u);
-  arts_guid_t end = arts_edt_create(end_edt, P_COUNT, p, 3, &h);
+  arts_guid_t end = arts_edt_create(end_edt, P_COUNT, p, 3, NULL, &h);
   arts_add_dependence(latch, end, 0, DB_MODE_SCALAR);
   arts_add_dependence(bg, end, 1, DB_MODE_RO);
   arts_add_dependence(cg, end, 2, DB_MODE_RO);
-  arts_guid_t first = arts_edt_create(round_edt, P_COUNT, p, 1, &h);
+  arts_guid_t first = arts_edt_create(round_edt, P_COUNT, p, 1, NULL, &h);
   arts_add_dependence((arts_guid_t)paramv[2], first, 0, DB_MODE_SCALAR);
 }
 
@@ -254,9 +254,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   sh.auto_destroy = true;
   arts_guid_t started = arts_event_create(&sh);
   uint64_t sp[3] = {p[P_ROUNDS], p[P_K], (uint64_t)started};
-  (void)arts_edt_create(setup_edt, 3, sp, 0,
-                        &(arts_edt_hint_t){.rank = 0u,
-                                           .completion_event = started});
+  (void)arts_edt_create(
+      setup_edt, 3, sp, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = started});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

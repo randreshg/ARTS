@@ -134,7 +134,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * EDT fills on completion via gh.end_guid/slot, gating it on the lib EDT
    * finishing the set/unset bracket. */
   arts_edt_hint_t sh = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t s = arts_edt_create(successor, 0, NULL, 2, &sh);
+  arts_guid_t s = arts_edt_create(successor, 0, NULL, 2, NULL, &sh);
   arts_add_dependence(cdb, s, 0, DB_MODE_RO);
 
   arts_gpu_hint_t gh = {0};

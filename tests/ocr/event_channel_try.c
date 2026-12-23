@@ -79,7 +79,7 @@ static arts_guid_t make_channel(unsigned int rank) {
 static arts_guid_t make_edt(arts_edt_t fn, uint32_t paramc,
                             const uint64_t *paramv, uint32_t depc,
                             unsigned int rank, arts_guid_t group) {
-  return arts_edt_create(fn, paramc, paramv, depc,
+  return arts_edt_create(fn, paramc, paramv, depc, NULL,
                          &(arts_edt_hint_t){.rank = rank, .group = group});
 }
 
@@ -294,7 +294,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   channels[channel_count++] = (uint64_t)c1;
   {
     uint64_t pv[P_COUNT] = {1, (uint64_t)NULL_GUID, (uint64_t)DB_MODE_SCALAR};
-    arts_guid_t p = arts_edt_create(probe, P_COUNT, pv, 1, &in_group);
+    arts_guid_t p = arts_edt_create(probe, P_COUNT, pv, 1, NULL, &in_group);
     arts_event_try_dependence_to_edt(c1, p, 0, DB_MODE_SCALAR);
   }
 
@@ -318,10 +318,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   channels[channel_count++] = (uint64_t)c3;
   {
     uint64_t wv[1] = {(uint64_t)WORD(41)};
-    arts_guid_t w = arts_edt_create(waiter, 1, wv, 1, &in_group);
+    arts_guid_t w = arts_edt_create(waiter, 1, wv, 1, NULL, &in_group);
     arts_event_add_dependence_to_edt(c3, w, 0, DB_MODE_SCALAR);
     uint64_t pv[P_COUNT] = {3, (uint64_t)NULL_GUID, (uint64_t)DB_MODE_SCALAR};
-    arts_guid_t p = arts_edt_create(probe, P_COUNT, pv, 1, &in_group);
+    arts_guid_t p = arts_edt_create(probe, P_COUNT, pv, 1, NULL, &in_group);
     arts_event_try_dependence_to_edt(c3, p, 0, DB_MODE_SCALAR);
     arts_event_satisfy(c3, WORD(41));
   }
@@ -342,7 +342,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy(c5, TOKEN);
   {
     uint64_t pv[L_COUNT] = {(uint64_t)c5, 0};
-    arts_guid_t h = arts_edt_create(holder, L_COUNT, pv, 1, &in_group);
+    arts_guid_t h = arts_edt_create(holder, L_COUNT, pv, 1, NULL, &in_group);
     arts_event_try_dependence_to_edt(c5, h, 0, DB_MODE_SCALAR);
   }
 
@@ -351,7 +351,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t c6 = arts_guid_reserve(ARTS_GUID_EVENT, self);
     channels[channel_count++] = (uint64_t)c6;
     uint64_t pv[1] = {(uint64_t)c6};
-    arts_guid_t first = arts_edt_create(reserved_first, 1, pv, 2, &in_group);
+    arts_guid_t first =
+        arts_edt_create(reserved_first, 1, pv, 2, NULL, &in_group);
     arts_event_try_dependence_to_edt(c6, first, 0, DB_MODE_SCALAR);
     arts_event_hint_t ch = ARTS_EVENT_HINT_CHANNEL;
     ch.guid = c6;
@@ -361,7 +362,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   /* Lane 7. */
-  (void)arts_edt_create(wire_maker, 0, NULL, 0,
+  (void)arts_edt_create(wire_maker, 0, NULL, 0, NULL,
                         &(arts_edt_hint_t){.rank = ranks - 1u, .group = group});
 
   /* Lane 8. */
@@ -378,7 +379,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     start_chain(8, c8, 2, steps, group);
   }
 
-  arts_guid_t f = arts_edt_create(finale, channel_count, channels, 1,
+  arts_guid_t f = arts_edt_create(finale, channel_count, channels, 1, NULL,
                                   &(arts_edt_hint_t){.rank = self});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

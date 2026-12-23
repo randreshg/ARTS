@@ -112,12 +112,15 @@ struct arts_edt_s {
                                           arts_edt_set_result (NULL_GUID if
                                           none); payload of completion_event. */
   arts_edt_types_t edt_type;         /**< EDT subtype (DEFAULT=CPU, GPU). */
-  /** Dependences not yet satisfied.  Every satisfier writes its slot, then
-   * decrements acq_rel: the release publishes the slot, the decrement that
-   * reaches 0 acquires all of them before the acquire phase (the create
-   * body's writes precede the install that publishes the EDT to every
-   * satisfier).  An EDT with no dependence is readied by its create body and
-   * never touches it.  Other reads carry only the value. */
+  /** Dependences not yet satisfied; set by the creation to the count it left
+   * open, before the EDT is installed, and carried so in the image a remote
+   * creation ships.  Every satisfier writes its slot, then decrements
+   * acq_rel: the release publishes the slot, the decrement that reaches 0
+   * acquires all of them before the acquire phase (the create body's writes,
+   * the slots the creation satisfied among them, precede the install that
+   * publishes the EDT to every satisfier).  An EDT whose creation left none
+   * open is readied by its create body and never decrements it.  Other reads
+   * carry only the value. */
   _Atomic(unsigned int) depc_needed;
   uint32_t rw_cursor;  /**< Index into rw_sorted up to which the EDT's
                             serialized deps have been *secured*: resolved

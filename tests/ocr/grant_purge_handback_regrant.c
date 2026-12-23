@@ -96,7 +96,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       for (unsigned int s = 0; s < STEPS_PER_CHAIN; s++) {
         arts_guid_t oe = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
         arts_guid_t t = arts_edt_create(
-            turn_edt, 0, NULL, (prev == NULL_GUID) ? 1u : 2u,
+            turn_edt, 0, NULL, (prev == NULL_GUID) ? 1u : 2u, NULL,
             &(arts_edt_hint_t){
                 .rank = r, .completion_event = oe, .group = group});
         arts_add_dependence(db, t, 0, DB_MODE_RW);
@@ -108,8 +108,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
   uint64_t vp[1] = {(uint64_t)nchains * (uint64_t)STEPS_PER_CHAIN};
-  arts_guid_t v =
-      arts_edt_create(verify_edt, 1, vp, 2, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t v = arts_edt_create(verify_edt, 1, vp, 2, NULL,
+                                  &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(db, v, 0, DB_MODE_RO);
   arts_add_dependence(group, v, 1, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

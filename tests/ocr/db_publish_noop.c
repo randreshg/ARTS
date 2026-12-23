@@ -348,7 +348,7 @@ static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     uint64_t want = b == B_RO ? g_base[b] : g_base[b] + SECOND;
     arts_guid_t w =
-        arts_edt_create(writer_edt, 1, &want, 1,
+        arts_edt_create(writer_edt, 1, &want, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0u, .group = group});
     arts_add_dependence(blocks[b], w, 0, DB_MODE_RW);
   }
@@ -358,7 +358,7 @@ static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   fparam[NW] = (uint64_t)depv[2].guid;
   fparam[NW + 1] = paramv[B_CRE];
-  arts_guid_t fin = arts_edt_create(finale_edt, NW + 2, fparam, 1,
+  arts_guid_t fin = arts_edt_create(finale_edt, NW + 2, fparam, 1, NULL,
                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -405,13 +405,13 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     sparam[b] = (uint64_t)dep[b];
   }
   sparam[B_CRE] = (uint64_t)never;
-  arts_guid_t stage2 = arts_edt_create(stage2_edt, B_CRE + 1, sparam, 3,
+  arts_guid_t stage2 = arts_edt_create(stage2_edt, B_CRE + 1, sparam, 3, NULL,
                                        &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(d_done, stage2, 0, DB_MODE_SCALAR);
 
   uint64_t dparam[3] = {(uint64_t)stage2, (uint64_t)never, (uint64_t)event};
   arts_guid_t d = arts_edt_create(
-      publisher_edt, 3, dparam, n > 1u ? NS : NS - 1u,
+      publisher_edt, 3, dparam, n > 1u ? NS : NS - 1u, NULL,
       &(arts_edt_hint_t){.rank = dr, .completion_event = d_done});
   arts_edt_satisfy_slot(d, S_NULL, NULL_GUID, DB_MODE_RW);
   arts_add_dependence(dep[B_RO], d, S_RO, DB_MODE_RO);
@@ -437,7 +437,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t d_done = arts_event_create(&ch);
   uint64_t sp = (uint64_t)d_done;
   (void)arts_edt_create(
-      setup_edt, 1, &sp, 0,
+      setup_edt, 1, &sp, 0, NULL,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = d_done});
 }
 

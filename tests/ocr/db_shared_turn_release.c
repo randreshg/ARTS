@@ -130,10 +130,10 @@ static void writer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (downgrades(i)) {
     arts_db_downgrade_release(db);
     (void)check_stripe(b, r, i, "a writer after its downgrade");
-    arts_guid_t reader = arts_edt_create(
-        handoff_reader_edt, P_COUNT, paramv, 1,
-        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                           .completion_event = latch});
+    arts_guid_t reader =
+        arts_edt_create(handoff_reader_edt, P_COUNT, paramv, 1, NULL,
+                        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                           .completion_event = latch});
     arts_add_dependence(db, reader, 0, DB_MODE_RO);
   } else if (i % 3u == 1u) {
     arts_db_release(db);
@@ -170,14 +170,14 @@ static void start_round(unsigned int r, arts_guid_t db, arts_guid_t group) {
   arts_guid_t latch = arts_event_create(&lh);
   uint64_t cparam[2] = {r, (uint64_t)group};
   arts_guid_t checker =
-      arts_edt_create(checker_edt, 2, cparam, 2,
+      arts_edt_create(checker_edt, 2, cparam, 2, NULL,
                       &(arts_edt_hint_t){.rank = here, .group = group});
   arts_add_dependence(db, checker, 0, DB_MODE_RO);
   arts_add_dependence(latch, checker, 1, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < WRITERS; i++) {
     uint64_t wparam[P_COUNT] = {r, i, (uint64_t)latch};
     arts_guid_t w = arts_edt_create(
-        writer_edt, P_COUNT, wparam, 1,
+        writer_edt, P_COUNT, wparam, 1, NULL,
         &(arts_edt_hint_t){
             .rank = here, .group = group, .completion_event = latch});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
@@ -229,7 +229,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(db);
 
   uint64_t fparam = (uint64_t)db;
-  arts_guid_t fin = arts_edt_create(finale_edt, 1, &fparam, 1,
+  arts_guid_t fin = arts_edt_create(finale_edt, 1, &fparam, 1, NULL,
                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   start_round(1u, db, group);

@@ -29,7 +29,7 @@ An EDT joins a group through the ``group`` field of
 
    arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
    h.group = latch;
-   arts_edt_create(worker, 0, NULL, 0, &h);
+   arts_edt_create(worker, 0, NULL, 0, NULL, &h);
 
 Joining increments the latch when the EDT is created, before the EDT can
 run, and decrements it once when the EDT completes (after its data blocks
@@ -76,10 +76,10 @@ the opener is still creating members:
        arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
        h.group = group;
        for (unsigned int i = 0; i < NUM_TASKS; i++)
-           arts_edt_create(worker, 0, NULL, 0, &h);
+           arts_edt_create(worker, 0, NULL, 0, NULL, &h);
 
        /* 3. the successor, wired outside the group */
-       arts_guid_t d = arts_edt_create(done, 0, NULL, 1, NULL);
+       arts_guid_t d = arts_edt_create(done, 0, NULL, 1, NULL, NULL);
        arts_add_dependence(group, d, 0, DB_MODE_SCALAR);
 
        /* 4. the opener releases its count */
@@ -189,9 +189,9 @@ registered none).
        arts_guid_t ce = arts_event_create(NULL);       /* latch(1) */
        arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
        h.completion_event = ce;
-       arts_edt_create(producer, 0, NULL, 0, &h);
+       arts_edt_create(producer, 0, NULL, 0, NULL, &h);
 
-       arts_guid_t c = arts_edt_create(consumer, 0, NULL, 1, NULL);
+       arts_guid_t c = arts_edt_create(consumer, 0, NULL, 1, NULL, NULL);
        arts_add_dependence(ce, c, 0, DB_MODE_RO);
    }
 

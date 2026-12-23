@@ -104,7 +104,7 @@ static void dep_call(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 static void satisfy_slot(arts_guid_t word, arts_edt_t f, const char *shape) {
   uint64_t pv = (uint64_t)(uintptr_t)shape;
-  arts_guid_t edt = arts_edt_create(f, 1, &pv, 1, NULL);
+  arts_guid_t edt = arts_edt_create(f, 1, &pv, 1, NULL, NULL);
   arts_edt_satisfy_slot(edt, 0, word, DB_MODE_RO);
 }
 
@@ -158,12 +158,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       return;
     }
     uint64_t pv[3] = {(uint64_t)(uintptr_t)shape, call, (uint64_t)g};
-    arts_guid_t edt = arts_edt_create(dep_call, 3, pv, 1, NULL);
+    arts_guid_t edt = arts_edt_create(dep_call, 3, pv, 1, NULL, NULL);
     arts_edt_satisfy_slot(edt, 0, g, ro ? DB_MODE_RO : DB_MODE_RW);
   } else if (gpu) {
     arts_db_release(g);
     uint64_t pv = (uint64_t)(uintptr_t)shape;
-    arts_guid_t edt = arts_edt_create(body_past, 1, &pv, 2, NULL);
+    arts_guid_t edt = arts_edt_create(body_past, 1, &pv, 2, NULL, NULL);
     arts_edt_satisfy_slot(edt, 0, g, DB_MODE_RO);
     arts_edt_satisfy_slot(edt, 1, g + (arts_guid_t)LEN, DB_MODE_RO);
   } else if (strcmp(shape, "release") == 0 ||

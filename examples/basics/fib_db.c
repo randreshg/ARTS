@@ -97,7 +97,7 @@ void fib_fork(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
     // Create a join EDT that will combine results
     arts_guid_t join_guid =
-        arts_edt_create(fib_join, paramc, paramv, 2,
+        arts_edt_create(fib_join, paramc, paramv, 2, NULL,
                         &(arts_edt_hint_t){.rank = arts_get_current_rank()});
     // Create DBs for n-1 and n-2
     int *n1_ptr;
@@ -116,13 +116,13 @@ void fib_fork(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
     // Create first child task with n-1
     uint64_t args1[2] = {join_guid, 0}; // the join and the slot this child fills
-    arts_guid_t fib1 = arts_edt_create(fib_fork, 2, args1, 1,
+    arts_guid_t fib1 = arts_edt_create(fib_fork, 2, args1, 1, NULL,
                                        &(arts_edt_hint_t){.rank = next});
     arts_add_dependence(n1_guid, fib1, 0, DB_MODE_RO);
 
     // Create second child task with n-2
     uint64_t args2[2] = {join_guid, 1}; // the join and the slot this child fills
-    arts_guid_t fib2 = arts_edt_create(fib_fork, 2, args2, 1,
+    arts_guid_t fib2 = arts_edt_create(fib_fork, 2, args2, 1, NULL,
                                        &(arts_edt_hint_t){.rank = next});
     arts_add_dependence(n2_guid, fib2, 0, DB_MODE_RO);
   }
@@ -160,8 +160,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t num = atoll(argv[1]);
 
   // Create the done EDT that will receive the final result
-  arts_guid_t done_guid =
-      arts_edt_create(fib_done, 1, &num, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t done_guid = arts_edt_create(fib_done, 1, &num, 1, NULL,
+                                          &(arts_edt_hint_t){.rank = 0});
 
   // Create a DB for the input number
   int *num_ptr;
@@ -174,8 +174,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   // Start the computation
   uint64_t args[2] = {done_guid, 0}; // the done EDT and its slot
   start = arts_get_time_stamp();
-  arts_guid_t fib_guid =
-      arts_edt_create(fib_fork, 2, args, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t fib_guid = arts_edt_create(fib_fork, 2, args, 1, NULL,
+                                         &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(num_guid, fib_guid, 0, DB_MODE_RO);
 }
 

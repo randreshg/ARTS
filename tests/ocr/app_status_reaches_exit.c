@@ -31,7 +31,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   arts_edt_hint_t hint = {.rank = arts_get_total_ranks() - 1u};
-  (void)arts_edt_create(fail_edt, 0, NULL, 0, &hint);
+  (void)arts_edt_create(fail_edt, 0, NULL, 0, NULL, &hint);
 }
 
 int main(int argc, char **argv) {

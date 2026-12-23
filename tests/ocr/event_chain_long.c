@@ -48,7 +48,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.completion_event = completion_event;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 /* Rank 0, from the chain's last event: paramv the mode. */
@@ -187,9 +187,9 @@ static void nest(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   h.group = inner;
   if (next[0] < LINKS) {
     h.completion_event = (arts_guid_t)next[1];
-    (void)arts_edt_create(nest, 2, next, 0, &h);
+    (void)arts_edt_create(nest, 2, next, 0, NULL, &h);
   } else {
-    arts_guid_t innermost = arts_edt_create(nest, 2, next, 1, &h);
+    arts_guid_t innermost = arts_edt_create(nest, 2, next, 1, NULL, &h);
     arts_event_add_dependence_to_edt((arts_guid_t)next[1], innermost, 0,
                                      DB_MODE_SCALAR);
   }
@@ -224,7 +224,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.group = outermost;
     h.completion_event = (arts_guid_t)first[1];
-    (void)arts_edt_create(nest, 2, first, 0, &h);
+    (void)arts_edt_create(nest, 2, first, 0, NULL, &h);
     arts_event_satisfy_slot(outermost, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
     return;
   }

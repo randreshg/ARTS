@@ -112,8 +112,8 @@ enum { P_IT, P_DB, P_COUNT };
 
 /// Creates phase `next` on rank 0, gated on the previous phase's group.
 static void then(arts_edt_t next, const uint64_t *pv, arts_guid_t group) {
-  arts_guid_t n =
-      arts_edt_create(next, P_COUNT, pv, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t n = arts_edt_create(next, P_COUNT, pv, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
 }
 
@@ -126,8 +126,9 @@ static void reset_phase(const uint64_t *paramv) {
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t e_reset = arts_event_create(&gh);
-  arts_guid_t rst = arts_edt_create(
-      reset_edt, 1, &vprev, 1, &(arts_edt_hint_t){.rank = 0, .group = e_reset});
+  arts_guid_t rst =
+      arts_edt_create(reset_edt, 1, &vprev, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = e_reset});
   arts_add_dependence((arts_guid_t)paramv[P_DB], rst, 0, DB_MODE_RW);
   /* The writer phase runs once the reset EDT has completed and e_reset has
    * fired, meaning ownership is back on rank 0. */
@@ -166,7 +167,7 @@ static void writer_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t e_writer = arts_event_create(&gh);
   arts_guid_t wr =
-      arts_edt_create(writer_edt, 1, &vnew, 1,
+      arts_edt_create(writer_edt, 1, &vnew, 1, NULL,
                       &(arts_edt_hint_t){.rank = W, .group = e_writer});
   arts_add_dependence((arts_guid_t)paramv[P_DB], wr, 0, DB_MODE_RW);
   /* The writer EDT acquires RW ownership (home redirects 0->W) and writes
@@ -191,7 +192,7 @@ static void reader_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t e_reader = arts_event_create(&gh);
   arts_guid_t rd =
-      arts_edt_create(reader_edt, 1, &vnew, 1,
+      arts_edt_create(reader_edt, 1, &vnew, 1, NULL,
                       &(arts_edt_hint_t){.rank = 0, .group = e_reader});
   arts_add_dependence((arts_guid_t)paramv[P_DB], rd, 0, DB_MODE_RO);
   then(next_iteration, paramv, e_reader);

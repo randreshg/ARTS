@@ -195,7 +195,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(dep[i]);
     fparam[1 + i] = (uint64_t)dep[i];
   }
-  arts_guid_t fin = arts_edt_create(finale_edt, 1 + nh, fparam, 1 + nh,
+  arts_guid_t fin = arts_edt_create(finale_edt, 1 + nh, fparam, 1 + nh, NULL,
                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
 
@@ -208,7 +208,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_guid_t e = arts_event_create(&eh);
       uint64_t tag = 2u * i + (kind == 0u ? 1u : 0u);
       arts_guid_t r = arts_edt_create(
-          reader_edt, 1, &tag, 1,
+          reader_edt, 1, &tag, 1, NULL,
           &(arts_edt_hint_t){.rank = reader_rank[i], .group = group});
       arts_add_dependence(e, r, 0, DB_MODE_RO);
       dparam[2 + kind * nh + i] = (uint64_t)e;
@@ -216,7 +216,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     dparam[2 + 2 * nh + i] = home[i];
   }
   arts_guid_t d =
-      arts_edt_create(downgrader_edt, 2 + 3 * nh, dparam, nh,
+      arts_edt_create(downgrader_edt, 2 + 3 * nh, dparam, nh, NULL,
                       &(arts_edt_hint_t){.rank = dr, .group = group});
   for (unsigned int i = 0; i < nh; i++) {
     arts_add_dependence(dep[i], d, i, DB_MODE_RW);
@@ -234,7 +234,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = arts_event_create(&gh);
   uint64_t sp = (uint64_t)group;
   (void)arts_edt_create(
-      setup_edt, 1, &sp, 0,
+      setup_edt, 1, &sp, 0, NULL,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = group});
 }
 

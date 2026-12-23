@@ -281,3 +281,56 @@ if(ARTS_BUILD_TESTS AND ARTS_TEST_REFERENCE_TREE)
         PASS_REGULAR_EXPRESSION "PASS: NULL_GUID dependences in the default mode"
         FAIL_REGULAR_EXPRESSION "FAIL")
 endif()
+
+# ocrEdtCreate's create-time dependence array: each kind of entry reaches its
+# own slot, under a label its own EDT's (create_depv), and the array is not
+# read once the EDT can run (depv_in_block, whose create the injection hook
+# holds; it needs the runtime's own headers, in held_create.c).  No cell
+# changes the shim, so they are built and registered in the reference tree
+# only.
+foreach(_name create_depv depv_in_block)
+    set(_srcs ${CMAKE_SOURCE_DIR}/tests/shim/${_name}.c)
+    if(_name STREQUAL "depv_in_block")
+        if(NOT ARTS_DEBUG_INJECTION)
+            continue()
+        endif()
+        list(APPEND _srcs ${CMAKE_SOURCE_DIR}/tests/shim/held_create.c)
+    endif()
+    add_executable(ocr_shim_${_name} EXCLUDE_FROM_ALL ${_srcs}
+        $<TARGET_OBJECTS:ocr_arts_objects>)
+    target_include_directories(ocr_shim_${_name} PRIVATE
+        ${OCR_ROOT}/inc ${SHIM_OCR_OPTIONS_DIR}
+        ${CMAKE_SOURCE_DIR}/libs/include/internal)
+    target_compile_definitions(ocr_shim_${_name} PRIVATE
+        ENABLE_EXTENSION_AFFINITY ENABLE_EXTENSION_LABELING
+        ${SHIM_OCR_TYPE_DEFINE})
+    set_property(TARGET ocr_shim_${_name} PROPERTY
+        POSITION_INDEPENDENT_CODE OFF)
+    target_compile_options(ocr_shim_${_name} PRIVATE
+        ${ARTS_NON_PIE_COMPILE_OPTIONS})
+    target_link_options(ocr_shim_${_name} PRIVATE ${ARTS_NON_PIE_LINK_OPTIONS})
+    target_link_libraries(ocr_shim_${_name} PRIVATE arts_static)
+    if(_name STREQUAL "depv_in_block") # held_create.c sees a layout
+        arts_apply_protocol(ocr_shim_${_name}
+            ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
+    endif()
+    if(ARTS_BUILD_TESTS AND ARTS_TEST_REFERENCE_TREE)
+        set_target_properties(ocr_shim_${_name} PROPERTIES
+            EXCLUDE_FROM_ALL FALSE)
+        register_single_node_test(ocr_shim_${_name} TIMEOUT 30)
+        set(_pass "PASS: ocrEdtCreate reads its array before the EDT can run")
+        if(_name STREQUAL "create_depv")
+            register_multinode_test(ocr_shim_create_depv TIMEOUT 60
+                                    VARIANTS 2n_9w_1p)
+            set(_pass "PASS: every create-time dependence reached its own slot")
+            arts_test_properties(ocr_shim_create_depv_2n_9w_1p PROPERTIES
+                PASS_REGULAR_EXPRESSION "${_pass}"
+                FAIL_REGULAR_EXPRESSION "FAIL")
+        endif()
+        set_tests_properties(ocr_shim_${_name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL")
+        unset(_pass)
+    endif()
+endforeach()
+unset(_srcs)

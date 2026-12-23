@@ -54,7 +54,7 @@ void holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)signal(SIGSEGV, SIG_DFL);
   arts_printf("STATUS_ABOVE_RECORD: rank 1 waits for %s\n", path);
   flockfile(stdout);
-  arts_edt_create(end_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(end_edt, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 1});
   while (access(path, F_OK) != 0) {
     struct timespec ms = {.tv_sec = 0, .tv_nsec = 1000000L};
     nanosleep(&ms, NULL);
@@ -73,7 +73,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_test_fail();
     arts_shutdown();
   }
-  arts_edt_create(holder, 0, NULL, 0, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(holder, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 1});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

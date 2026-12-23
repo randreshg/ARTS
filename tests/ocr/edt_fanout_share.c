@@ -97,7 +97,7 @@ static void after_checker(uint32_t paramc, const uint64_t *paramv,
     p[0] = paramv[0] + 1u;
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = (unsigned int)(p[0] % arts_get_total_ranks());
-    (void)arts_edt_create(round_edt, paramc, p, 0, &h);
+    (void)arts_edt_create(round_edt, paramc, p, 0, NULL, &h);
     return;
   }
   for (unsigned int i = 0; i < FAN + 1u; i++) {
@@ -131,10 +131,11 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t checked = latch_here(1);
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
   ch.rank = 0u;
-  arts_guid_t after = arts_edt_create(after_checker, paramc, paramv, 1, &ch);
+  arts_guid_t after =
+      arts_edt_create(after_checker, paramc, paramv, 1, NULL, &ch);
   arts_add_dependence(checked, after, 0, DB_MODE_SCALAR);
   ch.completion_event = checked;
-  arts_guid_t c = arts_edt_create(checker, paramc, paramv, FAN + 1u, &ch);
+  arts_guid_t c = arts_edt_create(checker, paramc, paramv, FAN + 1u, NULL, &ch);
   for (unsigned int i = 0; i < FAN; i++) {
     arts_add_dependence(own[i], c, i, DB_MODE_RO);
   }
@@ -152,7 +153,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = i % ranks;
     h.completion_event = done;
-    arts_guid_t e = arts_edt_create(dependent, 2, p, 3, &h);
+    arts_guid_t e = arts_edt_create(dependent, 2, p, 3, NULL, &h);
     arts_add_dependence(own[i], e, 0, DB_MODE_RW);
     arts_add_dependence(shared, e, 1, DB_MODE_RO);
     /* Half of them on `go`, a quarter on each of the others. */
@@ -163,7 +164,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t go = (uint64_t)latch[0];
   arts_edt_hint_t fh = ARTS_EDT_HINT_DEFAULTS;
   fh.rank = ((round / ranks) % 2u == 1u) ? (here + 1u) % ranks : here;
-  (void)arts_edt_create(firer, 1, &go, 0, &fh);
+  (void)arts_edt_create(firer, 1, &go, 0, NULL, &fh);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -186,7 +187,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = 1u % arts_get_total_ranks();
-  (void)arts_edt_create(round_edt, ROUND_PARAMC, p, 0, &h);
+  (void)arts_edt_create(round_edt, ROUND_PARAMC, p, 0, NULL, &h);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

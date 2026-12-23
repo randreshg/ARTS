@@ -85,7 +85,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(lc);
 
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t c = arts_edt_create(consumer, 0, NULL, 1, &ch);
+  arts_guid_t c = arts_edt_create(consumer, 0, NULL, 1, NULL, &ch);
 
   uint64_t pv[1] = {(uint64_t)c};
   arts_gpu_hint_t gh = {.gpu = -1}; /* auto-select device */

@@ -222,7 +222,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t pk = k;
     bool odd = (k & 1u) != 0u;
     arts_guid_t s = arts_edt_create(
-        successor, 1, &pk, 2,
+        successor, 1, &pk, 2, NULL,
         &(arts_edt_hint_t){.rank = odd ? writer : 0u,
                            .group = group,
                            .guid = arts_guid_from_index(range, k)});
@@ -230,17 +230,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   uint64_t pr = (uint64_t)range;
-  arts_guid_t e = arts_edt_create(
-      e_body, 1, &pr, 2u + NSIB,
-      &(arts_edt_hint_t){.rank = writer, .group = group});
+  arts_guid_t e =
+      arts_edt_create(e_body, 1, &pr, 2u + NSIB, NULL,
+                      &(arts_edt_hint_t){.rank = writer, .group = group});
   arts_add_dependence(x, e, 0, DB_MODE_RW);
   for (unsigned int i = 0; i <= NSIB; i++) {
     arts_add_dependence(sib[i], e, 1u + i, DB_MODE_RW);
   }
 
-  arts_guid_t fin =
-      arts_edt_create(final_body, 0, NULL, 3u + NSIB,
-                      &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t fin = arts_edt_create(final_body, 0, NULL, 3u + NSIB, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   arts_add_dependence(x, fin, 1, DB_MODE_RO);
   for (unsigned int i = 0; i <= NSIB; i++) {

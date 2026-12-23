@@ -73,8 +73,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_hint_t hint = ARTS_DB_HINT_DEFAULTS;
   if (argc > 1 && strcmp(argv[1], "released") == 0) {
     arts_printf("WALK_EXCLUDES_CALLER: the caller released one block\n");
-    arts_guid_t r =
-        arts_edt_create(releaser, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t r = arts_edt_create(releaser, 0, NULL, 2, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
     for (uint32_t i = 0; i < 2; i++) {
       void *p = NULL;
       arts_guid_t db = arts_db_create(&p, sizeof(unsigned int), ARTS_DB,
@@ -89,8 +89,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       void *p = NULL;
       arts_guid_t db = arts_db_create(&p, sizeof(unsigned int), ARTS_DB,
                                       ARTS_DB_PROP_NO_ACQUIRE, &hint);
-      arts_guid_t c =
-          arts_edt_create(caller, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_guid_t c = arts_edt_create(caller, 0, NULL, 1, NULL,
+                                      &(arts_edt_hint_t){.rank = 0});
       arts_add_dependence(db, c, 0, DB_MODE_RW);
     }
     return;

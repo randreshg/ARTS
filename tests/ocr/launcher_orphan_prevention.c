@@ -215,19 +215,20 @@ static void probe_step(const uint64_t *paramv) {
   if (r < total) {
     uint64_t params[2] = {(uint64_t)r, (uint64_t)total};
     arts_guid_t p =
-        arts_edt_create(rank_probe_edt, 2, params, 1,
+        arts_edt_create(rank_probe_edt, 2, params, 1, NULL,
                         &(arts_edt_hint_t){.rank = r, .group = group});
     arts_add_dependence(db, p, 0, DB_MODE_RW);
     uint64_t next[2] = {(uint64_t)r + 1u, (uint64_t)db};
-    n = arts_edt_create(probe_step_edt, 2, next, 1,
+    n = arts_edt_create(probe_step_edt, 2, next, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0});
   } else {
     uint64_t vparams[1] = {(uint64_t)total};
     arts_guid_t v =
-        arts_edt_create(verify_edt, 1, vparams, 1,
+        arts_edt_create(verify_edt, 1, vparams, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(db, v, 0, DB_MODE_RO);
-    n = arts_edt_create(finale_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+    n = arts_edt_create(finale_edt, 0, NULL, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0});
   }
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

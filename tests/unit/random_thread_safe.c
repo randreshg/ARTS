@@ -203,7 +203,7 @@ static void after_samplers(uint32_t paramc, const uint64_t *paramv,
   (void)paramc;
   (void)depc;
   (void)depv;
-  arts_guid_t chk = arts_edt_create(rng_check, 0, NULL, 1, NULL);
+  arts_guid_t chk = arts_edt_create(rng_check, 0, NULL, 1, NULL, NULL);
   arts_add_dependence((arts_guid_t)paramv[0], chk, 0, DB_MODE_RO);
 }
 
@@ -236,14 +236,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint32_t i = 0; i < NUM_SAMPLER_EDTS; i++) {
     uint64_t slot = (uint64_t)i;
     arts_guid_t s =
-        arts_edt_create(rng_sampler, 1, &slot, 1,
+        arts_edt_create(rng_sampler, 1, &slot, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(db, s, 0, DB_MODE_RW);
   }
 
   uint64_t pv[1] = {(uint64_t)db};
-  arts_guid_t then =
-      arts_edt_create(after_samplers, 1, pv, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t then = arts_edt_create(after_samplers, 1, pv, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

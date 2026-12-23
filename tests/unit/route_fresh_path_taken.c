@@ -115,7 +115,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   h.rank = rank;
   h.guid = guid;
   h.group = group;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static arts_guid_t latch_on_rank(unsigned int rank, int32_t n) {
@@ -171,7 +171,7 @@ static void reap(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     pv[1] = since;
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = me;
-    (void)arts_edt_create(reap, 3u + count, pv, 0, &h);
+    (void)arts_edt_create(reap, 3u + count, pv, 0, NULL, &h);
     return;
   }
   if (installed) {
@@ -322,7 +322,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = arts_get_current_rank();
   h.completion_event = setup_done;
-  (void)arts_edt_create(setup, 1, &pv, 0, &h);
+  (void)arts_edt_create(setup, 1, &pv, 0, NULL, &h);
 }
 
 int main(int argc, char **argv) {

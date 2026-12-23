@@ -52,7 +52,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* The sentinel EDT runs on rank 1 if nodes >= 2, else on rank 0. */
   unsigned int target = (arts_get_total_ranks() > 1) ? 1u : 0u;
   uint64_t sentinel[1] = {42};
-  arts_edt_create(remote_edt, 1, sentinel, 0,
+  arts_edt_create(remote_edt, 1, sentinel, 0, NULL,
                   &(arts_edt_hint_t){.rank = target});
 }
 

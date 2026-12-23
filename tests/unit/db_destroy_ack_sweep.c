@@ -122,7 +122,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shared_release(&h);
 
   uint64_t pv[2] = {(uint64_t)g, (uint64_t)arts_thread_info.thread_id};
-  (void)arts_edt_create(end_edt, 2, pv, 0,
+  (void)arts_edt_create(end_edt, 2, pv, 0, NULL,
                         &(arts_edt_hint_t){.rank = arts_get_current_rank()});
 }
 

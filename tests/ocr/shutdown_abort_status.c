@@ -42,7 +42,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int origin = ranks - 1; /* a non-master rank */
   arts_printf("ABORT_STATUS: %u ranks, aborting non-master rank %u\n", ranks,
               origin);
-  arts_edt_create(abort_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = origin});
+  arts_edt_create(abort_edt, 0, NULL, 0, NULL,
+                  &(arts_edt_hint_t){.rank = origin});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

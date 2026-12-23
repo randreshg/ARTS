@@ -55,7 +55,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   hint.rank = (arts_get_current_rank() + 1) % arts_get_total_ranks();
 
-  (void)arts_edt_create(victim_edt, OVERSIZE_PARAMC, params, 0, &hint);
+  (void)arts_edt_create(victim_edt, OVERSIZE_PARAMC, params, 0, NULL, &hint);
 
   free(params);
   arts_printf("FAIL: oversize remote EDT create returned\n");

@@ -36,7 +36,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int i = 0; i < EMPTY_EDTS; i++) {
     arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
     hint.rank = i % ranks;
-    (void)arts_edt_create(empty_edt, 0, NULL, 0, &hint);
+    (void)arts_edt_create(empty_edt, 0, NULL, 0, NULL, &hint);
   }
   arts_printf("PASS: teardown_deques_after_stop made %u EDTs\n", EMPTY_EDTS);
   arts_shutdown();

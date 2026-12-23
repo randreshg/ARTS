@@ -136,7 +136,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   uint64_t pv[3] = {addr, (uint64_t)g, (uint64_t)ng};
-  arts_guid_t check = arts_edt_create(home_check_edt, 3, pv, 2,
+  arts_guid_t check = arts_edt_create(home_check_edt, 3, pv, 2, NULL,
                                       &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(g, check, 0, DB_MODE_RO);
   arts_add_dependence(ng, check, 1, DB_MODE_RO);
@@ -162,7 +162,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
-  (void)arts_edt_create(creator_edt, 0, NULL, 0,
+  (void)arts_edt_create(creator_edt, 0, NULL, 0, NULL,
                         &(arts_edt_hint_t){.rank = 1u});
 }
 

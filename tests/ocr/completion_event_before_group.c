@@ -38,8 +38,8 @@ static void x_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t s = (arts_guid_t)paramv[0];
   unsigned int last = arts_get_total_ranks() - 1u;
-  arts_guid_t c =
-      arts_edt_create(child, 0, NULL, 1, &(arts_edt_hint_t){.rank = last});
+  arts_guid_t c = arts_edt_create(child, 0, NULL, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = last});
   arts_add_dependence(s, c, 0, DB_MODE_SCALAR);
 }
 
@@ -82,14 +82,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t sh = ARTS_EVENT_HINT_LATCH(1);
   uint64_t s = (uint64_t)arts_event_create(&sh);
 
-  arts_guid_t es = arts_edt_create(completion_successor, 1, &s, 1,
+  arts_guid_t es = arts_edt_create(completion_successor, 1, &s, 1, NULL,
                                    &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(e, es, 0, DB_MODE_SCALAR);
-  arts_guid_t gs = arts_edt_create(group_successor, 0, NULL, 1,
+  arts_guid_t gs = arts_edt_create(group_successor, 0, NULL, 1, NULL,
                                    &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(g, gs, 0, DB_MODE_SCALAR);
   (void)arts_edt_create(
-      x_body, 1, &s, 0,
+      x_body, 1, &s, 0, NULL,
       &(arts_edt_hint_t){.rank = 0u, .group = g, .completion_event = e});
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

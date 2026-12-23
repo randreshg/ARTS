@@ -176,7 +176,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Collector: NUM_SUBTESTS DB_MODE_SCALAR slots + 1 RO dep for the counter DB.
    */
   arts_guid_t coll_guid =
-      arts_edt_create(collector_edt, 0, NULL, NUM_SUBTESTS + 1,
+      arts_edt_create(collector_edt, 0, NULL, NUM_SUBTESTS + 1, NULL,
                       &(arts_edt_hint_t){.rank = 0});
   /* Wire counter DB as the last dep of collector (RO read after all subtests). */
   arts_add_dependence(ctr_db, coll_guid, NUM_SUBTESTS, DB_MODE_RO);
@@ -186,16 +186,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* 1) Zero user deps — the only dep is counter_db. */
   {
-    arts_guid_t e =
-        arts_edt_create(zero_dep_edt, 2, base, 1, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t e = arts_edt_create(zero_dep_edt, 2, base, 1, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(ctr_db, e, 0, DB_MODE_RW);
   }
 
   /* 2) Param delivery: paramv = [coll, ctr, 42, 0xDEADBEEF, 99]. */
   {
     uint64_t pv[5] = {base[0], base[1], 42, 0xDEADBEEF, 99};
-    arts_guid_t e =
-        arts_edt_create(param_edt, 5, pv, 1, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t e = arts_edt_create(param_edt, 5, pv, 1, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(ctr_db, e, 0, DB_MODE_RW);
   }
 
@@ -203,7 +203,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     arts_guid_t reserved = arts_guid_reserve(ARTS_GUID_EDT, 0);
     uint64_t pv[3] = {base[0], base[1], (uint64_t)reserved};
-    arts_guid_t e = arts_edt_create(guid_edt, 3, pv, 1,
+    arts_guid_t e = arts_edt_create(guid_edt, 3, pv, 1, NULL,
                                     &(arts_edt_hint_t){.guid = reserved});
     arts_add_dependence(ctr_db, e, 0, DB_MODE_RW);
   }
@@ -213,8 +213,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
     gh.auto_destroy = true;
     arts_guid_t group = arts_event_create(&gh);
-    arts_guid_t e = arts_edt_create(
-        group_edt, 2, base, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t e =
+        arts_edt_create(group_edt, 2, base, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ctr_db, e, 0, DB_MODE_RW);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }
@@ -224,8 +225,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     void *db_ptr = NULL;
     arts_guid_t test_db =
         arts_db_create(&db_ptr, 64, ARTS_DB, ARTS_DB_PROP_NONE, NULL);
-    arts_guid_t e =
-        arts_edt_create(dep_true_edt, 2, base, 2, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t e = arts_edt_create(dep_true_edt, 2, base, 2, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(ctr_db, e, 0, DB_MODE_RW);
     arts_add_dependence(test_db, e, 1, DB_MODE_RO);
   }

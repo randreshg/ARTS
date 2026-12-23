@@ -141,7 +141,7 @@ static void home_round_edt(uint32_t paramc, const uint64_t *paramv,
     arts_event_satisfy((arts_guid_t)paramv[0], NULL_GUID);
     return;
   }
-  (void)arts_edt_create(home_round_edt, 2, pv, 0,
+  (void)arts_edt_create(home_round_edt, 2, pv, 0, NULL,
                         &(arts_edt_hint_t){.rank = arts_get_current_rank()});
 }
 #endif
@@ -212,7 +212,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t checked = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   uint64_t hpv[2] = {(uint64_t)g, (uint64_t)creator};
   arts_guid_t hc = arts_edt_create(
-      home_check_edt, 2, hpv, 2,
+      home_check_edt, 2, hpv, 2, NULL,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = checked});
   arts_add_dependence(made, hc, 0, DB_MODE_SCALAR);
   arts_add_dependence(g, hc, 1, DB_MODE_RO);
@@ -221,17 +221,17 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * creator's hold ended at its own release and the home's read at its EDT's
    * end, both before the event this destroy waits on. */
   arts_guid_t gone = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-  arts_guid_t d = arts_edt_create(
-      destroy_edt, 1, cpv, 1,
-      &(arts_edt_hint_t){.rank = 0u, .completion_event = gone});
+  arts_guid_t d =
+      arts_edt_create(destroy_edt, 1, cpv, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0u, .completion_event = gone});
   arts_add_dependence(checked, d, 0, DB_MODE_SCALAR);
 
-  arts_guid_t cc = arts_edt_create(creator_check_edt, 1, cpv, 1,
+  arts_guid_t cc = arts_edt_create(creator_check_edt, 1, cpv, 1, NULL,
                                    &(arts_edt_hint_t){.rank = creator});
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   arts_guid_t ended = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   uint64_t rpv[2] = {(uint64_t)ended, 0u};
-  arts_guid_t hr = arts_edt_create(home_round_edt, 2, rpv, 1,
+  arts_guid_t hr = arts_edt_create(home_round_edt, 2, rpv, 1, NULL,
                                    &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(gone, hr, 0, DB_MODE_SCALAR);
   arts_add_dependence(ended, cc, 0, DB_MODE_SCALAR);
@@ -259,7 +259,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t made = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   uint64_t cpv[1] = {(uint64_t)made};
   (void)arts_edt_create(
-      creator_edt, 1, cpv, 0,
+      creator_edt, 1, cpv, 0, NULL,
       &(arts_edt_hint_t){.rank = 1u, .completion_event = made});
 }
 

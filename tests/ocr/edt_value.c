@@ -25,7 +25,7 @@ void main_edt(uint32_t pc, const uint64_t *pv, uint32_t dc,
                              UINT64_C(0x4000000000000001),
                              UINT64_C(0x8000000000000001)};
   const uint32_t count = sizeof(values) / sizeof(values[0]);
-  arts_guid_t sink = arts_edt_create(check, count, values, count, NULL);
+  arts_guid_t sink = arts_edt_create(check, count, values, count, NULL, NULL);
   for (uint32_t i = 0; i < count; ++i)
     arts_edt_satisfy_slot(sink, i, values[i], DB_MODE_SCALAR);
 }

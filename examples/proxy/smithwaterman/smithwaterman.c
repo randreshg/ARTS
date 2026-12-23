@@ -486,8 +486,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       (uint64_t)done_guid,    (uint64_t)ev_rc,
                       (uint64_t)ev_brow,      (uint64_t)ev_bcorner,
                       (uint64_t)nev};
-    arts_guid_t done_e =
-        arts_edt_create(done_edt, 7, dp, 1, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t done_e = arts_edt_create(done_edt, 7, dp, 1, NULL,
+                                         &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(done_guid, done_e, 0, DB_MODE_RO);
   }
 
@@ -506,8 +506,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       uint64_t p[6] = {(uint64_t)i, (uint64_t)j, (uint64_t)my_rc_ev,
                        (uint64_t)my_brow_ev, (uint64_t)my_bcorner_ev,
                        (uint64_t)(is_last ? done_guid : NULL_GUID)};
-      arts_guid_t e =
-          arts_edt_create(sw_tile_edt, 6, p, 4, &(arts_edt_hint_t){.rank = o});
+      arts_guid_t e = arts_edt_create(sw_tile_edt, 6, p, 4, NULL,
+                                      &(arts_edt_hint_t){.rank = o});
       /* left halo from (i, j-1) */
       arts_add_dependence(ev_rc[i * (n_tiles_w + 1) + (j - 1)], e, 0,
                           DB_MODE_RO);

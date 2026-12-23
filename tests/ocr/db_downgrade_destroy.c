@@ -187,8 +187,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   uint64_t three = n > 1u ? 1u : 0u;
-  arts_guid_t fin =
-      arts_edt_create(finale_edt, 1, &three, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t fin = arts_edt_create(finale_edt, 1, &three, 1, NULL,
+                                    &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
 
   /* (a) */
@@ -197,7 +197,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t a_done = arts_event_create(&ch);
   uint64_t a_dparam = (uint64_t)a_dep;
   arts_guid_t destroyer =
-      arts_edt_create(destroyer_edt, 1, &a_dparam, 2,
+      arts_edt_create(destroyer_edt, 1, &a_dparam, 2, NULL,
                       &(arts_edt_hint_t){.rank = 0u, .group = group});
   arts_add_dependence(a_done, destroyer, 0, DB_MODE_SCALAR);
   uint64_t a_param[5];
@@ -205,7 +205,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   for (unsigned int k = 0; k < 2u; k++) {
     arts_guid_t r =
-        arts_edt_create(reader_edt, 0, NULL, 2,
+        arts_edt_create(reader_edt, 0, NULL, 2, NULL,
                         &(arts_edt_hint_t){.rank = k == 0u ? other : dr,
                                            .group = group,
                                            .completion_event = a_done});
@@ -216,21 +216,22 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
   arts_guid_t da = arts_edt_create(
-      d_a_edt, 5, a_param, 1,
+      d_a_edt, 5, a_param, 1, NULL,
       &(arts_edt_hint_t){
           .rank = dr, .group = group, .completion_event = a_done});
   arts_add_dependence(a_dep, da, 0, DB_MODE_RW);
 
   /* (b) */
   arts_guid_t b_dep = released_block(0u);
-  arts_guid_t db2 = arts_edt_create(
-      d_b_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = dr, .group = group});
+  arts_guid_t db2 =
+      arts_edt_create(d_b_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = dr, .group = group});
   arts_add_dependence(b_dep, db2, 0, DB_MODE_RW);
 
   /* (c) */
   if (n > 1u) {
     uint64_t home = 0u;
-    arts_edt_create(d_c_edt, 1, &home, 0,
+    arts_edt_create(d_c_edt, 1, &home, 0, NULL,
                     &(arts_edt_hint_t){.rank = dr, .group = group});
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

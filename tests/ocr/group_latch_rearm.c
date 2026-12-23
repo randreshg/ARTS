@@ -95,7 +95,7 @@ static void orchestrator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   ih.group = cg;
   for (int i = 0; i < LEAVES; i++) {
     uint64_t slot = base + (uint64_t)i;
-    arts_guid_t l = arts_edt_create(leaf_edt, 1, &slot, 1, &ih);
+    arts_guid_t l = arts_edt_create(leaf_edt, 1, &slot, 1, NULL, &ih);
     arts_add_dependence(cdb, l, 0, DB_MODE_RW);
   }
   /* cg fires when its leaves finish; its fire DECRs G1. */
@@ -167,16 +167,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   oh.group = g1;
   for (int o = 0; o < ORCHS; o++) {
     uint64_t base = (uint64_t)(o * LEAVES);
-    arts_guid_t orch = arts_edt_create(orchestrator, 1, &base, 1, &oh);
+    arts_guid_t orch = arts_edt_create(orchestrator, 1, &base, 1, NULL, &oh);
     arts_add_dependence(cdb, orch, 0, DB_MODE_RW);
   }
   for (int i = 0; i < OUTER; i++) {
     uint64_t slot = (uint64_t)(OUTER_BASE + i);
-    arts_guid_t l = arts_edt_create(leaf_edt, 1, &slot, 1, &oh);
+    arts_guid_t l = arts_edt_create(leaf_edt, 1, &slot, 1, NULL, &oh);
     arts_add_dependence(cdb, l, 0, DB_MODE_RW);
   }
 
-  arts_guid_t s = arts_edt_create(successor, 0, NULL, 3, NULL);
+  arts_guid_t s = arts_edt_create(successor, 0, NULL, 3, NULL, NULL);
   arts_add_dependence(g1, s, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, s, 1, DB_MODE_RO);
   arts_add_dependence(fdb, s, 2, DB_MODE_RW);

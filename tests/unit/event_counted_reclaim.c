@@ -65,7 +65,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t ch = ARTS_EVENT_HINT_COUNTED(NCONS);
   arts_guid_t ev = arts_event_create(&ch);
   for (uint32_t i = 0; i < NCONS; i++) {
-    arts_guid_t c = arts_edt_create(consumer, 0, NULL, 1, NULL);
+    arts_guid_t c = arts_edt_create(consumer, 0, NULL, 1, NULL, NULL);
     arts_add_dependence(ev, c, 0, DB_MODE_SCALAR);
   }
   arts_event_satisfy(ev, NULL_GUID);
@@ -87,7 +87,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t lh = ARTS_EVENT_HINT_COUNTED(1);
   arts_guid_t late = arts_event_create(&lh);
   arts_event_satisfy(late, NULL_GUID);
-  arts_guid_t lc = arts_edt_create(consumer, 0, NULL, 1, NULL);
+  arts_guid_t lc = arts_edt_create(consumer, 0, NULL, 1, NULL, NULL);
   arts_add_dependence(late, lc, 0, DB_MODE_SCALAR);
   wait_ran(1u);
   if (atomic_load_explicit(&g_ran, memory_order_relaxed) != 1u) {
@@ -105,7 +105,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   atomic_store_explicit(&g_ran, 0u, memory_order_relaxed);
   arts_event_hint_t oh = ARTS_EVENT_HINT_DEFAULTS;
   arts_guid_t once = arts_event_create(&oh);
-  arts_guid_t oc = arts_edt_create(consumer, 0, NULL, 1, NULL);
+  arts_guid_t oc = arts_edt_create(consumer, 0, NULL, 1, NULL, NULL);
   arts_add_dependence(once, oc, 0, DB_MODE_SCALAR);
   arts_event_satisfy(once, NULL_GUID);
   wait_ran(1u);

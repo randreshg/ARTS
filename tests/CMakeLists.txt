@@ -83,6 +83,7 @@ set(TEST_PROGRAMS
     event_channel_fifo
     # --- EDT and DB API ---
     edt_create_basic
+    edt_create_depv
     slot_modes
     edt_dep_slot_handoff
     edt_fanout_share
@@ -98,6 +99,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     stress_edt
     edt_spread_depth
     edt_create_counters
+    edt_create_depv_counters
     counter_open_timer
     counter_mark
     edt_phase_timers
@@ -1109,6 +1111,55 @@ foreach(_t edt_dep_slot_handoff edt_dep_slot_handoff_2n_9w_1p
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
 
+# edt_create_depv: the slots given to an EDT's creation reach its body as the
+# same ones satisfied after it do, a block's word at any offset and a value of
+# any bits included.  An EDT given every slot acquires its blocks on the thread
+# that installs it, a message's handler included, and every cell acquires them
+# its own way.  `twice` ends on the EDT's rank, `mode` on the creating one;
+# `again` satisfies a given slot once more and runs with what it then holds.
+register_single_node_test(edt_create_depv TIMEOUT 60)
+register_multinode_test(edt_create_depv TIMEOUT 90)
+foreach(_t edt_create_depv edt_create_depv_2n_9w_1p edt_create_depv_4n_4w_1p
+        edt_create_depv_2n_8w_2p)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: edt_create_depv"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+if(ARTS_TEST_REFERENCE_TREE)
+    set(_twice "slot [01] exceeds its 2 dependence")
+    set(_again "PASS: edt_create_depv again")
+    foreach(_n 4 64)
+        set(_mode_${_n} "\\[0:[0-9]+\\] \\[ERROR\\] arts_edt_create: EDT\\[Guid:[0-9]+\\] slot 1, word 42: ${_n} is no mode of the interface")
+    endforeach()
+    foreach(_m twice again mode_4 mode_64)
+        string(REPLACE "_" ";" _args "${_m}")
+        set(_status 1)
+        if(_m STREQUAL "again")
+            set(_status 0)
+        endif()
+        arts_test_cfg(_cfg 1n_20w)
+        arts_add_test(edt_create_depv_${_m} STATUS ${_status}
+                      COMMAND edt_create_depv ${_args})
+        arts_test_cfg(_cfg2 2n_9w_1p)
+        arts_add_multinode_test(edt_create_depv_${_m}_2n_9w_1p
+                                STATUS ${_status}
+                                COMMAND edt_create_depv ${_args})
+        arts_test_properties(edt_create_depv_${_m} PROPERTIES
+            LABELS "single_node" ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+        arts_test_properties(edt_create_depv_${_m}_2n_9w_1p PROPERTIES
+            LABELS "multinode" ENVIRONMENT "ARTS_CONFIG=${_cfg2}")
+        foreach(_t edt_create_depv_${_m} edt_create_depv_${_m}_2n_9w_1p)
+            arts_test_properties(${_t} PROPERTIES
+                TIMEOUT 30
+                RESOURCE_LOCK "arts_runtime"
+                PASS_REGULAR_EXPRESSION "${_${_m}}"
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endforeach()
+        unset(_${_m})
+    endforeach()
+    unset(_status)
+endif()
+
 # slot_modes: what a body reads in its slots (tests/ocr/slot_modes.c): a value
 # and a notification are DB_MODE_SCALAR, an event delivers in the mode of the
 # registration, and a release, a downgrade and a publish leave the modes the
@@ -1557,8 +1608,10 @@ endif()
 # the word; a word homed on a rank of the run finds no block there, which is an
 # early message of a block that may yet be created: the acquire or the destroy
 # parks on the route slot of the word's start and the call returns, the run
-# goes on and nothing runs (the two shapes that read the park register where
-# the injection hooks are compiled, and end with status 0 once they saw it); a
+# goes on and nothing runs (the shapes that read the park register where the
+# injection hooks are compiled, and end with status 0 once they saw it).  A
+# slot's word is given by a satisfy and by the EDT's creation, which end the
+# same way; a
 # destroy of NULL_GUID warns and the run goes on; a release, downgrade or
 # publish of the word 1 by an EDT whose RW slot holds NULL_GUID acts on no hold
 # and leaves the slot as it was.  The shared acquire and destroy code is the
@@ -1568,15 +1621,24 @@ if(ARTS_TEST_REFERENCE_TREE)
     arts_test_cfg(_cfg 1n_20w)
     set(_no_home "names no data block \\(its home is no rank of this run\\)")
     set(_shapes
-        "slot_value_ro_1|1|slot_value_ro 1|EDT [0-9]+ slot 0: 1 in mode 1 ${_no_home}"
-        "slot_value_ro_2|1|slot_value_ro 2|EDT [0-9]+ slot 0: 2 in mode 1 ${_no_home}"
-        "slot_value_ro_42|1|slot_value_ro 42|EDT [0-9]+ slot 0: 42 in mode 1 ${_no_home}"
-        "slot_past_run_rw|1|slot_past_run_rw|EDT [0-9]+ slot 0: [0-9]+ in mode 2 ${_no_home}"
         "destroy_value|1|destroy_value|arts_db_destroy: 42 ${_no_home}"
         "destroy_null|0|destroy_null|arts_db_destroy called with NULL_GUID.*PASS: db_word_names_no_block destroy_null"
         "hold_null_slot_release|0|hold_null_slot_release|PASS: db_word_names_no_block hold_null_slot_release"
         "hold_null_slot_downgrade|0|hold_null_slot_downgrade|PASS: db_word_names_no_block hold_null_slot_downgrade"
         "hold_null_slot_publish|0|hold_null_slot_publish|PASS: db_word_names_no_block hold_null_slot_publish")
+    # A word with no home, given by a satisfy and by the EDT's creation: the
+    # same line ends the run.
+    foreach(_route satisfied given)
+        foreach(_mode "ro|1" "rw|2")
+            string(REPLACE "|" ";" _mode "${_mode}")
+            list(GET _mode 0 _name)
+            list(GET _mode 1 _number)
+            foreach(_word 1 2 42 63)
+                list(APPEND _shapes "slot_${_word}_${_name}_${_route}|1|slot ${_word} ${_name} ${_route}|EDT [0-9]+ slot 0: ${_word} in mode ${_number} ${_no_home}")
+            endforeach()
+            list(APPEND _shapes "slot_past_run_${_name}_${_route}|1|slot past_run ${_name} ${_route}|EDT [0-9]+ slot 0: [0-9]+ in mode ${_number} ${_no_home}")
+        endforeach()
+    endforeach()
     foreach(_row IN LISTS _shapes)
         string(REPLACE "|" ";" _parts "${_row}")
         list(GET _parts 0 _case)
@@ -1600,7 +1662,7 @@ if(ARTS_TEST_REFERENCE_TREE)
     endforeach()
     unset(_shapes)
     unset(_no_home)
-    # The two shapes that park: the program reads the parked message with
+    # The shapes that park: the program reads the parked message with
     # arts_ooo_debug_parked (the injection hooks), so no Release tree runs
     # them.  The parked message, and in the acquire's shape the admitted EDT,
     # are work the end leaves undone, so the end is not quiescent: where the
@@ -1608,10 +1670,21 @@ if(ARTS_TEST_REFERENCE_TREE)
     # no violation, is read beside the program's verdict in either order; a
     # violation and every skip form fail the run.
     if(ARTS_DEBUG_INJECTION)
-        foreach(_case slot_event_home_rw destroy_event_home)
+        set(_cases destroy_event_home)
+        foreach(_route satisfied given)
+            foreach(_name ro rw)
+                list(APPEND _cases slot_event_${_name}_${_route}
+                    slot_edt_${_name}_${_route})
+            endforeach()
+        endforeach()
+        foreach(_case IN LISTS _cases)
+            set(_args ${_case})
+            if(_case MATCHES "^slot_")
+                string(REPLACE "_" ";" _args "${_case}")
+            endif()
             set(_pass "PASS: db_word_names_no_block ${_case}")
             if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
-                if(_case STREQUAL "slot_event_home_rw")
+                if(_case MATCHES "^slot_")
                     set(_admitted 1)
                 else()
                     set(_admitted 0)
@@ -1623,7 +1696,7 @@ if(ARTS_TEST_REFERENCE_TREE)
                 unset(_admitted)
             endif()
             arts_add_test(db_word_names_no_block_${_case} STATUS 0
-                          COMMAND db_word_names_no_block ${_case})
+                          COMMAND db_word_names_no_block ${_args})
             set_tests_properties(db_word_names_no_block_${_case} PROPERTIES
                 LABELS "single_node"
                 TIMEOUT 60
@@ -1826,6 +1899,65 @@ if(_c)
         ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=1")
     unset(_tree)
 endif()
+endif()
+
+# edt_create_depv_counters: the counters of slots their EDT's creation
+# satisfies, against the same slots satisfied after it and slots an event
+# satisfies (tests/ocr/edt_create_depv_counters.c), read between marks one body
+# makes around each phase.  The creation's satisfactions are in NUM_EDT_SLOT
+# and in no satisfy's counter or time, and the walk that readies the EDT is in
+# TIME_EDT_READY and inside TIME_EDT_CREATE; on two ranks, where the EDTs are
+# the other rank's, a creation is one message whatever it gives, and the walk
+# is the other rank's (rank 0's one answer to that rank's clock request may
+# fall in either phase).  No cell compiles the create path differently.
+if(ARTS_TEST_REFERENCE_TREE)
+arts_counters_captured(_c NUM_EDT_CREATE NUM_EDT_SLOT NUM_EDT_SIGNAL
+    NUM_EDT_SIGNAL_NULL_GUID TIME_EDT_CREATE TIME_EDT_SIGNAL TIME_EDT_READY
+    NUM_DB_ACQUIRE_READ NUM_REMOTE_SEND)
+if(_c)
+    set(_common 0:marks=4
+        0:1-0:NUM_EDT_CREATE=16 0:1-0:NUM_EDT_SLOT=128
+        0:1-0:NUM_EDT_SIGNAL=0 0:1-0:NUM_EDT_SIGNAL_NULL_GUID=0
+        0:1-0:TIME_EDT_SIGNAL=0 0:1-0:TIME_EDT_CREATE>=0xdt+1
+        0:2-1:NUM_EDT_CREATE=16 0:2-1:NUM_EDT_SLOT=128
+        0:2-1:NUM_EDT_SIGNAL=128 0:2-1:NUM_EDT_SIGNAL_NULL_GUID=64
+        0:2-1:TIME_EDT_SIGNAL>=0xdt+1
+        0:3-2:NUM_EDT_CREATE=16 0:3-2:NUM_EDT_SLOT=16
+        0:3-2:NUM_EDT_SIGNAL=16 0:3-2:NUM_EDT_SIGNAL_NULL_GUID=16)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(edt_create_depv_counters_1n_20w RECORDS 1
+        RECORD_CHECK record_marks.cmake ${_common}
+            0:1-0:NUM_DB_ACQUIRE_READ=16
+            0:1-0:TIME_EDT_READY>=0xdt+1
+            0:1-0:TIME_EDT_READY-TIME_EDT_CREATE<=0xdt+0
+            0:2-1:TIME_EDT_READY>=0xdt+1
+            0:2-1:TIME_EDT_READY-TIME_EDT_SIGNAL<=0xdt+0
+        COMMAND edt_create_depv_counters)
+    arts_test_properties(edt_create_depv_counters_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 30)
+    arts_test_cfg(_cfg2 2n_9w_1p)
+    arts_add_multinode_test(edt_create_depv_counters_2n_9w_1p RECORDS 2
+        RECORD_CHECK record_marks.cmake ${_common}
+            0:1-0:NUM_REMOTE_SEND=16..17 0:2-1:NUM_REMOTE_SEND=144..145
+            0:1-0:TIME_EDT_READY=0 0:2-1:TIME_EDT_READY=0
+            1:TIME_EDT_READY=1..60000000000 1:NUM_EDT_SIGNAL=0
+        COMMAND edt_create_depv_counters)
+    arts_test_properties(edt_create_depv_counters_2n_9w_1p PROPERTIES
+        LABELS "multinode" TIMEOUT 60)
+    arts_test_properties(edt_create_depv_counters_1n_20w PROPERTIES
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}")
+    arts_test_properties(edt_create_depv_counters_2n_9w_1p PROPERTIES
+        ENVIRONMENT "ARTS_CONFIG=${_cfg2}")
+    foreach(_t edt_create_depv_counters_1n_20w
+            edt_create_depv_counters_2n_9w_1p)
+        arts_test_properties(${_t} PROPERTIES
+            RESOURCE_LOCK "arts_runtime"
+            PASS_REGULAR_EXPRESSION "PASS: edt_create_depv_counters"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_common)
+endif()
+unset(_c)
 endif()
 
 # A timer still running when a rank writes its record counts up to that
@@ -4715,6 +4847,60 @@ if(ARTS_DEBUG_INJECTION AND ARTS_TEST_REFERENCE_TREE)
     endforeach()
 endif()
 
+# edt_create_depv_order: a creation that gives some of its EDT's slots,
+# met by another thread or another generation where the order decides
+# (tests/unit/edt_create_depv_order.c lists the modes).  The create body is
+# held by the hook, so each order is made, not met by chance.  `verdict` reads
+# the acquire census, `queued` needs a cell whose release waits for another
+# rank's answer and a rank with one progress thread, and no cell compiles the
+# create path differently: the reference tree runs them all.
+if(ARTS_DEBUG_INJECTION AND ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(edt_create_depv_order)
+    set(_modes overwrite parked thief fired label size
+               parked:2n_9w_1p parked:2n_8w_2p thief:2n_9w_1p queued:2n_9w_1p
+               label:2n_9w_1p third:4n_4w_1p message:2n_9w_1p)
+    arts_counters_captured(_c NUM_DB_ACQUIRE_LOCAL_HIT)
+    if(_c)
+        list(APPEND _modes verdict verdict:2n_9w_1p)
+    endif()
+    foreach(_m IN LISTS _modes)
+        string(REPLACE ":" ";" _m "${_m}")
+        list(GET _m 0 _mode)
+        list(LENGTH _m _n)
+        set(_status 0)
+        set(_pass "PASS: edt_create_depv_order ${_mode}")
+        if(_mode STREQUAL "size")
+            set(_status 1)
+            set(_pass "over the [0-9]+-byte bound of an EDT")
+        elseif(_mode STREQUAL "message")
+            set(_status 1)
+            set(_pass "over the [0-9]+-byte control-message bound")
+        endif()
+        if(_n EQUAL 1)
+            set(_v 1n_20w)
+            arts_add_test(edt_create_depv_order_${_mode}_${_v} STATUS ${_status}
+                          COMMAND edt_create_depv_order ${_mode})
+            set(_label single_node)
+        else()
+            list(GET _m 1 _v)
+            arts_add_multinode_test(edt_create_depv_order_${_mode}_${_v}
+                                    STATUS ${_status}
+                                    COMMAND edt_create_depv_order ${_mode})
+            set(_label multinode)
+        endif()
+        arts_test_cfg(_cfg ${_v})
+        arts_test_properties(edt_create_depv_order_${_mode}_${_v} PROPERTIES
+            LABELS "${_label}"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_modes)
+    unset(_c)
+endif()
+
 # group_explicit_empty: a group with no member fires at its opener's DECR,
 # while the opener still runs; the opener waits for the successor up to a
 # bound shorter than the timeout.
@@ -5654,6 +5840,19 @@ if(ARTS_DEBUG_INJECTION AND ARTS_DEBUG_LANDING_BALANCE AND
         PASS_REGULAR_EXPRESSION "PASS: home_acquire_before_create:"
         FAIL_REGULAR_EXPRESSION
             "FAIL:;QUIESCENCE-DEBUG:;${_hp_skip};${_hp_held}")
+    # The same with the block given to the acquirers' creations.
+    if(ARTS_TEST_REFERENCE_TREE)
+        arts_add_multinode_test(home_acquire_before_create_given_2n_8w_2p
+            COMMAND home_acquire_before_create ${_hp_bound} given)
+        arts_test_properties(home_acquire_before_create_given_2n_8w_2p
+            PROPERTIES
+            LABELS "multinode" TIMEOUT ${_hp_timeout}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+            PASS_REGULAR_EXPRESSION "PASS: home_acquire_before_create:"
+            FAIL_REGULAR_EXPRESSION
+                "FAIL:;QUIESCENCE-DEBUG:;${_hp_skip};${_hp_held}")
+    endif()
 
     if(NOT ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
         add_arts_test(home_destroy_before_create)

@@ -76,7 +76,7 @@ static void step(const uint64_t *pv) {
     arts_guid_t source = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
     uint64_t args[] = {(uint64_t)data};
     arts_guid_t sink =
-        arts_edt_create(check_control, 1, args, 2,
+        arts_edt_create(check_control, 1, args, 2, NULL,
                         &(arts_edt_hint_t){.rank = rank, .group = group});
     arts_add_dependence(source, sink, 0, DB_MODE_SCALAR);
     arts_event_satisfy(source, data);
@@ -93,7 +93,7 @@ static void step(const uint64_t *pv) {
     arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
     hint.rank = rank;
     hint.group = group;
-    arts_guid_t sink = arts_edt_create(check_release, 0, NULL, 2, &hint);
+    arts_guid_t sink = arts_edt_create(check_release, 0, NULL, 2, NULL, &hint);
     arts_edt_satisfy_slot(sink, 0, db, DB_MODE_SCALAR);
     arts_add_dependence(db, sink, 1, DB_MODE_RW);
     next[P_DATA] = (uint64_t)db;
@@ -103,7 +103,7 @@ static void step(const uint64_t *pv) {
     arts_shutdown();
     return;
   }
-  arts_guid_t then = arts_edt_create(step_edt, P_COUNT, next, 1,
+  arts_guid_t then = arts_edt_create(step_edt, P_COUNT, next, 1, NULL,
                                      &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

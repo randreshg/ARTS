@@ -152,8 +152,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_printf("=== coherence_satisfy_before_release (%d DBs, %u ranks) ===\n",
               N_DBS, nnodes);
 
-  arts_guid_t shut =
-      arts_edt_create(shutdown_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -182,7 +182,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t dp = d;
     /* Consumer A: ON the DB home (home-local acquire against an empty home). */
     arts_guid_t ca =
-        arts_edt_create(consumer_edt, 1, &dp, 1,
+        arts_edt_create(consumer_edt, 1, &dp, 1, NULL,
                         &(arts_edt_hint_t){.rank = home, .group = group});
     arts_add_dependence(dbs[d], ca, 0, DB_MODE_RO);
     /* Consumer B: a second reader on the next rank; at >= 3 ranks skip the
@@ -193,7 +193,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       other = (home + 2u) % nnodes;
     }
     arts_guid_t cb =
-        arts_edt_create(consumer_edt, 1, &dp, 1,
+        arts_edt_create(consumer_edt, 1, &dp, 1, NULL,
                         &(arts_edt_hint_t){.rank = other, .group = group});
     arts_add_dependence(dbs[d], cb, 0, DB_MODE_RO);
   }

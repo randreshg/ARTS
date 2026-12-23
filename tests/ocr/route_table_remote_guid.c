@@ -115,11 +115,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t done = arts_event_create(&gh);
-  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL);
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL, NULL);
   arts_add_dependence(done, shut, 0, DB_MODE_SCALAR);
-  arts_edt_create(acquire_test, 0, NULL, nranks - 1,
-                  &(arts_edt_hint_t){.guid = local_edt_guid,
-                                     .group = done});
+  arts_edt_create(acquire_test, 0, NULL, nranks - 1, NULL,
+                  &(arts_edt_hint_t){.guid = local_edt_guid, .group = done});
 
   /* One block per non-zero rank, homed on and created by that rank; each
    * rank signals exactly its own slot. */
@@ -127,7 +126,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t args[2];
     args[0] = (uint64_t)n;
     args[1] = (uint64_t)local_edt_guid;
-    arts_edt_create(node_setup, 2, args, 0,
+    arts_edt_create(node_setup, 2, args, 0, NULL,
                     &(arts_edt_hint_t){.rank = n, .group = done});
   }
   arts_event_satisfy_slot(done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

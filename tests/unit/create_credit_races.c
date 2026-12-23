@@ -146,7 +146,7 @@ static arts_guid_t edt_in(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   h.rank = rank;
   h.completion_event = completion_event;
   h.group = group;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,

@@ -482,7 +482,7 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
   unsigned int at = (s == S_DEP_HOME || s == S_CRE_HOME) ? 0u : n - 1u;
   uint64_t write = s != S_READ;
   arts_guid_t reader = arts_edt_create(
-      reader_edt, 1, &write, 2,
+      reader_edt, 1, &write, 2, NULL,
       &(arts_edt_hint_t){.rank = at == 0u ? n - 1u : 0u, .group = group});
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t done = arts_event_create(&eh);
@@ -492,7 +492,7 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
      * rank between the publisher's completion and the reader. */
     arts_guid_t checked = arts_event_create(&eh);
     arts_guid_t c = arts_edt_create(
-        credit_check_edt, 0, NULL, 1,
+        credit_check_edt, 0, NULL, 1, NULL,
         &(arts_edt_hint_t){
             .rank = at, .group = group, .completion_event = checked});
     arts_add_dependence(done, c, 0, DB_MODE_SCALAR);
@@ -506,7 +506,7 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
   uint64_t pv[2] = {s, (uint64_t)reader};
   bool created = s == S_CRE_HOME || s == S_CRE_OFF;
   arts_guid_t d = arts_edt_create(
-      publisher_edt, 2, pv, created ? 0u : 1u,
+      publisher_edt, 2, pv, created ? 0u : 1u, NULL,
       &(arts_edt_hint_t){.rank = at, .group = group, .completion_event = done});
   if (!created) {
     arts_add_dependence(fresh_block(0u), d, 0,
@@ -537,8 +537,8 @@ static void stage_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   printf(NAME ": shape %s\n", shape_name[s]);
   launch(s, n, group);
   uint64_t next[2] = {s + 1u, paramv[1] + 1u};
-  arts_guid_t st =
-      arts_edt_create(stage_edt, 2, next, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t st = arts_edt_create(stage_edt, 2, next, 1, NULL,
+                                   &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, st, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -550,8 +550,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   uint64_t first[2] = {0u, 0u};
-  arts_guid_t st =
-      arts_edt_create(stage_edt, 2, first, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t st = arts_edt_create(stage_edt, 2, first, 1, NULL,
+                                   &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(NULL_GUID, st, 0, DB_MODE_SCALAR);
 }
 

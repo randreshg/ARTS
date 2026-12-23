@@ -202,7 +202,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.completion_event = completion_event;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static long now_ms(void) {
@@ -680,7 +680,7 @@ static void park_checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t pv[3] = {paramv[0], paramv[1], since};
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = REQ_RANK;
-    (void)arts_edt_create(park_checker, 3, pv, 0, &h);
+    (void)arts_edt_create(park_checker, 3, pv, 0, NULL, &h);
     return;
   }
   if (atomic_load_explicit(&g_reader_ran, memory_order_acquire) != 1) {
@@ -866,7 +866,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
     ch.rank = REQ_RANK;
     ch.group = group;
-    (void)arts_edt_create(park_creator, 0, NULL, 0, &ch);
+    (void)arts_edt_create(park_creator, 0, NULL, 0, NULL, &ch);
     arts_guid_t f = edt_on(final_edt, HOME_RANK, 0, NULL, 1, NULL_GUID);
     arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

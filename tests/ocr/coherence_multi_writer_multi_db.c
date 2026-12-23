@@ -140,7 +140,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * while it acquires the next. */
   for (int i = 0; i < N_WRITERS; i++) {
     arts_guid_t w =
-        arts_edt_create(writer_edt, /*paramc=*/0, NULL, /*depc=*/M_DBS,
+        arts_edt_create(writer_edt, /*paramc=*/0, NULL, /*depc=*/M_DBS, NULL,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
                                            .completion_event = latch});
     for (int j = 0; j < M_DBS; j++) {
@@ -150,7 +150,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* verify: M DBs RO + the LATCH (fires after every writer drops it). */
   arts_guid_t v = arts_edt_create(verify_edt, /*paramc=*/0, NULL,
-                                  /*depc=*/M_DBS + 1, NULL);
+                                  /*depc=*/M_DBS + 1, NULL, NULL);
   for (int j = 0; j < M_DBS; j++) {
     arts_add_dependence(dbs[j], v, /*slot=*/(uint32_t)j, DB_MODE_RO);
   }

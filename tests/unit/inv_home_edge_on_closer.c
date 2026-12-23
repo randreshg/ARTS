@@ -397,7 +397,7 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t wp[P_COUNT + 1] = {paramv[P_ROUND], paramv[P_ROUNDS], paramv[P_DB],
                               paramv[P_W1_DONE], (uint64_t)verdict};
   arts_guid_t w1 = arts_edt_create(
-      w1_body, P_COUNT + 1, wp, 1u,
+      w1_body, P_COUNT + 1, wp, 1u, NULL,
       &(arts_edt_hint_t){.rank = 1,
                          .completion_event = (arts_guid_t)paramv[P_W1_DONE]});
   arts_add_dependence(x, w1, 0, DB_MODE_RW);
@@ -473,21 +473,21 @@ static void start_round(uint64_t r, uint64_t rounds) {
   arts_guid_t v_done = done_event();
   arts_guid_t fin_done = done_event();
   uint64_t p[P_COUNT] = {r, rounds, (uint64_t)x, (uint64_t)w1_done};
-  arts_guid_t chk =
-      arts_edt_create(checker, P_COUNT, p, 1u, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t chk = arts_edt_create(checker, P_COUNT, p, 1u, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(fin_done, chk, 0, DB_MODE_SCALAR);
   arts_guid_t fin = arts_edt_create(
-      final_reader, P_COUNT, p, 3u,
+      final_reader, P_COUNT, p, 3u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = fin_done});
   arts_guid_t vrd = arts_edt_create(
-      w1_verdict, P_COUNT, p, 3u,
+      w1_verdict, P_COUNT, p, 3u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = v_done});
   arts_add_dependence(w1_done, vrd, 0, DB_MODE_SCALAR);
   arts_add_dependence(e_done_ev, vrd, 2, DB_MODE_SCALAR);
   uint64_t ep[P_COUNT + 1] = {r, rounds, (uint64_t)x, (uint64_t)w1_done,
                               (uint64_t)vrd};
   arts_guid_t e = arts_edt_create(
-      e_body, P_COUNT + 1, ep, kind == KIND_PROGRESS ? 2u : 1u,
+      e_body, P_COUNT + 1, ep, kind == KIND_PROGRESS ? 2u : 1u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = e_done_ev});
   atomic_store_explicit(&g_e_guid, e, memory_order_relaxed);
   atomic_store_explicit(&g_on, 1, memory_order_release);
@@ -497,7 +497,7 @@ static void start_round(uint64_t r, uint64_t rounds) {
   if (kind == KIND_PROGRESS) {
     arts_guid_t rd_done = done_event();
     arts_guid_t rd = arts_edt_create(
-        reader, 0, NULL, 1u,
+        reader, 0, NULL, 1u, NULL,
         &(arts_edt_hint_t){.rank = 1, .completion_event = rd_done});
     arts_add_dependence(rd_done, e, 1, DB_MODE_SCALAR);
     arts_add_dependence(x, rd, 0, DB_MODE_RO);

@@ -640,13 +640,15 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * and installs or is sent at its turn. */
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   uint64_t which = CR_RUNS;
-  g_created[CR_RUNS] = arts_edt_create(created_body, 1, &which, 0u, &hint);
+  g_created[CR_RUNS] =
+      arts_edt_create(created_body, 1, &which, 0u, NULL, &hint);
   want(ARTS_EDT_QUEUE_OP, g_created[CR_RUNS], "an EDT create");
-  g_created[CR_DESTROYED] = arts_edt_create(never_body, 0, NULL, 1u, &hint);
+  g_created[CR_DESTROYED] =
+      arts_edt_create(never_body, 0, NULL, 1u, NULL, &hint);
   want(ARTS_EDT_QUEUE_OP, g_created[CR_DESTROYED], "an EDT create");
   which = CR_RESERVED;
   hint.guid = g_created[CR_RESERVED];
-  arts_guid_t named = arts_edt_create(created_body, 1, &which, 0u, &hint);
+  arts_guid_t named = arts_edt_create(created_body, 1, &which, 0u, NULL, &hint);
   if (named != g_created[CR_RESERVED]) {
     fail("a create under a reserved name returned another name");
   }
@@ -908,7 +910,7 @@ static arts_guid_t make_edt(arts_edt_t body, uint64_t param, uint32_t depc,
                             arts_guid_t group) {
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   hint.group = group;
-  return arts_edt_create(body, 1, &param, depc, &hint);
+  return arts_edt_create(body, 1, &param, depc, NULL, &hint);
 }
 
 static void make_probe(unsigned int i, const char *name, uint64_t want_value) {
@@ -921,7 +923,7 @@ static void main_shutdown(void) {
   arts_guid_t block = make_block();
   g_probe[0].name = "the EDT whose satisfy was parked";
   g_probe[0].edt = make_edt(never_body, 0u, 1u, NULL_GUID);
-  arts_guid_t e = arts_edt_create(shutdown_e_body, 0, NULL, 1u, NULL);
+  arts_guid_t e = arts_edt_create(shutdown_e_body, 0, NULL, 1u, NULL, NULL);
   arts_add_dependence(block, e, 0u, DB_MODE_RW);
 }
 
@@ -946,7 +948,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   g_g1 = arts_event_create(&latch1);
   g_g2 = arts_event_create(&latch1);
   g_ce = arts_event_create(&latch1);
-  arts_guid_t fin = arts_edt_create(fin_body, 0, NULL, 2u, NULL);
+  arts_guid_t fin = arts_edt_create(fin_body, 0, NULL, 2u, NULL, NULL);
   arts_add_dependence(g_g1, fin, 0u, DB_MODE_SCALAR);
   arts_add_dependence(g_g2, fin, 1u, DB_MODE_SCALAR);
 
@@ -988,12 +990,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t cce = make_edt(cce_body, 0u, 1u, g_g1);
   arts_add_dependence(g_ce, cce, 0u, DB_MODE_RO);
 
-  arts_edt_create(x_body, 0, NULL, 0u, NULL);
+  arts_edt_create(x_body, 0, NULL, 0u, NULL, NULL);
 
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   hint.group = g_g2;
   hint.completion_event = g_ce;
-  g_e_guid = arts_edt_create(e_body, 0, NULL, NSLOTS, &hint);
+  g_e_guid = arts_edt_create(e_body, 0, NULL, NSLOTS, NULL, &hint);
   for (unsigned int i = 0; i < NSLOTS; i++) {
     arts_add_dependence(g_block[k_slot[i].block], g_e_guid, i, k_slot[i].mode);
   }

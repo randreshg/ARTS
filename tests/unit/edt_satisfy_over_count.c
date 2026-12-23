@@ -52,7 +52,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   unsigned int ranks = arts_get_total_ranks();
-  arts_guid_t e = arts_edt_create(stays_live, 0, NULL, 2,
+  arts_guid_t e = arts_edt_create(stays_live, 0, NULL, 2, NULL,
                                   &(arts_edt_hint_t){.rank = ranks - 1});
   arts_edt_satisfy_slot(e, 0, NULL_GUID, DB_MODE_SCALAR);
   arts_edt_satisfy_slot(e, 0, NULL_GUID, DB_MODE_SCALAR);

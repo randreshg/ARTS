@@ -111,7 +111,8 @@ void lib_work(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   arts_edt_hint_t hint_0 = {0, 0};
-  arts_guid_t verify_guid = arts_edt_create(verify_fill, 0, NULL, 1, &hint_0);
+  arts_guid_t verify_guid =
+      arts_edt_create(verify_fill, 0, NULL, 1, NULL, &hint_0);
 
   dim3 threads(N_ELEMENTS, 1, 1);
   dim3 grid(1, 1, 1);
@@ -151,7 +152,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t lib_guid = arts_guid_reserve(ARTS_GUID_EDT, 0);
   arts_edt_hint_t hint_0 = {0, 0};
   arts_guid_t placeholder_guid =
-      arts_edt_create(verify_fill, 0, NULL, 1, &hint_0);
+      arts_edt_create(verify_fill, 0, NULL, 1, NULL, &hint_0);
   uint64_t args[] = {(uint64_t)placeholder_guid};
 
   dim3 threads(1, 1, 1);

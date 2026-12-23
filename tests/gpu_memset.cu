@@ -120,7 +120,8 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t hint_0 = {0, 0};
 
   /* Create done EDT */
-  arts_guid_t done_guid = arts_edt_create(verify_memset, 0, NULL, 1, &hint_0);
+  arts_guid_t done_guid =
+      arts_edt_create(verify_memset, 0, NULL, 1, NULL, &hint_0);
 
   dim3 threads(N_ELEMENTS, 1, 1);
   dim3 grid(1, 1, 1);

@@ -1,19 +1,17 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * Remote pre-reserved EDT create with its satisfies reordered ahead
- * (arts_handler_edt_create sentinel; OoO replay on the home rank).
+ * Remote pre-reserved EDT create with its satisfies reordered ahead (OoO
+ * replay on the home rank).
  *
  * Property under test (arts_handler_edt_create)
  * ---------------------------------------------
  * When an EDT is created with a pre-reserved GUID homed on a REMOTE rank, a
  * satisfy or dependence that reaches the home BEFORE the create queues OoO on
- * the still-reserved slot.  The RX handler arts_handler_edt_create:
- *   - bumps a sentinel (depc_needed += 1) before the EDT becomes visible,
- *   - installs the EDT, replaying the queued satisfies under the sentinel,
- *   - removes the sentinel; exactly one party observes the 0 transition, so
- *     the EDT fires exactly once (no double dispatch, no lost fire),
- *   - chains the EDT's group to the remote parent through a proxy
- *     latch, so the parent group fires once the EDT has run.
+ * the still-reserved slot.  The home's create body reads whether the creation
+ * left a slot open, then installs the EDT, which replays the queued satisfies;
+ * the one whose decrement brings the count of open slots to zero readies the
+ * EDT, so it fires exactly once, and it completes in the remote parent's group
+ * through a proxy latch.
  *
  * Scenario (deterministic, single driver rank)
  * --------------------------------------------
@@ -22,7 +20,7 @@
  *      remote GUID, and wire its counter dep — both reach W ahead of the
  *      create and queue OoO there.
  *   2) Create that GUID, targeting W under a group.  On W the install
- *      replays both, and the EDT fires exactly once under the sentinel.
+ *      replays both, and the EDT fires exactly once.
  * The group gates a collector, which ends the run.  The member bumps a
  * shared counter exactly once.  A lost fire → the group never fires →
  * TIMEOUT; a double fire → counter == 2 → FAIL.
@@ -121,12 +119,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* (2) Create the migrated GUID, targeting rank W under the group.
    * On W the install replays both queued satisfies, and the EDT fires once
    * under the sentinel. */
-  arts_edt_create(member, 1, pv, 2,
+  arts_edt_create(member, 1, pv, 2, NULL,
                   &(arts_edt_hint_t){.guid = mguid, .group = group});
 
   /* Collector gated on the group. */
   arts_guid_t coll =
-      arts_edt_create(collector, 1, pv, 2, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(collector, 1, pv, 2, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, coll, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, coll, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

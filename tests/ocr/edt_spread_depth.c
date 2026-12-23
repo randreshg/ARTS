@@ -136,7 +136,7 @@ static void judged(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
          rank);
   }
   uint64_t rp[5] = {paramv[0], rank, paramv[1], paramv[3], paramv[4]};
-  (void)arts_edt_create(report, 5, rp, 0, &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(report, 5, rp, 0, NULL, &(arts_edt_hint_t){.rank = 0u});
   if (paramv[3] == PH_A) {
     judged_create(1u + paramv[4], PH_A2, 1u, paramv[5], ARTS_EDT_FLAG_NONE);
   } else if (paramv[3] == PH_SA) {
@@ -160,10 +160,10 @@ static void judged_create(uint64_t cid, uint64_t phase, uint64_t creator_depth,
                      k,
                      bound};
     if (k % 2u == 0u && flags == ARTS_EDT_FLAG_NONE) {
-      e[k] = arts_edt_create(judged, 6, p, 1, NULL);
+      e[k] = arts_edt_create(judged, 6, p, 1, NULL, NULL);
     } else {
       arts_edt_hint_t h = {.rank = ARTS_HINT_ANY_RANK, .flags = flags};
-      e[k] = arts_edt_create(judged, 6, p, 1, &h);
+      e[k] = arts_edt_create(judged, 6, p, 1, NULL, &h);
     }
   }
   for (unsigned int k = 0; k < n; k++) {
@@ -231,7 +231,7 @@ static void b0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (arts_get_current_rank() != 0u) {
     fail("B0 ran off its creator's rank", arts_get_current_rank(), 0u);
   }
-  (void)arts_edt_create(b1, 1, paramv, 0,
+  (void)arts_edt_create(b1, 1, paramv, 0, NULL,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
 }
 
@@ -269,7 +269,7 @@ static void chain(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   if (paramv[1] < LEAF_DEPTH) {
     uint64_t p[2] = {paramv[0], paramv[1] + 1u};
-    (void)arts_edt_create(chain, 2, p, 0,
+    (void)arts_edt_create(chain, 2, p, 0, NULL,
                           &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
   } else {
     judged_create(4u + arts_get_total_ranks(), PH_L, LEAF_DEPTH, paramv[0],
@@ -289,7 +289,7 @@ static void same_chain(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t p[5] = {paramv[0], paramv[1] - 1u, paramv[2], paramv[3],
                      paramv[4]};
     (void)arts_edt_create(
-        same_chain, 5, p, 0,
+        same_chain, 5, p, 0, NULL,
         &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK,
                            .flags = ARTS_EDT_FLAG_SAME_DEPTH});
   } else {
@@ -319,7 +319,7 @@ static void z(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   uint64_t rp[5] = {6u + arts_get_total_ranks(), rank, 0u, PH_R1,
                     arts_get_total_ranks()};
-  (void)arts_edt_create(report, 5, rp, 0, &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(report, 5, rp, 0, NULL, &(arts_edt_hint_t){.rank = 0u});
 }
 
 static void q(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -328,7 +328,7 @@ static void q(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   arts_guid_t go = arts_event_create(NULL);
-  arts_guid_t e = arts_edt_create(z, 1, paramv, 1, NULL);
+  arts_guid_t e = arts_edt_create(z, 1, paramv, 1, NULL, NULL);
   arts_add_dependence(go, e, 0, DB_MODE_SCALAR);
   arts_event_satisfy(go, NULL_GUID);
 }
@@ -340,7 +340,7 @@ static void p1(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   judged_create(5u + arts_get_total_ranks(), PH_R1, 1u, paramv[0],
                 ARTS_EDT_FLAG_NONE);
-  (void)arts_edt_create(q, 1, paramv, 0,
+  (void)arts_edt_create(q, 1, paramv, 0, NULL,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
 }
 
@@ -373,7 +373,7 @@ static arts_guid_t latch_on_rank0(uint32_t count) {
 
 static arts_guid_t gated(arts_edt_t f, uint32_t paramc, const uint64_t *p,
                          const arts_edt_hint_t *hint, arts_guid_t gate) {
-  arts_guid_t g = arts_edt_create(f, paramc, p, 1, hint);
+  arts_guid_t g = arts_edt_create(f, paramc, p, 1, NULL, hint);
   arts_add_dependence(gate, g, 0, DB_MODE_SCALAR);
   return g;
 }

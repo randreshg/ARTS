@@ -64,8 +64,8 @@ static void hop_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int nranks = arts_get_total_ranks();
   uint64_t next[4] = {d, v + 1u, paramv[2], paramv[3]};
   unsigned int rank = (unsigned int)((paramv[3] + v + 1u) % nranks);
-  arts_guid_t e =
-      arts_edt_create(hop_edt, 4, next, 1, &(arts_edt_hint_t){.rank = rank});
+  arts_guid_t e = arts_edt_create(hop_edt, 4, next, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = rank});
   arts_add_dependence((arts_guid_t)paramv[2], e, 0, DB_MODE_RW);
 }
 
@@ -98,8 +98,8 @@ static void start_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   unsigned int nranks = arts_get_total_ranks();
-  arts_guid_t done =
-      arts_edt_create(done_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t work = arts_event_create(&gh);
@@ -108,7 +108,7 @@ static void start_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t home = d % nranks;
     uint64_t pv[4] = {d, 1u, paramv[d], home};
     arts_guid_t e = arts_edt_create(
-        hop_edt, 4, pv, 1,
+        hop_edt, 4, pv, 1, NULL,
         &(arts_edt_hint_t){.rank = (unsigned int)((home + 1u) % nranks),
                            .group = work});
     arts_add_dependence((arts_guid_t)paramv[d], e, 0, DB_MODE_RW);
@@ -134,8 +134,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                       ARTS_DB, ARTS_DB_PROP_NO_ACQUIRE,
                                       &(arts_db_hint_t){.rank = d % nranks});
   }
-  arts_guid_t start =
-      arts_edt_create(start_edt, N_DBS, dbs, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t start = arts_edt_create(start_edt, N_DBS, dbs, 1, NULL,
+                                      &(arts_edt_hint_t){.rank = 0});
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t stamps = arts_event_create(&gh);
@@ -143,7 +143,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint32_t d = 0; d < N_DBS; d++) {
     uint64_t pv[1] = {d};
     arts_guid_t e = arts_edt_create(
-        init_edt, 1, pv, 1,
+        init_edt, 1, pv, 1, NULL,
         &(arts_edt_hint_t){.rank = d % nranks, .group = stamps});
     arts_add_dependence((arts_guid_t)dbs[d], e, 0, DB_MODE_RW);
   }

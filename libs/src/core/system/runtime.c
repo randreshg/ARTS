@@ -713,7 +713,7 @@ void arts_thread_zero_node_start(int argc, char **argv, arts_edt_t entry) {
     ARTS_INFO("Thread 0: scheduling main_edt on rank 0 (argc=%d)", argc);
     uint64_t main_args[2] = {(uint64_t)argc, (uint64_t)argv};
     arts_edt_hint_t main_hint = ARTS_EDT_HINT_DEFAULTS;
-    arts_edt_create(entry, 2, main_args, 0, &main_hint);
+    arts_edt_create(entry, 2, main_args, 0, NULL, &main_hint);
   }
 
   // No EDT of this rank runs before this barrier releases the other threads.

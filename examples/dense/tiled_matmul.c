@@ -213,8 +213,8 @@ void multiply_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t args[] = {TILE, (uint64_t)to_signal, k, (uint64_t)c_tile_guid, i, j,
                      k};
-  arts_guid_t mul_gpu_guid =
-      arts_edt_create(mm_kernel_cpu, 7, args, 3, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t mul_gpu_guid = arts_edt_create(mm_kernel_cpu, 7, args, 3, NULL,
+                                             &(arts_edt_hint_t){.rank = 0});
   arts_guid_t a_tile_guid = depv[0].guid;
   arts_guid_t b_tile_guid = depv[1].guid;
   arts_db_release(a_tile_guid);
@@ -345,24 +345,24 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t done_args[] = {(uint64_t)init_latch};
   arts_guid_t done_guid = arts_edt_create(finish_block_mm, 1, done_args,
                                           1 + (3 * num_blocks * num_blocks),
-                                          &(arts_edt_hint_t){.rank = 0});
+                                          NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(c_mat_guid, done_guid, 0, DB_MODE_RW);
 
   for (unsigned int i = 0; i < num_blocks; i++) {
     for (unsigned int j = 0; j < num_blocks; j++) {
       uint64_t init_args[] = {i, j, (uint64_t)init_latch, (uint64_t)done_guid};
-      arts_guid_t init_guid = arts_edt_create(init_block_mm, 4, init_args, 2,
-                                              &(arts_edt_hint_t){.rank = 0});
+      arts_guid_t init_guid = arts_edt_create(
+          init_block_mm, 4, init_args, 2, NULL, &(arts_edt_hint_t){.rank = 0});
       arts_add_dependence(a_mat_guid, init_guid, 0, DB_MODE_RO);
       arts_add_dependence(b_mat_guid, init_guid, 1, DB_MODE_RO);
 
       uint64_t sum_args[] = {(uint64_t)done_guid, i, j};
-      arts_guid_t sum_guid = arts_edt_create(sum_mm, 3, sum_args, num_blocks,
-                                             &(arts_edt_hint_t){.rank = 0});
+      arts_guid_t sum_guid = arts_edt_create(
+          sum_mm, 3, sum_args, num_blocks, NULL, &(arts_edt_hint_t){.rank = 0});
       arts_printf("SUMGUID: i: %u j: %u %" PRIdPTR "\n", i, j, sum_guid);
       for (unsigned int k = 0; k < num_blocks; k++) {
         uint64_t args[] = {(uint64_t)sum_guid, i, j, k};
-        arts_guid_t mul_guid = arts_edt_create(multiply_mm, 4, args, 3,
+        arts_guid_t mul_guid = arts_edt_create(multiply_mm, 4, args, 3, NULL,
                                                &(arts_edt_hint_t){.rank = 0});
         arts_printf("%" PRIdPTR " Signaling: i: %u k: %u %" PRIdPTR
                     " i: %u k: %u %" PRIdPTR "\n",

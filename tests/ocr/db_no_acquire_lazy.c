@@ -100,12 +100,12 @@ void first_read_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t wh = ARTS_EDT_HINT_DEFAULTS;
   wh.rank = (home + ((n > 2u) ? 2u : (n - 1u))) % n;
   wh.completion_event = written;
-  arts_guid_t w = arts_edt_create(write_edt, 0, NULL, 1, &wh);
+  arts_guid_t w = arts_edt_create(write_edt, 0, NULL, 1, NULL, &wh);
   arts_add_dependence(db, w, 0, DB_MODE_RW);
 
   arts_edt_hint_t vh = ARTS_EDT_HINT_DEFAULTS;
   vh.rank = home;
-  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, &vh);
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL, &vh);
   arts_add_dependence(written, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, v, 1, DB_MODE_RO);
 }
@@ -138,7 +138,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   hint.rank = (home + 1u) % n;
   uint64_t pv[2] = {(uint64_t)db, (uint64_t)home};
-  arts_guid_t r = arts_edt_create(first_read_edt, 2, pv, 1, &hint);
+  arts_guid_t r = arts_edt_create(first_read_edt, 2, pv, 1, NULL, &hint);
   arts_add_dependence(db, r, 0, DB_MODE_RO);
 }
 

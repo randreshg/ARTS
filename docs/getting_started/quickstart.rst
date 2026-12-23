@@ -45,7 +45,7 @@ Every ARTS program consists of three parts:
        (void)depc;
        (void)depv;
        /* paramv[0] = argc, paramv[1] = argv */
-       arts_edt_create(my_task, 0, NULL, 0, NULL);
+       arts_edt_create(my_task, 0, NULL, 0, NULL, NULL);
    }
 
    /* 3.  Entry point ----------------------------------------------------- */
@@ -73,7 +73,7 @@ the EDT, so the block reads the same on every rank.
    }
    uint64_t *words = malloc(n * sizeof(uint64_t));
    arts_argv_to_params(argc, argv, words);
-   arts_edt_create(worker, n, words, 0,
+   arts_edt_create(worker, n, words, 0, NULL,
                    &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1});
    free(words);
 
@@ -96,10 +96,10 @@ travels as parameters or data blocks.
 
    arts_guid_t done = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
    for (unsigned int r = 0; r < arts_get_total_ranks(); r++) {
-       arts_edt_create(init_rank, n, words, 0,
+       arts_edt_create(init_rank, n, words, 0, NULL,
                        &(arts_edt_hint_t){.rank = r, .group = done});
    }
-   arts_guid_t cont = arts_edt_create(after_init, 0, NULL, 1,
+   arts_guid_t cont = arts_edt_create(after_init, 0, NULL, 1, NULL,
                                       &(arts_edt_hint_t){.rank = 0});
    arts_add_dependence(done, cont, 0, DB_MODE_SCALAR);
    /* the opener's own count of the latch, released last */

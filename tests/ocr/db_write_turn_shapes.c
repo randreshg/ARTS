@@ -212,7 +212,7 @@ static void e0_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int k = 1u; k <= partners_of(s); k++) {
     p[P_INDEX] = k;
     arts_guid_t e = arts_edt_create(
-        partner_edt, P_COUNT, p, 1,
+        partner_edt, P_COUNT, p, 1, NULL,
         &(arts_edt_hint_t){.rank = arts_get_current_rank(),
                            .completion_event = (arts_guid_t)p[P_LATCH]});
     arts_add_dependence(db, e, 0, DB_MODE_RW);
@@ -372,24 +372,24 @@ static void start_round(uint64_t r, const uint64_t *base, arts_guid_t db) {
   p[P_GATE_X] = s == S_CHAIN ? (uint64_t)arts_event_create(&gh) : 0u;
   p[P_INDEX] = 0u;
   arts_guid_t latch = (arts_guid_t)p[P_LATCH];
-  arts_guid_t c = arts_edt_create(checker_edt, P_COUNT, p, 2,
+  arts_guid_t c = arts_edt_create(checker_edt, P_COUNT, p, 2, NULL,
                                   &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(db, c, 0, DB_MODE_RO);
   arts_add_dependence(latch, c, 1, DB_MODE_SCALAR);
   arts_guid_t w = arts_edt_create(
-      w_edt, P_COUNT, p, 2,
+      w_edt, P_COUNT, p, 2, NULL,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = latch});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
   arts_add_dependence((arts_guid_t)p[P_GATE_W], w, 1, DB_MODE_SCALAR);
   if (s == S_CHAIN) {
     arts_guid_t x = arts_edt_create(
-        x_edt, P_COUNT, p, 2,
+        x_edt, P_COUNT, p, 2, NULL,
         &(arts_edt_hint_t){.rank = 1u, .completion_event = latch});
     arts_add_dependence(db, x, 0, DB_MODE_RW);
     arts_add_dependence((arts_guid_t)p[P_GATE_X], x, 1, DB_MODE_SCALAR);
   }
   arts_guid_t e0 = arts_edt_create(
-      e0_edt, P_COUNT, p, 1,
+      e0_edt, P_COUNT, p, 1, NULL,
       &(arts_edt_hint_t){.rank = 1u, .completion_event = latch});
   arts_add_dependence(db, e0, 0, DB_MODE_RW);
 }

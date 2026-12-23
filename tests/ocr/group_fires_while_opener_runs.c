@@ -46,7 +46,8 @@ static void member(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(child, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(child, 0, NULL, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u});
 }
 
 static void successor(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -72,10 +73,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int last = arts_get_total_ranks() - 1u;
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t g = arts_event_create(&gh);
-  (void)arts_edt_create(member, 0, NULL, 0,
+  (void)arts_edt_create(member, 0, NULL, 0, NULL,
                         &(arts_edt_hint_t){.rank = last, .group = g});
-  arts_guid_t succ =
-      arts_edt_create(successor, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t succ = arts_edt_create(successor, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(g, succ, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 

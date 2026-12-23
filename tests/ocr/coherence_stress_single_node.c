@@ -104,7 +104,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* The shutdown EDT must have depc >= 1 so the group's slot-0 satisfy
    * actually gates it; depc=0 would let it fire before any worker. */
-  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL);
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL, NULL);
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -125,7 +125,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     for (int i = 0; i < N_EDTS; i++) {
       int db_idx = i % M_DBS;
       arts_db_access_mode_t mode = ((i / M_DBS) & 1) ? DB_MODE_RW : DB_MODE_RO;
-      arts_guid_t w = arts_edt_create(worker_edt, 0, NULL, 1,
+      arts_guid_t w = arts_edt_create(worker_edt, 0, NULL, 1, NULL,
                                       &(arts_edt_hint_t){.group = group});
       arts_add_dependence(dbs[db_idx], w, 0, mode);
     }

@@ -33,7 +33,10 @@
  * data-less with the CXL store).  Each EDT runs once and reads the pattern.
  * A body that does not run within the bound after the open fails the run.
  *
- * Arguments: [bound ms] (20000).  Needs the injection hooks.
+ * With `given` the block is given to the acquirers' creations and not by a
+ * dependence added after them, and everything goes the same way.
+ *
+ * Arguments: [bound ms] (20000) [given].  Needs the injection hooks.
  */
 
 #include <stdatomic.h>
@@ -76,6 +79,7 @@
 enum { ACQUIRERS = 2 };
 
 static long g_bound_ms = 20000L;
+static bool g_given;
 /* Rank 0: the acquiring EDTs' runs, incremented by each (release), read by
  * the watch and the tally (acquire). */
 static _Atomic(unsigned int) g_runs;
@@ -92,7 +96,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
   h.completion_event = completion_event;
-  return arts_edt_create(fn, paramc, paramv, depc, &h);
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
 
 static arts_guid_t latch_here(int32_t n) {
@@ -259,8 +263,14 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t a[ACQUIRERS];
   for (unsigned int k = 0; k < ACQUIRERS; k++) {
     uint64_t apv[2] = {(uint64_t)g, k};
-    a[k] = edt_on(acquirer, HOME, 2, apv, CREATE_ACQUIRES ? 2u : 1u, NULL_GUID);
-    arts_add_dependence(g, a[k], 0, k != 0u ? DB_MODE_RW : DB_MODE_RO);
+    const arts_db_access_mode_t mode = k != 0u ? DB_MODE_RW : DB_MODE_RO;
+    const arts_edt_dep_t dep[2] = {{.guid = g, .mode = mode}};
+    a[k] =
+        arts_edt_create(acquirer, 2, apv, CREATE_ACQUIRES ? 2u : 1u,
+                        g_given ? dep : NULL, &(arts_edt_hint_t){.rank = HOME});
+    if (!g_given) {
+      arts_add_dependence(g, a[k], 0, mode);
+    }
     if (CREATE_ACQUIRES) {
       arts_add_dependence(released, a[k], 1, DB_MODE_SCALAR);
     }
@@ -312,7 +322,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
   ch.rank = CREATOR;
   ch.group = group;
-  (void)arts_edt_create(creator, 0, NULL, 0, &ch);
+  (void)arts_edt_create(creator, 0, NULL, 0, NULL, &ch);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1, NULL_GUID);
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -322,5 +332,6 @@ int main(int argc, char **argv) {
   if (argc > 1) {
     g_bound_ms = strtol(argv[1], NULL, 10);
   }
+  g_given = argc > 2 && strcmp(argv[2], "given") == 0;
   return arts_rt(argc, argv);
 }

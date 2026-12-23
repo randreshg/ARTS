@@ -177,7 +177,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * per-dep decrements race the +1-biased seed loop. */
   for (int i = 0; i < MULTI_EDTS; i++) {
     uint64_t pv[3] = {(uint64_t)state_db, (uint64_t)i, (uint64_t)latch};
-    arts_guid_t e = arts_edt_create(multi_edt, 3, pv, DEPS_PER + 1, NULL);
+    arts_guid_t e = arts_edt_create(multi_edt, 3, pv, DEPS_PER + 1, NULL, NULL);
     for (int d = 0; d < DEPS_PER; d++) {
       void *dp = NULL;
       arts_guid_t db = arts_db_create(&dp, sizeof(uint64_t), ARTS_DB,
@@ -212,15 +212,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t next = (i + 1 < CHAIN_LEN) ? link[i + 1] : NULL_GUID;
     uint64_t pv[3] = {(uint64_t)i, (uint64_t)next, (uint64_t)latch};
     /* depc = 3: the two data slots and the predecessor's wake. */
-    arts_edt_create(chain_edt, 3, pv, 3, &(arts_edt_hint_t){.guid = link[i]});
+    arts_edt_create(chain_edt, 3, pv, 3, NULL,
+                    &(arts_edt_hint_t){.guid = link[i]});
     arts_add_dependence(chain_db, link[i], 0, DB_MODE_RW);
     arts_add_dependence(state_db, link[i], 1, DB_MODE_RW);
   }
   arts_edt_satisfy_slot(link[0], CHAIN_WAKE_SLOT, (arts_guid_t)0,
                         DB_MODE_SCALAR);
 
-  arts_guid_t v =
-      arts_edt_create(verify_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL,
+                                  &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 }

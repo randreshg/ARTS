@@ -54,12 +54,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int32_t)ranks);
   lh.auto_destroy = true;
   arts_guid_t latch = arts_event_create(&lh);
-  arts_guid_t f = arts_edt_create(finale, 0, NULL, 1,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t f =
+      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_event_add_dependence_to_edt(latch, f, 0, DB_MODE_SCALAR);
   uint64_t pv[1] = {(uint64_t)latch};
   for (unsigned int r = 0; r < ranks; r++) {
-    (void)arts_edt_create(caller, 1, pv, 0, &(arts_edt_hint_t){.rank = r});
+    (void)arts_edt_create(caller, 1, pv, 0, NULL,
+                          &(arts_edt_hint_t){.rank = r});
   }
 }
 

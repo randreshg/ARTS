@@ -476,9 +476,10 @@ u8 ocrEdtCreate(ocrGuid_t *guid, ocrGuid_t templateGuid, u32 paramc,
   arts_edt_hint_t edtHint = {.rank = edtRank};
   /* A labeled EDT is created at its label, whose rank is then its home: the
    * GUID's rank is authoritative over any affinity, as for every create of a
-   * reserved GUID.  The create-time dependences below reach that home as
-   * ordinary messages, so they bind this generation only if the label's
-   * previous EDT has already ended. */
+   * reserved GUID.  A create-time block or NULL_GUID is part of the create and
+   * binds this generation; a create-time event is registered under the label,
+   * so its fire binds this generation only if the label's previous EDT has
+   * already ended. */
   if (properties & GUID_PROP_IS_LABELED) {
     edtHint.guid = guid->guid;
   }
@@ -487,8 +488,38 @@ u8 ocrEdtCreate(ocrGuid_t *guid, ocrGuid_t templateGuid, u32 paramc,
   } else {
     edtHint.completion_event = outEvt;
   }
-  arts_guid_t edtGuid = arts_edt_create(ocr_edt_trampoline, artsParamc,
-                                        artsParamv, actualDepc, &edtHint);
+
+  /* The spec resolves each create-time depv element as if by
+   * ocrAddDependence(elem, edt, i, DB_DEFAULT_MODE), and DB_DEFAULT_MODE is
+   * RW: RO here would silently drop the writes of an EDT that mutates such a
+   * slot.  A caller that wants read-only sharing adds the dependence itself.
+   * A block and NULL_GUID (a satisfied slot with no data, OCR spec 2.4.3) are
+   * given to the creation; an event is registered below, once the EDT has its
+   * name, and UNINITIALIZED_GUID leaves the slot to a later ocrAddDependence.
+   *
+   * The caller's array is read here and never after the creation: it may lie in
+   * a block the new EDT writes.  The creation ignores the guid of an entry
+   * not given, so the event's is parked there for its registration. */
+  arts_edt_dep_t *artsDepv = NULL;
+  if (depv != NULL && actualDepc > 0) {
+    artsDepv =
+        (arts_edt_dep_t *)arts_calloc(actualDepc, sizeof(arts_edt_dep_t));
+    for (u32 i = 0; i < actualDepc; i++) {
+      if (ocrGuidIsNull(depv[i])) {
+        artsDepv[i].mode = ARTS_MODE_SCALAR;
+      } else if (!ocrGuidIsUninitialized(depv[i])) {
+        /* An OCR GUID names its object by itself, with no offset, so the
+         * lowest bit tells an event from a block. */
+        artsDepv[i].guid = depv[i].guid;
+        artsDepv[i].mode = (artsDepv[i].guid & 1) != 0
+                               ? ARTS_MODE_NULL
+                               : ocr_to_arts_mode(DB_DEFAULT_MODE);
+      }
+    }
+  }
+  arts_guid_t edtGuid =
+      arts_edt_create(ocr_edt_trampoline, artsParamc, artsParamv, actualDepc,
+                      artsDepv, &edtHint);
 
   /* The group fires once the finish EDT and everything created transitively
    * inside it are done, satisfying outEvt with no data.  The creating task's
@@ -517,6 +548,7 @@ u8 ocrEdtCreate(ocrGuid_t *guid, ocrGuid_t templateGuid, u32 paramc,
   arts_free(artsParamv);
 
   if (edtGuid == NULL_GUID) {
+    arts_free(artsDepv);
     /* ARTS could not create the EDT (route invalid, OOM, etc.).  Surface
      * the failure as OCR_ENOMEM rather than silently returning success
      * with a bogus GUID. */
@@ -527,30 +559,15 @@ u8 ocrEdtCreate(ocrGuid_t *guid, ocrGuid_t templateGuid, u32 paramc,
     guid->guid = edtGuid;
   }
 
-  if (depv != NULL && actualDepc > 0) {
+  if (artsDepv != NULL) {
     for (u32 i = 0; i < actualDepc; i++) {
-      if (ocrGuidIsNull(depv[i])) {
-        /* NULL_GUID = pre-satisfied slot (OCR spec §2.4.3).
-         * Signal immediately so the EDT doesn't wait forever. */
-        arts_edt_satisfy_slot(edtGuid, i, NULL_GUID, ARTS_MODE_SCALAR);
-      } else if (!ocrGuidIsUninitialized(depv[i])) {
-        /* Valid GUID — signal now.  UNINITIALIZED_GUID slots are
-         * left open for later ocrAddDependence calls. */
-        /* arts_add_dependence handles both DB (immediate satisfy) and
-         * event (register waiter) sources uniformly.  The access mode for a
-         * create-time dependence is the model's default (read-write): the
-         * spec resolves each create-time depv element as if by
-         * ocrAddDependence(elem, edt, i, DB_DEFAULT_MODE), and DB_DEFAULT_MODE
-         * is RW.  Registering RO here would silently downgrade every
-         * create-time DB (or DB-bearing event) dependence to read-only, so an
-         * EDT that mutates such a slot loses its publish once it executes on
-         * a node other than the DB's home (the shared read-only copy is never
-         * published).  Callers that want read-only sharing use an explicit
-         * ocrAddDependence(..., DB_MODE_RO) instead of the create-time array. */
-        arts_add_dependence(depv[i].guid, edtGuid, i,
+      if (artsDepv[i].mode == ARTS_MODE_NULL &&
+          artsDepv[i].guid != ARTS_NULL_GUID) {
+        arts_add_dependence(artsDepv[i].guid, edtGuid, i,
                             ocr_to_arts_mode(DB_DEFAULT_MODE));
       }
     }
+    arts_free(artsDepv);
   }
 
   return 0;
@@ -1366,7 +1383,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   arts_edt_hint_t h = {.rank = arts_global_rank_id};
-  arts_guid_t mainEdtGuid = arts_edt_create(mainEdtTrampoline, 0, NULL, 1, &h);
+  arts_guid_t mainEdtGuid =
+      arts_edt_create(mainEdtTrampoline, 0, NULL, 1, NULL, &h);
   arts_add_dependence(argsDbGuid, mainEdtGuid, 0, ARTS_MODE_RO);
 }
 

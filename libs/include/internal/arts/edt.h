@@ -48,9 +48,10 @@ struct arts_msg_object_blob_packet_s;
 
 bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
                           arts_guid_t *guid, unsigned int rank,
-                          unsigned int edt_space, arts_edt_t func_ptr,
+                          size_t edt_space, arts_edt_t func_ptr,
                           uint32_t paramc, const uint64_t *paramv,
-                          uint32_t depc, arts_guid_t hint_group,
+                          uint32_t depc, const arts_edt_dep_t *depv,
+                          arts_guid_t hint_group,
                           arts_guid_t hint_completion_event, uint32_t flags);
 void arts_edt_delete(struct arts_edt_s *edt);
 #ifdef ARTS_DEBUG_TEARDOWN

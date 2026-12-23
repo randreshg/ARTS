@@ -153,7 +153,8 @@ static void wire_consumers(arts_guid_t db, unsigned int cell_idx, axis_t axis,
   uint32_t depc = gated ? 2 : 1;
   unsigned int want_home = (axis == AXIS_AFFINITY) ? home_idx : HOME_SKIP;
   uint64_t cparam[3] = {cell_idx, want_home, create_ok};
-  arts_guid_t consumer = arts_edt_create(consumer_edt, 3, cparam, depc, NULL);
+  arts_guid_t consumer =
+      arts_edt_create(consumer_edt, 3, cparam, depc, NULL, NULL);
   arts_add_dependence(db, consumer, 0, DB_MODE_RO);
   if (gated) {
     arts_add_dependence(gate_event, consumer, 1, DB_MODE_SCALAR);
@@ -214,9 +215,9 @@ static void run_cell(unsigned int cell_idx, axis_t axis, unsigned int home_idx,
      * writer can fire the event -- the portable single-fire-event ordering. */
     arts_guid_t writer_done = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
     uint64_t wparam[1] = {cell_idx};
-    arts_guid_t writer = arts_edt_create(
-        writer_edt, 1, wparam, 1,
-        &(arts_edt_hint_t){.completion_event = writer_done});
+    arts_guid_t writer =
+        arts_edt_create(writer_edt, 1, wparam, 1, NULL,
+                        &(arts_edt_hint_t){.completion_event = writer_done});
     wire_consumers(db, cell_idx, axis, home_idx, create_ok, writer_done);
     arts_add_dependence(db, writer, 0, DB_MODE_RW);
   }
@@ -268,15 +269,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t outer = arts_event_create(&gh);
-  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL);
+  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL, NULL);
   arts_add_dependence(outer, done, 0, DB_MODE_SCALAR);
 
   uint64_t d0[1] = {0};
-  arts_edt_create(driver_edt, 1, d0, 0,
+  arts_edt_create(driver_edt, 1, d0, 0, NULL,
                   &(arts_edt_hint_t){.rank = 0, .group = outer});
   if (n > 1) {
     uint64_t d1[1] = {1};
-    arts_edt_create(driver_edt, 1, d1, 0,
+    arts_edt_create(driver_edt, 1, d1, 0, NULL,
                     &(arts_edt_hint_t){.rank = 1, .group = outer});
   }
   arts_event_satisfy_slot(outer, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

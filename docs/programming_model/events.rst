@@ -154,6 +154,11 @@ event's data is delivered in, ``DB_MODE_RO``, ``DB_MODE_RW`` or
 ``DB_MODE_SCALAR``, and any other, ``DB_MODE_NULL`` included, ends the run with
 a fatal error.
 
+An EDT is registered once it has its GUID.  The slots given to its creation
+(``depv`` of :c:func:`arts_edt_create`) are words, never events: an event's
+slot is left ``DB_MODE_NULL`` there, and the registration follows the creation,
+or precedes it under a reserved GUID.
+
 :c:func:`arts_add_dependence` is OCR's polymorphic entry over the two typed
 entries that register a dependent.  It reads what ``destination`` is from its
 GUID and what ``source`` is from the lowest bit of its word: a source whose
@@ -302,7 +307,7 @@ EDT runs only after both satisfies arrive.
        arts_event_hint_t h = ARTS_EVENT_HINT_LATCH(2);
        arts_guid_t ev = arts_event_create(&h);
 
-       arts_guid_t dep = arts_edt_create(dependent_edt, 0, NULL, 1, NULL);
+       arts_guid_t dep = arts_edt_create(dependent_edt, 0, NULL, 1, NULL, NULL);
        arts_add_dependence(ev, dep, 0, DB_MODE_SCALAR);
 
        /* Two producers each decrement the latch; the second fires it. */

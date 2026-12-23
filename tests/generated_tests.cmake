@@ -109,6 +109,11 @@ add_pure_unit_src(ooo_park_install_retire PASS_REGEX "PASS ooo_park_install_reti
 # node freed once; and the window tag equals no key.  The engine's data-block
 # kinds are the same in every cell, so the reference tree and its twins run it.
 add_pure_unit_src(ooo_db_kinds_units PASS_REGEX "PASS ooo_db_kinds_units" TIMEOUT 60)
+# A create whose install loses its slot, in the window between the look that
+# found the slot empty and the CAS, keeps the slots its creation gave: the EDT
+# that installs is the one created, and it is made ready once.  The create
+# body is edt.c's own, on the engine's and the route table's own sources.
+add_pure_unit_src(edt_create_lost_install PASS_REGEX "PASS edt_create_lost_install" TIMEOUT 60)
 add_pure_unit_src(route_table_segment_grow PASS_REGEX "PASS route_table_segment_grow" TIMEOUT 60)
 add_pure_unit_src(route_table_growth_residency PASS_REGEX "PASS route_table_growth_residency" TIMEOUT 60)
 # The route-table growth tests observe each segment's mapping through

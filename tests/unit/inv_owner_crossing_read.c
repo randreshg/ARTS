@@ -502,7 +502,8 @@ static void observer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                   : ARTS_DB_INV_LIST_STEP_REDIRECT_IN;
   bool late = now_ms() > (long)paramv[4];
   if (!observed(want) && !late) {
-    arts_edt_create(observer, 5, paramv, 0u, &(arts_edt_hint_t){.rank = 1});
+    arts_edt_create(observer, 5, paramv, 0u, NULL,
+                    &(arts_edt_hint_t){.rank = 1});
     return;
   }
   if (late) {
@@ -515,7 +516,7 @@ static void observer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (phase == 0u && g_shape == SHAPE_STALE) {
     uint64_t p[5] = {r, 1u, paramv[2], paramv[3],
                      (uint64_t)(now_ms() + 4L * g_hold_ms)};
-    arts_edt_create(observer, 5, p, 0u, &(arts_edt_hint_t){.rank = 1});
+    arts_edt_create(observer, 5, p, 0u, NULL, &(arts_edt_hint_t){.rank = 1});
   }
 }
 
@@ -532,7 +533,7 @@ static void observer_start(uint32_t paramc, const uint64_t *paramv,
   (void)depv;
   uint64_t p[5] = {paramv[0], 0u, paramv[1], paramv[2],
                    (uint64_t)(now_ms() + 4L * g_hold_ms)};
-  arts_edt_create(observer, 5, p, 0u, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(observer, 5, p, 0u, NULL, &(arts_edt_hint_t){.rank = 1});
   arts_edt_satisfy_slot((arts_guid_t)paramv[3], 1, NULL_GUID, DB_MODE_SCALAR);
 }
 
@@ -580,40 +581,44 @@ static void round_create(uint64_t r, arts_guid_t prev_done) {
   uint64_t rp = r;
   uint64_t cp[2] = {r, (uint64_t)c0_done};
   arts_guid_t c0 = arts_edt_create(
-      check0, 2, cp, prev_done != NULL_GUID ? 2u : 1u,
+      check0, 2, cp, prev_done != NULL_GUID ? 2u : 1u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = c0_done});
   arts_guid_t c1 = arts_edt_create(
-      check1, 1, &rp, 1u,
+      check1, 1, &rp, 1u, NULL,
       &(arts_edt_hint_t){.rank = 1, .completion_event = c1_done});
   arts_guid_t w1 = arts_edt_create(
-      writer1, 1, &rp, 1u,
-      &(arts_edt_hint_t){.rank = 1, .group = group, .completion_event = w1_done});
+      writer1, 1, &rp, 1u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 1, .group = group, .completion_event = w1_done});
   arts_guid_t r0_done = latch1();
   arts_guid_t r0 = arts_edt_create(
-      reader0, 1, &rp, 2u,
-      &(arts_edt_hint_t){.rank = 0, .group = group, .completion_event = r0_done});
+      reader0, 1, &rp, 2u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .group = group, .completion_event = r0_done});
   arts_guid_t wa = arts_edt_create(
-      watch0, 1, &rp, 1u, &(arts_edt_hint_t){.rank = 0, .group = group});
+      watch0, 1, &rp, 1u, NULL, &(arts_edt_hint_t){.rank = 0, .group = group});
   arts_guid_t w0_done = latch1();
   arts_guid_t w0 = arts_edt_create(
-      writer_quiet, 0, NULL, 2u,
-      &(arts_edt_hint_t){.rank = 0, .group = group, .completion_event = w0_done});
+      writer_quiet, 0, NULL, 2u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .group = group, .completion_event = w0_done});
   if (g_shape == SHAPE_DESTROYED) {
     uint64_t xp = (uint64_t)x;
-    arts_guid_t dx = arts_edt_create(
-        destroyer, 1, &xp, 2u, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t dx =
+        arts_edt_create(destroyer, 1, &xp, 2u, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(r0_done, dx, 0, DB_MODE_SCALAR);
     arts_add_dependence(w0_done, dx, 1, DB_MODE_SCALAR);
   }
   arts_guid_t w2 = NULL_GUID;
   if (g_shape == SHAPE_STALE) {
-    w2 = arts_edt_create(writer_quiet, 0, NULL, 2u,
+    w2 = arts_edt_create(writer_quiet, 0, NULL, 2u, NULL,
                          &(arts_edt_hint_t){.rank = 1, .group = group});
   }
   uint64_t op[4] = {r, (uint64_t)w0, (uint64_t)w2, (uint64_t)r0};
-  arts_guid_t o1 = arts_edt_create(
-      observer_start, 4, op, 1u,
-      &(arts_edt_hint_t){.rank = 1, .group = group});
+  arts_guid_t o1 =
+      arts_edt_create(observer_start, 4, op, 1u, NULL,
+                      &(arts_edt_hint_t){.rank = 1, .group = group});
   arts_add_dependence(group, c1, 0, DB_MODE_SCALAR);
   arts_add_dependence(c1_done, c0, 0, DB_MODE_SCALAR);
   if (prev_done != NULL_GUID) {

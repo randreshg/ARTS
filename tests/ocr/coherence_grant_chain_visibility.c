@@ -204,7 +204,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Shutdown waits for the final reader AND every cohort reader: under a
    * protocol that lets the writer in beside live readers, the chain can end
    * while a reader still holds. */
-  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL);
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL, NULL);
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t all_done = arts_event_create(&gh);
@@ -230,14 +230,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t e_w1 = arts_event_create(&gh);
   uint64_t base1 = 1000;
   arts_guid_t w1 =
-      arts_edt_create(chain_writer, 1, &base1, 1,
+      arts_edt_create(chain_writer, 1, &base1, 1, NULL,
                       &(arts_edt_hint_t){.rank = other, .group = e_w1});
   arts_add_dependence(db, w1, 0, DB_MODE_RW);
 
   arts_guid_t e_r1 = arts_event_create(&gh);
   uint64_t p_r1[2] = {base1, 1};
   arts_guid_t r1 =
-      arts_edt_create(chain_reader, 2, p_r1, 2,
+      arts_edt_create(chain_reader, 2, p_r1, 2, NULL,
                       &(arts_edt_hint_t){.rank = third, .group = e_r1});
   arts_add_dependence(db, r1, 0, DB_MODE_RO);
   arts_add_dependence(e_w1, r1, 1, DB_MODE_SCALAR);
@@ -245,9 +245,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* ── Stage 2: a second write, then one holding reader per rank ────────── */
   arts_guid_t e_w2 = arts_event_create(&gh);
   uint64_t base2 = 2000;
-  arts_guid_t w2 = arts_edt_create(
-      chain_writer, 1, &base2, 2,
-      &(arts_edt_hint_t){.rank = third, .group = e_w2});
+  arts_guid_t w2 =
+      arts_edt_create(chain_writer, 1, &base2, 2, NULL,
+                      &(arts_edt_hint_t){.rank = third, .group = e_w2});
   arts_add_dependence(db, w2, 0, DB_MODE_RW);
   arts_add_dependence(e_r1, w2, 1, DB_MODE_SCALAR);
 
@@ -255,9 +255,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_event_create(&ARTS_EVENT_HINT_LATCH((int32_t)nranks));
   for (unsigned int rank = 0; rank < nranks; rank++) {
     uint64_t p[3] = {base2, 2, (uint64_t)started};
-    arts_guid_t rd = arts_edt_create(
-        cohort_reader, 3, p, 2,
-        &(arts_edt_hint_t){.rank = rank, .group = all_done});
+    arts_guid_t rd =
+        arts_edt_create(cohort_reader, 3, p, 2, NULL,
+                        &(arts_edt_hint_t){.rank = rank, .group = all_done});
     arts_add_dependence(db, rd, 0, DB_MODE_RO);
     arts_add_dependence(e_w2, rd, 1, DB_MODE_SCALAR);
   }
@@ -265,15 +265,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* ── Stage 3: a write turn requested while the cohort holds ───────────── */
   arts_guid_t e_w3 = arts_event_create(&gh);
   arts_guid_t w3 =
-      arts_edt_create(chain_incrementer, 1, &base2, 2,
+      arts_edt_create(chain_incrementer, 1, &base2, 2, NULL,
                       &(arts_edt_hint_t){.rank = other, .group = e_w3});
   arts_add_dependence(db, w3, 0, DB_MODE_RW);
   arts_add_dependence(started, w3, 1, DB_MODE_SCALAR);
 
   uint64_t p_r3[2] = {base2 + 1, 3};
-  arts_guid_t r3 = arts_edt_create(
-      chain_reader, 2, p_r3, 2,
-      &(arts_edt_hint_t){.rank = 0, .group = all_done});
+  arts_guid_t r3 =
+      arts_edt_create(chain_reader, 2, p_r3, 2, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = all_done});
   arts_add_dependence(db, r3, 0, DB_MODE_RO);
   arts_add_dependence(e_w3, r3, 1, DB_MODE_SCALAR);
 

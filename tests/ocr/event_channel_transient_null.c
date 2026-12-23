@@ -111,7 +111,7 @@ static void depper_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t cpv[4] = {paramv[2], paramv[3], paramv[4], paramv[5]};
   for (uint64_t i = 0; i < paramv[1]; i++) {
     arts_guid_t edt = arts_edt_create(
-        counter_edt, 4, cpv, 2,
+        counter_edt, 4, cpv, 2, NULL,
         &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
                            .completion_event = (arts_guid_t)paramv[3]});
     arts_add_dependence(event, edt, 0, DB_MODE_RW);
@@ -191,10 +191,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     for (int g = 0; g < K_PAIRS; g++) {
       arts_edt_hint_t hint = spread_hint((uint64_t)g);
       uint64_t spv[3] = {(uint64_t)ev, state[off + g], 1};
-      arts_edt_create(satisfier_edt, 3, spv, 0, &hint);
+      arts_edt_create(satisfier_edt, 3, spv, 0, NULL, &hint);
       uint64_t dpv[6] = {(uint64_t)ev,    1,   (uint64_t)state_db,
                          (uint64_t)latch, off, K_PAIRS};
-      arts_edt_create(depper_edt, 6, dpv, 0, &hint);
+      arts_edt_create(depper_edt, 6, dpv, 0, NULL, &hint);
     }
   }
 
@@ -208,19 +208,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (int p = 0; p < P_SAT; p++) {
     arts_edt_hint_t hint = spread_hint((uint64_t)p);
     uint64_t spv[3] = {(uint64_t)evb, state[ST_BURST_OFF + p], BURST};
-    arts_edt_create(satisfier_edt, 3, spv, 0, &hint);
+    arts_edt_create(satisfier_edt, 3, spv, 0, NULL, &hint);
   }
   for (int p = 0; p < P_DEP; p++) {
     arts_edt_hint_t hint = spread_hint((uint64_t)p);
     uint64_t dpv[6] = {(uint64_t)evb,   BURST,        (uint64_t)state_db,
                        (uint64_t)latch, ST_BURST_OFF, P_SAT};
-    arts_edt_create(depper_edt, 6, dpv, 0, &hint);
+    arts_edt_create(depper_edt, 6, dpv, 0, NULL, &hint);
   }
 
   /* The counting EDTs acquire the state block once this creator hold ends. */
   arts_db_release(state_db);
 
-  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL);
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL, NULL);
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 }

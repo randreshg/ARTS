@@ -133,7 +133,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    */
   uint64_t args[] = {(uint64_t)total_gpus};
   arts_guid_t done_guid =
-      arts_edt_create(verify_multi, 1, args, total_gpus + 1, &hint_0);
+      arts_edt_create(verify_multi, 1, args, total_gpus + 1, NULL, &hint_0);
 
   /* Wire LC sync on slot 0 */
   arts_lc_sync(done_guid, 0, lc_guid);

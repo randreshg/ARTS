@@ -90,7 +90,7 @@ static void depper_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t event = (arts_guid_t)paramv[0];
   uint64_t cpv[4] = {paramv[1], paramv[2], paramv[3], paramv[4]};
-  arts_guid_t edt = arts_edt_create(counter_edt, 4, cpv, 2, NULL);
+  arts_guid_t edt = arts_edt_create(counter_edt, 4, cpv, 2, NULL, NULL);
   arts_add_dependence(event, edt, 0, DB_MODE_RW);
   arts_add_dependence((arts_guid_t)paramv[1], edt, 1, DB_MODE_RW);
 }
@@ -181,7 +181,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         for (int i = 0; i < N_DEPS; i++) {
           uint64_t dpv[5] = {(uint64_t)ev, (uint64_t)state_db, (uint64_t)latch,
                              (uint64_t)it, (uint64_t)i};
-          arts_edt_create(depper_edt, 5, dpv, 0, NULL);
+          arts_edt_create(depper_edt, 5, dpv, 0, NULL, NULL);
         }
       } else {
         for (int s = 0; s < N_SATISFIERS; s++) {
@@ -190,7 +190,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                             ARTS_DB_PROP_NONE, NULL);
           state[ST_PAYLOAD + it * N_SATISFIERS + s] = (uint64_t)data;
           uint64_t spv[2] = {(uint64_t)ev, (uint64_t)data};
-          arts_edt_create(satisfier_edt, 2, spv, 0, NULL);
+          arts_edt_create(satisfier_edt, 2, spv, 0, NULL, NULL);
         }
       }
     }
@@ -198,7 +198,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_db_release(state_db);
 
-  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL);
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL, NULL);
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 }

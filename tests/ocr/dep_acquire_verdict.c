@@ -143,7 +143,7 @@ static arts_guid_t step_on(arts_edt_t fn, unsigned int rank, uint64_t p0,
   h.rank = rank;
   h.completion_event = done;
   uint64_t pv[2] = {p0, p1};
-  return arts_edt_create(fn, 2, pv, depc, &h);
+  return arts_edt_create(fn, 2, pv, depc, NULL, &h);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

@@ -54,7 +54,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t e = arts_event_create(&h);
     arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
     ch.rank = 0;
-    arts_guid_t c = arts_edt_create(consumer, 1, cpv, 1, &ch);
+    arts_guid_t c = arts_edt_create(consumer, 1, cpv, 1, NULL, &ch);
     arts_add_dependence(e, c, 0, DB_MODE_SCALAR);
   }
 }
@@ -103,16 +103,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t done = arts_event_create(&lh);
   arts_edt_hint_t fh = ARTS_EDT_HINT_DEFAULTS;
   fh.rank = 0;
-  arts_guid_t fin = arts_edt_create(finish, 0, NULL, 1, &fh);
+  arts_guid_t fin = arts_edt_create(finish, 0, NULL, 1, NULL, &fh);
   arts_add_dependence(done, fin, 0, DB_MODE_SCALAR);
   for (unsigned int w = 0; w < workers; w++) {
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = w % nrank;
     uint64_t cpv[4] = {(uint64_t)range, (uint64_t)done, w, workers};
-    (void)arts_edt_create(creator, 4, cpv, 0, &h);
+    (void)arts_edt_create(creator, 4, cpv, 0, NULL, &h);
     uint64_t spv[3] = {(uint64_t)range, (w + 1u) % workers, workers};
     h.rank = (w + 1u) % nrank;
-    (void)arts_edt_create(satisfier, 3, spv, 0, &h);
+    (void)arts_edt_create(satisfier, 3, spv, 0, NULL, &h);
   }
 }
 

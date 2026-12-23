@@ -133,7 +133,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* --- Scenario A: fresh GUID; the counters dep is its only dependency. --- */
   {
     arts_guid_t a = arts_edt_create(
-        fire_a, 1, pv, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+        fire_a, 1, pv, 1, NULL, &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ctr, a, 0, DB_MODE_RW);
   }
 
@@ -149,7 +149,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_satisfy_slot(b, 2, NULL_GUID, DB_MODE_SCALAR);
     arts_add_dependence(ctr, b, 0, DB_MODE_RW);
     /* Now create with the pre-reserved GUID; depc=3. */
-    arts_edt_create(fire_b, 1, pv, 3,
+    arts_edt_create(fire_b, 1, pv, 3, NULL,
                     &(arts_edt_hint_t){.guid = b, .group = group});
   }
 
@@ -160,7 +160,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     arts_guid_t cg = arts_guid_reserve(ARTS_GUID_EDT, 0);
     arts_add_dependence(ctr, cg, 0, DB_MODE_RW);
-    arts_edt_create(fire_c, 1, pv, 2,
+    arts_edt_create(fire_c, 1, pv, 2, NULL,
                     &(arts_edt_hint_t){.guid = cg, .group = group});
     /* Trailing satisfy that drives readiness to 0 after the install. */
     arts_edt_satisfy_slot(cg, 1, NULL_GUID, DB_MODE_SCALAR);
@@ -168,7 +168,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Collector gated on the group: created last, depends on it firing. */
   arts_guid_t coll =
-      arts_edt_create(collector, 1, pv, 2, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(collector, 1, pv, 2, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, coll, 0, DB_MODE_SCALAR);
   arts_add_dependence(ctr, coll, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

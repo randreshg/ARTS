@@ -154,8 +154,8 @@ static void phase2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   unsigned int nnodes = arts_get_total_ranks();
 
-  arts_guid_t shut =
-      arts_edt_create(shutdown_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t work_group = arts_event_create(&gh);
@@ -174,7 +174,7 @@ static void phase2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       uint64_t wparams[2] = {(uint64_t)d * WORKERS_PER_DB + (uint64_t)w,
                              db_bytes[d] / sizeof(int)};
       arts_guid_t wk = arts_edt_create(
-          verify_worker_edt, 2, wparams, 1,
+          verify_worker_edt, 2, wparams, 1, NULL,
           &(arts_edt_hint_t){.rank = worker_rank, .group = work_group});
       arts_add_dependence(db, wk, 0, DB_MODE_RO);
     }
@@ -223,16 +223,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t init_group = arts_event_create(&gh);
-  arts_guid_t phase2 =
-      arts_edt_create(phase2_edt, N_DBS, (uint64_t *)dbs, 1,
-                      &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t phase2 = arts_edt_create(phase2_edt, N_DBS, (uint64_t *)dbs, 1,
+                                       NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(init_group, phase2, 0, DB_MODE_SCALAR);
 
   for (int d = 0; d < N_DBS; d++) {
     unsigned int home = (unsigned int)(d % (int)nnodes);
     uint64_t n_ints = db_bytes[d] / sizeof(int);
     arts_guid_t init =
-        arts_edt_create(init_writer_edt, 1, &n_ints, 1,
+        arts_edt_create(init_writer_edt, 1, &n_ints, 1, NULL,
                         &(arts_edt_hint_t){.rank = home, .group = init_group});
     arts_add_dependence(dbs[d], init, 0, DB_MODE_RW);
   }

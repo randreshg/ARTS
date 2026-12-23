@@ -64,7 +64,7 @@ void member_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   /* Child inherits the current group (no explicit group in its hint). */
   uint64_t pv[1] = {(uint64_t)g};
-  arts_edt_create(child_edt, 1, pv, 0, NULL);
+  arts_edt_create(child_edt, 1, pv, 0, NULL, NULL);
 }
 
 /* Finalizer: gated on the group's latch; reports the verdict. */
@@ -108,11 +108,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[1] = {(uint64_t)g};
   arts_edt_hint_t sh = ARTS_EDT_HINT_DEFAULTS;
   sh.group = g;
-  arts_edt_create(member_edt, 1, pv, 0, &sh);
+  arts_edt_create(member_edt, 1, pv, 0, NULL, &sh);
 
   /* (3) done_edt fires when the group fires (member + child done). */
   arts_edt_hint_t dh = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, &dh);
+  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL, &dh);
   arts_add_dependence(g, done, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

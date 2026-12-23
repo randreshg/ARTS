@@ -78,9 +78,9 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int nranks = (unsigned int)paramv[1];
 
   if (round == ROUNDS) {
-    arts_guid_t v = arts_edt_create(round_edt, 2,
-                                    (uint64_t[]){ROUNDS + 1u, nranks}, 1,
-                                    &(arts_edt_hint_t){.rank = 0u});
+    arts_guid_t v =
+        arts_edt_create(round_edt, 2, (uint64_t[]){ROUNDS + 1u, nranks}, 1,
+                        NULL, &(arts_edt_hint_t){.rank = 0u});
     arts_add_dependence(g_db, v, 0, DB_MODE_RO);
     return;
   }
@@ -129,13 +129,14 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int i = 0; i < TURNS_PER_ROUND; i++) {
     unsigned int r = (i + round) % nranks;
     uint64_t tp[2] = {(uint64_t)round, (uint64_t)i};
-    arts_guid_t t = arts_edt_create(
-        turn_edt, 2, tp, 1, &(arts_edt_hint_t){.rank = r, .group = group});
+    arts_guid_t t =
+        arts_edt_create(turn_edt, 2, tp, 1, NULL,
+                        &(arts_edt_hint_t){.rank = r, .group = group});
     arts_add_dependence(g_db, t, 0, DB_MODE_RW);
   }
   uint64_t np[2] = {(uint64_t)(round + 1u), (uint64_t)nranks};
-  arts_guid_t next =
-      arts_edt_create(round_edt, 2, np, 1, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t next = arts_edt_create(round_edt, 2, np, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, next, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -160,8 +161,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(g_db);
 
   uint64_t rp[2] = {0u, (uint64_t)nranks};
-  arts_guid_t first =
-      arts_edt_create(round_edt, 2, rp, 0, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t first = arts_edt_create(round_edt, 2, rp, 0, NULL,
+                                      &(arts_edt_hint_t){.rank = 0u});
   (void)first;
 }
 

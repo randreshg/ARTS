@@ -56,7 +56,7 @@ void check_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_test_fail();
   }
   uint64_t next[1] = {stage + 1};
-  arts_edt_create(check_edt, 1, next, 0,
+  arts_edt_create(check_edt, 1, next, 0, NULL,
                   &(arts_edt_hint_t){.rank = (uint32_t)(stage + 1) % ranks});
 }
 
@@ -67,7 +67,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   uint64_t first[1] = {0};
-  arts_edt_create(check_edt, 1, first, 0, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(check_edt, 1, first, 0, NULL, &(arts_edt_hint_t){.rank = 0});
 }
 
 int main(int argc, char **argv) {

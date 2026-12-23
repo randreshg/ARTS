@@ -44,9 +44,10 @@ static void hop(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const unsigned int next = (unsigned int)paramv[1] + 1u;
   if (next < arts_get_total_ranks()) {
     uint64_t p[2] = {paramv[0], next};
-    (void)arts_edt_create(hop, 2, p, 0, &(arts_edt_hint_t){.rank = next});
+    (void)arts_edt_create(hop, 2, p, 0, NULL, &(arts_edt_hint_t){.rank = next});
   } else {
-    (void)arts_edt_create(ender, 1, paramv, 0, &(arts_edt_hint_t){.rank = 0});
+    (void)arts_edt_create(ender, 1, paramv, 0, NULL,
+                          &(arts_edt_hint_t){.rank = 0});
   }
 }
 

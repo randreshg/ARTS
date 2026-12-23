@@ -89,7 +89,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t ev_ro = arts_event_create(NULL);
   uint64_t pv[1] = {(uint64_t)block};
   arts_guid_t e = arts_edt_create(
-      body, 1, pv, 4,
+      body, 1, pv, 4, NULL,
       &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u, .group = group});
   arts_add_dependence(ev_rw, e, 0, DB_MODE_RW);
   arts_add_dependence(ev_ro, e, 1, DB_MODE_RO);
@@ -99,7 +99,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy(ev_ro, NULL_GUID);
   uint64_t fv[3] = {(uint64_t)ev_rw, (uint64_t)ev_ro, (uint64_t)block};
   arts_guid_t f =
-      arts_edt_create(finale, 3, fv, 1, &(arts_edt_hint_t){.rank = 0u});
+      arts_edt_create(finale, 3, fv, 1, NULL, &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

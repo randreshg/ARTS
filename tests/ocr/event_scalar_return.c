@@ -36,7 +36,7 @@ static void branch(uint32_t pc, const uint64_t *pv, uint32_t dc,
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   hint.rank = rank;
   hint.completion_event = pv[1];
-  arts_guid_t continuation = arts_edt_create(sum, 2, inputs, 2, &hint);
+  arts_guid_t continuation = arts_edt_create(sum, 2, inputs, 2, NULL, &hint);
   arts_add_dependence(left, continuation, 0, DB_MODE_SCALAR);
   arts_add_dependence(right, continuation, 1, DB_MODE_SCALAR);
   unsigned int next = (rank + 1) % arts_get_total_ranks();
@@ -50,7 +50,7 @@ static void launch(uint64_t n, arts_guid_t result, unsigned int rank) {
   hint.rank = rank;
   if (n < 2)
     hint.completion_event = result;
-  arts_edt_create(n < 2 ? leaf : branch, 2, args, 0, &hint);
+  arts_edt_create(n < 2 ? leaf : branch, 2, args, 0, NULL, &hint);
 }
 
 static void check(uint32_t pc, const uint64_t *pv, uint32_t dc,
@@ -74,7 +74,7 @@ void main_edt(uint32_t pc, const uint64_t *pv, uint32_t dc,
   (void)dv;
   arts_guid_t result = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
   uint64_t args[] = {result};
-  arts_guid_t sink = arts_edt_create(check, 1, args, 1, NULL);
+  arts_guid_t sink = arts_edt_create(check, 1, args, 1, NULL, NULL);
   arts_add_dependence(result, sink, 0, DB_MODE_SCALAR);
   launch(12, result, 0);
 }

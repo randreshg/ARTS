@@ -99,7 +99,7 @@ static void end_hop(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = (unsigned int)(paramv[0] % arts_get_total_ranks());
   uint64_t left = paramv[0] - 1u;
-  (void)arts_edt_create(end_hop, 1, &left, 0, &h);
+  (void)arts_edt_create(end_hop, 1, &left, 0, NULL, &h);
 }
 
 /* paramv: whether to destroy, then the blocks */
@@ -131,7 +131,7 @@ static arts_guid_t step_on(unsigned int rank, const arts_guid_t *blocks,
   h.rank = rank;
   h.completion_event = done;
   uint64_t pv[2] = {want, write};
-  arts_guid_t e = arts_edt_create(step, paramc, pv, BLOCKS + 1u, &h);
+  arts_guid_t e = arts_edt_create(step, paramc, pv, BLOCKS + 1u, NULL, &h);
   for (uint32_t b = 0; b < BLOCKS; b++) {
     arts_add_dependence(blocks[b], e, b, mode);
   }
@@ -244,7 +244,7 @@ static void mixed_hop(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = 0u;
-  arts_guid_t e = arts_edt_create(mixed_reader, 0, NULL, FAR_BLOCKS, &h);
+  arts_guid_t e = arts_edt_create(mixed_reader, 0, NULL, FAR_BLOCKS, NULL, &h);
   for (uint32_t b = 0; b < FAR_BLOCKS; b++) {
     arts_add_dependence((arts_guid_t)paramv[b], e, b, DB_MODE_RO);
   }
@@ -261,7 +261,7 @@ static void mixed_drop(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = arts_get_total_ranks() - 1u;
-  (void)arts_edt_create(mixed_hop, FAR_BLOCKS, paramv + BLOCKS, 0, &h);
+  (void)arts_edt_create(mixed_hop, FAR_BLOCKS, paramv + BLOCKS, 0, NULL, &h);
 }
 
 /* mixed, paramv: rank 0's eight blocks */
@@ -283,7 +283,7 @@ static void mixed_far(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = 0u;
-  (void)arts_edt_create(mixed_drop, BLOCKS + FAR_BLOCKS, pv, 0, &h);
+  (void)arts_edt_create(mixed_drop, BLOCKS + FAR_BLOCKS, pv, 0, NULL, &h);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -312,19 +312,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t all = arts_event_create(&lh);
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = 0u;
-    arts_guid_t end = arts_edt_create(wide_end, 0, NULL, 1, &h);
+    arts_guid_t end = arts_edt_create(wide_end, 0, NULL, 1, NULL, &h);
     arts_add_dependence(all, end, 0, DB_MODE_SCALAR);
     h.completion_event = all;
     for (uint32_t i = 0; i < WIDE; i++) {
-      (void)arts_edt_create(wide_create, 0, NULL, 0, &h);
+      (void)arts_edt_create(wide_create, 0, NULL, 0, NULL, &h);
     }
     return;
   }
   if (cross) {
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = 0u;
-    (void)arts_edt_create(cross_create, 0, NULL, 0, &h);
-    (void)arts_edt_create(cross_destroy, 0, NULL, 0, &h);
+    (void)arts_edt_create(cross_create, 0, NULL, 0, NULL, &h);
+    (void)arts_edt_create(cross_destroy, 0, NULL, 0, NULL, &h);
     return;
   }
   const unsigned int far = arts_get_total_ranks() - 1u;
@@ -343,13 +343,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (linger) {
     arts_edt_hint_t lh = ARTS_EDT_HINT_DEFAULTS;
     lh.rank = 0u;
-    (void)arts_edt_create(linger_end, 0, NULL, 0, &lh);
+    (void)arts_edt_create(linger_end, 0, NULL, 0, NULL, &lh);
     return;
   }
   if (mixed) {
     arts_edt_hint_t fh = ARTS_EDT_HINT_DEFAULTS;
     fh.rank = far;
-    (void)arts_edt_create(mixed_far, BLOCKS, pv + 1, 0, &fh);
+    (void)arts_edt_create(mixed_far, BLOCKS, pv + 1, 0, NULL, &fh);
     return;
   }
   arts_guid_t done = step_on(far, blocks, DB_MODE_RO, 1, 1u, 0u, NULL_GUID);
@@ -358,7 +358,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = 0u;
-  arts_guid_t e = arts_edt_create(end_step, 1u + BLOCKS, pv, 1, &h);
+  arts_guid_t e = arts_edt_create(end_step, 1u + BLOCKS, pv, 1, NULL, &h);
   arts_add_dependence(done, e, 0, DB_MODE_SCALAR);
 }
 

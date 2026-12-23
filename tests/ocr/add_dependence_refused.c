@@ -62,7 +62,7 @@ static arts_guid_t guid_of(const char *word, size_t length) {
     return arts_event_create(NULL);
   }
   if (is_word(word, length, "edt")) {
-    return arts_edt_create(never_runs, 0, NULL, 1, NULL);
+    return arts_edt_create(never_runs, 0, NULL, 1, NULL, NULL);
   }
   if (is_word(word, length, "oddvalue")) {
     return (arts_guid_t)5;

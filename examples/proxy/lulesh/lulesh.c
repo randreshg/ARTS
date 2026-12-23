@@ -1368,7 +1368,7 @@ void post_init_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   memcpy(&p[1], &dt, sizeof(double));
   double zero = 0.0;
   memcpy(&p[2], &zero, sizeof(double));
-  arts_edt_create(next_iter_edt, 3, p, 0, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(next_iter_edt, 3, p, 0, NULL, &(arts_edt_hint_t){.rank = 0});
 }
 
 /* ========================================================================= */
@@ -1481,8 +1481,8 @@ static void launch_iteration(int iter, double dt, double elapsed) {
   for (int t = 0; t < nt; t++) {
     unsigned o = g_init.tile_owner[t];
     uint64_t p[2] = {(uint64_t)t, (uint64_t)fd_guids[t]};
-    arts_guid_t e =
-        arts_edt_create(forces_edt, 2, p, 4, &(arts_edt_hint_t){.rank = o});
+    arts_guid_t e = arts_edt_create(forces_edt, 2, p, 4, NULL,
+                                    &(arts_edt_hint_t){.rank = o});
     arts_add_dependence(setup_done, e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.const_guids[t], e, 1, DB_MODE_RO);
     arts_add_dependence(g_init.pos_vel_guids[t], e, 2, DB_MODE_RO);
@@ -1495,7 +1495,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     int na = g_init.num_all_nbrs[t];
     uint64_t p[3] = {(uint64_t)t, dtb, (uint64_t)rd_guids[t]};
     uint32_t depc2 = (uint32_t)(1 + 1 + na + 1 + 1);
-    arts_guid_t e = arts_edt_create(reduce_kin_edt, 3, p, depc2,
+    arts_guid_t e = arts_edt_create(reduce_kin_edt, 3, p, depc2, NULL,
                                     &(arts_edt_hint_t){.rank = o});
     arts_add_dependence(rr_guids[t], e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.force_guids[t], e, 1, DB_MODE_RO);
@@ -1512,8 +1512,8 @@ static void launch_iteration(int iter, double dt, double elapsed) {
   for (int t = 0; t < nt; t++) {
     unsigned o = g_init.tile_owner[t];
     uint64_t p[3] = {(uint64_t)t, dtb, (uint64_t)ed_guids[t]};
-    arts_guid_t e =
-        arts_edt_create(elem_props_edt, 3, p, 4, &(arts_edt_hint_t){.rank = o});
+    arts_guid_t e = arts_edt_create(elem_props_edt, 3, p, 4, NULL,
+                                    &(arts_edt_hint_t){.rank = o});
     arts_add_dependence(er_guids[t], e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.const_guids[t], e, 1, DB_MODE_RO);
     arts_add_dependence(g_init.pos_vel_guids[t], e, 2, DB_MODE_RO);
@@ -1526,7 +1526,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     int nf = g_init.num_face_nbrs[t];
     uint64_t p[2] = {(uint64_t)t, (uint64_t)vd_guids[t]};
     uint32_t depc2 = (uint32_t)(1 + 1 + nf + 1 + 1 + 1 + 1);
-    arts_guid_t e = arts_edt_create(visc_eos_time_edt, 2, p, depc2,
+    arts_guid_t e = arts_edt_create(visc_eos_time_edt, 2, p, depc2, NULL,
                                     &(arts_edt_hint_t){.rank = o});
     arts_add_dependence(vr_guids[t], e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.grad_guids[t], e, 1, DB_MODE_RW);
@@ -1549,8 +1549,8 @@ static void launch_iteration(int iter, double dt, double elapsed) {
   {
     uint64_t p[3] = {(uint64_t)iter, dtb, elb};
     uint32_t depc = (uint32_t)(1 + nt + 1);
-    arts_guid_t e =
-        arts_edt_create(reduce_dt_edt, 3, p, depc, &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t e = arts_edt_create(reduce_dt_edt, 3, p, depc, NULL,
+                                    &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(dr, e, 0, DB_MODE_SCALAR);
     for (int t = 0; t < nt; t++)
       arts_add_dependence(g_init.dt_result_guids[t], e, (uint32_t)(1 + t),
@@ -2040,7 +2040,8 @@ void reduce_dt_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t p[4] = {(uint64_t)(iter + 1), 0, 0, 0};
     memcpy(&p[1], &dt_new, sizeof(double));
     memcpy(&p[2], &new_elapsed, sizeof(double));
-    arts_edt_create(next_iter_edt, 3, p, 0, &(arts_edt_hint_t){.rank = 0});
+    arts_edt_create(next_iter_edt, 3, p, 0, NULL,
+                    &(arts_edt_hint_t){.rank = 0});
   }
 }
 
@@ -2134,7 +2135,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t init_done = g_init.init_done =
       arts_event_create(&ARTS_EVENT_HINT_LATCH(nt));
   arts_guid_t post_init =
-      arts_edt_create(post_init_edt, 0, NULL, 3 + 6 * (uint32_t)nt,
+      arts_edt_create(post_init_edt, 0, NULL, 3 + 6 * (uint32_t)nt, NULL,
                       &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(init_done, post_init, 0, DB_MODE_SCALAR);
 
@@ -2152,7 +2153,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       (uint64_t)g_init.num_all_nbrs[t]};
     for (int i = 0; i < 6; i++)
       p[9 + i] = (uint64_t)g_init.face_nbr_dir[t][i];
-    arts_edt_create(init_tile_edt, 15, p, 0, &(arts_edt_hint_t){.rank = o});
+    arts_edt_create(init_tile_edt, 15, p, 0, NULL,
+                    &(arts_edt_hint_t){.rank = o});
   }
 }
 

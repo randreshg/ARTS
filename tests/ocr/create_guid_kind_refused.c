@@ -45,7 +45,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
      * its body. */
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.guid = arts_guid_reserve(ARTS_GUID_EVENT, 0u);
-    (void)arts_edt_create(never_runs, 0, NULL, 1, &h);
+    (void)arts_edt_create(never_runs, 0, NULL, 1, NULL, &h);
   } else {
     arts_printf("FAIL: create_guid_kind_refused: unknown case '%s'\n", name);
     arts_shutdown();

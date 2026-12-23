@@ -121,8 +121,9 @@ static void readers_after(arts_guid_t x, arts_guid_t done, uint64_t r,
       continue;
     }
     uint64_t p[2] = {r, 1u};
-    arts_guid_t d = arts_edt_create(
-        reader_exact, 2, p, 2u, &(arts_edt_hint_t){.rank = k, .group = group});
+    arts_guid_t d =
+        arts_edt_create(reader_exact, 2, p, 2u, NULL,
+                        &(arts_edt_hint_t){.rank = k, .group = group});
     arts_add_dependence(x, d, 0, DB_MODE_RO);
     arts_add_dependence(done, d, 1, DB_MODE_SCALAR);
   }
@@ -151,7 +152,7 @@ static void start_round(uint32_t paramc, const uint64_t *paramv,
   arts_guid_t next_done = latch1();
   uint64_t np[3] = {(uint64_t)x, r + 1u, (uint64_t)next_done};
   arts_guid_t next = arts_edt_create(
-      start_round, 3, np, 2u,
+      start_round, 3, np, 2u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = next_done});
   arts_add_dependence(group, next, 0, DB_MODE_SCALAR);
   arts_add_dependence(self_done, next, 1, DB_MODE_SCALAR);
@@ -160,8 +161,9 @@ static void start_round(uint32_t paramc, const uint64_t *paramv,
   if (r % 2u == 0u) {
     /* rank 0 takes the write right back */
     arts_guid_t h = arts_edt_create(
-        writer, 1, &rp, 1u,
-        &(arts_edt_hint_t){.rank = 0, .group = group, .completion_event = wdone});
+        writer, 1, &rp, 1u, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0, .group = group, .completion_event = wdone});
     arts_add_dependence(x, h, 0, DB_MODE_RW);
     readers_after(x, wdone, r, 0u, group);
   } else {
@@ -169,14 +171,17 @@ static void start_round(uint32_t paramc, const uint64_t *paramv,
     arts_guid_t adone = latch1();
     uint64_t ap[2] = {r - 1u, 0u};
     arts_guid_t a = arts_edt_create(
-        reader_exact, 2, ap, 1u,
-        &(arts_edt_hint_t){.rank = w, .group = group, .completion_event = adone});
+        reader_exact, 2, ap, 1u, NULL,
+        &(arts_edt_hint_t){
+            .rank = w, .group = group, .completion_event = adone});
     arts_guid_t b = arts_edt_create(
-        writer, 1, &rp, 2u,
-        &(arts_edt_hint_t){.rank = w, .group = group, .completion_event = wdone});
+        writer, 1, &rp, 2u, NULL,
+        &(arts_edt_hint_t){
+            .rank = w, .group = group, .completion_event = wdone});
     uint64_t cp[2] = {r - 1u, r};
-    arts_guid_t c = arts_edt_create(
-        reader_window, 2, cp, 2u, &(arts_edt_hint_t){.rank = w, .group = group});
+    arts_guid_t c =
+        arts_edt_create(reader_window, 2, cp, 2u, NULL,
+                        &(arts_edt_hint_t){.rank = w, .group = group});
     arts_add_dependence(x, a, 0, DB_MODE_RO);
     arts_add_dependence(x, b, 0, DB_MODE_RW);
     arts_add_dependence(adone, b, 1, DB_MODE_SCALAR);
@@ -205,7 +210,7 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t first_done = latch1();
   uint64_t fp[3] = {(uint64_t)x, 1u, (uint64_t)first_done};
   arts_guid_t first = arts_edt_create(
-      start_round, 3, fp, 1u,
+      start_round, 3, fp, 1u, NULL,
       &(arts_edt_hint_t){.rank = 0, .completion_event = first_done});
   arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_SCALAR);
 }
@@ -223,9 +228,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t sd = (uint64_t)latch1();
-  arts_edt_create(setup, 1, &sd, 0u,
-                  &(arts_edt_hint_t){.rank = 0,
-                                     .completion_event = (arts_guid_t)sd});
+  arts_edt_create(
+      setup, 1, &sd, 0u, NULL,
+      &(arts_edt_hint_t){.rank = 0, .completion_event = (arts_guid_t)sd});
 }
 
 int main(int argc, char **argv) {

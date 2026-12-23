@@ -37,7 +37,7 @@ void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   *(uint64_t *)depv[0].ptr = 0x1234u;
   arts_guid_t r =
-      arts_edt_create(reader, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(reader, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence((arts_guid_t)paramv[0], r, 0, DB_MODE_RO);
 }
 
@@ -53,7 +53,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                   ARTS_DB_PROP_NO_ACQUIRE, &hint);
   uint64_t g = (uint64_t)db;
   arts_guid_t w =
-      arts_edt_create(writer, 1, &g, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(writer, 1, &g, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
 }
 

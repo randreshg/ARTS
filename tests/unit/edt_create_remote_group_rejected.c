@@ -37,7 +37,7 @@ static void prober_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t remote_group = (arts_guid_t)paramv[0];
   /* This call runs on rank 1; remote_group is homed on rank 0, so
    * arts_edt_create_core's remote-group check must reject it. */
-  (void)arts_edt_create(dummy_edt, 0, NULL, 0,
+  (void)arts_edt_create(dummy_edt, 0, NULL, 0, NULL,
                         &(arts_edt_hint_t){.rank = 1, .group = remote_group});
   /* Unreached if the check fires as expected. */
   arts_printf("FAIL: edt_create_remote_group_rejected accepted a group "
@@ -64,7 +64,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   uint64_t param = (uint64_t)group;
-  arts_edt_create(prober_edt, 1, &param, 0, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(prober_edt, 1, &param, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 1});
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

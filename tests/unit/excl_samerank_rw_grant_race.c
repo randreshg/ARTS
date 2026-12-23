@@ -153,14 +153,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
      * one GRANT.  This is the grant-loss window. */
     for (int i = 0; i < N_CONSUMERS; i++) {
       uint64_t pv[3] = {(uint64_t)state_db, (uint64_t)latch, (uint64_t)it};
-      arts_guid_t c = arts_edt_create(consumer_edt, 3, pv, 2, NULL);
+      arts_guid_t c = arts_edt_create(consumer_edt, 3, pv, 2, NULL, NULL);
       arts_add_dependence(db, c, 0, DB_MODE_RW);
       arts_add_dependence(state_db, c, 1, DB_MODE_RW);
     }
   }
 
   /* verify_edt fires when the whole storm drains the latch. */
-  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL);
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL, NULL);
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 

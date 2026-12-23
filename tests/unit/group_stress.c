@@ -40,7 +40,7 @@ void recursive_spawn(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
      * back to caller's rank for FANOUT >= rank_count). */
     hint.rank = (my_rank + 1 + i) % n;
     uint64_t child_paramv[1] = {depth - 1};
-    arts_edt_create(recursive_spawn, 1, child_paramv, 0, &hint);
+    arts_edt_create(recursive_spawn, 1, child_paramv, 0, NULL, &hint);
   }
 }
 
@@ -58,7 +58,7 @@ void iter_term(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   if (iter < ITERATIONS) {
     uint64_t npv[1] = {(uint64_t)(iter + 1)};
-    arts_edt_create(start_iter, 1, npv, 0, NULL);
+    arts_edt_create(start_iter, 1, npv, 0, NULL, NULL);
   } else {
     arts_printf("PASS: %u iterations of recursive cross-node group\n",
                 ITERATIONS);
@@ -73,14 +73,14 @@ void start_iter(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   uint64_t iter = paramv[0];
-  arts_guid_t term = arts_edt_create(iter_term, 1, &iter, 1, NULL);
+  arts_guid_t term = arts_edt_create(iter_term, 1, &iter, 1, NULL, NULL);
   arts_event_hint_t fh = ARTS_EVENT_HINT_LATCH(1);
   fh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&fh);
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
   hint.group = group;
   uint64_t init_paramv[1] = {DEPTH};
-  arts_edt_create(recursive_spawn, 1, init_paramv, 0, &hint);
+  arts_edt_create(recursive_spawn, 1, init_paramv, 0, NULL, &hint);
   arts_add_dependence(group, term, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -93,7 +93,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   /* Start iteration 1. */
   uint64_t pv[1] = {1};
-  arts_edt_create(start_iter, 1, pv, 0, NULL);
+  arts_edt_create(start_iter, 1, pv, 0, NULL, NULL);
 }
 
 int main(int argc, char **argv) {

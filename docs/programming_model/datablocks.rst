@@ -54,9 +54,10 @@ A dependence slot's mode says what the slot's word is and, for a data block's
 word, how the EDT accesses the block.  The mode alone decides.  A word's bits
 decide in one place only, the source of :c:func:`arts_add_dependence`, whose
 lowest bit tells an event from a word to deliver; a value, which may have any
-bits, is given by :c:func:`arts_edt_satisfy_slot`.  The mode is set per
-dependence, by the call that satisfies the slot or registers it on an event,
-not at the block's creation.  **Access modes are replication directives, not
+bits, is given by :c:func:`arts_edt_satisfy_slot` or in ``DB_MODE_SCALAR`` in
+the ``depv`` of :c:func:`arts_edt_create`.  The mode is set per dependence, by
+the call that satisfies the slot or registers it on an event, not at the
+block's creation.  **Access modes are replication directives, not
 synchronization**: they tell the runtime whether it may replicate the DB for a
 dependency, and nothing more.  Ordering between conflicting accesses is
 exclusively the job of events (see :doc:`events`).
@@ -84,7 +85,8 @@ exclusively the job of events (see :doc:`events`).
        is a pure notification: it satisfies the slot and carries no value.
    * - ``DB_MODE_NULL``
      - No mode: the slot holds nothing.  A body reads it on a slot whose block
-       it has released.  No satisfaction carries it, nor any value but the
+       it has released.  In the ``depv`` of :c:func:`arts_edt_create`: not
+       given by the creation.  No satisfaction carries it, nor any value but the
        three above: a call that would satisfy or register an EDT's slot with
        one ends the run with a fatal error on the calling rank.
 

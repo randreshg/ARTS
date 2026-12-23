@@ -186,8 +186,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t seq = i;
     arts_guid_t e = arts_event_create(&gh);
     groups[i] = e;
-    arts_guid_t w = arts_edt_create(writer_edt, 1, &seq, prev == NULL_GUID ? 1 : 2,
-                                    &(arts_edt_hint_t){.group = e});
+    arts_guid_t w =
+        arts_edt_create(writer_edt, 1, &seq, prev == NULL_GUID ? 1 : 2, NULL,
+                        &(arts_edt_hint_t){.group = e});
     arts_add_dependence(g_db, w, 0, DB_MODE_RW);
     if (prev != NULL_GUID) {
       arts_add_dependence(prev, w, 1, DB_MODE_SCALAR);
@@ -195,7 +196,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     prev = e;
   }
 
-  arts_guid_t chk = arts_edt_create(check_edt, 0, NULL, 1, NULL);
+  arts_guid_t chk = arts_edt_create(check_edt, 0, NULL, 1, NULL, NULL);
   arts_add_dependence(prev, chk, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < WRITERS; i++) {
     arts_event_satisfy_slot(groups[i], NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

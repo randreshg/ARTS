@@ -59,7 +59,7 @@ static void runner(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(ender, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0});
+  (void)arts_edt_create(ender, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 0});
   spin(RUNNER_NS);
 }
 
@@ -72,7 +72,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       paramc >= 2 && paramv[0] >= 2 ? strtoul(argv[1], NULL, 10) : 0ul;
   if (runners != 0) {
     (void)arts_edt_create(
-        runner, 0, NULL, 0,
+        runner, 0, NULL, 0, NULL,
         &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u});
     return;
   }

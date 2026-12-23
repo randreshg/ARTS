@@ -14,11 +14,15 @@
  * and a destroy of it warns and returns.
  *
  * argv[1] names the shape, one per run:
- *   slot_value_ro <v>    an RO slot satisfied with the value v (1, 2, 42);
- *   slot_past_run_rw     an RW slot satisfied with the name of a block homed
- *                        on the first rank past the run;
- *   slot_event_home_rw   an RW slot satisfied with an event's GUID, homed here:
- *                        the acquire parks, the EDT does not run;
+ *   slot <word> <mode> <route>
+ *                        an EDT's one slot, in the mode ro or rw, holds the
+ *                        word, by the route `satisfied` (a satisfy after the
+ *                        creation) or `given` (the creation's depv).  The word:
+ *                        a number below 64, whose start is NULL_GUID;
+ *                        past_run, the name of a block homed on the first
+ *                        rank past the run; event or edt, a GUID of that kind
+ *                        homed here, on which the acquire parks and the EDT
+ *                        does not run;
  *   destroy_value        arts_db_destroy of the value 42;
  *   destroy_event_home   arts_db_destroy of an event's GUID, homed here: the
  *                        destroy parks and the call returns;
@@ -32,7 +36,7 @@
  *                        as it was.
  * A shape the run ends on prints no pass line; an EDT body that runs, or a
  * destroy that returns, in such a shape prints FAIL: and the run ends.  The
- * shapes that go on print their pass line.  The two that park read the
+ * shapes that go on print their pass line.  Those that park read the
  * parked message through arts_ooo_debug_parked from an EDT that re-creates
  * itself, within a bound, in a group (what a member creates joins it), and
  * the run ends with status 0 from an EDT that waits for the group; the EDT
@@ -49,6 +53,7 @@
 
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -66,9 +71,14 @@ static void never_acquired(uint32_t paramc, const uint64_t *paramv,
   arts_shutdown();
 }
 
-static void satisfy_one_slot(arts_guid_t word, arts_db_access_mode_t mode) {
-  arts_guid_t edt = arts_edt_create(never_acquired, 0, NULL, 1, NULL);
-  arts_edt_satisfy_slot(edt, 0, word, mode);
+static void fill_one_slot(arts_guid_t word, arts_db_access_mode_t mode,
+                          bool given) {
+  const arts_edt_dep_t dep = {.guid = word, .mode = mode};
+  arts_guid_t edt =
+      arts_edt_create(never_acquired, 0, NULL, 1, given ? &dep : NULL, NULL);
+  if (!given) {
+    arts_edt_satisfy_slot(edt, 0, word, mode);
+  }
 }
 
 enum { HOLD_RELEASE, HOLD_DOWNGRADE, HOLD_PUBLISH };
@@ -111,7 +121,7 @@ static void hold_null_body(uint32_t paramc, const uint64_t *paramv,
 
 static void hold_null_slot(unsigned which) {
   uint64_t pv = which;
-  arts_guid_t edt = arts_edt_create(hold_null_body, 1, &pv, 1, NULL);
+  arts_guid_t edt = arts_edt_create(hold_null_body, 1, &pv, 1, NULL, NULL);
   arts_edt_satisfy_slot(edt, 0, NULL_GUID, DB_MODE_RW);
 }
 
@@ -165,7 +175,7 @@ static void watch_parked(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[4] = {(uint64_t)word, (uint64_t)kind, since, paramv[3]};
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = arts_get_current_rank();
-  (void)arts_edt_create(watch_parked, 4, pv, 0, &h);
+  (void)arts_edt_create(watch_parked, 4, pv, 0, NULL, &h);
 }
 
 /* Once every EDT of the group completed: the verdict and the end.  paramv:
@@ -203,9 +213,9 @@ static void expect_parked(arts_guid_t word, ooo_kind_t kind,
   arts_guid_t group = arts_event_create(&gh);
   arts_edt_hint_t wh = h;
   wh.group = group;
-  (void)arts_edt_create(watch_parked, 4, pv, 0, &wh);
+  (void)arts_edt_create(watch_parked, 4, pv, 0, NULL, &wh);
   uint64_t fpv[1] = {(uint64_t)shape};
-  arts_guid_t f = arts_edt_create(finish, 1, fpv, 1, &h);
+  arts_guid_t f = arts_edt_create(finish, 1, fpv, 1, NULL, &h);
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 #else
@@ -226,15 +236,23 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   char **argv = (char **)paramv[1];
   const char *shape = argc > 1 ? argv[1] : "";
 
-  if (strcmp(shape, "slot_value_ro") == 0 && argc > 2) {
-    satisfy_one_slot((arts_guid_t)strtoull(argv[2], NULL, 10), DB_MODE_RO);
-  } else if (strcmp(shape, "slot_past_run_rw") == 0) {
-    satisfy_one_slot(arts_db_name_make(arts_get_total_ranks(), 1, 1),
-                     DB_MODE_RW);
-  } else if (strcmp(shape, "slot_event_home_rw") == 0) {
-    arts_guid_t ev = arts_event_create(NULL);
-    satisfy_one_slot(ev, DB_MODE_RW);
-    expect_parked(ev, OOO_DB_ACQUIRE, "slot_event_home_rw");
+  if (strcmp(shape, "slot") == 0 && argc > 4) {
+    const bool event = strcmp(argv[2], "event") == 0;
+    const bool edt = strcmp(argv[2], "edt") == 0;
+    const arts_guid_t word =
+        event ? arts_event_create(NULL)
+        : edt ? arts_guid_reserve(ARTS_GUID_EDT, arts_get_current_rank())
+        : strcmp(argv[2], "past_run") == 0
+            ? arts_db_name_make(arts_get_total_ranks(), 1, 1)
+            : (arts_guid_t)strtoull(argv[2], NULL, 10);
+    static char name[64]; /* the poll's EDTs print it */
+    (void)snprintf(name, sizeof(name), "slot_%s_%s_%s", argv[2], argv[3],
+                   argv[4]);
+    fill_one_slot(word, strcmp(argv[3], "rw") == 0 ? DB_MODE_RW : DB_MODE_RO,
+                  strcmp(argv[4], "given") == 0);
+    if (event || edt) {
+      expect_parked(word, OOO_DB_ACQUIRE, name);
+    }
   } else if (strcmp(shape, "destroy_value") == 0) {
     arts_db_destroy((arts_guid_t)42);
     let_through(shape);

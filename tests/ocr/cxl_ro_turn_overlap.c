@@ -60,10 +60,10 @@ static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (paramv[1] + 1u < LENGTH) {
     arts_guid_t out = arts_event_create(NULL);
     uint64_t pv[3] = {paramv[0], paramv[1] + 1u, out};
-    arts_guid_t r = arts_edt_create(
-        reader_edt, 3, pv, 2,
-        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                           .completion_event = out});
+    arts_guid_t r =
+        arts_edt_create(reader_edt, 3, pv, 2, NULL,
+                        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                           .completion_event = out});
     arts_add_dependence((arts_guid_t)paramv[0], r, 0, DB_MODE_RO);
     arts_add_dependence((arts_guid_t)paramv[2], r, 1, DB_MODE_SCALAR);
   }
@@ -91,10 +91,10 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned c = 0; c < CHAINS; c++) {
     arts_guid_t out = arts_event_create(NULL);
     uint64_t pv[3] = {db, 0u, out};
-    arts_guid_t r = arts_edt_create(
-        reader_edt, 3, pv, 1,
-        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                           .completion_event = out});
+    arts_guid_t r =
+        arts_edt_create(reader_edt, 3, pv, 1, NULL,
+                        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                           .completion_event = out});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
   }
 }
@@ -117,12 +117,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   unsigned home = arts_get_total_ranks() - 1u;
-  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL);
+  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL, NULL);
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   arts_add_dependence(group, done, 0, DB_MODE_SCALAR);
-  arts_edt_create(creator_edt, 0, NULL, 0,
+  arts_edt_create(creator_edt, 0, NULL, 0, NULL,
                   &(arts_edt_hint_t){.rank = home, .group = group});
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

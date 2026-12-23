@@ -181,7 +181,7 @@ static unsigned int away_rank(unsigned int h, unsigned int nranks) {
 
 static void write_once(arts_guid_t db, unsigned int rank, arts_guid_t group) {
   arts_guid_t e =
-      arts_edt_create(rw_bump_edt, 0, NULL, 1,
+      arts_edt_create(rw_bump_edt, 0, NULL, 1, NULL,
                       &(arts_edt_hint_t){.rank = rank, .group = group});
   arts_add_dependence(db, e, 0, DB_MODE_RW);
 }
@@ -189,7 +189,8 @@ static void write_once(arts_guid_t db, unsigned int rank, arts_guid_t group) {
 /* The shutdown EDT runs on the home; by the time it is scheduled the
  * burst's releases are in flight. */
 static void start_shutdown(void) {
-  arts_edt_create(shutdown_edt, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(shutdown_edt, 0, NULL, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 0});
 }
 
 /* The program's forms, by argument. */
@@ -212,7 +213,7 @@ static void burst_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     write_once((arts_guid_t)paramv[h], away_rank(h, nranks), NULL_GUID);
     write_once((arts_guid_t)paramv[BURST + h], away_rank(h, nranks), NULL_GUID);
     if (creators) {
-      arts_edt_create(away_creator_edt, 0, NULL, 0,
+      arts_edt_create(away_creator_edt, 0, NULL, 0, NULL,
                       &(arts_edt_hint_t){.rank = away_rank(h, nranks)});
     }
   }
@@ -242,7 +243,7 @@ static void warmup(const uint64_t *paramv) {
     for (unsigned int h = 0; h < 2u * nranks; h++) {
       arts_guid_t oe = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
       arts_guid_t e = arts_edt_create(
-          rw_bump_edt, 0, NULL, (prev == NULL_GUID) ? 1u : 2u,
+          rw_bump_edt, 0, NULL, (prev == NULL_GUID) ? 1u : 2u, NULL,
           &(arts_edt_hint_t){
               .rank = h % nranks, .group = group, .completion_event = oe});
       arts_add_dependence(db, e, 0, DB_MODE_RW);
@@ -253,7 +254,7 @@ static void warmup(const uint64_t *paramv) {
     }
     uint64_t next[P_COUNT] = {paramv[P_ROUND] + 1u, paramv[P_DB],
                               paramv[P_FORM]};
-    arts_guid_t n = arts_edt_create(warmup_edt, P_COUNT, next, 1,
+    arts_guid_t n = arts_edt_create(warmup_edt, P_COUNT, next, 1, NULL,
                                     &(arts_edt_hint_t){.rank = 0});
     arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -283,7 +284,7 @@ static void warmup(const uint64_t *paramv) {
     blocks[BURST + h] = (uint64_t)create_counter();
   }
   blocks[2u * BURST] = paramv[P_FORM];
-  arts_guid_t n = arts_edt_create(burst_edt, 2u * BURST + 1u, blocks, 1,
+  arts_guid_t n = arts_edt_create(burst_edt, 2u * BURST + 1u, blocks, 1, NULL,
                                   &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

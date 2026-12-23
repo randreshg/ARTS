@@ -54,7 +54,7 @@ static void chain(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   if (paramv[1] < CHAIN_LAST) {
     uint64_t p[2] = {paramv[0], paramv[1] + 1u};
-    (void)arts_edt_create(chain, 2, p, 0,
+    (void)arts_edt_create(chain, 2, p, 0, NULL,
                           &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
   } else {
     decr((arts_guid_t)paramv[0]);
@@ -67,9 +67,9 @@ static void c_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   uint64_t p[2] = {paramv[0], 2u};
-  (void)arts_edt_create(chain, 2, p, 0, NULL);
+  (void)arts_edt_create(chain, 2, p, 0, NULL, NULL);
   (void)arts_edt_create(
-      leaf, 1, paramv, 0,
+      leaf, 1, paramv, 0, NULL,
       &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u});
 }
 
@@ -93,15 +93,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t latch = (uint64_t)arts_event_create(&lh);
 
   const arts_edt_hint_t here = {.rank = ARTS_HINT_CURRENT_RANK};
-  arts_guid_t end = arts_edt_create(end_edt, 0, NULL, 1, &here);
+  arts_guid_t end = arts_edt_create(end_edt, 0, NULL, 1, NULL, &here);
   arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_SCALAR);
 
-  (void)arts_edt_create(leaf, 1, &latch, 0, NULL);
-  (void)arts_edt_create(leaf, 1, &latch, 0,
+  (void)arts_edt_create(leaf, 1, &latch, 0, NULL, NULL);
+  (void)arts_edt_create(leaf, 1, &latch, 0, NULL,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
                                            .flags = ARTS_EDT_FLAG_SAME_DEPTH});
 
-  arts_guid_t c = arts_edt_create(c_edt, 1, &latch, 2, &here);
+  arts_guid_t c = arts_edt_create(c_edt, 1, &latch, 2, NULL, &here);
   arts_edt_satisfy_slot(c, 0, NULL_GUID, DB_MODE_SCALAR);
   arts_edt_satisfy_slot(c, 1, (arts_guid_t)42, DB_MODE_SCALAR);
 }

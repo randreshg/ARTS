@@ -158,7 +158,7 @@ static void run_case(unsigned int idx) {
   arts_edt_hint_t eh = ARTS_EDT_HINT_DEFAULTS;
   eh.rank = (self + c->cons_off) % nranks;
   uint64_t pv = idx;
-  arts_guid_t e = arts_edt_create(case_consumer, 1, &pv, 1, &eh);
+  arts_guid_t e = arts_edt_create(case_consumer, 1, &pv, 1, NULL, &eh);
   arts_add_dependence(db, e, 0, c->mode);
 }
 

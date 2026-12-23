@@ -89,14 +89,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   num_dbs = arts_get_total_ranks();
   reduction_guid = arts_guid_reserve(ARTS_GUID_EDT, 0);
 
-  arts_guid_t guid =
-      arts_edt_create(shut_down, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_edt_create(reduction, 1, (uint64_t *)&guid, num_dbs,
+  arts_guid_t guid = arts_edt_create(shut_down, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(reduction, 1, (uint64_t *)&guid, num_dbs, NULL,
                   &(arts_edt_hint_t){.guid = reduction_guid});
 
   for (unsigned int n = 0; n < num_dbs; n++) {
     uint64_t args[2] = {n, (uint64_t)reduction_guid};
-    arts_edt_create(node_setup, 2, args, 0, &(arts_edt_hint_t){.rank = n});
+    arts_edt_create(node_setup, 2, args, 0, NULL,
+                    &(arts_edt_hint_t){.rank = n});
   }
 }
 

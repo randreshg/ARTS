@@ -156,7 +156,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     unsigned int wr = (nranks > 1u) ? (k % nranks) : 0u;
     uint32_t wdepc = (k == 0u) ? 1u : 2u;
     arts_guid_t w = arts_edt_create(
-        writer_edt, 0, NULL, wdepc,
+        writer_edt, 0, NULL, wdepc, NULL,
         &(arts_edt_hint_t){.rank = wr, .completion_event = ew[k]});
     if (k > 0u) {
       arts_add_dependence(lk[k - 1u], w, 0, DB_MODE_SCALAR);
@@ -169,8 +169,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t rp[1] = {(uint64_t)(k + 1u)};
     for (unsigned int m = 0; m < N_READERS; m++) {
       unsigned int rr = (nranks > 1u) ? ((k + m + 1u) % nranks) : 0u;
-      arts_guid_t rd = arts_edt_create(
-          reader_edt, 1, rp, 2, &(arts_edt_hint_t){.rank = rr, .group = lk[k]});
+      arts_guid_t rd =
+          arts_edt_create(reader_edt, 1, rp, 2, NULL,
+                          &(arts_edt_hint_t){.rank = rr, .group = lk[k]});
       arts_add_dependence(ew[k], rd, 0, DB_MODE_SCALAR);
       arts_add_dependence(counter, rd, 1, DB_MODE_RO);
     }
@@ -196,7 +197,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int i = 0; i < N_CHAIN_WRITERS; i++) {
     unsigned int r = (nranks > 1u) ? (i % nranks) : 0u;
     arts_guid_t w = arts_edt_create(
-        chain_writer_edt, 0, NULL, (i == 0u) ? 1u : 2u,
+        chain_writer_edt, 0, NULL, (i == 0u) ? 1u : 2u, NULL,
         &(arts_edt_hint_t){.rank = r, .completion_event = oe[i]});
     arts_add_dependence(chain, w, 0, DB_MODE_RW);
     if (i > 0u) {
@@ -204,8 +205,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
 
-  arts_guid_t v =
-      arts_edt_create(verify_edt, 0, NULL, 4, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 4, NULL,
+                                  &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(lk[N_PHASES - 1], v, 0, DB_MODE_SCALAR);
   arts_add_dependence(counter, v, 1, DB_MODE_RO);
   arts_add_dependence(oe[N_CHAIN_WRITERS - 1], v, 2, DB_MODE_SCALAR);

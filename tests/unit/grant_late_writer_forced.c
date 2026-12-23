@@ -259,8 +259,9 @@ static void launcher_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   g_launcher = pthread_self();
   atomic_store_explicit(&g_launcher_set, 1, memory_order_release);
-  arts_guid_t w2 = arts_edt_create(
-      w2_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+  arts_guid_t w2 =
+      arts_edt_create(w2_edt, 0, NULL, 2, NULL,
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
   arts_add_dependence((arts_guid_t)paramv[0], w2, 0, DB_MODE_RW);
   arts_add_dependence((arts_guid_t)paramv[1], w2, 1, DB_MODE_RW);
 }
@@ -276,12 +277,13 @@ static void observer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       failed("the late writer's fast path never refused X");
       return;
     }
-    (void)arts_edt_create(observer_edt, paramc, paramv, 0,
+    (void)arts_edt_create(observer_edt, paramc, paramv, 0, NULL,
                           &(arts_edt_hint_t){.rank = arts_get_current_rank()});
     return;
   }
-  arts_guid_t w1 = arts_edt_create(
-      w1_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+  arts_guid_t w1 =
+      arts_edt_create(w1_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
   arts_add_dependence((arts_guid_t)paramv[0], w1, 0, DB_MODE_RW);
 }
 
@@ -305,9 +307,11 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_add_dependence(y, (arts_guid_t)paramv[1], 2, DB_MODE_RO);
   uint64_t op[2] = {(uint64_t)x, (uint64_t)now_ms()};
-  (void)arts_edt_create(observer_edt, 2, op, 0, &(arts_edt_hint_t){.rank = me});
+  (void)arts_edt_create(observer_edt, 2, op, 0, NULL,
+                        &(arts_edt_hint_t){.rank = me});
   uint64_t lp[2] = {(uint64_t)x, (uint64_t)y};
-  (void)arts_edt_create(launcher_edt, 2, lp, 0, &(arts_edt_hint_t){.rank = me});
+  (void)arts_edt_create(launcher_edt, 2, lp, 0, NULL,
+                        &(arts_edt_hint_t){.rank = me});
 }
 
 /* depv: X (RO), the writers' group, Y (RO).  On rank 0, after every EDT of
@@ -385,15 +389,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   vh.auto_destroy = true;
   arts_guid_t verified = arts_event_create(&vh);
 
-  arts_guid_t shut =
-      arts_edt_create(shutdown_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(verified, shut, 0, DB_MODE_SCALAR);
-  arts_guid_t ver = arts_edt_create(
-      verify_edt, 0, NULL, 3, &(arts_edt_hint_t){.rank = 0, .group = verified});
+  arts_guid_t ver =
+      arts_edt_create(verify_edt, 0, NULL, 3, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = verified});
   arts_add_dependence(x, ver, 0, DB_MODE_RO);
   arts_add_dependence(writers, ver, 1, DB_MODE_SCALAR);
   uint64_t sp[2] = {(uint64_t)x, (uint64_t)ver};
-  (void)arts_edt_create(setup_edt, 2, sp, 0,
+  (void)arts_edt_create(setup_edt, 2, sp, 0, NULL,
                         &(arts_edt_hint_t){.rank = 1, .group = writers});
   arts_event_satisfy_slot(writers, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_satisfy_slot(verified, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

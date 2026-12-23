@@ -78,8 +78,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Drive N fire generations: pair add_dep + satisfy each iteration. */
   for (int i = 0; i < N_GENS; i++) {
-    arts_guid_t edt = arts_edt_create(
-        noop_dep, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t edt =
+        arts_edt_create(noop_dep, 0, NULL, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ch, edt, 0, DB_MODE_RW);
     arts_event_satisfy_slot(ch, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }
@@ -117,8 +118,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * on the pairs that never come. */
   arts_guid_t ch_sat = arts_event_create(&hint);
   for (int i = 0; i < N_PAIRED; i++) {
-    arts_guid_t edt = arts_edt_create(
-        noop_dep, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t edt =
+        arts_edt_create(noop_dep, 0, NULL, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(ch_sat, edt, 0, DB_MODE_RW);
   }
   for (int i = 0; i < N_PAIRED + N_UNPAIRED; i++) {
@@ -155,8 +157,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_add_dependence_to_event(ch_self, ch_self,
                                        ARTS_EVENT_LATCH_DECR_SLOT);
   }
-  arts_guid_t checker = arts_edt_create(
-      check_word, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
+  arts_guid_t checker =
+      arts_edt_create(check_word, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = group});
   arts_add_dependence(ch_self, checker, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(ch_self, PASSED_WORD, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_destroy(ch_self);
@@ -167,7 +170,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       "self-registered channel passes a word through itself\n",
       N_GENS, N_UNPAIRED);
   arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

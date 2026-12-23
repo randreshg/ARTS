@@ -123,7 +123,7 @@ static void view(void) {
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int32_t)ranks);
   arts_guid_t done = arts_event_create(&lh);
   arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
+      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
   arts_event_add_dependence_to_edt(done, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < ranks; r++) {
     uint64_t word[SLOTS] = {
@@ -134,7 +134,7 @@ static void view(void) {
     word[S_PUB] = (uint64_t)block();
     word[S_EVENT_BLOCK] = (uint64_t)block();
     arts_guid_t e = arts_edt_create(
-        body, SLOTS, word, SLOTS,
+        body, SLOTS, word, SLOTS, NULL,
         &(arts_edt_hint_t){.rank = r, .completion_event = done});
     for (uint32_t s = 0; s < SLOTS; s++) {
       if (s == S_EVENT_VALUE || s == S_EVENT_BLOCK) {
@@ -158,7 +158,7 @@ static void never(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 static void refused(const char *entry, arts_db_access_mode_t mode) {
   const arts_edt_hint_t last = {.rank = arts_get_total_ranks() - 1u};
-  arts_guid_t e = arts_edt_create(never, 0, NULL, 2, &last);
+  arts_guid_t e = arts_edt_create(never, 0, NULL, 2, NULL, &last);
   if (strcmp(entry, "satisfy") == 0) {
     arts_edt_satisfy_slot(e, 1, (arts_guid_t)42, mode);
   } else if (strcmp(entry, "add_value") == 0) {

@@ -44,7 +44,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int ranks = arts_get_total_ranks();
   arts_printf("CONCURRENT_INITIATORS: %u ranks end at once\n", ranks);
   for (unsigned int r = 0; r < ranks; r++) {
-    arts_edt_create(initiator, 1, &at, 0, &(arts_edt_hint_t){.rank = r});
+    arts_edt_create(initiator, 1, &at, 0, NULL, &(arts_edt_hint_t){.rank = r});
   }
 }
 

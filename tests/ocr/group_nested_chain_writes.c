@@ -76,7 +76,7 @@ void orchestrator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   lh.rank = 1; /* keep leaves local to rank 1 */
   for (int i = 0; i < INNER_LEAVES; i++) {
     uint64_t slot = (uint64_t)i;
-    arts_guid_t l = arts_edt_create(leaf, 1, &slot, 1, &lh);
+    arts_guid_t l = arts_edt_create(leaf, 1, &slot, 1, NULL, &lh);
     arts_add_dependence(cdb, l, 0, DB_MODE_RW);
   }
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -135,13 +135,13 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t oh = ARTS_EDT_HINT_DEFAULTS;
   oh.rank = 1;
   oh.group = G;
-  arts_guid_t o = arts_edt_create(orchestrator, 0, NULL, 1, &oh);
+  arts_guid_t o = arts_edt_create(orchestrator, 0, NULL, 1, NULL, &oh);
   arts_add_dependence(cdb, o, 0, DB_MODE_RW);
 
   /* Checker on rank 0 depends on G firing. */
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
   ch.rank = 0;
-  arts_guid_t chk = arts_edt_create(checker, 0, NULL, 2, &ch);
+  arts_guid_t chk = arts_edt_create(checker, 0, NULL, 2, NULL, &ch);
   arts_add_dependence(G, chk, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, chk, 1, DB_MODE_RO);
 }
@@ -158,9 +158,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   og.auto_destroy = true;
   arts_guid_t G = arts_event_create(&og);
   uint64_t sp = (uint64_t)G;
-  (void)arts_edt_create(
-      setup_edt, 1, &sp, 0,
-      &(arts_edt_hint_t){.rank = 0, .completion_event = G});
+  (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .completion_event = G});
 }
 
 int main(int argc, char **argv) {

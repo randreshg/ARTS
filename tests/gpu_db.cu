@@ -152,7 +152,8 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Test 2: GPU kernel writes to device buffer, then transfer to host DB */
   arts_edt_hint_t hint_0 = {0, 0};
-  arts_guid_t done_guid = arts_edt_create(verify_transfer, 0, NULL, 1, &hint_0);
+  arts_guid_t done_guid =
+      arts_edt_create(verify_transfer, 0, NULL, 1, NULL, &hint_0);
 
   uint64_t args[] = {(uint64_t)dev_buffer, (uint64_t)done_guid};
   dim3 threads(N_ELEMENTS, 1, 1);

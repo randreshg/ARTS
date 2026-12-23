@@ -561,8 +561,8 @@ void read_phase_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_block_dist_to_params(&g_dist[i], &pv[2]);
       for (unsigned int r = 0; r < arts_get_total_ranks(); ++r) {
         h.rank = r;
-        arts_guid_t reader =
-            arts_edt_create(read_edt, 2 + ARTS_BLOCK_DIST_PARAMC, pv, 1, &h);
+        arts_guid_t reader = arts_edt_create(
+            read_edt, 2 + ARTS_BLOCK_DIST_PARAMC, pv, 1, NULL, &h);
         arts_event_add_dependence_to_edt(
             arts_block_dist_guid_for_partition(&g_dist[i], p), reader, 0,
             DB_MODE_RO);
@@ -570,7 +570,8 @@ void read_phase_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
   arts_edt_hint_t here = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t done = arts_edt_create(destroy_edt, 0, NULL, 1 + parts, &here);
+  arts_guid_t done =
+      arts_edt_create(destroy_edt, 0, NULL, 1 + parts, NULL, &here);
   arts_add_dependence(readers, done, 0, DB_MODE_SCALAR);
   unsigned int k = 0;
   for (unsigned int i = 0; i < NCASES; ++i) {
@@ -651,10 +652,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   h.group = loaders;
   for (unsigned int r = 0; r < arts_get_total_ranks(); ++r) {
     h.rank = r;
-    arts_edt_create(load_edt, NCASES * ARTS_BLOCK_DIST_PARAMC, dists, 0, &h);
+    arts_edt_create(load_edt, NCASES * ARTS_BLOCK_DIST_PARAMC, dists, 0, NULL,
+                    &h);
   }
   arts_edt_hint_t here = ARTS_EDT_HINT_DEFAULTS;
-  arts_guid_t next = arts_edt_create(read_phase_edt, 0, NULL, 1, &here);
+  arts_guid_t next = arts_edt_create(read_phase_edt, 0, NULL, 1, NULL, &here);
   arts_add_dependence(loaders, next, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(loaders, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

@@ -136,7 +136,7 @@ static bool off_main_thread(arts_edt_t self) {
 #if defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
   if (gettid() == getpid()) {
     arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
-    (void)arts_edt_create(self, 0, NULL, 0, &hint);
+    (void)arts_edt_create(self, 0, NULL, 0, NULL, &hint);
     sleep_until(now_ns() + 1000000u);
     return false;
   }
@@ -213,7 +213,7 @@ static void holder_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_t ends = g_mode == MODE_FAULT    ? fault_edt
                     : g_mode == MODE_STDERR ? fill_end_edt
                                             : end_edt;
-  (void)arts_edt_create(ends, 0, NULL, 0, &hint);
+  (void)arts_edt_create(ends, 0, NULL, 0, NULL, &hint);
   if (g_mode == MODE_LATE) {
     wait_for_take();
     arts_abort(9);
@@ -233,7 +233,7 @@ static void observer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_t first = g_mode == MODE_RECORD       ? end_edt
                      : g_mode == MODE_FAULT_SPIN ? fault_spin_edt
                                                  : holder_edt;
-  (void)arts_edt_create(first, 0, NULL, 0, &hint);
+  (void)arts_edt_create(first, 0, NULL, 0, NULL, &hint);
   wait_for_take();
   const uint64_t taken = now_ns();
   char line[128];
@@ -274,7 +274,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   arts_edt_hint_t hint = ARTS_EDT_HINT_DEFAULTS;
-  (void)arts_edt_create(observer_edt, 0, NULL, 0, &hint);
+  (void)arts_edt_create(observer_edt, 0, NULL, 0, NULL, &hint);
 }
 
 /* The node record's temporary file becomes a FIFO with no reader. */

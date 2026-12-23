@@ -143,7 +143,7 @@ static void run_case(unsigned int id, unsigned int home, enum timing t,
   arts_guid_t data = case_data(id, s);
   uint64_t cv[C_COUNT] = {id, (uint64_t)data, (uint64_t)case_mode(s)};
   arts_guid_t sink =
-      arts_edt_create(checker, C_COUNT, cv, 2,
+      arts_edt_create(checker, C_COUNT, cv, 2, NULL,
                       &(arts_edt_hint_t){.rank = ranks - 1u, .group = group});
   arts_edt_satisfy_slot(sink, 0, MARK(id), DB_MODE_SCALAR);
   arts_guid_t dependent = sink;
@@ -185,7 +185,7 @@ static void run_case(unsigned int id, unsigned int home, enum timing t,
     uint64_t bv[B_COUNT] = {id, (uint64_t)source, (uint64_t)dependent,
                             (uint64_t)s, (uint64_t)data};
     arts_guid_t binder = arts_edt_create(
-        late_binder, B_COUNT, bv, 1,
+        late_binder, B_COUNT, bv, 1, NULL,
         &(arts_edt_hint_t){.rank = arts_get_current_rank(), .group = group});
     arts_event_add_dependence_to_edt(source, binder, 0, DB_MODE_SCALAR);
     arts_event_satisfy(source, data);
@@ -221,7 +221,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
 
-  arts_guid_t f = arts_edt_create(finale, event_count, events, 1,
+  arts_guid_t f = arts_edt_create(finale, event_count, events, 1, NULL,
                                   &(arts_edt_hint_t){.rank = self});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

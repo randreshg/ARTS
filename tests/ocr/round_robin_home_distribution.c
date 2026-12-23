@@ -162,7 +162,7 @@ static void checker_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     if (i % nrank == me) {
       member_params[0] = i;
-      if (arts_edt_create(member_edt, 3, member_params, nrank,
+      if (arts_edt_create(member_edt, 3, member_params, nrank, NULL,
                           &(arts_edt_hint_t){.guid = g}) != g) {
         arts_printf("  FAIL: rank %u idx %u EDT create returned another "
                     "GUID\n",
@@ -306,7 +306,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
 
-  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL);
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL, NULL);
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -315,11 +315,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   in_group.group = group;
 
   uint64_t nlist = nedt + nev;
-  arts_guid_t judge = arts_edt_create(judge_edt, 1, &nlist, nrank, &in_group);
+  arts_guid_t judge =
+      arts_edt_create(judge_edt, 1, &nlist, nrank, NULL, &in_group);
 
   uint64_t ev_param = (uint64_t)ev_range;
   arts_guid_t fired =
-      arts_edt_create(events_fired_edt, 1, &ev_param, nev, &in_group);
+      arts_edt_create(events_fired_edt, 1, &ev_param, nev, NULL, &in_group);
   for (unsigned int i = 0; i < nev; i++) {
     arts_add_dependence(arts_guid_from_index(ev_range, i), fired, i,
                         DB_MODE_SCALAR);
@@ -328,14 +329,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int32_t)nedt);
   lh.auto_destroy = true;
   arts_guid_t members_ran = arts_event_create(&lh);
-  arts_guid_t ran = arts_edt_create(edts_ran_edt, 0, NULL, 1, &in_group);
+  arts_guid_t ran = arts_edt_create(edts_ran_edt, 0, NULL, 1, NULL, &in_group);
   arts_add_dependence(members_ran, ran, 0, DB_MODE_SCALAR);
 
   uint64_t params[5] = {(uint64_t)edt_range, (uint64_t)ev_range,
                         (uint64_t)nrank, (uint64_t)judge,
                         (uint64_t)members_ran};
   for (unsigned int r = 0; r < nrank; r++) {
-    arts_edt_create(checker_edt, 5, params, 0,
+    arts_edt_create(checker_edt, 5, params, 0, NULL,
                     &(arts_edt_hint_t){.rank = r, .group = in_group.group});
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

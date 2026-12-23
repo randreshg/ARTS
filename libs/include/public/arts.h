@@ -123,13 +123,15 @@ typedef enum {
  * The mode alone says what the word is.  The word's bits decide in one place,
  * the @c source of @c arts_add_dependence, whose lowest bit tells an event
  * from a word to deliver; a value, which may have any bits, goes to
- * @c arts_edt_satisfy_slot.  Every satisfaction of an EDT's slot carries
+ * @c arts_edt_satisfy_slot, or in DB_MODE_SCALAR in the @c depv of
+ * @c arts_edt_create.  Every satisfaction of an EDT's slot carries
  * DB_MODE_RO, DB_MODE_RW or DB_MODE_SCALAR: a call that would satisfy or
  * register an EDT's slot in any other mode, DB_MODE_NULL included, ends the run
  * with a fatal error on the calling rank.
  */
 typedef enum {
-  /** No mode: the slot holds nothing, not satisfied yet or released. */
+  /** No mode: the slot holds nothing, not satisfied yet or released; in the
+   *  @c depv of @c arts_edt_create, not given by the creation. */
   DB_MODE_NULL = 0,
   /** A DataBlock's word, read-only (shared readers, no publish);
    *  @c NULL_GUID: no block in this slot. */
@@ -357,17 +359,19 @@ typedef struct {
  *  @{ */
 
 /**
- * @brief Describes a single dependency slot delivered to an EDT.
+ * @brief Describes a single dependency slot delivered to an EDT, or given to
+ * its creation (@c arts_edt_create, which reads @c guid and @c mode).
  *
  * The mode is the one the slot's satisfaction carried: that of
- * @c arts_edt_satisfy_slot or @c arts_add_dependence, or, for a slot an event
- * satisfies, that of the registration (@c arts_event_add_dependence_to_edt,
- * @c arts_add_dependence or @c arts_event_try_dependence_to_edt).  A try that
- * took nothing leaves @c NULL_GUID in DB_MODE_SCALAR, whatever mode it asked
- * for.  In the body, @c arts_db_downgrade_release() turns the DB_MODE_RW of
- * the block's slots into DB_MODE_RO, @c arts_db_release() and the holder's own
- * @c arts_db_destroy() clear them (@c NULL_GUID, NULL, DB_MODE_NULL), and
- * @c arts_db_publish() leaves them as they are.
+ * @c arts_edt_satisfy_slot or @c arts_add_dependence, that of the slot's entry
+ * in the creation's @c depv, or, for a slot an event satisfies, that of the
+ * registration (@c arts_event_add_dependence_to_edt, @c arts_add_dependence or
+ * @c arts_event_try_dependence_to_edt).  A try that took nothing leaves
+ * @c NULL_GUID in DB_MODE_SCALAR, whatever mode it asked for.  In the body,
+ * @c arts_db_downgrade_release() turns the DB_MODE_RW of the block's slots into
+ * DB_MODE_RO, @c arts_db_release() and the holder's own @c arts_db_destroy()
+ * clear them (@c NULL_GUID, NULL, DB_MODE_NULL), and @c arts_db_publish()
+ * leaves them as they are.
  * User EDTs typically read @c guid / @c ptr and ignore @c mode.
  */
 typedef struct {
@@ -742,32 +746,62 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  * @brief Create an EDT.
  *
  * The EDT will execute @p func_ptr once all @p depc dependency slots have
- * been satisfied via arts_add_dependence().  All optional fields (target
- * rank, pre-reserved GUID, group, profiling id) are carried in the
- * hint struct.  Pass @c NULL, or a hint with @c rank == ARTS_HINT_ANY_RANK,
- * for "no placement preference": the EDT is placed by its creating node's
- * rotation over the ranks while its creator's depth is below the
- * configuration key nohint_edt_spread_depth, and on the creating rank
- * otherwise.  An EDT's depth is its level in the creation tree: 0 for the main
- * EDT and, for every other, its creator's plus one, or its creator's own when
- * the hint sets ARTS_EDT_FLAG_SAME_DEPTH; the hint's rank never changes it.
- * The key's default is above every depth.
+ * been satisfied: by the creation, through @p depv, or later, by
+ * @c arts_edt_satisfy_slot, @c arts_add_dependence or an event's fire.  All
+ * optional fields (target rank, pre-reserved GUID, group, profiling id) are
+ * carried in the hint struct.  Pass @c NULL, or a hint with
+ * @c rank == ARTS_HINT_ANY_RANK, for "no placement preference": the EDT is
+ * placed by its creating node's rotation over the ranks while its creator's
+ * depth is below the configuration key nohint_edt_spread_depth, and on the
+ * creating rank otherwise.  An EDT's depth is its level in the creation tree:
+ * 0 for the main EDT and, for every other, its creator's plus one, or its
+ * creator's own when the hint sets ARTS_EDT_FLAG_SAME_DEPTH; the hint's rank
+ * never changes it.  The key's default is above every depth.
  * A NULL hint also inherits the caller's current group.
+ *
+ * @par The slots given at creation
+ * @p depv is NULL, and no slot is given, or an array of @p depc entries, one a
+ * slot, each read by its @c mode alone:
+ *   - DB_MODE_RO, DB_MODE_RW or DB_MODE_SCALAR: the creation satisfies the
+ *     slot with @c guid in this mode, as
+ *     @c arts_edt_satisfy_slot(edt, i, guid, mode) by the creator.  @c guid is
+ *     the slot's word, any 64 bits: in DB_MODE_RO or DB_MODE_RW always a
+ *     DataBlock's word, at any offset, and in DB_MODE_SCALAR a value; it is
+ *     never read as an event.  It travels with the creation to the EDT's home,
+ *     whichever rank that is;
+ *   - DB_MODE_NULL: the slot is not given and @c guid is ignored.  A later
+ *     satisfy, or the fire of an event the EDT is registered on, brings the
+ *     slot's word and mode.  A zero-initialised entry is such an entry;
+ *   - any other value ends the run with a fatal error.
+ *
+ * An event is never given here: its slot is left DB_MODE_NULL, and the EDT is
+ * registered on it (@c arts_event_add_dependence_to_edt) after the creation, or
+ * before it under a reserved GUID (@c arts_edt_hint_t.guid).
+ *
+ * The EDT waits for as many satisfactions as it has slots not given.  One with
+ * none is ready at its creation, as one with no slot is, and may run before the
+ * call returns.  A given slot has been satisfied: a later satisfy of it is a
+ * second one, which overwrites the slot and is counted like any other.
  *
  * @param func_ptr Function to execute.
  * @param paramc   Number of static parameters.
  * @param paramv   Array of @p paramc uint64_t values copied into the closure.
  * @param depc     Number of dependency slots.
+ * @param depv     The slots given at creation, as above: NULL, or @p depc
+ *                 entries, read during the call, before the EDT can run, so
+ *                 the array may lie in a block the EDT writes.  @c ptr is
+ *                 ignored.
  * @param hint     Advisory metadata (rank, guid, group, completion_event,
  *                 flags).
  *                 NULL = no preference, as above.
  * @return GUID of the EDT (== hint->guid when pre-reserved), whether the
  *         create installed at once or parked behind the GUID's live EDT;
  *         NULL_GUID if the EDT could not be built.
- * @see arts_add_dependence, arts_edt_destroy
+ * @see arts_add_dependence, arts_edt_satisfy_slot, arts_edt_destroy
  */
 arts_guid_t arts_edt_create(arts_edt_t func_ptr, uint32_t paramc,
                             const uint64_t *paramv, uint32_t depc,
+                            const arts_edt_dep_t *depv,
                             const arts_edt_hint_t *hint);
 
 /**
@@ -931,7 +965,9 @@ void arts_counter_mark(uint32_t mark);
  * destination) or arts_edt_satisfy* concurrently with, or after, the destroy:
  * using a destroyed GUID is undefined, and a satisfy racing the destroy is the
  * one genuinely unsafe interleaving.  In practice the safe pattern is to
- * cancel a just-created EDT before wiring any dependence into it.
+ * cancel a just-created EDT before wiring any dependence into it, which holds
+ * only while a slot of it is not given: one whose creation gave every slot, as
+ * one with no slot, is runnable at once and may have run.
  *
  * A completed EDT needs no destroy: its completion retires its GUID, and a
  * destroy that reaches the home after that waits for the GUID's next install.
@@ -1014,7 +1050,8 @@ void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
  * that holds the EDT ends the process with a fatal error naming the EDT, the
  * slot and the count, since the caller, possibly on another rank, cannot be
  * told.
- * An EDT takes exactly @c depc satisfies, control dependences included.  A
+ * An EDT takes exactly as many satisfies as its creation left slots not given
+ * (@c depc when its @c depv is NULL), control dependences included.  A
  * satisfy that reaches the EDT, while it is still installed, after all of them
  * is the same kind of program error: that rank ends the process with a fatal
  * error naming the EDT and its dependence count.  @c NULL_GUID as
@@ -1138,7 +1175,8 @@ arts_guid_t arts_current_group(void);
  * whose word names no block of its home waits there for that block's create.
  * A DataBlock is passed here by its start: a word inside a block at an odd
  * offset has its lowest bit set and is read as an event's GUID.  Such a word,
- * and a value that may be odd, goes to @c arts_edt_satisfy_slot.  Any other
+ * and a value that may be odd, goes to @c arts_edt_satisfy_slot, or in the
+ * @c depv of the EDT's creation, in its mode.  Any other
  * pair is a program error: a @p destination that is neither an EDT nor an
  * event, or a
  * @p source whose lowest bit is set and that names no event (an EDT's GUID

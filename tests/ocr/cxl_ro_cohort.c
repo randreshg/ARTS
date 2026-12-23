@@ -104,7 +104,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t written = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   arts_guid_t w = arts_edt_create(
-      writer_edt, 0, NULL, 1,
+      writer_edt, 0, NULL, 1, NULL,
       &(arts_edt_hint_t){.rank = 1u, .completion_event = written});
   arts_add_dependence(g, w, 0, DB_MODE_RW);
 
@@ -115,13 +115,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     read[i] = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
     uint64_t pv[1] = {(uint64_t)i};
     arts_guid_t r = arts_edt_create(
-        reader_edt, 1, pv, 2,
+        reader_edt, 1, pv, 2, NULL,
         &(arts_edt_hint_t){.rank = where[i], .completion_event = read[i]});
     arts_add_dependence(written, r, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, r, 1, DB_MODE_RO);
   }
 
-  arts_guid_t tail = arts_edt_create(done_edt, 0, NULL, READERS,
+  arts_guid_t tail = arts_edt_create(done_edt, 0, NULL, READERS, NULL,
                                      &(arts_edt_hint_t){.rank = 0u});
   for (unsigned int i = 0; i < READERS; i++) {
     arts_add_dependence(read[i], tail, i, DB_MODE_SCALAR);

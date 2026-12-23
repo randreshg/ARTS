@@ -242,8 +242,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_db_release(verdicts);
 
-  arts_guid_t shut =
-      arts_edt_create(shutdown_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 2, NULL,
+                                     &(arts_edt_hint_t){.rank = 0});
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
@@ -254,11 +254,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     uint64_t expected_param = 1;
     arts_guid_t checker =
-        arts_edt_create(check_remote_edt, 1, &expected_param, 2,
+        arts_edt_create(check_remote_edt, 1, &expected_param, 2, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(verdicts, checker, 1, DB_MODE_RW);
     uint64_t coll_param = (uint64_t)checker;
-    arts_edt_create(remote_task, 1, &coll_param, 0,
+    arts_edt_create(remote_task, 1, &coll_param, 0, NULL,
                     &(arts_edt_hint_t){.rank = 1, .group = group});
   }
 
@@ -266,7 +266,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     uint32_t tasks = total * TASKS_PER_NODE;
     arts_guid_t all_coll =
-        arts_edt_create(check_all_nodes, 0, NULL, tasks + 1,
+        arts_edt_create(check_all_nodes, 0, NULL, tasks + 1, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(verdicts, all_coll, tasks, DB_MODE_RW);
     for (unsigned int i = 0; i < tasks; i++) {
@@ -274,7 +274,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       params[0] = (uint64_t)all_coll;
       params[1] = (uint64_t)i;
       arts_edt_create(
-          all_nodes_task, 2, params, 0,
+          all_nodes_task, 2, params, 0, NULL,
           &(arts_edt_hint_t){.rank = i / TASKS_PER_NODE, .group = group});
     }
   }
@@ -285,16 +285,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     uint64_t exp3 = 120;
     arts_guid_t c =
-        arts_edt_create(chain_check, 1, &exp3, 2,
+        arts_edt_create(chain_check, 1, &exp3, 2, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_add_dependence(verdicts, c, 1, DB_MODE_RW);
     uint64_t c_param = (uint64_t)c;
     arts_guid_t b =
-        arts_edt_create(chain_hop, 1, &c_param, 1,
+        arts_edt_create(chain_hop, 1, &c_param, 1, NULL,
                         &(arts_edt_hint_t){.rank = 1, .group = group});
     uint64_t b_param = (uint64_t)b;
     arts_guid_t a =
-        arts_edt_create(chain_hop, 1, &b_param, 1,
+        arts_edt_create(chain_hop, 1, &b_param, 1, NULL,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
     arts_edt_satisfy_slot(a, 0, (arts_guid_t)(100), DB_MODE_SCALAR);
   }
@@ -302,8 +302,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   // Test 4: Paramv delivery to remote node.
   {
     uint64_t pv[4] = {0xDEAD, 0xBEEF, 0xCAFE, 0xF00D};
-    arts_guid_t chk = arts_edt_create(
-        check_paramv, 4, pv, 1, &(arts_edt_hint_t){.rank = 1, .group = group});
+    arts_guid_t chk =
+        arts_edt_create(check_paramv, 4, pv, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 1, .group = group});
     arts_add_dependence(verdicts, chk, 0, DB_MODE_RW);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

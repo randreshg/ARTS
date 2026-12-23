@@ -51,6 +51,7 @@ Creating an EDT
        my_edt,                /* function pointer      */
        paramc, paramv,        /* static params         */
        depc,                  /* dependency count      */
+       NULL,                  /* dependences known now (none) */
        &h                     /* hint (NULL = no preference) */
    );
 
@@ -76,17 +77,53 @@ task's level:
 
    arts_edt_hint_t next = {.rank = ARTS_HINT_ANY_RANK,
                            .flags = ARTS_EDT_FLAG_SAME_DEPTH};
-   arts_edt_create(rest_of_task, paramc, paramv, depc, &next);
+   arts_edt_create(rest_of_task, paramc, paramv, depc, NULL, &next);
 
 The flag changes the depth alone: the EDT is placed as without it, by its
 rank or, with no preference, by its creator's depth.  Set ``.rank`` to place
-the EDT on a given node.  If ``depc > 0``, the EDT will not run until all
-slots are signaled.
+the EDT on a given node.  The EDT does not run until all its slots are
+satisfied.
 
 Signaling Dependencies
 ----------------------
 
-Wire a DataBlock or value into a dependency slot:
+The slots whose words are known when the EDT is created are given to its
+creation, in an array of ``depc`` entries (``depv``; ``NULL`` gives none):
+
+.. code-block:: c
+
+   arts_edt_dep_t deps[4] = {
+       {.guid = block, .mode = DB_MODE_RO},             /* a DataBlock     */
+       {.guid = (arts_guid_t)42, .mode = DB_MODE_SCALAR}, /* a value       */
+       {.guid = NULL_GUID, .mode = DB_MODE_SCALAR},     /* a notification  */
+       {.mode = DB_MODE_NULL}};                         /* not given       */
+   arts_guid_t edt = arts_edt_create(my_edt, 0, NULL, 4, deps, NULL);
+   arts_event_add_dependence_to_edt(event, edt, 3, DB_MODE_RO);
+
+An entry is read by its ``mode`` alone:
+
+- ``DB_MODE_RO``, ``DB_MODE_RW`` or ``DB_MODE_SCALAR``: the creation satisfies
+  the slot with ``guid`` in this mode, as :c:func:`arts_edt_satisfy_slot` by
+  the creator would.  ``guid`` is the slot's word, whatever its bits: in
+  ``DB_MODE_RO`` and ``DB_MODE_RW`` always a DataBlock's word, at an odd offset
+  too, and in ``DB_MODE_SCALAR`` a value;
+- ``DB_MODE_NULL``: the slot is not given, and ``guid`` is ignored.  A later
+  satisfy, or the fire of an event, brings the slot's word and mode.  An array
+  of zeros gives nothing;
+- any other value ends the run with a fatal error on the creating rank.
+
+An event is not given to a creation.  Its slot is not given, and the EDT is
+registered on the event once it exists, as above, or before its creation under
+a reserved GUID.
+
+The given words are part of the EDT as created, so an EDT homed on another rank
+is sent one message, whatever number of its slots is given.  ``ptr`` is
+ignored, and the array is read during the call, before the EDT can run, so it
+may lie in a block the EDT writes.  A given slot has its one satisfaction.  An
+EDT with no slot left to satisfy is ready at its creation and may run before
+the call returns.
+
+Wire a DataBlock or value into a slot not given:
 
 .. code-block:: c
 
@@ -105,17 +142,19 @@ nothing.  A call that satisfies an EDT's slot or registers it on an event in
 ``DB_MODE_NULL`` or in any other value is a program error and ends the run with
 a fatal error on the calling rank, wherever the EDT's home is.
 
-If ``depc == 0``, the EDT fires immediately after creation.
+If ``depc == 0``, the EDT is ready at its creation.
 
 A slot is one of ``0 .. depc-1``.  A satisfy or dependence naming a slot at or
 above ``depc`` is a program error that only the EDT's rank can detect, and the
 caller (possibly on another rank) cannot be told, so that rank ends the
 process with a fatal error naming the EDT, the slot and ``depc``.
 
-An EDT takes exactly ``depc`` satisfies, control dependences included.  A
-satisfy that reaches the EDT, while it is still installed, after all of them
-is the same kind of program error: that rank ends the process with a fatal
-error naming the EDT and its dependence count.
+An EDT takes exactly ``depc`` satisfies, control dependences and the slots
+given to its creation included.  A satisfy that reaches the EDT, while it is
+still installed, after all of them is the same kind of program error: that rank
+ends the process with a fatal error naming the EDT and its dependence count.  A
+second satisfy of one slot overwrites the slot and counts as any does; only the
+count tells of it.
 
 For a value computed after the consumer is created, connect an event to its
 slot with ``DB_MODE_SCALAR`` and later satisfy that event with the value.
@@ -123,7 +162,8 @@ slot with ``DB_MODE_SCALAR`` and later satisfy that event with the value.
 source whose lowest bit is clear (``NULL_GUID``, a DataBlock's start or any
 other even word) is delivered at once as a value, and one whose lowest bit is
 set must be an event, or the run ends with a fatal error.  Direct value
-delivery uses ``arts_edt_satisfy_slot`` or ``arts_event_satisfy``.
+delivery uses the creation's ``depv``, ``arts_edt_satisfy_slot`` or
+``arts_event_satisfy``.
 
 Creation Hint Fields
 --------------------

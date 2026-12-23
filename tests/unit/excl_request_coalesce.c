@@ -169,19 +169,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                           .completion_event = latch};
     for (int k = 0; k < PER_ITER; k++) {
       if (k % 2 == 0 && (k / 2) < N_RW) {
-        arts_guid_t e = arts_edt_create(rw_edt, 0, NULL, 2, &eh);
+        arts_guid_t e = arts_edt_create(rw_edt, 0, NULL, 2, NULL, &eh);
         arts_add_dependence(db, e, 0, DB_MODE_RW);
         arts_add_dependence(state_db, e, 1, DB_MODE_RW);
       } else {
-        arts_guid_t e = arts_edt_create(ro_edt, 0, NULL, 2, &eh);
+        arts_guid_t e = arts_edt_create(ro_edt, 0, NULL, 2, NULL, &eh);
         arts_add_dependence(db, e, 0, DB_MODE_RO);
         arts_add_dependence(state_db, e, 1, DB_MODE_RW);
       }
     }
   }
 
-  arts_guid_t v =
-      arts_edt_create(verify_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL,
+                                  &(arts_edt_hint_t){.rank = 0});
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 }

@@ -82,7 +82,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * which keeps depc_needed above 0, so the runtime never starts the EDT's
    * acquire phase and the test drives slot 0 by hand. */
   arts_guid_t gate = arts_event_create(NULL);
-  arts_guid_t eg = arts_edt_create(never_runs, 0, NULL, 2, NULL);
+  arts_guid_t eg = arts_edt_create(never_runs, 0, NULL, 2, NULL, NULL);
   arts_add_dependence(db, eg, 0, DB_MODE_RO);
   arts_add_dependence(gate, eg, 1, DB_MODE_SCALAR);
 

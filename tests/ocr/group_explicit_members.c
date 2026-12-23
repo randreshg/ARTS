@@ -68,7 +68,8 @@ static void grandchild(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(marker, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(marker, 0, NULL, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u});
 }
 
 static void member(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -78,8 +79,9 @@ static void member(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   unsigned int next = (arts_get_current_rank() + 1u) % arts_get_total_ranks();
-  (void)arts_edt_create(marker, 0, NULL, 0, &(arts_edt_hint_t){.rank = 0u});
-  (void)arts_edt_create(grandchild, 0, NULL, 0,
+  (void)arts_edt_create(marker, 0, NULL, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(grandchild, 0, NULL, 0, NULL,
                         &(arts_edt_hint_t){.rank = next});
 }
 
@@ -133,17 +135,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t g = arts_event_create(&gh);
   for (unsigned int i = 0; i < K; i++) {
-    (void)arts_edt_create(member, 0, NULL, 0,
+    (void)arts_edt_create(member, 0, NULL, 0, NULL,
                           &(arts_edt_hint_t){.rank = i % n, .group = g});
   }
   arts_guid_t read_done = arts_event_create(NULL);
   uint64_t rd = read_done;
-  arts_guid_t chk =
-      arts_edt_create(checker, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t chk = arts_edt_create(checker, 0, NULL, 2, NULL,
+                                    &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(g, chk, 0, DB_MODE_SCALAR);
   arts_add_dependence(read_done, chk, 1, DB_MODE_SCALAR);
-  arts_guid_t rdr =
-      arts_edt_create(reader, 1, &rd, 2, &(arts_edt_hint_t){.rank = n - 1u});
+  arts_guid_t rdr = arts_edt_create(reader, 1, &rd, 2, NULL,
+                                    &(arts_edt_hint_t){.rank = n - 1u});
   arts_add_dependence(g, rdr, 0, DB_MODE_SCALAR);
   arts_add_dependence(b, rdr, 1, DB_MODE_RO);
   arts_db_release(b);
