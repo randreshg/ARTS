@@ -13,9 +13,7 @@
  * itself, so every message is dispatched exactly once and no node is left on
  * any slot.
  *
- * Scenarios, each over many rounds on a fresh GUID, the racing threads
- * released together and each delayed by a random spin, with a random spin
- * between every park and its re-read:
+ * Scenarios, each over many rounds on a fresh GUID:
  *
  *   A. install vs non-create parkers: PARKERS threads send a non-create
  *      message to an empty GUID while one thread installs it.  Every message
@@ -34,14 +32,21 @@
  *      parker holds a reference on generation 1 and sends its message with
  *      arts_ooo_dispatch_on.  A message whose handle is still live runs on
  *      generation 1 inline; one whose handle a retire has cleared takes its
- *      GUID's path and runs on generation 2.  Every message runs once, and
- *      both outcomes occur over the run.
+ *      GUID's path and runs on generation 2.  Every message runs once.
  *
  * After each round no node is parked on any slot of any table, and each
- * generation's deleter runs once when it is retired.  The scenarios also
- * count who dispatched each parked node (the installer or retirer's drain,
- * or a parker's own drain) and require both over the run, so a green run
- * has exercised both outcomes of each pairing.
+ * generation's deleter runs once when it is retired.
+ *
+ * Each scenario has two outcomes: a parked node is run by the installer's or
+ * retirer's drain or by a parker's own drain (A to C); a held message runs on
+ * the held handle or by its GUID (D).  Free rounds release the racing threads
+ * together, each delayed by a random spin, with a random spin between every
+ * park and its re-read; which outcomes they meet depends on the scheduling,
+ * and they judge whichever they meet.  Steered rounds, run first on one
+ * thread, make each outcome happen: the other side acts just before the last
+ * parker's push or just after it (D: before the retire or after it), and the
+ * round requires exactly the outcome that order gives.  So a green run has
+ * judged both outcomes of each pairing.
  *
  * No runtime: guid.c, route_table.c, shared.c and ooo.c are #include'd; the
  * handlers are counting stubs.
@@ -51,6 +56,7 @@
 #include "arts/utils/stdatomic_compat.h"
 #include <inttypes.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -64,7 +70,22 @@ _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
   (void)origin;
   _exit(rc ? rc : 70);
 }
-void *arts_malloc(size_t s) { return malloc(s); }
+/* A steered round's action for the point between a parker's load of the slot
+ * and its push: the engine allocates the node there.  One-shot, per thread. */
+static __thread void (*t_before_push)(void);
+/* And for the point between its push and its re-read. */
+static __thread void (*t_after_push)(void);
+static void run_once(void (**action)(void)) {
+  void (*f)(void) = *action;
+  if (f != NULL) {
+    *action = NULL;
+    f();
+  }
+}
+void *arts_malloc(size_t s) {
+  run_once(&t_before_push);
+  return malloc(s);
+}
 void *arts_calloc(size_t n, size_t s) { return calloc(n, s); }
 void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
   void *p = NULL;
@@ -104,6 +125,7 @@ static void after_park(void) {
   if (rnd() & 1u) {
     spin(rnd() & 255u);
   }
+  run_once(&t_after_push);
 }
 #define OOO_AFTER_PARK(slot) ((void)(slot), after_park())
 
@@ -256,6 +278,10 @@ void arts_db_read_gone(const struct arts_msg_header_s *packet) {
                    the creator */
 static _Atomic(unsigned) g_arrived;
 static _Atomic(unsigned) g_phase;
+/* A waiter spins, so the threads of a round leave it close together, and
+ * yields once the wait outlasts that: on a host with fewer free CPUs than
+ * threads the thread waited for needs one. */
+#define BARRIER_SPINS 4096u
 static void barrier(void) {
   unsigned phase = atomic_load_explicit(&g_phase, memory_order_acquire);
   if (atomic_fetch_add_explicit(&g_arrived, 1, memory_order_acq_rel) ==
@@ -264,7 +290,11 @@ static void barrier(void) {
     atomic_store_explicit(&g_phase, phase + 1, memory_order_release);
     return;
   }
-  while (atomic_load_explicit(&g_phase, memory_order_acquire) == phase) {
+  for (unsigned int n = 0;
+       atomic_load_explicit(&g_phase, memory_order_acquire) == phase; n++) {
+    if (n >= BARRIER_SPINS) {
+      (void)sched_yield();
+    }
   }
 }
 
@@ -279,6 +309,36 @@ static void send_noncreate(int id) {
     return;
   }
   arts_ooo_dispatch_or_defer_guid(g_guid, OOO_EVENT_SATISFY_SLOT, &args,
+                                  sizeof(args));
+}
+
+static void act_install(void) {
+  t_role = ROLE_INSTALLER;
+  arts_shared_ptr_t cb =
+      arts_route_table_make_handle(g_gen2, g_guid, ARTS_GUID_EVENT);
+  arts_shared_ptr_t pin = arts_shared_copy(cb);
+  if (!install_if_absent(cb, g_guid)) {
+    arts_shared_release(&pin);
+    arts_shared_abandon(&cb);
+    error("the install found the empty GUID occupied");
+  }
+  arts_shared_release(&pin);
+}
+
+static void act_retire(void) {
+  t_role = ROLE_RETIRER;
+  arts_shared_ptr_t h1 = arts_route_table_lookup(g_guid);
+  if (h1 == NULL || arts_shared_get(h1) != g_gen1 ||
+      !arts_route_table_set_destroyed_if(g_guid, h1)) {
+    error("the retire of generation 1 did not take it");
+  }
+  arts_shared_release(&h1);
+}
+
+static void act_create(void) {
+  t_role = ROLE_CREATOR;
+  uint64_t args = 0;
+  arts_ooo_dispatch_or_defer_guid(g_guid, OOO_EVENT_CREATE, &args,
                                   sizeof(args));
 }
 
@@ -300,32 +360,12 @@ static void *worker(void *vp) {
       }
     } else if (id == PARKERS) {
       if (sc == SC_A) {
-        t_role = ROLE_INSTALLER;
-        arts_shared_ptr_t cb =
-            arts_route_table_make_handle(g_gen2, g_guid, ARTS_GUID_EVENT);
-        arts_shared_ptr_t pin = arts_shared_copy(cb);
-        if (!install_if_absent(cb, g_guid)) {
-          arts_shared_release(&pin);
-          arts_shared_abandon(&cb);
-          error("the install found the empty GUID occupied");
-        }
-        arts_shared_release(&pin);
+        act_install();
       } else {
-        t_role = ROLE_RETIRER;
-        arts_shared_ptr_t h1 = arts_route_table_lookup(g_guid);
-        if (h1 == NULL || arts_shared_get(h1) != g_gen1 ||
-            !arts_route_table_set_destroyed_if(g_guid, h1)) {
-          error("the retire of generation 1 did not take it");
-        }
-        arts_shared_release(&h1);
+        act_retire();
       }
-    } else {
-      t_role = ROLE_CREATOR;
-      if (sc != SC_A) {
-        uint64_t args = 0;
-        arts_ooo_dispatch_or_defer_guid(g_guid, OOO_EVENT_CREATE, &args,
-                                        sizeof(args));
-      }
+    } else if (sc != SC_A) {
+      act_create();
     }
     barrier();
   }
@@ -359,74 +399,200 @@ typedef struct {
   uint64_t parks, by_drainer, by_rescue, on_handle, by_guid;
 } tally_t;
 
+/* A fresh GUID, generation 1 installed on it where the scenario has one. */
+static int round_setup(enum scenario sc, const char *name) {
+  g_guid = arts_guid_reserve(ARTS_GUID_EVENT, 0);
+  g_gen1 = NULL;
+  g_gen2 = (int *)malloc(sizeof(int));
+  *g_gen2 = 2;
+  atomic_store_explicit(&g_dispatched, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_creates, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_deletes, 0, memory_order_relaxed);
+  if (sc != SC_A) {
+    g_gen1 = (int *)malloc(sizeof(int));
+    *g_gen1 = 1;
+    arts_shared_ptr_t cb =
+        arts_route_table_make_handle(g_gen1, g_guid, ARTS_GUID_EVENT);
+    arts_shared_ptr_t pin = arts_shared_copy(cb);
+    if (!install_if_absent(cb, g_guid)) {
+      arts_shared_release(&pin);
+      arts_shared_abandon(&cb);
+      (void)fprintf(stderr, "FAIL %s: setup install\n", name);
+      return 1;
+    }
+    if (sc == SC_D) {
+      for (int i = 0; i < PARKERS; i++) {
+        g_held[i] = arts_shared_copy(pin);
+      }
+    }
+    arts_shared_release(&pin);
+  }
+  g_scenario = sc;
+  return 0;
+}
+
+/* What a finished round must hold, whichever way it went. */
+static int round_check(enum scenario sc, int r, const char *name) {
+  uint64_t want_msgs = sc == SC_B ? 0u : (uint64_t)PARKERS;
+  uint64_t want_creates = sc == SC_A ? 0u : 1u;
+  uint64_t msgs = atomic_load_explicit(&g_dispatched, memory_order_relaxed);
+  uint64_t creates = atomic_load_explicit(&g_creates, memory_order_relaxed);
+  unsigned int parked = parked_anywhere();
+  if (msgs != want_msgs || creates != want_creates || parked != 0u) {
+    (void)fprintf(stderr,
+                  "FAIL %s round %d: %" PRIu64 " messages run (want %" PRIu64
+                  "), %" PRIu64 " creates installed (want %" PRIu64
+                  "), %u nodes left parked\n",
+                  name, r, msgs, want_msgs, creates, want_creates, parked);
+    return 1;
+  }
+  if (atomic_load_explicit(&g_errors, memory_order_relaxed) != 0) {
+    return 1;
+  }
+  if (sc == SC_D) {
+    for (int i = 0; i < PARKERS; i++) {
+      arts_shared_release(&g_held[i]);
+    }
+  }
+  if (!retire_current(g_gen2)) {
+    (void)fprintf(stderr, "FAIL %s round %d: generation 2 not installed\n",
+                  name, r);
+    return 1;
+  }
+  int want_deletes = sc == SC_A ? 1 : 2;
+  if (atomic_load_explicit(&g_deletes, memory_order_relaxed) != want_deletes) {
+    (void)fprintf(stderr, "FAIL %s round %d: %d deletes (want %d)\n", name, r,
+                  atomic_load_explicit(&g_deletes, memory_order_relaxed),
+                  want_deletes);
+    return 1;
+  }
+  return 0;
+}
+
+typedef void (*action_t)(void);
+
+static void steered_create(void) {
+  act_create();
+  t_role = ROLE_PARKER;
+}
+
+static void steered_install(void) {
+  act_install();
+  t_role = ROLE_PARKER;
+}
+
+static void steered_retire(void) {
+  act_retire();
+  t_role = ROLE_CREATOR;
+}
+
+static void steered_send(int id) {
+  t_role = ROLE_PARKER;
+  t_parked = 0;
+  send_noncreate(id);
+}
+
+/* One round of `sc` on this thread alone, in the order that gives the outcome
+ * `second`: false, the installer or retirer's drain runs the last parked node
+ * (D: every message runs on the held handle); true, its parker's own drain
+ * does (D: every message runs by its GUID). */
+static void steer(enum scenario sc, bool second) {
+  if (sc == SC_B) {
+    t_role = ROLE_CREATOR;
+    t_parked = 0;
+    action_t *point = second ? &t_before_push : &t_after_push;
+    *point = steered_retire;
+    act_create(); /* parks behind generation 1 */
+    return;
+  }
+  if (sc == SC_D) {
+    if (second) {
+      act_retire();
+    }
+    for (int i = 0; i < PARKERS; i++) {
+      steered_send(i);
+    }
+    if (!second) {
+      act_retire();
+    }
+    act_create();
+    return;
+  }
+  if (sc == SC_C) {
+    act_retire();
+  }
+  for (int i = 0; i < PARKERS; i++) {
+    if (i == PARKERS - 1) {
+      action_t *point = second ? &t_before_push : &t_after_push;
+      *point = sc == SC_A ? steered_install : steered_create;
+    }
+    steered_send(i);
+  }
+}
+
+/* The steered rounds of each outcome. */
+#define STEERED_ROUNDS 100
+
+/* Each steered round must give exactly its outcome. */
+static int run_steered(enum scenario sc, const char *name) {
+  for (int r = 0; r < 2 * STEERED_ROUNDS; r++) {
+    bool second = (r & 1) != 0;
+    if (round_setup(sc, name) != 0) {
+      return 1;
+    }
+    _Atomic(uint64_t) *first_count = sc == SC_D ? &g_on_handle : &g_by_drainer;
+    _Atomic(uint64_t) *second_count = sc == SC_D ? &g_by_guid : &g_by_rescue;
+    uint64_t first0 = atomic_load_explicit(first_count, memory_order_relaxed);
+    uint64_t second0 = atomic_load_explicit(second_count, memory_order_relaxed);
+    steer(sc, second);
+    bool unreached = t_before_push != NULL || t_after_push != NULL;
+    t_before_push = NULL;
+    t_after_push = NULL;
+    uint64_t got1 =
+        atomic_load_explicit(first_count, memory_order_relaxed) - first0;
+    uint64_t got2 =
+        atomic_load_explicit(second_count, memory_order_relaxed) - second0;
+    uint64_t want1, want2;
+    if (sc == SC_D) {
+      want1 = second ? 0u : PARKERS;
+      want2 = second ? PARKERS : 0u;
+    } else {
+      uint64_t nodes = sc == SC_B ? 1u : PARKERS;
+      want2 = second ? 1u : 0u;
+      want1 = nodes - want2;
+    }
+    if (round_check(sc, r, name) != 0) {
+      (void)fprintf(stderr, "FAIL %s: that was a steered round\n", name);
+      return 1;
+    }
+    if (unreached || got1 != want1 || got2 != want2) {
+      (void)fprintf(stderr,
+                    "FAIL %s steered round %d: outcomes %" PRIu64 "/%" PRIu64
+                    " (want %" PRIu64 "/%" PRIu64 ")%s\n",
+                    name, r, got1, got2, want1, want2,
+                    unreached ? ", the parker never reached its point" : "");
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int run(enum scenario sc, int rounds, const char *name, tally_t *t) {
   atomic_store_explicit(&g_parks, 0, memory_order_relaxed);
   atomic_store_explicit(&g_by_drainer, 0, memory_order_relaxed);
   atomic_store_explicit(&g_by_rescue, 0, memory_order_relaxed);
   atomic_store_explicit(&g_on_handle, 0, memory_order_relaxed);
   atomic_store_explicit(&g_by_guid, 0, memory_order_relaxed);
+  if (run_steered(sc, name) != 0) {
+    return 1;
+  }
   for (int r = 0; r < rounds; r++) {
-    g_guid = arts_guid_reserve(ARTS_GUID_EVENT, 0);
-    g_gen1 = NULL;
-    g_gen2 = (int *)malloc(sizeof(int));
-    *g_gen2 = 2;
-    atomic_store_explicit(&g_dispatched, 0, memory_order_relaxed);
-    atomic_store_explicit(&g_creates, 0, memory_order_relaxed);
-    atomic_store_explicit(&g_deletes, 0, memory_order_relaxed);
-    if (sc != SC_A) {
-      g_gen1 = (int *)malloc(sizeof(int));
-      *g_gen1 = 1;
-      arts_shared_ptr_t cb =
-          arts_route_table_make_handle(g_gen1, g_guid, ARTS_GUID_EVENT);
-      arts_shared_ptr_t pin = arts_shared_copy(cb);
-      if (!install_if_absent(cb, g_guid)) {
-        arts_shared_release(&pin);
-        arts_shared_abandon(&cb);
-        (void)fprintf(stderr, "FAIL %s: setup install\n", name);
-        return 1;
-      }
-      if (sc == SC_D) {
-        for (int i = 0; i < PARKERS; i++) {
-          g_held[i] = arts_shared_copy(pin);
-        }
-      }
-      arts_shared_release(&pin);
+    if (round_setup(sc, name) != 0) {
+      return 1;
     }
-    g_scenario = sc;
     barrier(); /* start */
     barrier(); /* every worker done */
-    uint64_t want_msgs = sc == SC_B ? 0u : (uint64_t)PARKERS;
-    uint64_t want_creates = sc == SC_A ? 0u : 1u;
-    uint64_t msgs = atomic_load_explicit(&g_dispatched, memory_order_relaxed);
-    uint64_t creates = atomic_load_explicit(&g_creates, memory_order_relaxed);
-    unsigned int parked = parked_anywhere();
-    if (msgs != want_msgs || creates != want_creates || parked != 0u) {
-      (void)fprintf(stderr,
-                    "FAIL %s round %d: %" PRIu64 " messages run (want %" PRIu64
-                    "), %" PRIu64 " creates installed (want %" PRIu64
-                    "), %u nodes left parked\n",
-                    name, r, msgs, want_msgs, creates, want_creates, parked);
-      return 1;
-    }
-    if (atomic_load_explicit(&g_errors, memory_order_relaxed) != 0) {
-      return 1;
-    }
-    if (sc == SC_D) {
-      for (int i = 0; i < PARKERS; i++) {
-        arts_shared_release(&g_held[i]);
-      }
-    }
-    if (!retire_current(g_gen2)) {
-      (void)fprintf(stderr, "FAIL %s round %d: generation 2 not installed\n",
-                    name, r);
-      return 1;
-    }
-    int want_deletes = sc == SC_A ? 1 : 2;
-    if (atomic_load_explicit(&g_deletes, memory_order_relaxed) !=
-        want_deletes) {
-      (void)fprintf(stderr, "FAIL %s round %d: %d deletes (want %d)\n", name, r,
-                    atomic_load_explicit(&g_deletes, memory_order_relaxed),
-                    want_deletes);
+    if (round_check(sc, r, name) != 0) {
       return 1;
     }
   }
