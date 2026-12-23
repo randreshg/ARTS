@@ -1308,7 +1308,7 @@ static void config_compute_derived(struct arts_config_s *config) {
    * the fabric for). */
   if (config->table_length <= 1) {
     if (config->progress_thread_count) {
-      ARTS_WARN("Single-node: reclaiming progress_threads=%u as workers",
+      ARTS_INFO("Single-node: reclaiming progress_threads=%u as workers",
                 config->progress_thread_count);
       config->worker_thread_count += config->progress_thread_count;
       config->progress_thread_count = 0;
@@ -1319,7 +1319,7 @@ static void config_compute_derived(struct arts_config_s *config) {
   if (config->table_length > 1) {
     if (!config->progress_thread_count) {
       config->progress_thread_count = 1;
-      ARTS_WARN("Multi-node: defaulting progress_threads to 1");
+      ARTS_INFO("Multi-node: defaulting progress_threads to 1");
     }
 
     /* Who fixes the listen port.  A launcher that places ranks on other
@@ -1422,11 +1422,11 @@ static void config_compute_derived(struct arts_config_s *config) {
 
 static void config_print_warnings(struct arts_config_s *config) {
   if (config->free_db_after_gpu_run) {
-    ARTS_INFO("free_db_after_gpu_run is on -- intended for testing, not "
+    ARTS_WARN("free_db_after_gpu_run is on -- intended for testing, not "
               "performance.");
   }
   if (config->run_gpu_gc_pre_edt) {
-    ARTS_INFO("run_gpu_gc_pre_edt is on -- intended for testing, not "
+    ARTS_WARN("run_gpu_gc_pre_edt is on -- intended for testing, not "
               "performance.");
   }
 }

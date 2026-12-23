@@ -177,8 +177,8 @@ void arts_node_init_gpus() {
   fit = fit_scheme[arts_node_info.gpu_fit];
   CHECKCORRECT(cudaGetDeviceCount(&num_avail_gpus));
   if (num_avail_gpus < (int)arts_node_info.gpu) {
-    ARTS_INFO("Requested %d gpus but only %d available\n", num_avail_gpus,
-              arts_node_info.gpu);
+    ARTS_WARN("Requested %u gpus but only %d available", arts_node_info.gpu,
+              num_avail_gpus);
     arts_node_info.gpu = num_avail_gpus;
   }
 

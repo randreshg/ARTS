@@ -1763,8 +1763,6 @@ static uint64_t net_reap_cq_err(void) {
   if (fi_cq_readerr(g_net.cq, &err, 0) == 1) {
     const char *what =
         fi_cq_strerror(g_net.cq, err.prov_errno, err.err_data, NULL, 0);
-    ARTS_WARN("arts_net: cq error: %s (flags=0x%llx err=%d prov_errno=%d)",
-              what, (unsigned long long)err.flags, err.err, err.prov_errno);
     /* A truncated receive is a control message the landing buffer could not
      * hold whole: its bytes are gone and the sender will not repeat them, so
      * no later shutdown recognition can make the run whole.  Fail now, with
@@ -1788,7 +1786,10 @@ static uint64_t net_reap_cq_err(void) {
      * wall budget ends.  Once shutdown is recognized peers tear their
      * endpoints down in no agreed order, and a transfer flushed by that is
      * the expected residue — and a peer can be that far ahead of this rank,
-     * so the first live error only starts the clock (net_live_cq_err_check). */
+     * so the first live error only starts the clock (net_live_cq_err_check).
+     * That one is the warning; the rest, and every one past the end, are the
+     * residue's detail. */
+    bool first_live = false;
     if (!arts_shutdown_taken() &&
         !atomic_load_explicit(&g_net.quiescing, memory_order_relaxed)) {
       uint64_t none = 0;
@@ -1800,7 +1801,15 @@ static uint64_t net_reap_cq_err(void) {
                  (unsigned long long)err.flags, err.err, err.prov_errno);
         atomic_store_explicit(&g_net.live_cq_err_ns, net_now_ns(),
                               memory_order_release);
+        first_live = true;
       }
+    }
+    if (first_live) {
+      ARTS_WARN("arts_net: cq error: %s (flags=0x%llx err=%d prov_errno=%d)",
+                what, (unsigned long long)err.flags, err.err, err.prov_errno);
+    } else {
+      ARTS_INFO("arts_net: cq error: %s (flags=0x%llx err=%d prov_errno=%d)",
+                what, (unsigned long long)err.flags, err.err, err.prov_errno);
     }
     if ((err.flags & (FI_SEND | FI_WRITE)) && err.op_context != NULL) {
       net_txn_complete((struct net_txn_s *)err.op_context);

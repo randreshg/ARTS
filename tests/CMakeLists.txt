@@ -5961,6 +5961,26 @@ if(ARTS_TEST_REFERENCE_TREE)
     unset(_refused)
 endif()
 
+# guid_names_no_rank: a satisfy of an event or of an EDT's slot whose word names
+# a home that is no rank of the run ends the run there, naming the rank, instead
+# of dropping the message something waits for.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(guid_names_no_rank)
+    arts_test_cfg(_cfg 1n_20w)
+    foreach(_case event edt)
+        arts_add_test(guid_names_no_rank_${_case} STATUS 1
+                      COMMAND guid_names_no_rank ${_case})
+        set_tests_properties(guid_names_no_rank_${_case} PROPERTIES
+            LABELS "single_node"
+            TIMEOUT 30
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION
+            "ERROR\\] Cannot send to rank 50 \\(self=0, total=1\\)"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+endif()
+
 # create_guid_kind_refused: an event or an EDT is created under a caller-given
 # GUID of its own kind only.  An event created under an EDT GUID and an EDT
 # created under an event GUID each end the run with the refusal's message and

@@ -1980,6 +1980,12 @@ if(ARTS_TEST_REFERENCE_TREE)
             LABELS "single_node" TIMEOUT 10 RESOURCE_LOCK "arts_runtime"
             ENVIRONMENT
             "ARTS_CONFIG=${_cfg};counter_capture_interval=86400000")
+        # An interval of 0 captures nothing, which the run says and survives.
+        arts_add_test(capture_interval_zero COMMAND term_shutdown)
+        set_tests_properties(capture_interval_zero PROPERTIES
+            LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};counter_capture_interval=0"
+            PASS_REGULAR_EXPRESSION "WARN\\] counter_capture_interval is 0")
     endif()
 endif()
 

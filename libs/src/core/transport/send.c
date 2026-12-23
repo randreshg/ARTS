@@ -56,27 +56,24 @@ static inline void size_send_check(uint64_t size) {
   }
 }
 
-/* Reject a self-addressed or out-of-range target.  A same-rank message never
- * goes through a send (its sender calls the handler body directly or through
- * the OoO engine), so a self target reaching a public send wrapper is a bug,
- * warned and dropped (this also covers single-node, where every rank is
- * self). */
-static inline bool net_target_ok(int rank) {
+/* A same-rank message never goes through a send (its sender calls the handler
+ * body directly or through the OoO engine), so a self target reaching a public
+ * send wrapper is a bug (this also covers single-node, where every rank is
+ * self), and one past the run's ranks came from a word that names no object of
+ * this run.  Nothing would deliver either message later, so both end the run.
+ */
+static inline void net_target_check(int rank) {
   if ((unsigned int)rank == arts_global_rank_id ||
       (unsigned int)rank >= arts_global_rank_count) {
-    ARTS_WARN("Cannot send to rank %u (self=%u, total=%u)", (unsigned int)rank,
-              arts_global_rank_id, arts_global_rank_count);
-    return false;
+    ARTS_ERROR("Cannot send to rank %u (self=%u, total=%u)", (unsigned int)rank,
+               arts_global_rank_id, arts_global_rank_count);
   }
-  return true;
 }
 
 /* ===== Public send API ==================================================== */
 
 void arts_transport_send_async(int rank, char *message, unsigned int length) {
-  if (!net_target_ok(rank)) {
-    return;
-  }
+  net_target_check(rank);
   arts_net_send_core(rank, message, length, NULL, 0, 0, NULL);
 }
 
@@ -84,9 +81,7 @@ void arts_transport_send_payload_async_free(int rank, char *message,
                                             unsigned int length, char *payload,
                                             unsigned int offset, uint64_t size,
                                             void (*free_method)(void *)) {
-  if (!net_target_ok(rank)) {
-    return;
-  }
+  net_target_check(rank);
   size_send_check(length);
   size_send_check(size);
   arts_net_send_core(rank, message, length, payload, offset, size, free_method);

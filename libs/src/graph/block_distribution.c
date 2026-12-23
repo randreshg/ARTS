@@ -93,7 +93,7 @@ int arts_block_dist_init_from_args(arts_block_dist_t *out, int argc,
     *out = arts_block_dist_create(n, m, arts_get_total_ranks());
     return 0;
   }
-  ARTS_INFO("Must set --num-vertices and --num-edges");
+  ARTS_WARN("Must set --num-vertices and --num-edges");
   return -1;
 }
 

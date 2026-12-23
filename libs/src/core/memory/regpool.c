@@ -524,7 +524,7 @@ static bool g_report_enabled;
 /* Kernels predating the populate advice report EINVAL; there a slab is
  * populated by a write per page instead, for the process lifetime.  Latched
  * on first sight, by mapping code that runs outside g_lock; the CAS winner
- * warns.  Only its own value. */
+ * says so.  Only its own value. */
 static _Atomic(bool) g_populate_unsupported;
 
 /* Set once the allocator's arena table refuses a slab.  The table never
@@ -985,7 +985,7 @@ static bool regpool_populate(void *base, size_t len) {
     if (atomic_compare_exchange_strong_explicit(
             &g_populate_unsupported, &expected, true, memory_order_relaxed,
             memory_order_relaxed)) {
-      ARTS_WARN("regpool: MADV_POPULATE_WRITE unsupported by this kernel — "
+      ARTS_INFO("regpool: MADV_POPULATE_WRITE unsupported by this kernel — "
                 "slabs are populated by a write per page");
     }
   }

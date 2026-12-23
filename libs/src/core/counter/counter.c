@@ -218,13 +218,15 @@ static void *arts_counter_capture_thread(void *args) {
 
   // Validate counter_capture_interval to prevent division by zero
   if (arts_node_info.counter_capture_interval == 0) {
-    ARTS_INFO("counter_capture_interval is 0, capture thread exiting");
+    ARTS_WARN("counter_capture_interval is 0: no counter is captured "
+              "periodically");
     return NULL;
   }
 
   // Validate interval to prevent overflow (max ~18 billion ms before overflow)
   if (arts_node_info.counter_capture_interval > UINT64_MAX / 1000000) {
-    ARTS_INFO("counter_capture_interval too large, capture thread exiting");
+    ARTS_WARN("counter_capture_interval is too large: no counter is captured "
+              "periodically");
     return NULL;
   }
 

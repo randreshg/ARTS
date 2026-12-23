@@ -517,7 +517,7 @@ void arts_handler_edt_destroy(void *item_v, void *args_v) {
   unsigned int needed =
       atomic_load_explicit(&edt->depc_needed, memory_order_relaxed);
   if (needed == 0) {
-    ARTS_INFO("EDT destroy on runnable/queued EDT [Guid:%lu] — UB; ignoring",
+    ARTS_WARN("EDT destroy on runnable/queued EDT [Guid:%lu] — UB; ignoring",
               a->guid);
     return;
   }

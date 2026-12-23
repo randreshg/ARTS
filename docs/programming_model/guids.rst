@@ -113,7 +113,8 @@ destroyed block's word above: an EDT whose slot names it never runs, a destroy
 of it returns having done nothing, and only the count of work left undone that
 the teardown of a tree built with ``ARTS_DEBUG_TEARDOWN`` prints shows it.  A
 word whose home is no rank of the run ends the run at the acquisition or the
-destroy, with an error naming the word.
+destroy, with an error naming the word.  An operation on an EDT or an event
+whose GUID names such a home ends the run too, with an error naming the rank.
 
 Inspecting GUIDs
 ----------------
