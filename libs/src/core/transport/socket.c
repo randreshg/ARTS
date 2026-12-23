@@ -946,9 +946,8 @@ static void startup_fault_act(enum arts_mesh_phase step) {
       (void)pause();
     }
   case STARTUP_FAULT_EXIT:
-    arts_print_line("[ARTS] mesh fault: rank %lu exits at %s\n",
-                    g_startup_fault.rank, mesh_phase_name(step));
-    arts_exit(1, ARTS_EXIT_RUNTIME_ERROR);
+    ARTS_ERROR("mesh fault: rank %lu exits at %s", g_startup_fault.rank,
+               mesh_phase_name(step));
   case STARTUP_FAULT_DELAY: {
     struct timespec left = {.tv_sec = (time_t)(g_startup_fault.ms / 1000u),
                             .tv_nsec =
@@ -1062,15 +1061,6 @@ static void mesh_close_all(void) {
   }
 }
 
-/* One write, made only if stderr takes it within a second: a reader that
- * stopped draining must not hold the rank's end. */
-static void mesh_write_line(const char *line, size_t n) {
-  struct pollfd err = {.fd = STDERR_FILENO, .events = POLLOUT};
-  if (poll(&err, 1, 1000) == 1 && (err.revents & POLLOUT) != 0) {
-    (void)write(STDERR_FILENO, line, n);
-  }
-}
-
 _Noreturn void arts_mesh_fail(enum arts_mesh_phase phase, const bool *missing) {
   /* A startup fire already delivered races the take below for the end. */
   arts_exit_startup_disarm();
@@ -1088,13 +1078,13 @@ _Noreturn void arts_mesh_fail(enum arts_mesh_phase phase, const bool *missing) {
   if (arts_exit_rank_known()) {
     const char *host =
         config != NULL ? table[config->my_rank].ip_address : g_startup_node;
-    mesh_write_line(line, arts_mesh_format_line(line, sizeof(line),
-                                                (int)arts_global_rank_id, host,
-                                                phase, missing, n, table));
+    arts_write_bounded(line, arts_mesh_format_line(
+                                 line, sizeof(line), (int)arts_global_rank_id,
+                                 host, phase, missing, n, table));
   } else {
-    mesh_write_line(line, arts_mesh_format_line(line, sizeof(line), -1,
-                                                g_startup_node, phase, missing,
-                                                n, table));
+    arts_write_bounded(line, arts_mesh_format_line(line, sizeof(line), -1,
+                                                   g_startup_node, phase,
+                                                   missing, n, table));
   }
   arts_exit_resume();
 }

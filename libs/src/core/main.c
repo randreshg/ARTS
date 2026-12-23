@@ -56,7 +56,6 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -91,10 +90,10 @@ static int arts_rt_cpu_count(void) {
 
 int arts_rt(int argc, char **argv) {
   if (main_edt == NULL) {
-    (void)fputs("[ARTS] arts_rt: no main_edt reached the runtime: none is "
-                "defined, or it is only in an archive member the link did not "
-                "pull\n",
-                stderr);
+    /* A refusal the caller gets back as a status: ARTS_ERROR would end the
+     * process here. */
+    ARTS_WARN("arts_rt: no main_edt reached the runtime: none is defined, or "
+              "it is only in an archive member the link did not pull");
     return 1;
   }
   arts_exit_process_init();

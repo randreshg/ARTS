@@ -82,6 +82,23 @@ static inline void arts_write_all(int fd, const char *bytes, size_t length) {
   }
 }
 
+/* A line from where the macros below may not run: a signal handler, or an
+ * allocator that may hold its own locks.  One write(), which allocates
+ * nothing and takes no lock; a line stderr refuses is lost. */
+static inline void arts_write_once(const char *line, size_t length) {
+  (void)!write(STDERR_FILENO, line, length);
+}
+
+/* arts_write_once for an end that has a bound: only if stderr takes the line
+ * within a second, since a reader that stopped draining must not hold the
+ * end.  Async-signal-safe. */
+static inline void arts_write_bounded(const char *line, size_t length) {
+  struct pollfd err = {STDERR_FILENO, POLLOUT, 0};
+  if (poll(&err, 1, 1000) == 1 && (err.revents & POLLOUT) != 0) {
+    arts_write_once(line, length);
+  }
+}
+
 static inline void arts_print_line(const char *format, ...) {
   const int given_errno = errno;
   char buffer[4096];
@@ -98,6 +115,9 @@ static inline void arts_print_line(const char *format, ...) {
 }
 
 /*--- Log Level Macros --------------------------------------------------------
+ *
+ * What the runtime tells a person goes through these; a message printed any
+ * other way states why it cannot.
  *
  * ARTS_LOG_LEVEL (set by the build: Debug 3, Release 1 unless chosen; 1 for
  * a file compiled outside it):

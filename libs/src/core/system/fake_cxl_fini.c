@@ -96,8 +96,8 @@ void arts_fake_cxl_fini_replay(void) {
   struct arts_fini_object_s object = {.addr = (uintptr_t)fn};
   if (fn == NULL || dl_iterate_phdr(arts_fini_object_find, &object) == 0 ||
       object.dynamic == NULL) {
-    arts_print_line("[ARTS] the fake CXL library's finalizers were not found: "
-                    "its exit work is not replayed\n");
+    ARTS_WARN("the fake CXL library's finalizers were not found: its exit "
+              "work is not replayed");
     return;
   }
   ElfW(Addr) fini_array = 0;

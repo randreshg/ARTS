@@ -142,7 +142,7 @@ foreach(_lib IN LISTS STATIC_LIB SHARED_LIB)
         _fail("(1) a program without main_edt ended with '${_rc}' against "
               "${_name}, not 1:\n${_out}")
     elseif(NOT _out MATCHES
-            "^\\[ARTS\\] arts_rt: no main_edt reached the runtime[^\n]*\n$")
+            "^[^\n]*\\[0:0\\] \\[WARN\\] arts_rt: no main_edt reached the runtime[^\n]*\n$")
         _fail("(1) the refusal against ${_name} is not the one line alone:"
               "\n${_out}")
     else()

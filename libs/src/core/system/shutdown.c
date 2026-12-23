@@ -44,7 +44,6 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
-#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -443,6 +442,8 @@ static char *exit_digits(char *end, uint64_t v) {
   return end;
 }
 
+/* The line has the one form a harness reads from every runtime, so it takes no
+ * message prefix, and a fault's end writes it inside the fault's handler. */
 static void exit_write_line(const char *head, uint64_t v) {
   char buf[64];
   char num[24];
@@ -629,13 +630,7 @@ static void exit_watchdog_fire(int sig) {
     n = exit_put(line, sizeof(line), n, "; the counter record is lost");
   }
   line[n++] = '\n';
-  /* A stderr whose reader stopped draining would block the write, and with
-   * it the end the watchdog exists to bound; one still draining, momentarily
-   * full, takes the line within the second. */
-  struct pollfd err = {STDERR_FILENO, POLLOUT, 0};
-  if (poll(&err, 1, 1000) == 1 && (err.revents & POLLOUT) != 0) {
-    (void)write(STDERR_FILENO, line, n);
-  }
+  arts_write_bounded(line, n);
   const int fault = atomic_load_explicit(&g_fault_sig, memory_order_relaxed);
   if (fault != 0) {
     exit_raise(fault);
@@ -668,10 +663,7 @@ static void exit_startup_fire(void) {
   /* A startup line lists no rank, so it is far shorter than this. */
   char line[512];
   const size_t n = arts_startup_expired_line(line, sizeof(line));
-  struct pollfd err = {STDERR_FILENO, POLLOUT, 0};
-  if (poll(&err, 1, 1000) == 1 && (err.revents & POLLOUT) != 0) {
-    (void)write(STDERR_FILENO, line, n);
-  }
+  arts_write_bounded(line, n);
   exit_group_now(ARTS_MESH_EXIT_STATUS);
 }
 

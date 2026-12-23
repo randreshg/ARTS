@@ -127,7 +127,7 @@ static void write_signal_line(const char *pre, const char *name,
   for (const char *s = post; *s && n < sizeof(buf) - 1; s++) {
     buf[n++] = *s;
   }
-  (void)write(STDERR_FILENO, buf, n);
+  arts_write_once(buf, n);
 }
 
 static void write_backtrace(void) {
@@ -241,6 +241,8 @@ static void *arts_signal_watcher_main(void *arg) {
     ARTS_WARN("signal watcher: sigwait failed (rc=%d), exiting", rc);
     return NULL;
   }
+  /* Not a macro's line: its prefix reads the rank, which the main thread may
+   * still be writing. */
   write_signal_line("[ARTS] Received ", signal_name(sig),
                     atomic_load_explicit(&handler_rank, memory_order_relaxed),
                     "); ending the run\n");

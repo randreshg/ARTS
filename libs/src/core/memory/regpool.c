@@ -694,7 +694,7 @@ _Noreturn static void regpool_allocator_abort(int err) {
                                                                   : " (worker ");
   n = regpool_put_uint(b, n, sizeof b, arts_thread_info.group_pos);
   n = regpool_put_str(b, n, sizeof b, "))\n");
-  (void)!write(STDERR_FILENO, b, n);
+  arts_write_once(b, n);
   void *frames[32];
   backtrace_symbols_fd(frames, backtrace(frames, 32), STDERR_FILENO);
   abort();
@@ -2796,7 +2796,8 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
 /* Print the pool's shape: one line per node, one for the direct mappings,
  * one total.  Caller holds g_lock — the counts must be consistent with each
  * other, and taking the lock is also what lets the fields be read straight
- * rather than through the lock-free accessor. */
+ * rather than through the lock-free accessor.  Into the stream the caller
+ * names, unprefixed: a table a reader parses, not a message. */
 static void regpool_report_locked(FILE *out) {
   size_t n = atomic_load_explicit(&g_slab_count, memory_order_relaxed);
   size_t total = 0;

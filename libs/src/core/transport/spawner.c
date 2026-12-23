@@ -99,6 +99,11 @@ static int arts_shell_quote(const char *input, char *output,
   return 0;
 }
 
+/* The spawner is no rank and no runtime thread, so its messages name it where
+ * the runtime's macros name a rank and a thread, and an error does not end
+ * the process: the caller does, or goes on to reap the other ranks. */
+#define ARTS_SPAWNER_ERROR(format, ...)                                        \
+  arts_print_line("[ARTS] spawner: " format "\n", ##__VA_ARGS__)
 #if ARTS_LOG_LEVEL >= 3
 #define ARTS_SPAWNER_DEBUG(format, ...)                                        \
   arts_print_line(ARTS_CLR_DIM                                                 \
@@ -474,8 +479,7 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
       if (pipe2(lifeline, O_CLOEXEC) != 0 ||
           fcntl(lifeline[1], F_SETFL, O_NONBLOCK) != 0) {
         arts_exit_watchdog_arm(75);
-        arts_print_line("[ARTS] spawner: no pipe for rank %u: %s\n", i,
-                        strerror(errno));
+        ARTS_SPAWNER_ERROR("no pipe for rank %u: %s", i, strerror(errno));
         arts_spawner_restore_flags(given_flags);
         (void)syscall(SYS_exit_group, 75);
         _exit(75);
@@ -521,9 +525,8 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
           if (null_fd < 0 ||
               (null_fd != STDIN_FILENO &&
                (dup2(null_fd, STDIN_FILENO) < 0 || close(null_fd) != 0))) {
-            arts_print_line("[ARTS] spawner: rank %u: no /dev/null on its "
-                            "input: %s\n",
-                            i, strerror(errno));
+            ARTS_SPAWNER_ERROR("rank %u: no /dev/null on its input: %s", i,
+                               strerror(errno));
             _exit(127);
           }
         }
@@ -533,14 +536,13 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
         }
         (void)execve("/proc/self/exe", child_argv, child_env);
       }
-      arts_print_line("[ARTS] spawner: rank %u: cannot run %s: %s\n", i,
-                      ssh ? "ssh" : "/proc/self/exe", strerror(errno));
+      ARTS_SPAWNER_ERROR("rank %u: cannot run %s: %s", i,
+                         ssh ? "ssh" : "/proc/self/exe", strerror(errno));
       _exit(127);
     }
     if (child < 0) {
       arts_exit_watchdog_arm(75);
-      arts_print_line("[ARTS] spawner: fork failed for rank %u: %s\n", i,
-                      strerror(errno));
+      ARTS_SPAWNER_ERROR("fork failed for rank %u: %s", i, strerror(errno));
       arts_spawner_restore_flags(given_flags);
       (void)syscall(SYS_exit_group, 75);
       _exit(75);
@@ -576,9 +578,9 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
         }
         for (unsigned int i = 0; i < ranks; i++) {
           if (pids[i] != 0) {
-            arts_print_line("[ARTS] spawner: end-of-step grace of %u s "
-                            "expired; killing rank %u (pid %d)\n",
-                            grace_s, i, (int)pids[i]);
+            ARTS_SPAWNER_ERROR("end-of-step grace of %u s expired; killing "
+                               "rank %u (pid %d)",
+                               grace_s, i, (int)pids[i]);
           }
         }
         grace_spent = true;
@@ -638,9 +640,8 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
       ARTS_SPAWNER_DEBUG("rank %u (pid %d) reaped, status %d", i, (int)ended,
                          s);
       if (s != 0) {
-        arts_print_line("[ARTS] spawner: rank %u (pid %d) ended with status "
-                        "%d\n",
-                        i, (int)ended, s);
+        ARTS_SPAWNER_ERROR("rank %u (pid %d) ended with status %d", i,
+                           (int)ended, s);
       }
       if (s > worst) {
         worst = s;

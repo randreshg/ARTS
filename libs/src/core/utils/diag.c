@@ -44,6 +44,7 @@
 #include "arts.h"
 #include "arts/system/threads.h"
 
+/* The program's own output, on stdout: not a message of the runtime. */
 int arts_printf(const char *format, ...) {
   /* The prefix and the body are one piece of output: the stream stays locked
    * across both, so no other thread's output lands between them. */
