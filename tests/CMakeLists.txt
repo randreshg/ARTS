@@ -4034,6 +4034,19 @@ if(ARTS_TEST_REFERENCE_TREE)
         PASS_REGULAR_EXPRESSION "PASS runtime_no_libc_alloc")
 endif()
 
+# What the runtime tells a person goes through its message macros, whose level
+# decides the builds a message exists in; what cannot is listed in the script
+# with its reason.  A scan of the runtime source, which every tree shares.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_test(NAME runtime_no_raw_print
+             COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_no_raw_print.sh
+                     ${CMAKE_SOURCE_DIR})
+    set_tests_properties(runtime_no_raw_print PROPERTIES
+        LABELS "single_node"
+        TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "PASS runtime_no_raw_print")
+endif()
+
 # A counter configuration line the parser cannot read is a configure error
 # naming the line, never a counter read from the line's readable prefix; a
 # well-formed line parses; a comment holding '[', ']', ';' or '\' neither

@@ -1017,7 +1017,11 @@ under the owner bit), and the request stays out in the same way.
    the span from application start to its shutdown point, the moment its end
    begins, in the same form the reference runtimes (xsocr, ocr-vx) use so a
    harness parses all three identically.  A run that ends with a non-zero
-   status prints ``[SHUTDOWN] rc=<rc>`` there instead.
+   status prints ``[SHUTDOWN] rc=<rc>`` there instead.  The two are the one
+   marker the runtime has.  Beside it a run prints the program's own output and
+   the runtime's messages of the levels the build compiles (``ARTS_LOG_LEVEL``:
+   errors and warnings in a Release build unless chosen otherwise); every other
+   measurement is a counter.
 
    ``ARTS_REGPOOL_REPORT`` is a diagnosis of Debug builds, not a marker of
    Release ones, where the variable does nothing: set it and every rank of a
