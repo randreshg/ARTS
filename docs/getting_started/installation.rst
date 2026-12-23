@@ -296,7 +296,13 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        ``ARTS_CAPTURE_START_HOLD_MS=<n>`` (hold every rank but rank 0 for n ms
        before it asks rank 0 for the capture clock and lets its threads run, so
        that the ranks begin their ``PERIODIC`` captures that far apart; a run of one rank, or one that captures no
-       counter periodically, refuses it).
+       counter periodically, refuses it),
+       ``ARTS_MESH_FAULT=<rank>:stall:<step>``, ``<rank>:exit:<step>`` or
+       ``<rank>:delay:<step>:<ms>`` (that rank, at the named step of forming
+       the mesh, stops for good, ends with an error or waits ms, 1 to 600000;
+       a step is ``config``, ``resolve``, ``listen``, ``connect``, ``fabric``
+       or ``exchange``; a run of one rank and ``launcher=lsf`` refuse it, as
+       does a rank the run does not have).
        A Debug build without this option refuses a run that sets one of these
        variables, and a run of one rank, which brings no fabric up, refuses
        every hook that acts on the fabric (all but ``ARTS_SCHED_FUZZ`` and

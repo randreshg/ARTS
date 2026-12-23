@@ -107,11 +107,12 @@ void arts_send_object_blob(unsigned int rank, arts_guid_t guid, void *ptr,
 void arts_handler_edt_create(void *item, void *args);
 #ifdef ARTS_DEBUG_INJECTION
 /* Called by the create body right after it installs an EDT and replays the
- * messages parked for it, and before the body readies an EDT with no
- * dependence (the only readiness the body performs); an EDT with dependences
- * may already be ready, running or retired by then, and the create's pin
- * keeps its memory valid.  NULL unless a test sets it, before the runtime
- * starts, to act on an installed EDT from another thread in that window. */
+ * messages parked for it, and before the body readies an EDT whose creation
+ * left no satisfaction owed (the only readiness the body performs); an EDT
+ * that was owed one may already be ready, running or retired by then, and the
+ * create's pin keeps its memory valid.  NULL unless a test sets it, before the
+ * runtime starts, to act on an installed EDT from another thread in that
+ * window. */
 extern void (*arts_edt_installed_hook)(struct arts_edt_s *edt);
 #endif
 void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
