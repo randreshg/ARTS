@@ -39,8 +39,9 @@
 
 /*
  * Both ARTS and OCR define enum values with identical names but different
- * semantics (DB_MODE_NULL, DB_MODE_RO, DB_MODE_RW).
- * ARTS: sequential (0,1,2).  OCR: bitmask (0x0,0x1,0x2,0x4,0x8).
+ * semantics (DB_MODE_NULL, DB_MODE_RO, DB_MODE_RW).  DB_MODE_SCALAR is ARTS's
+ * alone.
+ * ARTS: sequential (0,1,2,3).  OCR: bitmask (0x0,0x1,0x2,0x4,0x8).
  *
  * Strategy: include OCR headers first (get the real OCR names), then redirect
  * ARTS's enum names through the preprocessor before including ARTS headers.
@@ -81,6 +82,7 @@
 
 /* Keep native mode names distinct from the OCR enum. */
 #define ARTS_MODE_NULL ((arts_db_access_mode_t)ARTS_DB_MODE_NULL_)
+#define ARTS_MODE_SCALAR ((arts_db_access_mode_t)DB_MODE_SCALAR)
 #define ARTS_MODE_RO ((arts_db_access_mode_t)ARTS_DB_MODE_RO_)
 #define ARTS_MODE_RW ((arts_db_access_mode_t)ARTS_DB_MODE_RW_)
 
@@ -295,7 +297,7 @@ static void ocr_edt_trampoline(uint32_t paramc, const uint64_t *paramv,
   }
 
   /* Convert arts_edt_dep_t to ocrEdtDep_t.  Preserve the mode that ARTS
-   * resolved during arts_db_acquire_all (RO, RW or NULL) — the OCR EDT body
+   * resolved during arts_db_acquire_all (RO, RW or SCALAR) — the OCR EDT body
    * may inspect depv[i].mode for assertions or behavior, and surfacing
    * the actual ARTS-resolved mode is more honest than the previous
    * DB_DEFAULT_MODE hardcode. */
@@ -530,7 +532,7 @@ u8 ocrEdtCreate(ocrGuid_t *guid, ocrGuid_t templateGuid, u32 paramc,
       if (ocrGuidIsNull(depv[i])) {
         /* NULL_GUID = pre-satisfied slot (OCR spec §2.4.3).
          * Signal immediately so the EDT doesn't wait forever. */
-        arts_edt_satisfy_slot(edtGuid, i, NULL_GUID, ARTS_MODE_NULL);
+        arts_edt_satisfy_slot(edtGuid, i, NULL_GUID, ARTS_MODE_SCALAR);
       } else if (!ocrGuidIsUninitialized(depv[i])) {
         /* Valid GUID — signal now.  UNINITIALIZED_GUID slots are
          * left open for later ocrAddDependence calls. */
@@ -796,8 +798,8 @@ static arts_db_access_mode_t ocr_to_arts_mode(ocrDbAccessMode_t ocr_mode) {
     abort();
   case DB_MODE_RW: /* OCR 0x2 → ARTS RW */
     return ARTS_MODE_RW;
-  case DB_MODE_NULL: /* OCR 0x0 → ARTS NULL (control-only dependence) */
-    return ARTS_MODE_NULL;
+  case DB_MODE_NULL: /* OCR 0x0 (control-only dependence) → ARTS SCALAR */
+    return ARTS_MODE_SCALAR;
   case DB_MODE_RO: /* OCR 0x8 → ARTS RO */
   default:
     return ARTS_MODE_RO;
@@ -819,7 +821,8 @@ static u32 arts_to_ocr_mode(arts_db_access_mode_t arts_mode) {
   switch (arts_mode) {
   case ARTS_DB_MODE_RW_:
     return DB_MODE_RW;
-  case ARTS_DB_MODE_NULL_:
+  case ARTS_DB_MODE_NULL_: /* a slot that holds nothing */
+  case DB_MODE_SCALAR:
     return DB_MODE_NULL;
   case ARTS_DB_MODE_RO_:
   default:
@@ -834,7 +837,8 @@ u8 ocrAddDependence(ocrGuid_t source, ocrGuid_t destination, u32 slot,
   if (ocrGuidIsNull(source)) {
     arts_guid_kind_t dstType = arts_guid_get_kind(destination.guid);
     if (dstType == ARTS_GUID_EDT) {
-      arts_edt_satisfy_slot(destination.guid, slot, NULL_GUID, ARTS_MODE_NULL);
+      arts_edt_satisfy_slot(destination.guid, slot, NULL_GUID,
+                            ARTS_MODE_SCALAR);
     } else if (dstType == ARTS_GUID_EVENT) {
       arts_event_satisfy_slot(destination.guid, NULL_GUID,
                               ARTS_EVENT_LATCH_DECR_SLOT);

@@ -101,7 +101,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                 .rank = r, .completion_event = oe, .group = group});
         arts_add_dependence(db, t, 0, DB_MODE_RW);
         if (prev != NULL_GUID) {
-          arts_add_dependence(prev, t, 1, DB_MODE_NULL);
+          arts_add_dependence(prev, t, 1, DB_MODE_SCALAR);
         }
         prev = oe;
       }
@@ -111,7 +111,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t v =
       arts_edt_create(verify_edt, 1, vp, 2, &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(db, v, 0, DB_MODE_RO);
-  arts_add_dependence(group, v, 1, DB_MODE_NULL);
+  arts_add_dependence(group, v, 1, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

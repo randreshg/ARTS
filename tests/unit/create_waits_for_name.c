@@ -540,14 +540,14 @@ static void burst_setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t returned = event_on(CREATOR, (int32_t)burst_width());
   arts_guid_t check = edt_on(names_check, CREATOR, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(returned, check, 0, DB_MODE_NULL);
+  arts_add_dependence(returned, check, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < burst_width(); i++) {
     (void)edt_on(burst_creator, CREATOR, 0, NULL, 0, returned);
   }
   arts_guid_t go = event_on(HOME, 1);
   uint64_t opv[1] = {0u};
   arts_guid_t op = edt_on(burst_open, HOME, 1, opv, 1, NULL_GUID);
-  arts_add_dependence(go, op, 0, DB_MODE_NULL);
+  arts_add_dependence(go, op, 0, DB_MODE_SCALAR);
   uint64_t wpv[2] = {(uint64_t)go, 0u};
   (void)edt_on(burst_watch, CREATOR, 2, wpv, 0, NULL_GUID);
 }
@@ -681,7 +681,7 @@ static void refill_setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t done = event_on(CREATOR, (int32_t)burst_width());
   arts_guid_t h = edt_on(refill_held, CREATOR, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(done, h, 0, DB_MODE_NULL);
+  arts_add_dependence(done, h, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < burst_width(); i++) {
     (void)edt_on(refill_creator, CREATOR, 0, NULL, 0, done);
   }
@@ -723,7 +723,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     break;
   }
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

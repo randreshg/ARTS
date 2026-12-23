@@ -56,7 +56,7 @@ void first(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t latch = arts_event_create(&eh);
   arts_guid_t fin =
       arts_edt_create(finish, 0, NULL, 1, &(arts_edt_hint_t){.rank = 1});
-  arts_add_dependence(latch, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, fin, 0, DB_MODE_SCALAR);
   uint64_t p[1] = {(uint64_t)latch};
   arts_edt_create(answer, 1, p, 0, &(arts_edt_hint_t){.rank = 0});
   arts_edt_create(answer, 1, p, 0, &(arts_edt_hint_t){.rank = 2});

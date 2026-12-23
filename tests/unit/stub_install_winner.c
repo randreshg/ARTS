@@ -162,7 +162,7 @@ static void wave_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t e = arts_edt_create(round_end_edt, P_COUNT, paramv, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(e_acq, e, 0, DB_MODE_NULL);
+  arts_add_dependence(e_acq, e, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_acq, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

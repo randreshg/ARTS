@@ -257,7 +257,7 @@ static void second_life(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   eh.rank = CREATOR;
   arts_guid_t go = arts_event_create(&eh);
   arts_guid_t o = edt_on(opener, CREATOR, 0, NULL, 1);
-  arts_add_dependence(go, o, 0, DB_MODE_NULL);
+  arts_add_dependence(go, o, 0, DB_MODE_SCALAR);
   arts_db_destroy(g);
   uint64_t pv[4] = {(uint64_t)g, (uint64_t)go, paramv[1], 0u};
   (void)edt_on(poll_parked, HOME, 4, pv, 0);
@@ -333,7 +333,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[3] = {(uint64_t)g, base, 0u};
   (void)edt_in(first_round, HOME, 3, pv, 0, group);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1);
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

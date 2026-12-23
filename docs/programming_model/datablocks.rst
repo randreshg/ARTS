@@ -50,11 +50,16 @@ allocation strategy and whether the runtime manages coherence for the DB:
 Access Modes
 ------------
 
-The access mode is set per-dependency at :c:func:`arts_add_dependence`
-time, not at creation.  **Access modes are replication directives, not
-synchronization**: they tell the runtime whether it may replicate the DB
-for a dependency, and nothing more.  Ordering between conflicting
-accesses is exclusively the job of events (see :doc:`events`).
+A dependence slot's mode says what the slot's word is and, for a data block's
+word, how the EDT accesses the block.  The mode alone decides.  A word's bits
+decide in one place only, the source of :c:func:`arts_add_dependence`, whose
+lowest bit tells an event from a word to deliver; a value, which may have any
+bits, is given by :c:func:`arts_edt_satisfy_slot`.  The mode is set per
+dependence, by the call that satisfies the slot or registers it on an event,
+not at the block's creation.  **Access modes are replication directives, not
+synchronization**: they tell the runtime whether it may replicate the DB for a
+dependency, and nothing more.  Ordering between conflicting accesses is
+exclusively the job of events (see :doc:`events`).
 
 .. list-table::
    :header-rows: 1
@@ -72,12 +77,21 @@ accesses is exclusively the job of events (see :doc:`events`).
        writeback (OCR RW semantics).  Two RW accesses not ordered by
        events may still interleave per the memory model — RW grants
        exclusivity of the replica, not a happens-before edge.
+   * - ``DB_MODE_SCALAR``
+     - The word is a 64-bit value.  Its bits are preserved, the pointer is
+       NULL, and no DB is acquired or released, so a number or an
+       uninterpreted GUID can be carried this way.  ``NULL_GUID`` in this mode
+       is a pure notification: it satisfies the slot and carries no value.
    * - ``DB_MODE_NULL``
-     - Opaque value or control dependency. The payload bits are preserved,
-       the pointer is NULL, and no DB is acquired or released. A scalar or
-       an uninterpreted DB GUID can be carried this way.
+     - No mode: the slot holds nothing.  A body reads it on a slot whose block
+       it has released.  No satisfaction carries it, nor any value but the
+       three above: a call that would satisfy or register an EDT's slot with
+       one ends the run with a fatal error on the calling rank.
 
-These three are the complete public set.  (Values at or above
+``NULL_GUID`` in ``DB_MODE_RO`` or ``DB_MODE_RW`` means that the slot has no
+block: nothing is acquired, the pointer is NULL, and the slot keeps its mode.
+
+These four are the complete public set.  (Values at or above
 ``DB_MODE_INTERNAL_BASE`` are runtime-internal and never appear in
 user-facing :c:func:`arts_add_dependence` calls.)
 

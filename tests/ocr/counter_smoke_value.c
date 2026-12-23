@@ -58,7 +58,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t done =
       arts_edt_create(done_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, done, 0, DB_MODE_NULL);
+  arts_add_dependence(group, done, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

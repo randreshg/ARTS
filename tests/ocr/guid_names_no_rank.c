@@ -40,7 +40,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_satisfy(e + PAST_THE_RUN, NULL_GUID);
   } else if (strcmp(name, "edt") == 0) {
     arts_guid_t t = arts_edt_create(never, 0, NULL, 1, NULL);
-    arts_edt_satisfy_slot(t + PAST_THE_RUN, 0, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(t + PAST_THE_RUN, 0, NULL_GUID, DB_MODE_SCALAR);
   }
   arts_printf("FAIL: guid_names_no_rank: '%s' was let through\n", name);
   arts_shutdown();

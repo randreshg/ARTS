@@ -114,7 +114,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* (1) Reordered-ahead remote satisfy: deliver the VAL dep before the create.
    * It queues OoO on W's RESERVED slot. */
-  arts_edt_satisfy_slot(mguid, 0, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(mguid, 0, NULL_GUID, DB_MODE_SCALAR);
   /* Wire the counter dep (slot 1, RW) — delivered when the EDT installs. */
   arts_add_dependence(cdb, mguid, 1, DB_MODE_RW);
 
@@ -127,7 +127,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Collector gated on the group. */
   arts_guid_t coll =
       arts_edt_create(collector, 1, pv, 2, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, coll, 0, DB_MODE_NULL);
+  arts_add_dependence(group, coll, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, coll, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

@@ -105,7 +105,7 @@ static void writer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
      * carried-pointer slot cannot see this before the write is published. */
     arts_edt_set_result((arts_guid_t)(uintptr_t)d);
     arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, (arts_guid_t)0,
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
   }
 }
 
@@ -162,7 +162,7 @@ static void carrier_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else {
     arts_edt_set_result((arts_guid_t)(uintptr_t)d);
     arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, (arts_guid_t)count,
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
   }
 }
 
@@ -270,7 +270,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     hop_guid[rank - 1u] = hop;
     hop_out[rank - 1u] = out_ev;
     if (is_tail) {
-      arts_add_dependence(out_ev, r, 1, DB_MODE_NULL);
+      arts_add_dependence(out_ev, r, 1, DB_MODE_SCALAR);
     }
     next_stage = hop;
   }
@@ -285,7 +285,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t w = arts_edt_create(writer_edt, 2, wp, 1, &wh);
   arts_add_dependence(g_db, w, 0, DB_MODE_RW);
   if (writer_next_is_reader) {
-    arts_add_dependence(w_out, r, 1, DB_MODE_NULL);
+    arts_add_dependence(w_out, r, 1, DB_MODE_SCALAR);
   }
 
   /* Wire each non-tail stage's own completion event to the next stage's
@@ -295,7 +295,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * instead. */
   arts_guid_t prev_out = w_out;
   for (unsigned int rank = 1u; rank < nranks; rank++) {
-    arts_add_dependence(prev_out, hop_guid[rank - 1u], 2, DB_MODE_NULL);
+    arts_add_dependence(prev_out, hop_guid[rank - 1u], 2, DB_MODE_SCALAR);
     prev_out = hop_out[rank - 1u];
   }
 

@@ -84,7 +84,7 @@ typedef struct {
 //   arts_shutdown();
 // }
 
-// Slot v: vertex v's statistic; slot n + p: partition p's name, DB_MODE_NULL.
+// Slot v: vertex v's statistic; slot n + p: partition p's name, DB_MODE_SCALAR.
 void max_reducer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                  arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -314,7 +314,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (arts_partition_t p = 0; p < distribution.num_blocks; ++p) {
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, p), max_reducer_guid,
-        (uint32_t)(distribution.num_vertices + p), DB_MODE_NULL);
+        (uint32_t)(distribution.num_vertices + p), DB_MODE_SCALAR);
   }
   start_time = arts_get_time_stamp();
   for (uint64_t i = 0; i < distribution.num_vertices; ++i) {
@@ -325,7 +325,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     rank_hint.rank = rank;
     arts_guid_t visit_source_guid = arts_edt_create(
         visit_source, 1, (uint64_t *)&packed_values, 2, &rank_hint);
-    arts_edt_satisfy_slot(visit_source_guid, 0, 0, DB_MODE_NULL);
+    arts_edt_satisfy_slot(visit_source_guid, 0, 0, DB_MODE_SCALAR);
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, rank),
         visit_source_guid, 1, DB_MODE_RO);
@@ -376,7 +376,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   cont_hint.rank = 0;
   arts_guid_t cont =
       arts_edt_create(main_continue, paramc, paramv, 1, &cont_hint);
-  arts_add_dependence(init_done, cont, 0, DB_MODE_NULL);
+  arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

@@ -317,7 +317,7 @@ static void probe_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   struct probe *p = &g_probe[paramv[0]];
-  if ((uint64_t)depv[0].guid != p->want || depv[0].mode != DB_MODE_NULL) {
+  if ((uint64_t)depv[0].guid != p->want || depv[0].mode != DB_MODE_SCALAR) {
     FAILF("%s's slot carries %lx, not the value its operation passed (%lx)",
           p->name, (unsigned long)depv[0].guid, (unsigned long)p->want);
   }
@@ -598,21 +598,21 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   PARKED(g_probe[PR_E].edt, "an EDT slot satisfy",
          arts_edt_satisfy_slot(g_probe[PR_E].edt, 0u, (arts_guid_t)VALUE(PR_E),
-                               DB_MODE_NULL));
+                               DB_MODE_SCALAR));
   PARKED(g_ev_f, "a registration, event to EDT",
          arts_event_add_dependence_to_edt(g_ev_f, g_probe[PR_F1].edt, 0u,
-                                          DB_MODE_NULL));
+                                          DB_MODE_SCALAR));
   PARKED(g_ev_f, "a registration, event to event",
          arts_event_add_dependence_to_event(g_ev_f, g_ev_t1,
                                             ARTS_EVENT_LATCH_DECR_SLOT));
   PARKED(g_ev_f, "the polymorphic entry, event to EDT",
-         arts_add_dependence(g_ev_f, g_probe[PR_F2].edt, 0u, DB_MODE_NULL));
+         arts_add_dependence(g_ev_f, g_probe[PR_F2].edt, 0u, DB_MODE_SCALAR));
   PARKED(g_ev_f, "the polymorphic entry, event to event",
          arts_add_dependence(g_ev_f, g_ev_t2, ARTS_EVENT_LATCH_DECR_SLOT,
                              DB_MODE_NULL));
   PARKED(g_probe[PR_V].edt, "the polymorphic entry, value to EDT",
          arts_add_dependence((arts_guid_t)VALUE(PR_V), g_probe[PR_V].edt, 0u,
-                             DB_MODE_NULL));
+                             DB_MODE_SCALAR));
   PARKED(g_ev_w, "the polymorphic entry, value to event",
          arts_add_dependence((arts_guid_t)VALUE(PR_W), g_ev_w,
                              ARTS_EVENT_LATCH_DECR_SLOT, DB_MODE_NULL));
@@ -625,16 +625,16 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_event_satisfy_slot(g_ch, VALUE(PR_CH2), ARTS_EVENT_LATCH_DECR_SLOT));
   PARKED(g_ch, "a channel registration",
          arts_event_add_dependence_to_edt(g_ch, g_probe[PR_CH1].edt, 0u,
-                                          DB_MODE_NULL));
+                                          DB_MODE_SCALAR));
   PARKED(g_ch, "a channel polymorphic registration",
-         arts_add_dependence(g_ch, g_probe[PR_CH2].edt, 0u, DB_MODE_NULL));
+         arts_add_dependence(g_ch, g_probe[PR_CH2].edt, 0u, DB_MODE_SCALAR));
   PARKED(g_ch, "a channel satisfy", arts_event_satisfy(g_ch, VALUE(PR_TR1)));
   PARKED(g_ch, "a try that finds a satisfy",
          arts_event_try_dependence_to_edt(g_ch, g_probe[PR_TR1].edt, 0u,
-                                          DB_MODE_NULL));
+                                          DB_MODE_SCALAR));
   PARKED(g_ch, "a try that finds none",
          arts_event_try_dependence_to_edt(g_ch, g_probe[PR_TR2].edt, 0u,
-                                          DB_MODE_NULL));
+                                          DB_MODE_SCALAR));
 
   /* An EDT create joins its group at the call, which E's group's latch shows,
    * and installs or is sent at its turn. */
@@ -855,7 +855,7 @@ static void shutdown_e_body(uint32_t paramc, const uint64_t *paramv,
   (void)depc;
   struct arts_edt_s *self = arts_current_edt;
   open_cut(self, CUT_P, depv[0].guid);
-  arts_edt_satisfy_slot(g_probe[0].edt, 0u, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(g_probe[0].edt, 0u, NULL_GUID, DB_MODE_SCALAR);
   /* The list is the open cut and the parked satisfy behind it, nothing
    * retired; no other EDT of this run opens a cut, so they are the rank's
    * only live entries, and the end that follows runs nothing more of E. */
@@ -947,8 +947,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   g_g2 = arts_event_create(&latch1);
   g_ce = arts_event_create(&latch1);
   arts_guid_t fin = arts_edt_create(fin_body, 0, NULL, 2u, NULL);
-  arts_add_dependence(g_g1, fin, 0u, DB_MODE_NULL);
-  arts_add_dependence(g_g2, fin, 1u, DB_MODE_NULL);
+  arts_add_dependence(g_g1, fin, 0u, DB_MODE_SCALAR);
+  arts_add_dependence(g_g2, fin, 1u, DB_MODE_SCALAR);
 
   g_ev_a = arts_event_create(&latch1);
   g_ev_b = arts_event_create(&latch1);
@@ -978,11 +978,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   make_probe(PR_CH2, "the second registration on the channel", VALUE(PR_CH2));
   make_probe(PR_TR1, "the try that finds the oldest satisfy", VALUE(PR_TR1));
   make_probe(PR_TR2, "the try that finds none", NULL_GUID);
-  arts_add_dependence(g_ev_a, g_probe[PR_A].edt, 0u, DB_MODE_NULL);
-  arts_add_dependence(g_ev_b, g_probe[PR_B].edt, 0u, DB_MODE_NULL);
-  arts_add_dependence(g_ev_t1, g_probe[PR_T1].edt, 0u, DB_MODE_NULL);
-  arts_add_dependence(g_ev_t2, g_probe[PR_T2].edt, 0u, DB_MODE_NULL);
-  arts_add_dependence(g_ev_w, g_probe[PR_W].edt, 0u, DB_MODE_NULL);
+  arts_add_dependence(g_ev_a, g_probe[PR_A].edt, 0u, DB_MODE_SCALAR);
+  arts_add_dependence(g_ev_b, g_probe[PR_B].edt, 0u, DB_MODE_SCALAR);
+  arts_add_dependence(g_ev_t1, g_probe[PR_T1].edt, 0u, DB_MODE_SCALAR);
+  arts_add_dependence(g_ev_t2, g_probe[PR_T2].edt, 0u, DB_MODE_SCALAR);
+  arts_add_dependence(g_ev_w, g_probe[PR_W].edt, 0u, DB_MODE_SCALAR);
 
   g_dead = make_edt(never_body, 0u, 1u, g_g2);
   arts_guid_t cce = make_edt(cce_body, 0u, 1u, g_g1);

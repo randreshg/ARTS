@@ -67,7 +67,7 @@ void bfs_output() {
   }
 }
 
-/* Slot 0: the search's end; slot 1 + p: partition p's name, DB_MODE_NULL. */
+/* Slot 0: the search's end; slot 1 + p: partition p's name, DB_MODE_SCALAR. */
 void exit_program(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                   arts_edt_dep_t depv[]) {
   (void)depc;
@@ -216,11 +216,11 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t group_hint = ARTS_EVENT_HINT_LATCH(1);
   group_hint.auto_destroy = true;
   arts_guid_t search_done = arts_event_create(&group_hint);
-  arts_add_dependence(search_done, exit_guid, 0, DB_MODE_NULL);
+  arts_add_dependence(search_done, exit_guid, 0, DB_MODE_SCALAR);
   for (arts_partition_t p = 0; p < distribution.num_blocks; ++p) {
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, p), exit_guid, 1 + p,
-        DB_MODE_NULL);
+        DB_MODE_SCALAR);
   }
   arts_edt_create(kickoff_termination, 1, (uint64_t *)&source, 0,
                   &(arts_edt_hint_t){.rank = 0, .group = search_done});
@@ -265,7 +265,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   free(init_paramv);
   arts_guid_t cont = arts_edt_create(main_continue, paramc, paramv, 1,
                                      &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(init_done, cont, 0, DB_MODE_NULL);
+  arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

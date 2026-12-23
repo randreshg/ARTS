@@ -126,7 +126,7 @@ static void early_helper(uint32_t paramc, const uint64_t *paramv,
 static void start_driver(const uint64_t *pv, arts_guid_t after) {
   arts_guid_t d =
       arts_edt_create(driver, P_COUNT, pv, 2, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(after, d, 0, DB_MODE_NULL);
+  arts_add_dependence(after, d, 0, DB_MODE_SCALAR);
   arts_add_dependence((arts_guid_t)pv[P_RECORD], d, 1, DB_MODE_RO);
 }
 
@@ -165,7 +165,7 @@ static void driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                               NULL_GUID, NULL_GUID};
       arts_guid_t first = arts_edt_create(driver, P_COUNT, pv, 2,
                                           &(arts_edt_hint_t){.rank = 0u});
-      arts_edt_satisfy_slot(first, 0, NULL_GUID, DB_MODE_NULL);
+      arts_edt_satisfy_slot(first, 0, NULL_GUID, DB_MODE_SCALAR);
       arts_add_dependence(pv[P_RECORD], first, 1, DB_MODE_RO);
     } else if (arts_test_status() == 0) {
       arts_printf("PASS: label_reuse_ring_edt %u generations in order, late "
@@ -191,7 +191,7 @@ static void driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else {
     signal = (arts_guid_t)r->signal[k];
   }
-  arts_edt_satisfy_slot(ring, 0, VALUE(lane, k), DB_MODE_NULL);
+  arts_edt_satisfy_slot(ring, 0, VALUE(lane, k), DB_MODE_SCALAR);
   /* The next driver binds to the signal before generation k can run: a
    * group is reclaimed when it fires. */
   pv[P_GEN] = k + 1u;
@@ -249,11 +249,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                           (uint64_t)early_record};
   arts_guid_t first = arts_edt_create(
       driver, P_COUNT, pv, 2, &(arts_edt_hint_t){.rank = 0u, .group = group});
-  arts_edt_satisfy_slot(first, 0, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(first, 0, NULL_GUID, DB_MODE_SCALAR);
   arts_add_dependence(late_record, first, 1, DB_MODE_RO);
   arts_guid_t f =
       arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

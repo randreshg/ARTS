@@ -371,7 +371,7 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   if (g_mode == MODE_WINDOW) {
     arts_guid_t wa = edt_on(watcher, REQ_RANK, 0, NULL, 1, NULL_GUID);
-    arts_add_dependence(seen, wa, 0, DB_MODE_NULL);
+    arts_add_dependence(seen, wa, 0, DB_MODE_SCALAR);
   }
   arts_guid_t wr = edt_on(writer, REQ_RANK, 0, NULL, 1, rw_done);
   arts_add_dependence(b, wr, 0, DB_MODE_RW);
@@ -394,7 +394,7 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   uint64_t zero = 0u;
   arts_guid_t c = edt_on(checker, REQ_RANK, 1, &zero, 1, NULL_GUID);
-  arts_add_dependence(seen, c, 0, DB_MODE_NULL);
+  arts_add_dependence(seen, c, 0, DB_MODE_SCALAR);
   atomic_store_explicit(&g_stage, STAGE_RETURN, memory_order_release);
 }
 
@@ -530,7 +530,7 @@ static void after_group(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int n = arts_get_total_ranks();
   arts_guid_t all = latch_here((int32_t)n);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(all, f, 0, DB_MODE_NULL);
+  arts_add_dependence(all, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     (void)edt_on(tally, r, 0, NULL, 0, all);
   }
@@ -585,16 +585,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t r2 = arts_edt_create(retainer, 0, NULL, 2, &eh);
     eh.completion_event = NULL_GUID;
     arts_add_dependence(b, r2, 0, DB_MODE_RO);
-    arts_add_dependence(rw_done, r2, 1, DB_MODE_NULL);
-    arts_add_dependence(r2_done, d, 0, DB_MODE_NULL);
+    arts_add_dependence(rw_done, r2, 1, DB_MODE_SCALAR);
+    arts_add_dependence(r2_done, d, 0, DB_MODE_SCALAR);
   } else {
-    arts_add_dependence(rw_done, d, 0, DB_MODE_NULL);
+    arts_add_dependence(rw_done, d, 0, DB_MODE_SCALAR);
   }
   uint64_t opv[3] = {(uint64_t)b, (uint64_t)rw_done, (uint64_t)seen};
   eh.rank = REQ_RANK;
   (void)arts_edt_create(opener, 3, opv, 0, &eh);
   arts_guid_t a = edt_on(after_group, HOME, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(group, a, 0, DB_MODE_NULL);
+  arts_add_dependence(group, a, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

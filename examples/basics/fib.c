@@ -49,7 +49,8 @@ void fib_join(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   unsigned int x = (unsigned int)depv[0].guid;
   unsigned int y = (unsigned int)depv[1].guid;
-  arts_edt_satisfy_slot((arts_guid_t)paramv[0], paramv[1], x + y, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[0], paramv[1], x + y,
+                        DB_MODE_SCALAR);
 }
 
 void fib_fork(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -62,7 +63,7 @@ void fib_fork(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int slot = paramv[1];
   unsigned int num = paramv[2];
   if (num < 2) {
-    arts_edt_satisfy_slot(guid, slot, num, DB_MODE_NULL);
+    arts_edt_satisfy_slot(guid, slot, num, DB_MODE_SCALAR);
   } else {
     arts_guid_t join_guid =
         arts_edt_create(fib_join, paramc - 1, paramv, 2,

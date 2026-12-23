@@ -92,7 +92,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Successor gated on the latch. */
   arts_guid_t s = arts_edt_create(successor, 0, NULL, 1, NULL);
-  arts_add_dependence(latch, s, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, s, 0, DB_MODE_SCALAR);
 
   /* lib GPU EDT (depc=0, runs immediately): its body satisfies the latch while
    * invalidate_count==1, exercising the force-defer route. */

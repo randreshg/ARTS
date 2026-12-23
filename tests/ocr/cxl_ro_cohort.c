@@ -117,14 +117,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t r = arts_edt_create(
         reader_edt, 1, pv, 2,
         &(arts_edt_hint_t){.rank = where[i], .completion_event = read[i]});
-    arts_add_dependence(written, r, 0, DB_MODE_NULL);
+    arts_add_dependence(written, r, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, r, 1, DB_MODE_RO);
   }
 
   arts_guid_t tail = arts_edt_create(done_edt, 0, NULL, READERS,
                                      &(arts_edt_hint_t){.rank = 0u});
   for (unsigned int i = 0; i < READERS; i++) {
-    arts_add_dependence(read[i], tail, i, DB_MODE_NULL);
+    arts_add_dependence(read[i], tail, i, DB_MODE_SCALAR);
   }
 }
 

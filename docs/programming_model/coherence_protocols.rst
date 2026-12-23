@@ -166,9 +166,11 @@ ARTS deliberately provides only the minimal mode algebra:
   acquire happens to receive a copy — a snapshot — but that is a distribution
   artifact, not a contract.)
 * ``DB_MODE_RW`` — "this EDT may write". The runtime manages ownership.
-* ``DB_MODE_NULL`` — opaque value or control dependence, with no DB access.
-  The payload may carry a scalar or an uninterpreted DB GUID. Scalar delivery
-  through this mode extends OCR's control-dependence contract.
+* ``DB_MODE_SCALAR`` — the word is a 64-bit value, with no DB access: a number,
+  an uninterpreted DB GUID, or ``NULL_GUID`` for a pure control dependence.
+  Value delivery extends OCR's control-dependence contract, whose mode is
+  OCR's own ``DB_MODE_NULL``. ARTS's ``DB_MODE_NULL`` is no mode of a
+  dependence: it marks a slot that holds nothing.
 
 A mode describes a *sharing pattern* the runtime needs for replica management;
 it never carries synchronization semantics. An atomic access to a payload word

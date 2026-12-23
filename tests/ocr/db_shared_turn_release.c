@@ -173,7 +173,7 @@ static void start_round(unsigned int r, arts_guid_t db, arts_guid_t group) {
       arts_edt_create(checker_edt, 2, cparam, 2,
                       &(arts_edt_hint_t){.rank = here, .group = group});
   arts_add_dependence(db, checker, 0, DB_MODE_RO);
-  arts_add_dependence(latch, checker, 1, DB_MODE_NULL);
+  arts_add_dependence(latch, checker, 1, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < WRITERS; i++) {
     uint64_t wparam[P_COUNT] = {r, i, (uint64_t)latch};
     arts_guid_t w = arts_edt_create(
@@ -231,7 +231,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t fparam = (uint64_t)db;
   arts_guid_t fin = arts_edt_create(finale_edt, 1, &fparam, 1,
                                     &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   start_round(1u, db, group);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

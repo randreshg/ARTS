@@ -334,7 +334,7 @@ static void p_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)edt_on(y_edt, RANK_A, 0, NULL, 0, latch);
   uint64_t cpv[1] = {(uint64_t)b};
   arts_guid_t c = edt_on(c_edt, RANK_A, 1, cpv, 1, latch);
-  arts_add_dependence(wd_done, c, 0, DB_MODE_NULL);
+  arts_add_dependence(wd_done, c, 0, DB_MODE_SCALAR);
 }
 #endif
 
@@ -500,7 +500,7 @@ static void w0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(b, a, 0, DB_MODE_RW);
   arts_guid_t tdone = latch_on(here, 1);
   arts_guid_t x = edt_on(x_edt, here, 0, NULL, 1, latch);
-  arts_add_dependence(tdone, x, 0, DB_MODE_NULL);
+  arts_add_dependence(tdone, x, 0, DB_MODE_SCALAR);
   uint64_t tpv[2] = {(uint64_t)b, (uint64_t)latch};
   (void)edt_on(t_edt, RANK_H, 2, tpv, 0, tdone);
 }
@@ -604,7 +604,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(b);
   uint64_t fpv[1] = {(uint64_t)b};
   arts_guid_t fin = edt_on(final_edt, RANK_H, 1, fpv, 2, NULL_GUID);
-  arts_add_dependence(latch, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, fin, 0, DB_MODE_SCALAR);
   arts_add_dependence(b, fin, 1, DB_MODE_RO);
   uint64_t wpv[2] = {(uint64_t)b, (uint64_t)latch};
 #ifdef ARTS_RETENTION_RETAIN
@@ -614,7 +614,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t w0_done = latch_on(RANK_H, 1);
   arts_guid_t w = edt_on(w0, RANK_H, 2, wpv, 1, w0_done);
   arts_guid_t pe = edt_on(p_edt, RANK_H, 2, wpv, 1, latch);
-  arts_add_dependence(w0_done, pe, 0, DB_MODE_NULL);
+  arts_add_dependence(w0_done, pe, 0, DB_MODE_SCALAR);
 #endif
   arts_add_dependence(b, w, 0, DB_MODE_RW);
 }

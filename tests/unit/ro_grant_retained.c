@@ -147,7 +147,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         arts_edt_create(reader_edt, 2, pv, prev == NULL_GUID ? 1 : 2, &h);
     arts_add_dependence(db, r, 0, DB_MODE_RO);
     if (prev != NULL_GUID) {
-      arts_add_dependence(prev, r, 1, DB_MODE_NULL);
+      arts_add_dependence(prev, r, 1, DB_MODE_SCALAR);
     }
     prev = e;
   }
@@ -155,7 +155,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t ch = {.rank = 1};
   uint64_t cpv[1] = {(uint64_t)db};
   arts_guid_t chk = arts_edt_create(check_edt, 1, cpv, 1, &ch);
-  arts_add_dependence(prev, chk, 0, DB_MODE_NULL);
+  arts_add_dependence(prev, chk, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < READERS; i++) {
     arts_event_satisfy_slot(groups[i], NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }

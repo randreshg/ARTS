@@ -156,7 +156,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_add_dependence(group, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(group, shut, 0, DB_MODE_SCALAR);
 
   arts_guid_t created[N_ITERATIONS];
   for (int iter = 0; iter < N_ITERATIONS; iter++) {
@@ -194,7 +194,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         arts_edt_create(consumer_edt, /*paramc=*/0, NULL, /*depc=*/2,
                         &(arts_edt_hint_t){.rank = 2, .group = group});
     arts_add_dependence(db, consumer, /*slot=*/0, DB_MODE_RW);
-    arts_add_dependence(evt, consumer, /*slot=*/1, DB_MODE_NULL);
+    arts_add_dependence(evt, consumer, /*slot=*/1, DB_MODE_SCALAR);
   }
   for (int iter = 0; iter < N_ITERATIONS; iter++) {
     arts_db_release(created[iter]);

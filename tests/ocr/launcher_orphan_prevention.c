@@ -229,7 +229,7 @@ static void probe_step(const uint64_t *paramv) {
     arts_add_dependence(db, v, 0, DB_MODE_RO);
     n = arts_edt_create(finale_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
   }
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

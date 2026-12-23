@@ -308,7 +308,7 @@ static void mid_release(arts_guid_t db, unsigned int writer_rank) {
       arts_edt_create(home_checker_edt, 2, want_v, 2,
                       &(arts_edt_hint_t){.rank = 0, .group = e_rd});
   arts_add_dependence(db, r, 0, DB_MODE_RO);
-  arts_add_dependence(gate, r, 1, DB_MODE_NULL);
+  arts_add_dependence(gate, r, 1, DB_MODE_SCALAR);
 
   uint64_t gate_v[1] = {(uint64_t)gate};
   arts_guid_t e_mr = arts_event_create(&gh);
@@ -319,8 +319,8 @@ static void mid_release(arts_guid_t db, unsigned int writer_rank) {
   arts_add_dependence(db, mr, 1, DB_MODE_RW);
   arts_guid_t f =
       arts_edt_create(finale, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(e_mr, f, 0, DB_MODE_NULL);
-  arts_add_dependence(e_rd, f, 1, DB_MODE_NULL);
+  arts_add_dependence(e_mr, f, 0, DB_MODE_SCALAR);
+  arts_add_dependence(e_rd, f, 1, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_rd, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_satisfy_slot(e_mr, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -357,7 +357,7 @@ static void step(const uint64_t *paramv) {
   uint64_t next[P_COUNT] = {s + 1u, paramv[P_DB], paramv[P_WRITER]};
   arts_guid_t n = arts_edt_create(step_edt, P_COUNT, next, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

@@ -41,7 +41,7 @@ static void check_word(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   if (depv[0].guid != PASSED_WORD || depv[0].ptr != NULL ||
-      depv[0].mode != DB_MODE_NULL) {
+      depv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: the word after %d passes through the channel is %lu "
                 "(expected %lu)\n",
                 N_PASSES, (unsigned long)depv[0].guid,
@@ -157,7 +157,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t checker = arts_edt_create(
       check_word, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0, .group = group});
-  arts_add_dependence(ch_self, checker, 0, DB_MODE_NULL);
+  arts_add_dependence(ch_self, checker, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(ch_self, PASSED_WORD, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_destroy(ch_self);
 
@@ -168,7 +168,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       N_GENS, N_UNPAIRED);
   arts_guid_t f =
       arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

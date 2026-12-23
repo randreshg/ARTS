@@ -161,7 +161,7 @@ static void iteration(uint64_t it) {
   }
   arts_guid_t c = arts_edt_create(check_phase, 1 + NRW, cv, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(e_m, c, 0, DB_MODE_NULL);
+  arts_add_dependence(e_m, c, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_m, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -196,7 +196,7 @@ static void check_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t n = arts_edt_create(next_iteration, 1, paramv, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(e_c, n, 0, DB_MODE_NULL);
+  arts_add_dependence(e_c, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_c, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

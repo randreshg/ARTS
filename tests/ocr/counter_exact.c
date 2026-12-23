@@ -117,7 +117,7 @@ static void one_chain(arts_guid_t g, arts_guid_t done, bool alias) {
   uint64_t pv[1] = {(uint64_t)g};
   arts_guid_t w = edt_on(one_writer, 0u, 1, pv, alias ? 3u : 2u, done);
   arts_add_dependence(g, w, 0, DB_MODE_RW);
-  arts_add_dependence(after_read, w, 1, DB_MODE_NULL);
+  arts_add_dependence(after_read, w, 1, DB_MODE_SCALAR);
   if (alias) {
     arts_add_dependence(g, w, 2, DB_MODE_RO);
   }
@@ -129,7 +129,7 @@ static void one_main(void) {
   const uint32_t blocks = K_HELD + M_NOACQ + Z_ZERO;
   arts_guid_t done = latch((int32_t)blocks);
   arts_guid_t t = edt_on(terminal, 0u, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(done, t, 0, DB_MODE_NULL);
+  arts_add_dependence(done, t, 0, DB_MODE_SCALAR);
 
   arts_guid_t g[K_HELD + M_NOACQ + Z_ZERO];
   uint32_t n = 0;
@@ -192,7 +192,7 @@ static void two_chain(arts_guid_t b, arts_guid_t c, arts_guid_t d, int steps,
         edt_on(two_step, rank_of[s], 4, pv, (s == 0) ? 1u : 2u, gate);
     arts_add_dependence(b, e, 0, mode_of[s]);
     if (prev_done != NULL_GUID) {
-      arts_add_dependence(prev_done, e, 1, DB_MODE_NULL);
+      arts_add_dependence(prev_done, e, 1, DB_MODE_SCALAR);
     }
     gate = prev_done;
   }
@@ -327,7 +327,7 @@ static void join_main(void) {
   arts_guid_t done = latch(3);
   uint64_t pv[2] = {(uint64_t)b, (uint64_t)done};
   arts_guid_t t = edt_on(destroy_end, 0u, 1, pv, 1, NULL_GUID);
-  arts_add_dependence(done, t, 0, DB_MODE_NULL);
+  arts_add_dependence(done, t, 0, DB_MODE_SCALAR);
   (void)edt_on(join_start, 1u, 2, pv, 0, NULL_GUID);
 }
 

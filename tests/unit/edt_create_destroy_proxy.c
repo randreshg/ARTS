@@ -172,10 +172,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       creator, 2, cp, 1,
       &(arts_edt_hint_t){.rank = arts_get_current_rank(),
                          .group = group});
-  arts_add_dependence(running, c, 0, DB_MODE_NULL);
+  arts_add_dependence(running, c, 0, DB_MODE_SCALAR);
   arts_guid_t f = arts_edt_create(
       finale, 1, dp, 1, &(arts_edt_hint_t){.rank = arts_get_current_rank()});
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

@@ -24,7 +24,7 @@
  *   - readers on c and on h, which read P1;
  *   - a destroyer on c, after both readers.
  * A zero-size block's pointer is NULL on every rank.  Every creator gives its
- * block's name to one collector EDT as the value of a DB_MODE_NULL slot, and
+ * block's name to one collector EDT as the value of a DB_MODE_SCALAR slot, and
  * the names must be pairwise distinct.  After all destroys every rank's route
  * table holds none of the blocks; where the build counts the descriptors a
  * rank ended (ARTS_DEBUG_DB_QUARANTINE) a rank ended exactly one per block it

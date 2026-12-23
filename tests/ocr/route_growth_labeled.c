@@ -55,7 +55,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
     ch.rank = 0;
     arts_guid_t c = arts_edt_create(consumer, 1, cpv, 1, &ch);
-    arts_add_dependence(e, c, 0, DB_MODE_NULL);
+    arts_add_dependence(e, c, 0, DB_MODE_SCALAR);
   }
 }
 
@@ -104,7 +104,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t fh = ARTS_EDT_HINT_DEFAULTS;
   fh.rank = 0;
   arts_guid_t fin = arts_edt_create(finish, 0, NULL, 1, &fh);
-  arts_add_dependence(done, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(done, fin, 0, DB_MODE_SCALAR);
   for (unsigned int w = 0; w < workers; w++) {
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = w % nrank;

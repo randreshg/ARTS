@@ -361,7 +361,7 @@ void random_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else {
     // sync_edt's slots past its num_tiles LC syncs take one GPU chain each.
     arts_signal_edt(done_guid, (uint32_t)(num_tiles + index), NULL_GUID,
-                    DB_MODE_NULL);
+                    DB_MODE_SCALAR);
   }
 }
 

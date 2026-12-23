@@ -69,6 +69,7 @@ static ARTS_ALWAYS_INLINE void event_simple_step(struct arts_event_s *e,
                                                  arts_guid_t data_guid);
 
 #include "arts.h"
+#include "arts/db.h" /* arts_db_mode_satisfies */
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_current_edt */
 #include "arts/edt_queue.h"   /* each operation's admission */
@@ -196,9 +197,9 @@ static void event_signal_one(struct arts_event_dep_s *d, arts_guid_t data) {
 #define EVENT_CHANNEL_FUZZ(site) ((void)(site), arts_sched_fuzz_point())
 
 /* A try that finds no satisfaction waiting: its slot gets NULL_GUID in
- * DB_MODE_NULL (a try node's kind is always ARTS_GUID_EDT). */
+ * DB_MODE_SCALAR (a try node's kind is always ARTS_GUID_EDT). */
 static void event_answer_none(struct arts_event_dep_s *d) {
-  arts_edt_satisfy_slot_deliver(d->target, d->slot, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot_deliver(d->target, d->slot, NULL_GUID, DB_MODE_SCALAR);
 }
 
 #include "event_channel.c" /* channel_produce — the channel arm's gate */
@@ -892,6 +893,7 @@ void arts_event_add_dependence_on(arts_shared_ptr_t h, arts_guid_t source,
                                   arts_guid_kind_t kind, uint32_t slot,
                                   arts_db_access_mode_t mode) {
   assert(kind == ARTS_GUID_EDT || kind == ARTS_GUID_EVENT);
+  assert(kind == ARTS_GUID_EVENT || arts_db_mode_satisfies(mode));
   unsigned int rank = arts_guid_get_rank(source);
   if (rank != arts_global_rank_id) {
     assert(h == NULL);
@@ -976,11 +978,43 @@ static void event_dependence_edt_check(arts_guid_t event, arts_guid_t edt,
   }
 }
 
+/* `entry` was to register an EDT's slot on `event` in a mode no program gives:
+ * the mode the event's data would be delivered in. */
+static ARTS_ATTRIBUTE(__noinline__)
+    ARTS_ATTRIBUTE(__cold__) _Noreturn void event_dependence_refuse_mode(
+        const char *entry, arts_guid_t event, arts_guid_t edt, uint32_t slot,
+        arts_db_access_mode_t mode) {
+  if (mode == DB_MODE_NULL) {
+    ARTS_ERROR("%s: Event[Guid:%lu] to EDT[Guid:%lu] slot %u: DB_MODE_NULL (0) "
+               "is no mode of a satisfaction; the mode is the one the event's "
+               "data is delivered in, DB_MODE_RO (1) or DB_MODE_RW (2) for a "
+               "data block, DB_MODE_SCALAR (3) for a value or a notification",
+               entry, (unsigned long)event, (unsigned long)edt, slot);
+  }
+  ARTS_ERROR("%s: Event[Guid:%lu] to EDT[Guid:%lu] slot %u: %u is no mode of "
+             "the interface; the mode is the one the event's data is delivered "
+             "in, DB_MODE_RO (1) or DB_MODE_RW (2) for a data block, "
+             "DB_MODE_SCALAR (3) for a value or a notification",
+             entry, (unsigned long)event, (unsigned long)edt, slot,
+             (unsigned int)mode);
+}
+
+static inline void event_dependence_mode_check(const char *entry,
+                                               arts_guid_t event,
+                                               arts_guid_t edt, uint32_t slot,
+                                               arts_db_access_mode_t mode) {
+  if (ARTS_UNLIKELY(!arts_db_mode_satisfies(mode))) {
+    event_dependence_refuse_mode(entry, event, edt, slot, mode);
+  }
+}
+
 void arts_event_add_dependence_to_edt(arts_guid_t event, arts_guid_t edt,
                                       uint32_t slot,
                                       arts_db_access_mode_t mode) {
   event_dependence_source_check(event, edt, slot);
   event_dependence_edt_check(event, edt, slot);
+  event_dependence_mode_check("arts_event_add_dependence_to_edt", event, edt,
+                              slot, mode);
   event_dependence_issue(event, edt, ARTS_GUID_EDT, slot, mode);
 }
 
@@ -1002,6 +1036,7 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
  * that thread's own state. */
 static void event_try_route(arts_guid_t channel, arts_guid_t edt, uint32_t slot,
                             arts_db_access_mode_t mode) {
+  assert(arts_db_mode_satisfies(mode));
   unsigned int rank = arts_guid_get_rank(channel);
   if (rank != arts_global_rank_id) {
     arts_send_event_try_dependence(channel, edt, slot, rank, mode);
@@ -1035,6 +1070,8 @@ void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
                                       arts_db_access_mode_t mode) {
   event_dependence_source_check(channel, edt, slot);
   event_dependence_edt_check(channel, edt, slot);
+  event_dependence_mode_check("arts_event_try_dependence_to_edt", channel, edt,
+                              slot, mode);
   struct arts_edt_queue_s *q = arts_current_edt_queue();
   if (q != NULL) {
     event_try_queued(q, channel, edt, slot, mode);
@@ -1058,6 +1095,19 @@ void arts_handler_event_try_dependence(void *item, void *vargs) {
 
 /* ── arts_add_dependence ──────────────────────────────────────────── */
 
+/* The refusal of a mode for an EDT's slot, in the terms of what the source
+ * is. */
+static ARTS_ATTRIBUTE(__noinline__)
+    ARTS_ATTRIBUTE(__cold__) _Noreturn void add_dependence_refuse_mode(
+        arts_guid_t source, arts_guid_t edt, uint32_t slot,
+        arts_db_access_mode_t mode) {
+  if (arts_guid_get_kind(source) == ARTS_GUID_EVENT) {
+    event_dependence_refuse_mode("arts_add_dependence", source, edt, slot,
+                                 mode);
+  }
+  arts_edt_refuse_mode("arts_add_dependence", edt, slot, source, mode);
+}
+
 void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
                          uint32_t slot, arts_db_access_mode_t access_mode) {
   ARTS_INFO("Add Dependence from %lu to %lu at %u mode=%u", source, destination,
@@ -1069,6 +1119,10 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
                "neither an EDT nor an event",
                (unsigned long)source, (unsigned long)destination, slot);
   }
+  if (dest_kind == ARTS_GUID_EDT &&
+      ARTS_UNLIKELY(!arts_db_mode_satisfies(access_mode))) {
+    add_dependence_refuse_mode(source, destination, slot, access_mode);
+  }
   /* The lowest bit is set in every event's and EDT's GUID and clear in every
    * block's start: a block is taken here by its start, and a word inside a
    * block at an odd offset reads as an event's GUID.  A source with the bit
@@ -1078,7 +1132,7 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
    * issues. */
   if (!ARTS_GUID_IS_FLAT(source)) {
     if (dest_kind == ARTS_GUID_EDT) {
-      arts_edt_satisfy_slot(destination, slot, source, access_mode);
+      arts_edt_satisfy_slot_issue(destination, slot, source, access_mode);
     } else {
       arts_event_satisfy_slot(destination, source, slot);
     }

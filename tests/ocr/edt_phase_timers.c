@@ -107,7 +107,7 @@ static void chain(unsigned int rank, arts_edt_t fn, uint64_t p0, uint64_t p1,
   h.completion_event = done;
   uint64_t pv[2] = {p0, p1};
   arts_guid_t e = arts_edt_create(fn, 2, pv, 1, &h);
-  arts_add_dependence(after, e, 0, DB_MODE_NULL);
+  arts_add_dependence(after, e, 0, DB_MODE_SCALAR);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -136,7 +136,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     for (uint32_t s = 0; s < SLOTS; s++) {
       arts_add_dependence(blocks[s], e, s, DB_MODE_RO);
     }
-    arts_add_dependence(go, e, SLOTS, DB_MODE_NULL);
+    arts_add_dependence(go, e, SLOTS, DB_MODE_SCALAR);
   }
   const unsigned int far = arts_get_total_ranks() - 1u;
   arts_guid_t seen = m2;

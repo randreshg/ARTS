@@ -116,10 +116,10 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (round + 1u < rounds) {
     uint64_t npv[3] = {round + 1u, rounds, blocks};
     arts_guid_t nx = edt_on(round_edt, 0u, 3, npv, 1, NULL_GUID);
-    arts_add_dependence(all, nx, 0, DB_MODE_NULL);
+    arts_add_dependence(all, nx, 0, DB_MODE_SCALAR);
   } else {
     arts_guid_t t = edt_on(terminal, 0u, 0, NULL, 1, NULL_GUID);
-    arts_add_dependence(all, t, 0, DB_MODE_NULL);
+    arts_add_dependence(all, t, 0, DB_MODE_SCALAR);
   }
   for (unsigned int b = 0; b < blocks; b++) {
     void *p = NULL;
@@ -130,7 +130,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t written = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
     uint64_t hpv[2] = {(uint64_t)g, b};
     arts_guid_t hw = edt_on(home_writer, 0u, 2, hpv, 2, all);
-    arts_add_dependence(written, hw, 0, DB_MODE_NULL);
+    arts_add_dependence(written, hw, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, hw, 1, DB_MODE_RW);
     uint64_t rpv[1] = {b};
     arts_guid_t rw = edt_on(remote_writer, 1u, 1, rpv, 1, written);

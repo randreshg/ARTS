@@ -102,8 +102,8 @@ static void orchestrator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy_slot(cg, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-/* successor: dep[0] = G1 (NULL), dep[1] = counter DB (RO), dep[2] = fire DB
- * (RW, counts successor fires). */
+/* successor: dep[0] = G1 (notification), dep[1] = counter DB (RO), dep[2] =
+ * fire DB (RW, counts successor fires). */
 static void successor(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -177,7 +177,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   arts_guid_t s = arts_edt_create(successor, 0, NULL, 3, NULL);
-  arts_add_dependence(g1, s, 0, DB_MODE_NULL);
+  arts_add_dependence(g1, s, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, s, 1, DB_MODE_RO);
   arts_add_dependence(fdb, s, 2, DB_MODE_RW);
   arts_event_satisfy_slot(g1, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

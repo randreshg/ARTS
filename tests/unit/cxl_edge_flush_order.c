@@ -274,7 +274,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         worker_edt, 3, pv, 2,
         &(arts_edt_hint_t){.rank = rank_b(), .completion_event = worked[i]});
     arts_add_dependence(db, t, 0, DB_MODE_RW);
-    arts_add_dependence(made, t, 1, DB_MODE_NULL);
+    arts_add_dependence(made, t, 1, DB_MODE_SCALAR);
   }
 
   uint64_t pv[2] = {db, slot};
@@ -284,7 +284,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       &(arts_edt_hint_t){.rank = rank_a(), .completion_event = rewritten});
   arts_add_dependence(db, a2, 0, DB_MODE_RW);
   for (unsigned i = 0; i < writers(); i++) {
-    arts_add_dependence(worked[i], a2, 1u + i, DB_MODE_NULL);
+    arts_add_dependence(worked[i], a2, 1u + i, DB_MODE_SCALAR);
   }
 
   arts_guid_t read = arts_event_create(NULL);
@@ -292,7 +292,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       reader_edt, 2, pv, 2,
       &(arts_edt_hint_t){.rank = rank_b(), .completion_event = read});
   arts_add_dependence(db, r, 0, DB_MODE_RO);
-  arts_add_dependence(rewritten, r, 1, DB_MODE_NULL);
+  arts_add_dependence(rewritten, r, 1, DB_MODE_SCALAR);
 
   /* After the read turn's end, on both ranks: a read turn's edge flushes
    * nothing, and nothing flushes the block once no turn is open. */
@@ -300,7 +300,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned i = 0; i < (rank_a() == rank_b() ? 1u : 2u); i++) {
     arts_guid_t c = arts_edt_create(check_edt, 2, pv, 1,
                                     &(arts_edt_hint_t){.rank = where[i]});
-    arts_add_dependence(read, c, 0, DB_MODE_NULL);
+    arts_add_dependence(read, c, 0, DB_MODE_SCALAR);
   }
 }
 
@@ -324,7 +324,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_add_dependence(group, done, 0, DB_MODE_NULL);
+  arts_add_dependence(group, done, 0, DB_MODE_SCALAR);
   arts_guid_t made = arts_event_create(NULL);
   uint64_t pv[1] = {made};
   arts_edt_create(creator_edt, 1, pv, 0,

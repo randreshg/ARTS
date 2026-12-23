@@ -623,7 +623,7 @@ static void refresh_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_create(refresh_reader_edt, 0, NULL, 2,
                       &(arts_edt_hint_t){.rank = arts_get_current_rank()});
   arts_add_dependence(g, r, 0, DB_MODE_RO);
-  arts_add_dependence(written, r, 1, DB_MODE_NULL);
+  arts_add_dependence(written, r, 1, DB_MODE_SCALAR);
   long start = now_ms();
   for (;;) {
     arts_shared_ptr_t cur = arts_db_buf_acquire(&db->cache);
@@ -730,7 +730,7 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
       arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
       arts_guid_t done = arts_event_create(&eh);
       arts_guid_t check = arts_edt_create(cref_check_edt, 0, NULL, 1, &hint);
-      arts_add_dependence(done, check, 0, DB_MODE_NULL);
+      arts_add_dependence(done, check, 0, DB_MODE_SCALAR);
       hint.completion_event = done;
     }
 #endif
@@ -836,7 +836,7 @@ static void stage_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t next[2] = {s + 1u, paramv[1] + 1u};
   arts_guid_t st =
       arts_edt_create(stage_edt, 2, next, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, st, 0, DB_MODE_NULL);
+  arts_add_dependence(group, st, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -849,7 +849,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t first[2] = {0u, 0u};
   arts_guid_t st =
       arts_edt_create(stage_edt, 2, first, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(NULL_GUID, st, 0, DB_MODE_NULL);
+  arts_add_dependence(NULL_GUID, st, 0, DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) {

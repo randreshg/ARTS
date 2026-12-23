@@ -132,13 +132,13 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
   ch.rank = 0u;
   arts_guid_t after = arts_edt_create(after_checker, paramc, paramv, 1, &ch);
-  arts_add_dependence(checked, after, 0, DB_MODE_NULL);
+  arts_add_dependence(checked, after, 0, DB_MODE_SCALAR);
   ch.completion_event = checked;
   arts_guid_t c = arts_edt_create(checker, paramc, paramv, FAN + 1u, &ch);
   for (unsigned int i = 0; i < FAN; i++) {
     arts_add_dependence(own[i], c, i, DB_MODE_RO);
   }
-  arts_add_dependence(done, c, FAN, DB_MODE_NULL);
+  arts_add_dependence(done, c, FAN, DB_MODE_SCALAR);
 
   arts_guid_t latch[3] = {latch_here(1), latch_here(1), latch_here(1)};
   for (unsigned int i = 0; i < FAN; i++) {
@@ -157,7 +157,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(shared, e, 1, DB_MODE_RO);
     /* Half of them on `go`, a quarter on each of the others. */
     arts_add_dependence(latch[i % 4u < 2u ? 0u : i % 4u - 1u], e, 2,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   }
 
   uint64_t go = (uint64_t)latch[0];

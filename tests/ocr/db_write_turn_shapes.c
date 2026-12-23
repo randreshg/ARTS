@@ -375,18 +375,18 @@ static void start_round(uint64_t r, const uint64_t *base, arts_guid_t db) {
   arts_guid_t c = arts_edt_create(checker_edt, P_COUNT, p, 2,
                                   &(arts_edt_hint_t){.rank = 0u});
   arts_add_dependence(db, c, 0, DB_MODE_RO);
-  arts_add_dependence(latch, c, 1, DB_MODE_NULL);
+  arts_add_dependence(latch, c, 1, DB_MODE_SCALAR);
   arts_guid_t w = arts_edt_create(
       w_edt, P_COUNT, p, 2,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = latch});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
-  arts_add_dependence((arts_guid_t)p[P_GATE_W], w, 1, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)p[P_GATE_W], w, 1, DB_MODE_SCALAR);
   if (s == S_CHAIN) {
     arts_guid_t x = arts_edt_create(
         x_edt, P_COUNT, p, 2,
         &(arts_edt_hint_t){.rank = 1u, .completion_event = latch});
     arts_add_dependence(db, x, 0, DB_MODE_RW);
-    arts_add_dependence((arts_guid_t)p[P_GATE_X], x, 1, DB_MODE_NULL);
+    arts_add_dependence((arts_guid_t)p[P_GATE_X], x, 1, DB_MODE_SCALAR);
   }
   arts_guid_t e0 = arts_edt_create(
       e0_edt, P_COUNT, p, 1,

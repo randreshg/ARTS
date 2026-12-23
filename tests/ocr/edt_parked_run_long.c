@@ -137,7 +137,7 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(depv[0].guid);
   for (unsigned int k = 0; k < NSUCC; k++) {
     arts_edt_satisfy_slot(arts_guid_from_index(range, k), 1, value_of(k),
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
   }
   for (unsigned int i = 0; i < NSIB; i++) {
     arts_db_release(depv[1u + i].guid);
@@ -241,7 +241,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t fin =
       arts_edt_create(final_body, 0, NULL, 3u + NSIB,
                       &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   arts_add_dependence(x, fin, 1, DB_MODE_RO);
   for (unsigned int i = 0; i <= NSIB; i++) {
     arts_add_dependence(sib[i], fin, 2u + i, DB_MODE_RO);

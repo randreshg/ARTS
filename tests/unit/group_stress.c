@@ -81,7 +81,7 @@ void start_iter(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   hint.group = group;
   uint64_t init_paramv[1] = {DEPTH};
   arts_edt_create(recursive_spawn, 1, init_paramv, 0, &hint);
-  arts_add_dependence(group, term, 0, DB_MODE_NULL);
+  arts_add_dependence(group, term, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

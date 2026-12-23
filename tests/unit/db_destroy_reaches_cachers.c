@@ -231,14 +231,14 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       }
       uint64_t rpv[1] = {(uint64_t)g};
       arts_guid_t rt = edt_on(retire_own, r, 1, rpv, 1, gate);
-      arts_add_dependence(readers, rt, 0, DB_MODE_NULL);
+      arts_add_dependence(readers, rt, 0, DB_MODE_SCALAR);
     }
   }
-  arts_add_dependence(gate, d, 0, DB_MODE_NULL);
+  arts_add_dependence(gate, d, 0, DB_MODE_SCALAR);
   arts_guid_t counted = latch_on(here, 1);
   uint64_t cpv[2] = {(uint64_t)g, id};
   (void)edt_on(count_home, home, 2, cpv, 0, counted);
-  arts_add_dependence(counted, d, 1, DB_MODE_NULL);
+  arts_add_dependence(counted, d, 1, DB_MODE_SCALAR);
 
   arts_guid_t prev = NULL_GUID;
   for (unsigned int k = 1; k < n; k++) {
@@ -247,7 +247,7 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t w = edt_on(user, r, 3, upv, prev == NULL_GUID ? 1u : 2u, done);
     arts_add_dependence(g, w, 0, DB_MODE_RW);
     if (prev != NULL_GUID) {
-      arts_add_dependence(prev, w, 1, DB_MODE_NULL);
+      arts_add_dependence(prev, w, 1, DB_MODE_SCALAR);
     }
     prev = done;
   }
@@ -255,7 +255,7 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     unsigned int r = (here + k) % n;
     arts_guid_t rd = edt_on(user, r, 3, upv, 2, readers);
     arts_add_dependence(g, rd, 0, DB_MODE_RO);
-    arts_add_dependence(prev, rd, 1, DB_MODE_NULL);
+    arts_add_dependence(prev, rd, 1, DB_MODE_SCALAR);
   }
 }
 
@@ -423,7 +423,7 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int n = arts_get_total_ranks();
   arts_guid_t done = latch_on(0u, (int32_t)n);
   arts_guid_t f = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(done, f, 0, DB_MODE_NULL);
+  arts_add_dependence(done, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     uint64_t pv[3] = {(uint64_t)now_ms(), (uint64_t)done, 0u};
     (void)edt_on(poller, r, 3, pv, 0, NULL_GUID);
@@ -442,10 +442,10 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (round + 1u < g_rounds) {
     uint64_t npv[1] = {round + 1u};
     arts_guid_t nx = edt_on(round_edt, 0u, 1, npv, 1, NULL_GUID);
-    arts_add_dependence(all, nx, 0, DB_MODE_NULL);
+    arts_add_dependence(all, nx, 0, DB_MODE_SCALAR);
   } else {
     arts_guid_t t = edt_on(settle, 0u, 0, NULL, 1, NULL_GUID);
-    arts_add_dependence(all, t, 0, DB_MODE_NULL);
+    arts_add_dependence(all, t, 0, DB_MODE_SCALAR);
   }
   for (unsigned int b = 0; b < g_blocks; b++) {
     unsigned int h = (b + round) % n;
@@ -485,7 +485,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int n = arts_get_total_ranks();
   arts_guid_t start = latch_on(0u, (int32_t)n);
   arts_guid_t first = edt_on(round_edt, 0u, 1, pv, 1, NULL_GUID);
-  arts_add_dependence(start, first, 0, DB_MODE_NULL);
+  arts_add_dependence(start, first, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     (void)edt_on(baseline, r, 0, NULL, 0, start);
   }

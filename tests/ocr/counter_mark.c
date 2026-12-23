@@ -126,14 +126,15 @@ static void phase(uint64_t mark, const arts_guid_t *blocks, uint32_t count,
     done[s] = latch();
   }
   arts_guid_t e = edt_on(after, 0u, mark, 0u, 1, NULL_GUID);
-  arts_add_dependence(done[3], e, 0, DB_MODE_NULL);
+  arts_add_dependence(done[3], e, 0, DB_MODE_SCALAR);
   for (unsigned int s = 2; s-- > 0u;) {
     e = edt_on(marker, rank_of[s], mark, s == 0u ? spin : 0u, 1, done[2u + s]);
-    arts_add_dependence(done[1u + s], e, 0, DB_MODE_NULL);
+    arts_add_dependence(done[1u + s], e, 0, DB_MODE_SCALAR);
   }
   for (unsigned int s = 2; s-- > 0u;) {
     e = edt_on(reader, rank_of[s], byte, 0u, count + 1u, done[s]);
-    arts_add_dependence(s == 0u ? NULL_GUID : done[0], e, count, DB_MODE_NULL);
+    arts_add_dependence(s == 0u ? NULL_GUID : done[0], e, count,
+                        DB_MODE_SCALAR);
     for (uint32_t b = 0; b < count; b++) {
       arts_add_dependence(blocks[b], e, b, DB_MODE_RO);
     }
@@ -173,10 +174,10 @@ static void pair(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t go = latch();
   arts_guid_t both = latch_of(2);
   arts_guid_t e = edt_on(end_step, 0u, 0u, 0u, 1, NULL_GUID);
-  arts_add_dependence(both, e, 0, DB_MODE_NULL);
+  arts_add_dependence(both, e, 0, DB_MODE_SCALAR);
   for (unsigned int m = 0; m < 2u; m++) {
     e = edt_on(pair_marker, 0u, 3u, 0u, 1, both);
-    arts_add_dependence(go, e, 0, DB_MODE_NULL);
+    arts_add_dependence(go, e, 0, DB_MODE_SCALAR);
   }
   (void)edt_on(nothing, 0u, 0u, 0u, 0, go);
 }

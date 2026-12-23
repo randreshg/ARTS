@@ -65,7 +65,7 @@ static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         &(arts_edt_hint_t){.rank = arts_get_current_rank(),
                            .completion_event = out});
     arts_add_dependence((arts_guid_t)paramv[0], r, 0, DB_MODE_RO);
-    arts_add_dependence((arts_guid_t)paramv[2], r, 1, DB_MODE_NULL);
+    arts_add_dependence((arts_guid_t)paramv[2], r, 1, DB_MODE_SCALAR);
   }
 }
 
@@ -121,7 +121,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_add_dependence(group, done, 0, DB_MODE_NULL);
+  arts_add_dependence(group, done, 0, DB_MODE_SCALAR);
   arts_edt_create(creator_edt, 0, NULL, 0,
                   &(arts_edt_hint_t){.rank = home, .group = group});
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

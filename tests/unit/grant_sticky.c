@@ -190,13 +190,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                     &(arts_edt_hint_t){.group = e});
     arts_add_dependence(g_db, w, 0, DB_MODE_RW);
     if (prev != NULL_GUID) {
-      arts_add_dependence(prev, w, 1, DB_MODE_NULL);
+      arts_add_dependence(prev, w, 1, DB_MODE_SCALAR);
     }
     prev = e;
   }
 
   arts_guid_t chk = arts_edt_create(check_edt, 0, NULL, 1, NULL);
-  arts_add_dependence(prev, chk, 0, DB_MODE_NULL);
+  arts_add_dependence(prev, chk, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < WRITERS; i++) {
     arts_event_satisfy_slot(groups[i], NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }

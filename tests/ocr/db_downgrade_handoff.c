@@ -124,7 +124,7 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
   for (unsigned int i = 0; i < nh; i++) {
     arts_event_satisfy((arts_guid_t)e_cre[i], cre[i]);
     arts_event_satisfy((arts_guid_t)e_dep[i], dep_guid[i]);
-    arts_edt_satisfy_slot(finale, 1 + i, cre[i], DB_MODE_NULL);
+    arts_edt_satisfy_slot(finale, 1 + i, cre[i], DB_MODE_SCALAR);
   }
 
   for (unsigned int i = 0; i < nh; i++) {
@@ -197,7 +197,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t fin = arts_edt_create(finale_edt, 1 + nh, fparam, 1 + nh,
                                     &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
 
   uint64_t dparam[2 + 3 * MAXH];
   dparam[0] = nh;

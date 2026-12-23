@@ -142,7 +142,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
   ch.rank = 0;
   arts_guid_t chk = arts_edt_create(checker, 0, NULL, 2, &ch);
-  arts_add_dependence(G, chk, 0, DB_MODE_NULL);
+  arts_add_dependence(G, chk, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, chk, 1, DB_MODE_RO);
 }
 

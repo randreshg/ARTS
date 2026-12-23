@@ -84,7 +84,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t gate = arts_event_create(NULL);
   arts_guid_t eg = arts_edt_create(never_runs, 0, NULL, 2, NULL);
   arts_add_dependence(db, eg, 0, DB_MODE_RO);
-  arts_add_dependence(gate, eg, 1, DB_MODE_NULL);
+  arts_add_dependence(gate, eg, 1, DB_MODE_SCALAR);
 
   arts_shared_ptr_t eh = arts_route_table_lookup_edt(eg);
   struct arts_edt_s *edt = (struct arts_edt_s *)arts_shared_get(eh);

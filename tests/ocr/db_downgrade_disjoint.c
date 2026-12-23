@@ -141,7 +141,7 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
     atomic_init(&v[j], 0u);
   }
   arts_db_downgrade_release(db);
-  arts_edt_satisfy_slot(finale, 1, db, DB_MODE_NULL);
+  arts_edt_satisfy_slot(finale, 1, db, DB_MODE_SCALAR);
 
   uint64_t last = 0;
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
@@ -159,7 +159,7 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
           writer_edt, 1, &i, 2,
           &(arts_edt_hint_t){.rank = 1u, .completion_event = done});
       arts_add_dependence(db, w, 0, DB_MODE_RW);
-      arts_add_dependence(prev, w, 1, DB_MODE_NULL);
+      arts_add_dependence(prev, w, 1, DB_MODE_SCALAR);
       prev = done;
     }
     last = CHAIN;
@@ -173,7 +173,7 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
     arts_guid_t w = arts_edt_create(writer_edt, 1, &zero, 2,
                                     &(arts_edt_hint_t){.rank = 0u});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
-    arts_add_dependence(served, w, 1, DB_MODE_NULL);
+    arts_add_dependence(served, w, 1, DB_MODE_SCALAR);
     last = LOCAL_ROUNDS;
   }
 
@@ -257,7 +257,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = arts_event_create(&gh);
   arts_guid_t fin =
       arts_edt_create(finale_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   uint64_t dparam[3] = {placement, wait, (uint64_t)fin};
   arts_edt_create(downgrader_edt, 3, dparam, 0,
                   &(arts_edt_hint_t){.rank = 0u, .group = group});

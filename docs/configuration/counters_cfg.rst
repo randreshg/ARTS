@@ -380,7 +380,7 @@ The verdict is kept only in a runtime built with ``NUM_DB_ACQUIRE_LOCAL_HIT``,
 ``TIME_DB_ACQUIRE_REMOTE``, and the nanoseconds only with one of the two
 timers; a runtime built with none of the four stores nothing for a slot and
 answers ``ARTS_ACQUIRE_UNKNOWN`` and 0.  A slot whose acquisition the census
-does not count, one that acquired no block (``DB_MODE_NULL``, ``NULL_GUID``)
+does not count, one that acquired no block (``DB_MODE_SCALAR``, ``NULL_GUID``)
 among them, has no verdict either.  Slots of one EDT
 that name one block share one acquisition, and each reports it.  The hold of
 ``arts_db_create`` has no slot.

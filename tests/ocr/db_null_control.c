@@ -1,4 +1,4 @@
-/* A data block's GUID passed through a NULL-mode dependence is an opaque
+/* A data block's GUID given to a slot in DB_MODE_SCALAR is an opaque
  * value: the slot keeps the GUID and mode and is never acquired, whether the
  * block is live or already destroyed when the EDT becomes ready, and on every
  * rank.  Beside a real dependence on the same block, releasing the block
@@ -13,8 +13,8 @@ static void check_control(uint32_t pc, const uint64_t *pv, uint32_t dc,
   (void)pc;
   (void)dc;
   if (dv[0].guid != (arts_guid_t)pv[0] || dv[0].ptr != NULL ||
-      dv[0].mode != DB_MODE_NULL) {
-    arts_printf("FAIL: NULL dependence changed GUID, mode, or pointer\n");
+      dv[0].mode != DB_MODE_SCALAR) {
+    arts_printf("FAIL: a value slot changed GUID, mode, or pointer\n");
     arts_abort(1);
   }
 }
@@ -25,14 +25,14 @@ static void check_release(uint32_t pc, const uint64_t *pv, uint32_t dc,
   (void)pv;
   (void)dc;
   arts_guid_t db = dv[1].guid;
-  if (dv[0].guid != db || dv[0].ptr != NULL || dv[0].mode != DB_MODE_NULL ||
+  if (dv[0].guid != db || dv[0].ptr != NULL || dv[0].mode != DB_MODE_SCALAR ||
       dv[1].ptr == NULL) {
     arts_printf("FAIL: opaque GUID was acquired or hid the DB dependency\n");
     arts_abort(1);
   }
   *(uint64_t *)dv[1].ptr = 17;
   arts_db_release(db);
-  if (dv[0].guid != db || dv[0].mode != DB_MODE_NULL || dv[1].ptr != NULL ||
+  if (dv[0].guid != db || dv[0].mode != DB_MODE_SCALAR || dv[1].ptr != NULL ||
       dv[1].guid != NULL_GUID) {
     arts_printf("FAIL: DB release selected the opaque-value slot\n");
     arts_abort(1);
@@ -78,12 +78,12 @@ static void step(const uint64_t *pv) {
     arts_guid_t sink =
         arts_edt_create(check_control, 1, args, 2,
                         &(arts_edt_hint_t){.rank = rank, .group = group});
-    arts_add_dependence(source, sink, 0, DB_MODE_NULL);
+    arts_add_dependence(source, sink, 0, DB_MODE_SCALAR);
     arts_event_satisfy(source, data);
     if (retired)
       arts_db_destroy(data);
     /* The sink becomes ready only after the optional retirement. */
-    arts_add_dependence(NULL_GUID, sink, 1, DB_MODE_NULL);
+    arts_add_dependence(NULL_GUID, sink, 1, DB_MODE_SCALAR);
     next[P_SOURCE] = (uint64_t)source;
     next[P_DATA] = retired ? NULL_GUID : (uint64_t)data;
   } else if (c < 3u * ranks) {
@@ -94,18 +94,18 @@ static void step(const uint64_t *pv) {
     hint.rank = rank;
     hint.group = group;
     arts_guid_t sink = arts_edt_create(check_release, 0, NULL, 2, &hint);
-    arts_edt_satisfy_slot(sink, 0, db, DB_MODE_NULL);
+    arts_edt_satisfy_slot(sink, 0, db, DB_MODE_SCALAR);
     arts_add_dependence(db, sink, 1, DB_MODE_RW);
     next[P_DATA] = (uint64_t)db;
   } else {
-    arts_printf("PASS: live and retired NULL control dependencies, and a "
+    arts_printf("PASS: blocks' names as opaque values, live and retired, and a "
                 "release that leaves an equal opaque value alone\n");
     arts_shutdown();
     return;
   }
   arts_guid_t then = arts_edt_create(step_edt, P_COUNT, next, 1,
                                      &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, then, 0, DB_MODE_NULL);
+  arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

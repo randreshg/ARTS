@@ -94,7 +94,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   const arts_edt_hint_t here = {.rank = ARTS_HINT_CURRENT_RANK};
   arts_guid_t end = arts_edt_create(end_edt, 0, NULL, 1, &here);
-  arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_SCALAR);
 
   (void)arts_edt_create(leaf, 1, &latch, 0, NULL);
   (void)arts_edt_create(leaf, 1, &latch, 0,
@@ -102,8 +102,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                            .flags = ARTS_EDT_FLAG_SAME_DEPTH});
 
   arts_guid_t c = arts_edt_create(c_edt, 1, &latch, 2, &here);
-  arts_edt_satisfy_slot(c, 0, NULL_GUID, DB_MODE_NULL);
-  arts_edt_satisfy_slot(c, 1, (arts_guid_t)42, DB_MODE_NULL);
+  arts_edt_satisfy_slot(c, 0, NULL_GUID, DB_MODE_SCALAR);
+  arts_edt_satisfy_slot(c, 1, (arts_guid_t)42, DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

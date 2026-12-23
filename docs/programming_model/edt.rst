@@ -34,7 +34,10 @@ EDT Function Signature
 - ``paramc`` / ``paramv`` — static parameters passed at creation time.
 - ``depc`` / ``depv`` — satisfied dependencies.  Each slot contains:
 
-  - ``depv[i].guid`` — the GUID of the dependency (or an encoded value).
+  - ``depv[i].mode`` — what the slot's word is: a DataBlock's word
+    (``DB_MODE_RO``, ``DB_MODE_RW``) or a 64-bit value (``DB_MODE_SCALAR``);
+    ``DB_MODE_NULL`` once the body has released the slot's DataBlock.
+  - ``depv[i].guid`` — the word.
   - ``depv[i].ptr``  — pointer to the DataBlock payload (for DB deps).
 
 Creating an EDT
@@ -91,10 +94,16 @@ Wire a DataBlock or value into a dependency slot:
    arts_add_dependence(db_guid, edt_guid, 0, DB_MODE_RW);
 
    /* Wire a raw 64-bit value into slot 1 */
-   arts_edt_satisfy_slot(edt_guid, 1, 42, DB_MODE_NULL);
+   arts_edt_satisfy_slot(edt_guid, 1, 42, DB_MODE_SCALAR);
 
-   /* Satisfy a slot without data (pure control dependency) */
-   arts_add_dependence(NULL_GUID, edt_guid, 2, DB_MODE_NULL);
+   /* Satisfy a slot without data (a pure notification) */
+   arts_add_dependence(NULL_GUID, edt_guid, 2, DB_MODE_SCALAR);
+
+Every satisfaction states what its word is: ``DB_MODE_RO``, ``DB_MODE_RW`` or
+``DB_MODE_SCALAR``.  ``DB_MODE_NULL``, the value 0, says that a slot holds
+nothing.  A call that satisfies an EDT's slot or registers it on an event in
+``DB_MODE_NULL`` or in any other value is a program error and ends the run with
+a fatal error on the calling rank, wherever the EDT's home is.
 
 If ``depc == 0``, the EDT fires immediately after creation.
 
@@ -109,7 +118,7 @@ is the same kind of program error: that rank ends the process with a fatal
 error naming the EDT and its dependence count.
 
 For a value computed after the consumer is created, connect an event to its
-slot with ``DB_MODE_NULL`` and later satisfy that event with the value.
+slot with ``DB_MODE_SCALAR`` and later satisfy that event with the value.
 ``arts_add_dependence`` reads its source by the lowest bit of the word: a
 source whose lowest bit is clear (``NULL_GUID``, a DataBlock's start or any
 other even word) is delivered at once as a value, and one whose lowest bit is

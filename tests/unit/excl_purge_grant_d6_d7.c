@@ -166,7 +166,7 @@ static void storm_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t shut =
       arts_edt_create(shutdown_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence((arts_guid_t)paramv[1], shut, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)paramv[1], shut, 0, DB_MODE_SCALAR);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -207,7 +207,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t d6v = arts_edt_create(chain_verify_edt, 1, d7_pv, 2,
                                     &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(d6_latch, d6v, 0, DB_MODE_NULL);
+  arts_add_dependence(d6_latch, d6v, 0, DB_MODE_SCALAR);
   arts_add_dependence(d6, d6v, 1, DB_MODE_RO);
 
   /* ---- D7: RO-extend-while-RW-waiting on its own DB. ----
@@ -229,7 +229,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t storm_pv[2] = {(uint64_t)d7, (uint64_t)d7_latch};
   arts_guid_t storm =
       arts_edt_create(storm_edt, 2, storm_pv, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(e_seed, storm, 0, DB_MODE_NULL);
+  arts_add_dependence(e_seed, storm, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_seed, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

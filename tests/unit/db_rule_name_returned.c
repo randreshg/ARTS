@@ -282,7 +282,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = arts_event_create(&gh);
   (void)edt_in(first, CREATOR, 0, NULL, 0, group);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1);
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

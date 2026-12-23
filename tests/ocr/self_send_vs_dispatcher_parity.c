@@ -142,7 +142,7 @@ enum { P_IT, P_PERSISTENT, P_EMPTY, P_DB, P_COUNT };
 static void then(arts_edt_t next, const uint64_t *pv, arts_guid_t group) {
   arts_guid_t n =
       arts_edt_create(next, P_COUNT, pv, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
 }
 
 static void read_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

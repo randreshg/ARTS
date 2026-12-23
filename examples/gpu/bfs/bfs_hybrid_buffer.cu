@@ -276,7 +276,7 @@ void do_partition_sync(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_signal_edt((arts_guid_t)paramv[1],
                   (arts_get_total_nodes() * (arts_get_total_gpus() + 1)) +
                       arts_get_current_node(),
-                  NULL_GUID, DB_MODE_NULL);
+                  NULL_GUID, DB_MODE_SCALAR);
 }
 
 // There is only one of these per level.  It is signaled by the epoch containing

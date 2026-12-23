@@ -522,7 +522,7 @@ void read_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 /* Slot 0: the readers' end; slot 1 + k: the name of the k-th partition, in
- * case order and then partition order, DB_MODE_NULL. */
+ * case order and then partition order, DB_MODE_SCALAR. */
 void destroy_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                  arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -571,13 +571,13 @@ void read_phase_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_edt_hint_t here = ARTS_EDT_HINT_DEFAULTS;
   arts_guid_t done = arts_edt_create(destroy_edt, 0, NULL, 1 + parts, &here);
-  arts_add_dependence(readers, done, 0, DB_MODE_NULL);
+  arts_add_dependence(readers, done, 0, DB_MODE_SCALAR);
   unsigned int k = 0;
   for (unsigned int i = 0; i < NCASES; ++i) {
     for (arts_partition_t p = 0; p < g_dist[i].num_blocks; ++p, ++k) {
       arts_event_add_dependence_to_edt(
           arts_block_dist_guid_for_partition(&g_dist[i], p), done, 1 + k,
-          DB_MODE_NULL);
+          DB_MODE_SCALAR);
     }
   }
   arts_event_satisfy_slot(readers, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -655,7 +655,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_edt_hint_t here = ARTS_EDT_HINT_DEFAULTS;
   arts_guid_t next = arts_edt_create(read_phase_edt, 0, NULL, 1, &here);
-  arts_add_dependence(loaders, next, 0, DB_MODE_NULL);
+  arts_add_dependence(loaders, next, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(loaders, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

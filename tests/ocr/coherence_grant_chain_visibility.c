@@ -208,7 +208,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t all_done = arts_event_create(&gh);
-  arts_add_dependence(all_done, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(all_done, shut, 0, DB_MODE_SCALAR);
 
   /* One block for all three stages: its identity stays fixed for its whole
    * life, which is what lets each stage build on the previous one's state. */
@@ -240,7 +240,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_create(chain_reader, 2, p_r1, 2,
                       &(arts_edt_hint_t){.rank = third, .group = e_r1});
   arts_add_dependence(db, r1, 0, DB_MODE_RO);
-  arts_add_dependence(e_w1, r1, 1, DB_MODE_NULL);
+  arts_add_dependence(e_w1, r1, 1, DB_MODE_SCALAR);
 
   /* ── Stage 2: a second write, then one holding reader per rank ────────── */
   arts_guid_t e_w2 = arts_event_create(&gh);
@@ -249,7 +249,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       chain_writer, 1, &base2, 2,
       &(arts_edt_hint_t){.rank = third, .group = e_w2});
   arts_add_dependence(db, w2, 0, DB_MODE_RW);
-  arts_add_dependence(e_r1, w2, 1, DB_MODE_NULL);
+  arts_add_dependence(e_r1, w2, 1, DB_MODE_SCALAR);
 
   arts_guid_t started =
       arts_event_create(&ARTS_EVENT_HINT_LATCH((int32_t)nranks));
@@ -259,7 +259,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         cohort_reader, 3, p, 2,
         &(arts_edt_hint_t){.rank = rank, .group = all_done});
     arts_add_dependence(db, rd, 0, DB_MODE_RO);
-    arts_add_dependence(e_w2, rd, 1, DB_MODE_NULL);
+    arts_add_dependence(e_w2, rd, 1, DB_MODE_SCALAR);
   }
 
   /* ── Stage 3: a write turn requested while the cohort holds ───────────── */
@@ -268,14 +268,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_create(chain_incrementer, 1, &base2, 2,
                       &(arts_edt_hint_t){.rank = other, .group = e_w3});
   arts_add_dependence(db, w3, 0, DB_MODE_RW);
-  arts_add_dependence(started, w3, 1, DB_MODE_NULL);
+  arts_add_dependence(started, w3, 1, DB_MODE_SCALAR);
 
   uint64_t p_r3[2] = {base2 + 1, 3};
   arts_guid_t r3 = arts_edt_create(
       chain_reader, 2, p_r3, 2,
       &(arts_edt_hint_t){.rank = 0, .group = all_done});
   arts_add_dependence(db, r3, 0, DB_MODE_RO);
-  arts_add_dependence(e_w3, r3, 1, DB_MODE_NULL);
+  arts_add_dependence(e_w3, r3, 1, DB_MODE_SCALAR);
 
   arts_event_satisfy_slot(all_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_satisfy_slot(e_w1, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

@@ -12,7 +12,7 @@
  * a block and ties keeping slot order, then names the first slot of each
  * block's group the OWNER of that block's single acquisition and every later
  * slot naming it an ALIAS, in the slot's acquire record.  Slots that acquire
- * nothing — a NULL GUID, a value slot (DB_MODE_NULL, whatever its word), a
+ * nothing — a NULL GUID, a value slot (DB_MODE_SCALAR, whatever its word), a
  * slot already carrying a pointer — are neither, and their alias bit must
  * come back exactly as it went in.  A word of 1 to 63 in a read or write slot
  * has the start NULL_GUID: it opens a group of its own like any other block's.
@@ -64,8 +64,8 @@ static arts_guid_t own_start(arts_guid_t w) {
 
 /* The slot's recorded start by the engine's rule. */
 static arts_guid_t own_slot_start(const arts_edt_dep_t *d) {
-  bool acquired =
-      d->guid != NULL_GUID && d->mode != DB_MODE_NULL && d->ptr == NULL;
+  bool acquired = d->guid != NULL_GUID && d->mode != DB_MODE_NULL &&
+                  d->mode != DB_MODE_SCALAR && d->ptr == NULL;
   return acquired ? own_start(d->guid) : d->guid;
 }
 
@@ -218,8 +218,8 @@ int main(void) {
     check("two blocks", d, NULL, 4u, order, alias);
   }
 
-  /* A NULL GUID and two value slots (DB_MODE_NULL), one naming a block and one
-   * carrying an event's GUID, acquire nothing: they are neither owner nor
+  /* A NULL GUID and two value slots (DB_MODE_SCALAR), one naming a block and
+   * one carrying an event's GUID, acquire nothing: they are neither owner nor
    * alias, and a value slot naming a block does not open that block's group
    * either — the write below is still the block's first acquiring slot, hence
    * its owner.  The visit order is computed from the slot words as signed
@@ -230,9 +230,9 @@ int main(void) {
     d[0].guid = NULL_GUID;
     d[0].mode = DB_MODE_RO;
     d[1].guid = g1;
-    d[1].mode = DB_MODE_NULL;
+    d[1].mode = DB_MODE_SCALAR;
     d[2].guid = event_guid(0x33u);
-    d[2].mode = DB_MODE_NULL;
+    d[2].mode = DB_MODE_SCALAR;
     d[3].guid = g1;
     d[3].mode = DB_MODE_RW;
     d[4].guid = g1;

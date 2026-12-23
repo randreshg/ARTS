@@ -32,7 +32,7 @@ void sender(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t sink = (arts_guid_t)paramv[0];
   uint32_t base = (uint32_t)paramv[1] * PER_SENDER;
   for (uint32_t i = 0; i < PER_SENDER; i++) {
-    arts_edt_satisfy_slot(sink, base + i, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(sink, base + i, NULL_GUID, DB_MODE_SCALAR);
   }
 }
 
@@ -100,7 +100,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t all = arts_event_create(&ARTS_EVENT_HINT_LATCH(total));
   arts_guid_t ready =
       arts_edt_create(ready_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(all, ready, 0, DB_MODE_NULL);
+  arts_add_dependence(all, ready, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < total; r++) {
     uint64_t latch = (uint64_t)all;
     arts_edt_create(pid_edt, 1, &latch, 0, &(arts_edt_hint_t){.rank = r});

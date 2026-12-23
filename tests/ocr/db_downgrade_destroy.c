@@ -86,7 +86,7 @@ static void d_a_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   fill(d, 0xA100u);
   arts_db_downgrade_release(cre);
   arts_db_downgrade_release(depv[0].guid);
-  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, cre, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, cre, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < 2u; r++) {
     arts_event_satisfy((arts_guid_t)paramv[1 + 2 * r], cre);
     arts_event_satisfy((arts_guid_t)paramv[2 + 2 * r], depv[0].guid);
@@ -189,7 +189,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t three = n > 1u ? 1u : 0u;
   arts_guid_t fin =
       arts_edt_create(finale_edt, 1, &three, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
 
   /* (a) */
   arts_guid_t a_dep = released_block(0u);
@@ -199,7 +199,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t destroyer =
       arts_edt_create(destroyer_edt, 1, &a_dparam, 2,
                       &(arts_edt_hint_t){.rank = 0u, .group = group});
-  arts_add_dependence(a_done, destroyer, 0, DB_MODE_NULL);
+  arts_add_dependence(a_done, destroyer, 0, DB_MODE_SCALAR);
   uint64_t a_param[5];
   a_param[0] = (uint64_t)destroyer;
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);

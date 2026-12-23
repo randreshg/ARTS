@@ -182,7 +182,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t go = arts_event_create(&eh);
   arts_guid_t o = edt_on(opener, CREATOR, 0, NULL, 1);
-  arts_add_dependence(go, o, 0, DB_MODE_NULL);
+  arts_add_dependence(go, o, 0, DB_MODE_SCALAR);
   uint64_t ppv[3] = {(uint64_t)g, (uint64_t)go, 0u};
   (void)edt_on(poll_parked, HOME, 3, ppv, 0);
   uint64_t dpv[1] = {(uint64_t)g};
@@ -221,7 +221,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   ch.group = group;
   (void)arts_edt_create(creator, 0, NULL, 0, &ch);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1);
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

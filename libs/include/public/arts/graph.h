@@ -160,7 +160,7 @@ arts_guid_t arts_block_dist_guid_for_partition(const arts_block_dist_t *dist,
  *     dependence is served once the loader released the partition, whether
  *     it was registered before or after the load.
  *   - Destroy a partition by its own name (arts_db_destroy of a slot's guid;
- *     a DB_MODE_NULL slot on the event delivers the name without acquiring;
+ *     a DB_MODE_SCALAR slot on the event delivers the name without acquiring;
  *     or arts_csr_free on an acquired pointer) only after its last reader,
  *     and its event (arts_event_destroy of
  *     arts_block_dist_guid_for_partition) only after the last dependence on

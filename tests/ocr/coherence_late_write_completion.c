@@ -139,7 +139,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
           reader, 1, &id, 2,
           &(arts_edt_hint_t){.rank = rank, .group = read});
       arts_add_dependence(db, rd, 0, DB_MODE_RO);
-      arts_add_dependence(written, rd, 1, DB_MODE_NULL);
+      arts_add_dependence(written, rd, 1, DB_MODE_SCALAR);
     }
     arts_event_satisfy_slot(written, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 
@@ -147,7 +147,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t ds = arts_edt_create(
         destroyer, 1, &g, 1,
         &(arts_edt_hint_t){.rank = home, .group = all});
-    arts_add_dependence(read, ds, 0, DB_MODE_NULL);
+    arts_add_dependence(read, ds, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(read, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }
 }
@@ -170,7 +170,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t all = arts_event_create(&gh);
   arts_guid_t done =
       arts_edt_create(finish, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(all, done, 0, DB_MODE_NULL);
+  arts_add_dependence(all, done, 0, DB_MODE_SCALAR);
   uint64_t sp = (uint64_t)all;
   (void)arts_edt_create(
       setup_edt, 1, &sp, 0,

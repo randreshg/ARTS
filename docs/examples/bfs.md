@@ -72,7 +72,7 @@ partition's rank. The loaders are members of the first group, which
 `main_edt` opens on rank 0; `main_continue` waits on its latch through its
 one control slot. `main_continue` opens the second group, wires
 `exit_program`'s control slot on its latch and its slot `1 + p` on partition
-`p`'s event in `DB_MODE_NULL`, which delivers the partition's name without
+`p`'s event in `DB_MODE_SCALAR`, which delivers the partition's name without
 acquiring it, creates `kickoff_termination` as its member and releases the
 opener's count; every `relax` is created by `kickoff_termination` or by
 another `relax` with no group of its own named, so it joins its creator's,

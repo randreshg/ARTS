@@ -312,7 +312,7 @@ static void s0(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(b);
   uint64_t fpv[2] = {(uint64_t)b, (uint64_t)c};
   arts_guid_t f = edt_on(final_edt, 0u, 2, fpv, 3, NULL_GUID);
-  arts_add_dependence(latch, f, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, f, 0, DB_MODE_SCALAR);
   arts_add_dependence(b, f, 1, DB_MODE_RO);
   arts_add_dependence(c, f, 2, DB_MODE_RO);
   uint64_t gpv[4] = {(uint64_t)b, (uint64_t)c, (uint64_t)latch, paramv[1]};

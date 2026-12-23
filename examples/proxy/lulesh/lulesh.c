@@ -1308,17 +1308,17 @@ void init_tile_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(dt_guid);
 
   arts_edt_satisfy_slot(post_init, 3 + 6 * (uint32_t)tid + 0, cg,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   arts_edt_satisfy_slot(post_init, 3 + 6 * (uint32_t)tid + 1, pg,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   arts_edt_satisfy_slot(post_init, 3 + 6 * (uint32_t)tid + 2, es_guid,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   arts_edt_satisfy_slot(post_init, 3 + 6 * (uint32_t)tid + 3, gg,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   arts_edt_satisfy_slot(post_init, 3 + 6 * (uint32_t)tid + 4, fg,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   arts_edt_satisfy_slot(post_init, 3 + 6 * (uint32_t)tid + 5, dt_guid,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   if (tid == 0) {
     arts_edt_satisfy_slot(post_init, 1, cg, DB_MODE_RO);
     arts_edt_satisfy_slot(post_init, 2, es_guid, DB_MODE_RO);
@@ -1330,8 +1330,8 @@ void init_tile_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 /* ========================================================================= */
 /*  post_init_edt                                                            */
-/*  depv: [0]=init_done(NULL), [1]=const[0](RO), [2]=elem_state[0](RO),     */
-/*        [3+6t+k]=name of tile t's block k (NULL mode), k in const, pos_vel,*/
+/*  depv: [0]=init_done(value), [1]=const[0](RO), [2]=elem_state[0](RO),    */
+/*        [3+6t+k]=name of tile t's block k (a value), k in const, pos_vel,*/
 /*        elem_state, grad, force, dt_result                                 */
 /*  Records the block names, computes initial delta_time from tile 0 and     */
 /*  launches first iteration.                                                */
@@ -1389,23 +1389,23 @@ void post_init_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /*        dr (count=nt) aggregates all vd                                    */
 /*                                                                           */
 /*  Phase 1 forces_edt(t):                                                   */
-/*    depv: [0]=setup_done(NULL), [1]=const(RO), [2]=posvel(RO),             */
+/*    depv: [0]=setup_done(value), [1]=const(RO), [2]=posvel(RO),            */
 /*          [3]=force(RW)                                                    */
 /*                                                                           */
 /*  Phase 2 reduce_kin_edt(t):                                               */
-/*    depv: [0]=rr(NULL), [1]=force[t](RO), [2..2+na-1]=force[nbrs](RO),    */
+/*    depv: [0]=rr(value), [1]=force[t](RO), [2..2+na-1]=force[nbrs](RO),   */
 /*          [2+na]=const(RO), [3+na]=posvel(RW)                              */
 /*                                                                           */
 /*  Phase 3 elem_props_edt(t):                                               */
-/*    depv: [0]=er(NULL), [1]=const(RO), [2]=posvel(RO), [3]=grad(RW)       */
+/*    depv: [0]=er(value), [1]=const(RO), [2]=posvel(RO), [3]=grad(RW)      */
 /*                                                                           */
 /*  Phase 4 visc_eos_time_edt(t):                                            */
-/*    depv: [0]=vr(NULL), [1]=grad[t](RW), [2..2+nf-1]=grad[face_nbrs](RO), */
+/*    depv: [0]=vr(value), [1]=grad[t](RW), [2..2+nf-1]=grad[face_nbrs](RO), */
 /*          [2+nf]=const(RO), [3+nf]=estate(RW), [4+nf]=dt_result(RW),      */
 /*          [5+nf]=force(RW)                                                 */
 /*                                                                           */
 /*  Phase 5 reduce_dt_edt:                                                   */
-/*    depv: [0]=dr(NULL), [1..nt]=dt_result[0..nt-1](RO),                    */
+/*    depv: [0]=dr(value), [1..nt]=dt_result[0..nt-1](RO),                   */
 /*          [nt+1]=const[0](RO)                                              */
 /* ========================================================================= */
 
@@ -1444,23 +1444,23 @@ static void launch_iteration(int iter, double dt, double elapsed) {
   for (int t = 0; t < nt; t++) {
     int na = g_init.num_all_nbrs[t], nf = g_init.num_face_nbrs[t];
     /* fd[t] -> rr[t] (own forces done) */
-    arts_add_dependence(fd_guids[t], rr_guids[t], 0, DB_MODE_NULL);
+    arts_add_dependence(fd_guids[t], rr_guids[t], 0, DB_MODE_SCALAR);
     /* fd[nbr] -> rr[t] (neighbor forces done) */
     for (int n = 0; n < na; n++)
       arts_add_dependence(fd_guids[g_init.all_nbrs[t][n]], rr_guids[t], 0,
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
     /* rd[t] -> er[t] (own reduce done) */
-    arts_add_dependence(rd_guids[t], er_guids[t], 0, DB_MODE_NULL);
+    arts_add_dependence(rd_guids[t], er_guids[t], 0, DB_MODE_SCALAR);
     /* rd[face_nbr] -> er[t] */
     for (int n = 0; n < nf; n++)
       arts_add_dependence(rd_guids[g_init.face_nbrs[t][n]], er_guids[t], 0,
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
     /* ed[t] -> vr[t] (own elem done) */
-    arts_add_dependence(ed_guids[t], vr_guids[t], 0, DB_MODE_NULL);
+    arts_add_dependence(ed_guids[t], vr_guids[t], 0, DB_MODE_SCALAR);
     /* ed[face_nbr] -> vr[t] */
     for (int n = 0; n < nf; n++)
       arts_add_dependence(ed_guids[g_init.face_nbrs[t][n]], vr_guids[t], 0,
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
   }
 
   /* Step 3: Create setup_done + dr latch */
@@ -1470,7 +1470,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
 
   /* Step 4: Wire vd -> dr deps */
   for (int t = 0; t < nt; t++)
-    arts_add_dependence(vd_guids[t], dr, 0, DB_MODE_NULL);
+    arts_add_dependence(vd_guids[t], dr, 0, DB_MODE_SCALAR);
 
   /* Step 5: reduce_dt_edt is created after the phase EDTs, below. */
 
@@ -1483,7 +1483,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     uint64_t p[2] = {(uint64_t)t, (uint64_t)fd_guids[t]};
     arts_guid_t e =
         arts_edt_create(forces_edt, 2, p, 4, &(arts_edt_hint_t){.rank = o});
-    arts_add_dependence(setup_done, e, 0, DB_MODE_NULL);
+    arts_add_dependence(setup_done, e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.const_guids[t], e, 1, DB_MODE_RO);
     arts_add_dependence(g_init.pos_vel_guids[t], e, 2, DB_MODE_RO);
     arts_add_dependence(g_init.force_guids[t], e, 3, DB_MODE_RW);
@@ -1497,7 +1497,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     uint32_t depc2 = (uint32_t)(1 + 1 + na + 1 + 1);
     arts_guid_t e = arts_edt_create(reduce_kin_edt, 3, p, depc2,
                                     &(arts_edt_hint_t){.rank = o});
-    arts_add_dependence(rr_guids[t], e, 0, DB_MODE_NULL);
+    arts_add_dependence(rr_guids[t], e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.force_guids[t], e, 1, DB_MODE_RO);
     for (int n = 0; n < na; n++)
       arts_add_dependence(g_init.force_guids[g_init.all_nbrs[t][n]], e,
@@ -1514,7 +1514,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     uint64_t p[3] = {(uint64_t)t, dtb, (uint64_t)ed_guids[t]};
     arts_guid_t e =
         arts_edt_create(elem_props_edt, 3, p, 4, &(arts_edt_hint_t){.rank = o});
-    arts_add_dependence(er_guids[t], e, 0, DB_MODE_NULL);
+    arts_add_dependence(er_guids[t], e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.const_guids[t], e, 1, DB_MODE_RO);
     arts_add_dependence(g_init.pos_vel_guids[t], e, 2, DB_MODE_RO);
     arts_add_dependence(g_init.grad_guids[t], e, 3, DB_MODE_RW);
@@ -1528,7 +1528,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     uint32_t depc2 = (uint32_t)(1 + 1 + nf + 1 + 1 + 1 + 1);
     arts_guid_t e = arts_edt_create(visc_eos_time_edt, 2, p, depc2,
                                     &(arts_edt_hint_t){.rank = o});
-    arts_add_dependence(vr_guids[t], e, 0, DB_MODE_NULL);
+    arts_add_dependence(vr_guids[t], e, 0, DB_MODE_SCALAR);
     arts_add_dependence(g_init.grad_guids[t], e, 1, DB_MODE_RW);
     for (int n = 0; n < nf; n++)
       arts_add_dependence(g_init.grad_guids[g_init.face_nbrs[t][n]], e,
@@ -1551,7 +1551,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     uint32_t depc = (uint32_t)(1 + nt + 1);
     arts_guid_t e =
         arts_edt_create(reduce_dt_edt, 3, p, depc, &(arts_edt_hint_t){.rank = 0});
-    arts_add_dependence(dr, e, 0, DB_MODE_NULL);
+    arts_add_dependence(dr, e, 0, DB_MODE_SCALAR);
     for (int t = 0; t < nt; t++)
       arts_add_dependence(g_init.dt_result_guids[t], e, (uint32_t)(1 + t),
                           DB_MODE_RO);
@@ -1570,7 +1570,7 @@ static void launch_iteration(int iter, double dt, double elapsed) {
 /* ========================================================================= */
 /*  forces_edt                                                               */
 /*  paramv: [tid, done_guid]                                                 */
-/*  depv: [0]=setup_done(NULL), [1]=const(RO), [2]=posvel(RO),              */
+/*  depv: [0]=setup_done(value), [1]=const(RO), [2]=posvel(RO),             */
 /*        [3]=force(RW)                                                      */
 /* ========================================================================= */
 
@@ -1614,7 +1614,7 @@ void forces_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /* ========================================================================= */
 /*  reduce_kin_edt                                                           */
 /*  paramv: [tid, dt_bits, done_guid]                                        */
-/*  depv: [0]=rr(NULL), [1]=force[t](RO), [2..2+na-1]=force[nbrs](RO),     */
+/*  depv: [0]=rr(value), [1]=force[t](RO), [2..2+na-1]=force[nbrs](RO),    */
 /*        [2+na]=const(RO), [3+na]=posvel(RW)                               */
 /*  na = depc - 4 (inferred from depv layout)                                */
 /* ========================================================================= */
@@ -1782,7 +1782,7 @@ void reduce_kin_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /* ========================================================================= */
 /*  elem_props_edt                                                           */
 /*  paramv: [tid, dt_bits, done_guid]                                        */
-/*  depv: [0]=er(NULL), [1]=const(RO), [2]=posvel(RO), [3]=grad(RW)         */
+/*  depv: [0]=er(value), [1]=const(RO), [2]=posvel(RO), [3]=grad(RW)        */
 /* ========================================================================= */
 
 void elem_props_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -1849,7 +1849,7 @@ void elem_props_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /* ========================================================================= */
 /*  visc_eos_time_edt                                                        */
 /*  paramv: [tid, done_guid]                                                 */
-/*  depv: [0]=vr(NULL), [1]=grad[t](RW), [2..2+nf-1]=grad[face_nbrs](RO),  */
+/*  depv: [0]=vr(value), [1]=grad[t](RW), [2..2+nf-1]=grad[face_nbrs](RO), */
 /*        [2+nf]=const(RO), [3+nf]=estate(RW), [4+nf]=dt_result(RW),        */
 /*        [5+nf]=force(RW)                                                   */
 /*  nf = depc - 6 (inferred)                                                 */
@@ -1937,7 +1937,7 @@ void visc_eos_time_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /* ========================================================================= */
 /*  reduce_dt_edt                                                            */
 /*  paramv: [iter, dt_bits, elapsed_bits]                                    */
-/*  depv: [0]=dr(NULL), [1..nt]=dt_result[0..nt-1](RO),                     */
+/*  depv: [0]=dr(value), [1..nt]=dt_result[0..nt-1](RO),                    */
 /*        [nt+1]=const[0](RO)                                               */
 /*  nt = depc - 2                                                            */
 /* ========================================================================= */
@@ -2136,7 +2136,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t post_init =
       arts_edt_create(post_init_edt, 0, NULL, 3 + 6 * (uint32_t)nt,
                       &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(init_done, post_init, 0, DB_MODE_NULL);
+  arts_add_dependence(init_done, post_init, 0, DB_MODE_SCALAR);
 
   /* Create init_tile_edts with the neighbours in paramv */
   for (int t = 0; t < nt; t++) {

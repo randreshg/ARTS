@@ -47,7 +47,7 @@ static void writer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* Gated write: depv[0] = a NULL ordering dependence, depv[1] = the block,
+/* Gated write: depv[0] = an ordering notification, depv[1] = the block,
  * RW. */
 static void writer_gated_edt(uint32_t paramc, const uint64_t *paramv,
                              uint32_t depc, arts_edt_dep_t depv[]) {
@@ -68,7 +68,7 @@ static void writer_gated_edt(uint32_t paramc, const uint64_t *paramv,
   }
 }
 
-/* Gated read: depv[0] = a NULL ordering dependence, depv[1] = the block,
+/* Gated read: depv[0] = an ordering notification, depv[1] = the block,
  * RO. */
 static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
@@ -236,7 +236,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         reader_edt, 1, rpv, 2,
         &(arts_edt_hint_t){.rank = rk(nranks, nranks - 1u),
                            .completion_event = ev[1]});
-    arts_add_dependence(wdone, r, 0, DB_MODE_NULL);
+    arts_add_dependence(wdone, r, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, r, 1, DB_MODE_RO);
   }
   {
@@ -257,7 +257,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t r = arts_edt_create(
         reader_edt, 1, rpv, 2,
         &(arts_edt_hint_t){.rank = rk(nranks, 0u), .completion_event = ev[4]});
-    arts_add_dependence(wdone, r, 0, DB_MODE_NULL);
+    arts_add_dependence(wdone, r, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, r, 1, DB_MODE_RO);
   }
 
@@ -286,9 +286,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
           reader_edt, 1, rpv, 2,
           &(arts_edt_hint_t){.rank = rk(nranks, 0u),
                              .completion_event = rdone});
-      arts_add_dependence(wdone, r, 0, DB_MODE_NULL);
+      arts_add_dependence(wdone, r, 0, DB_MODE_SCALAR);
       arts_add_dependence(g, r, 1, DB_MODE_RO);
-      arts_add_dependence(rdone, tail, i, DB_MODE_NULL);
+      arts_add_dependence(rdone, tail, i, DB_MODE_SCALAR);
     }
   }
 
@@ -312,7 +312,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         reader_edt, 1, r1pv, 2,
         &(arts_edt_hint_t){.rank = rk(nranks, nranks - 1u),
                            .completion_event = r1done});
-    arts_add_dependence(w1done, r1, 0, DB_MODE_NULL);
+    arts_add_dependence(w1done, r1, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, r1, 1, DB_MODE_RO);
 
     arts_guid_t w2done = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
@@ -320,7 +320,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t w2 = arts_edt_create(
         writer_gated_edt, 1, w2pv, 2,
         &(arts_edt_hint_t){.rank = rk(nranks, 0u), .completion_event = w2done});
-    arts_add_dependence(r1done, w2, 0, DB_MODE_NULL);
+    arts_add_dependence(r1done, w2, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, w2, 1, DB_MODE_RW);
 
     ev[5] = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
@@ -328,14 +328,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t r2 = arts_edt_create(
         reader_edt, 1, r2pv, 2,
         &(arts_edt_hint_t){.rank = rk(nranks, 1u), .completion_event = ev[5]});
-    arts_add_dependence(w2done, r2, 0, DB_MODE_NULL);
+    arts_add_dependence(w2done, r2, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, r2, 1, DB_MODE_RO);
   }
 
   arts_guid_t tail = arts_edt_create(done_edt, 0, NULL, 6,
                                      &(arts_edt_hint_t){.rank = 0u});
   for (unsigned int i = 0; i < 6u; i++) {
-    arts_add_dependence(ev[i], tail, i, DB_MODE_NULL);
+    arts_add_dependence(ev[i], tail, i, DB_MODE_SCALAR);
   }
 }
 

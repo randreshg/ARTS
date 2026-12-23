@@ -116,7 +116,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t done = arts_event_create(&gh);
   arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL);
-  arts_add_dependence(done, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(done, shut, 0, DB_MODE_SCALAR);
   arts_edt_create(acquire_test, 0, NULL, nranks - 1,
                   &(arts_edt_hint_t){.guid = local_edt_guid,
                                      .group = done});

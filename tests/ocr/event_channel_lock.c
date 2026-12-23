@@ -47,7 +47,7 @@ static void set_holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   arts_guid_t channel = (arts_guid_t)paramv[S_CHANNEL];
-  if (depv[0].mode != DB_MODE_NULL || depv[0].guid == NULL_GUID) {
+  if (depv[0].mode != DB_MODE_SCALAR || depv[0].guid == NULL_GUID) {
     arts_printf("FAIL: event_channel_lock: a set was answered %lu mode %u\n",
                 (unsigned long)depv[0].guid, (unsigned)depv[0].mode);
     arts_test_fail();
@@ -57,7 +57,7 @@ static void set_holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (paramv[S_LEFT] > 1u) {
     uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], paramv[S_LEFT] - 1u};
     arts_event_add_dependence_to_edt(channel, take(set_holder, S_COUNT, pv), 0,
-                                     DB_MODE_NULL);
+                                     DB_MODE_SCALAR);
   }
 }
 
@@ -70,7 +70,7 @@ static void setter(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t channel = (arts_guid_t)paramv[S_CHANNEL];
   uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], SETS};
   arts_event_add_dependence_to_edt(channel, take(set_holder, S_COUNT, pv), 0,
-                                   DB_MODE_NULL);
+                                   DB_MODE_SCALAR);
 }
 
 /* The answer of a try.  paramv = {channel, takes left}. */
@@ -81,7 +81,7 @@ static void test_answer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t channel = (arts_guid_t)paramv[S_CHANNEL];
   uint64_t left = paramv[S_LEFT];
   if (depv[0].guid != NULL_GUID) {
-    if (depv[0].mode != DB_MODE_NULL) {
+    if (depv[0].mode != DB_MODE_SCALAR) {
       arts_printf("FAIL: event_channel_lock: a try took the token in mode "
                   "%u\n",
                   (unsigned)depv[0].mode);
@@ -94,7 +94,7 @@ static void test_answer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (left > 0u) {
     uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], left};
     arts_event_try_dependence_to_edt(channel, take(test_answer, S_COUNT, pv), 0,
-                                     DB_MODE_NULL);
+                                     DB_MODE_SCALAR);
   }
 }
 
@@ -107,7 +107,7 @@ static void tester(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t channel = (arts_guid_t)paramv[S_CHANNEL];
   uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], TAKES};
   arts_event_try_dependence_to_edt(channel, take(test_answer, S_COUNT, pv), 0,
-                                   DB_MODE_NULL);
+                                   DB_MODE_SCALAR);
 }
 
 /* The one try after the last token was taken.  paramv = {channel}. */
@@ -115,7 +115,7 @@ static void last_try(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                      arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
-  if (depv[0].guid != NULL_GUID || depv[0].mode != DB_MODE_NULL ||
+  if (depv[0].guid != NULL_GUID || depv[0].mode != DB_MODE_SCALAR ||
       depv[0].ptr != NULL) {
     arts_printf("FAIL: event_channel_lock: a second token: %lu mode %u\n",
                 (unsigned long)depv[0].guid, (unsigned)depv[0].mode);
@@ -133,7 +133,8 @@ static void final_take(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
-  if (depv[0].guid != (arts_guid_t)FINAL_WORD || depv[0].mode != DB_MODE_NULL) {
+  if (depv[0].guid != (arts_guid_t)FINAL_WORD ||
+      depv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: event_channel_lock: the token's word is %lu mode %u, "
                 "want %u\n",
                 (unsigned long)depv[0].guid, (unsigned)depv[0].mode,
@@ -144,7 +145,7 @@ static void final_take(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[1] = {paramv[S_CHANNEL]};
   arts_guid_t last = arts_edt_create(
       last_try, 1, pv, 1, &(arts_edt_hint_t){.rank = arts_get_current_rank()});
-  arts_event_try_dependence_to_edt(channel, last, 0, DB_MODE_NULL);
+  arts_event_try_dependence_to_edt(channel, last, 0, DB_MODE_SCALAR);
 }
 
 /* Runs once the group fired.  paramv = {channel}. */
@@ -157,7 +158,7 @@ static void finale(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t f =
       arts_edt_create(final_take, 1, paramv, 1,
                       &(arts_edt_hint_t){.rank = arts_get_current_rank()});
-  arts_event_add_dependence_to_edt(channel, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(channel, f, 0, DB_MODE_SCALAR);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -191,7 +192,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t f =
       arts_edt_create(finale, 1, pv, 1, &(arts_edt_hint_t){.rank = self});
-  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

@@ -101,7 +101,7 @@ travels as parameters or data blocks.
    }
    arts_guid_t cont = arts_edt_create(after_init, 0, NULL, 1,
                                       &(arts_edt_hint_t){.rank = 0});
-   arts_add_dependence(done, cont, 0, DB_MODE_NULL);
+   arts_add_dependence(done, cont, 0, DB_MODE_SCALAR);
    /* the opener's own count of the latch, released last */
    arts_event_satisfy_slot(done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 
@@ -137,7 +137,7 @@ and finds the block's name in its slot (see :ref:`names-shared-across-ranks`).
    /* any EDT: register a consumer on the event of some rank q; the
       consumer's slot 0 then holds the name of that rank's block */
    arts_event_add_dependence_to_edt(arts_guid_from_index(range, q), consumer,
-                                    0, DB_MODE_NULL);
+                                    0, DB_MODE_SCALAR);
 
 Configuration File
 ------------------

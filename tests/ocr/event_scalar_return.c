@@ -14,8 +14,8 @@ static void sum(uint32_t pc, const uint64_t *pv, uint32_t dc,
                 arts_edt_dep_t dv[]) {
   (void)pc;
   (void)dc;
-  if (dv[0].ptr != NULL || dv[1].ptr != NULL ||
-      dv[0].mode != DB_MODE_NULL || dv[1].mode != DB_MODE_NULL) {
+  if (dv[0].ptr != NULL || dv[1].ptr != NULL || dv[0].mode != DB_MODE_SCALAR ||
+      dv[1].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: scalar return acquired storage\n");
     arts_abort(1);
   }
@@ -37,8 +37,8 @@ static void branch(uint32_t pc, const uint64_t *pv, uint32_t dc,
   hint.rank = rank;
   hint.completion_event = pv[1];
   arts_guid_t continuation = arts_edt_create(sum, 2, inputs, 2, &hint);
-  arts_add_dependence(left, continuation, 0, DB_MODE_NULL);
-  arts_add_dependence(right, continuation, 1, DB_MODE_NULL);
+  arts_add_dependence(left, continuation, 0, DB_MODE_SCALAR);
+  arts_add_dependence(right, continuation, 1, DB_MODE_SCALAR);
   unsigned int next = (rank + 1) % arts_get_total_ranks();
   launch(pv[0] - 1, left, next);
   launch(pv[0] - 2, right, rank);
@@ -57,8 +57,7 @@ static void check(uint32_t pc, const uint64_t *pv, uint32_t dc,
                   arts_edt_dep_t dv[]) {
   (void)pc;
   (void)dc;
-  if (dv[0].guid != 144 || dv[0].ptr != NULL ||
-      dv[0].mode != DB_MODE_NULL) {
+  if (dv[0].guid != 144 || dv[0].ptr != NULL || dv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: recursive scalar return was %lu\n", dv[0].guid);
     arts_abort(1);
   }
@@ -76,7 +75,7 @@ void main_edt(uint32_t pc, const uint64_t *pv, uint32_t dc,
   arts_guid_t result = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
   uint64_t args[] = {result};
   arts_guid_t sink = arts_edt_create(check, 1, args, 1, NULL);
-  arts_add_dependence(result, sink, 0, DB_MODE_NULL);
+  arts_add_dependence(result, sink, 0, DB_MODE_SCALAR);
   launch(12, result, 0);
 }
 

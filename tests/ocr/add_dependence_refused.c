@@ -93,13 +93,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t source = guid_of(pair, (size_t)(dash - pair));
   arts_guid_t destination = guid_of(dash + 1, strlen(dash + 1));
   if (strcmp(entry, "polymorphic") == 0) {
-    arts_add_dependence(source, destination, 3, DB_MODE_NULL);
+    arts_add_dependence(source, destination, 3, DB_MODE_SCALAR);
   } else if (strcmp(entry, "to_edt") == 0) {
-    arts_event_add_dependence_to_edt(source, destination, 3, DB_MODE_NULL);
+    arts_event_add_dependence_to_edt(source, destination, 3, DB_MODE_SCALAR);
   } else if (strcmp(entry, "to_event") == 0) {
     arts_event_add_dependence_to_event(source, destination, 3);
   } else if (strcmp(entry, "try") == 0) {
-    arts_event_try_dependence_to_edt(source, destination, 3, DB_MODE_NULL);
+    arts_event_try_dependence_to_edt(source, destination, 3, DB_MODE_SCALAR);
   } else {
     arts_printf("FAIL: add_dependence_refused: '%s' is none of polymorphic, "
                 "to_edt, to_event, try\n",

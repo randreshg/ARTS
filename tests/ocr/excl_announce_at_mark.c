@@ -194,7 +194,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t r = arts_edt_create(reader_edt, S_COUNT, pv, 2,
                                     &(arts_edt_hint_t){.rank = there});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
-    arts_add_dependence(done, r, 1, DB_MODE_NULL);
+    arts_add_dependence(done, r, 1, DB_MODE_SCALAR);
     break;
   }
   }
@@ -226,7 +226,7 @@ static void open_round(uint64_t round) {
   uint64_t next = round + 1u;
   arts_guid_t n =
       arts_edt_create(round_edt, 1, &next, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

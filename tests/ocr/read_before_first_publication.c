@@ -201,7 +201,7 @@ static void after_creator_edt(uint32_t paramc, const uint64_t *paramv,
       writer_edt, P_HEAD, p, 2,
       &(arts_edt_hint_t){.rank = writer_rank, .completion_event = wdone});
   arts_add_dependence(b, w, 0, DB_MODE_RW);
-  arts_add_dependence(r2done, w, 1, DB_MODE_NULL);
+  arts_add_dependence(r2done, w, 1, DB_MODE_SCALAR);
 
   p[P_HEAD + 1] = paramv[P_HEAD + 1];
   p[P_HEAD + 2] = (uint64_t)r2done;
@@ -209,8 +209,8 @@ static void after_creator_edt(uint32_t paramc, const uint64_t *paramv,
   p[P_HEAD + 4] = paramv[P_HEAD + 2];
   arts_guid_t f = arts_edt_create(finish_edt, P_HEAD + 5u, p, 2,
                                   &(arts_edt_hint_t){.rank = HOME_RANK});
-  arts_add_dependence(wdone, f, 0, DB_MODE_NULL);
-  arts_add_dependence((arts_guid_t)paramv[P_HEAD + 2], f, 1, DB_MODE_NULL);
+  arts_add_dependence(wdone, f, 0, DB_MODE_SCALAR);
+  arts_add_dependence((arts_guid_t)paramv[P_HEAD + 2], f, 1, DB_MODE_SCALAR);
 }
 
 /* depv[0]: the block, RO.  paramv: head, block, notify event. */
@@ -261,7 +261,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   p[P_HEAD] = (uint64_t)notify;
   arts_guid_t n = arts_edt_create(notifier_edt, P_HEAD + 1u, p, 1,
                                   &(arts_edt_hint_t){.rank = CREATOR_RANK});
-  arts_add_dependence(notify, n, 0, DB_MODE_NULL);
+  arts_add_dependence(notify, n, 0, DB_MODE_SCALAR);
 
   /* The early reader's end: its hold is released there, and the block's
    * destroy follows it. */
@@ -271,7 +271,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   p[P_HEAD + 2] = (uint64_t)rdone;
   arts_guid_t k = arts_edt_create(after_creator_edt, P_HEAD + 3u, p, 1,
                                   &(arts_edt_hint_t){.rank = HOME_RANK});
-  arts_add_dependence((arts_guid_t)paramv[P_HEAD], k, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)paramv[P_HEAD], k, 0, DB_MODE_SCALAR);
 
   p[P_HEAD + 1] = (uint64_t)notify;
   arts_guid_t rd = arts_edt_create(

@@ -315,7 +315,7 @@ static void run_round(const uint64_t *paramv) {
   }
   arts_guid_t n = arts_edt_create(round_edt, 1 + N_DBS, next, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -355,7 +355,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t first = arts_edt_create(round_edt, 1 + N_DBS, pv, 1,
                                       &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)paramv[0], first, 0, DB_MODE_SCALAR);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

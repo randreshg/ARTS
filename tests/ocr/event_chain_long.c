@@ -98,7 +98,7 @@ static void build(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       if (m == LATE && k == 1u) {
         /* The trigger's registration is the one link left out. */
         arts_event_satisfy_slot(prev, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
-        arts_edt_satisfy_slot((arts_guid_t)paramv[3], 0, e, DB_MODE_NULL);
+        arts_edt_satisfy_slot((arts_guid_t)paramv[3], 0, e, DB_MODE_SCALAR);
       } else {
         for (uint32_t g = 0; g < rounds; g++) {
           arts_event_add_dependence_to_event(prev, e,
@@ -112,7 +112,7 @@ static void build(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     prev = e;
   }
   for (uint32_t g = 0; g < rounds; g++) {
-    arts_event_add_dependence_to_edt(prev, last, g, DB_MODE_NULL);
+    arts_event_add_dependence_to_edt(prev, last, g, DB_MODE_SCALAR);
   }
 }
 
@@ -144,7 +144,7 @@ static void build_wide(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     feeders = width;
   }
   arts_event_add_dependence_to_edt(before[0], (arts_guid_t)paramv[2], 0,
-                                   DB_MODE_NULL);
+                                   DB_MODE_SCALAR);
 }
 
 /* Rank 0, once the builder completed: paramv the mode and the head's GUID;
@@ -191,7 +191,7 @@ static void nest(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else {
     arts_guid_t innermost = arts_edt_create(nest, 2, next, 1, &h);
     arts_event_add_dependence_to_edt((arts_guid_t)next[1], innermost, 0,
-                                     DB_MODE_NULL);
+                                     DB_MODE_SCALAR);
   }
   arts_event_satisfy_slot(inner, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -218,7 +218,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (m == GROUP) {
     arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH(1);
     arts_guid_t outermost = arts_event_create(&lh);
-    arts_event_add_dependence_to_edt(outermost, last, 0, DB_MODE_NULL);
+    arts_event_add_dependence_to_edt(outermost, last, 0, DB_MODE_SCALAR);
     arts_event_hint_t openers = ARTS_EVENT_HINT_LATCH(LINKS);
     uint64_t first[2] = {0, (uint64_t)arts_event_create(&openers)};
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
@@ -233,10 +233,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t tv[2] = {m, head};
   arts_guid_t go = edt_on(trigger, 0, 2, tv, 2, NULL_GUID);
   if (m != LATE) {
-    arts_edt_satisfy_slot(go, 0, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(go, 0, NULL_GUID, DB_MODE_SCALAR);
   }
   arts_guid_t built = arts_event_create(NULL);
-  arts_event_add_dependence_to_edt(built, go, 1, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(built, go, 1, DB_MODE_SCALAR);
   uint64_t bv[4] = {m, head, (uint64_t)last, (uint64_t)go};
   (void)edt_on(m == WIDE ? build_wide : build, home, 4, bv, 0, built);
 }

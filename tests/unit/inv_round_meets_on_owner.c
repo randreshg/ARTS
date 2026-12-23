@@ -338,7 +338,7 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     atomic_store_explicit(&g_f_q, arts_current_edt->q, memory_order_release);
     atomic_store_explicit(&g_f_returned, 1, memory_order_release);
   }
-  arts_edt_satisfy_slot(succ, 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(succ, 1, NULL_GUID, DB_MODE_SCALAR);
 }
 
 /* The warm-up writer on rank 1: takes X's grant, so its release's round
@@ -449,17 +449,17 @@ static void round_create(uint64_t r, arts_guid_t prev_done) {
   arts_guid_t am = arts_edt_create(
       arm, 0, NULL, 1u,
       &(arts_edt_hint_t){.rank = 1, .group = group, .completion_event = armed});
-  arts_add_dependence(group, c1, 0, DB_MODE_NULL);
-  arts_add_dependence(c1_done, nx, 0, DB_MODE_NULL);
+  arts_add_dependence(group, c1, 0, DB_MODE_SCALAR);
+  arts_add_dependence(c1_done, nx, 0, DB_MODE_SCALAR);
   if (prev_done != NULL_GUID) {
-    arts_add_dependence(prev_done, nx, 1, DB_MODE_NULL);
+    arts_add_dependence(prev_done, nx, 1, DB_MODE_SCALAR);
   }
   arts_add_dependence(x, wu, 0, DB_MODE_RW);
-  arts_add_dependence(wu_done, am, 0, DB_MODE_NULL);
+  arts_add_dependence(wu_done, am, 0, DB_MODE_SCALAR);
   for (unsigned int k = 0; k < 2u; k++) {
     arts_add_dependence(x, succ[k], 0, DB_MODE_RO);
     arts_add_dependence(x, wr[k], 0, DB_MODE_RW);
-    arts_add_dependence(armed, wr[k], 1, DB_MODE_NULL);
+    arts_add_dependence(armed, wr[k], 1, DB_MODE_SCALAR);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

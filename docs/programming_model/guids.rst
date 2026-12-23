@@ -200,7 +200,7 @@ to the EDT that reserved it; ranks share a name only by passing it on:
   EDTs that each reserve "the same" range name different objects.
 
 A task that only destroys a block gets its name the same two ways without
-acquiring it: a ``DB_MODE_NULL`` dependence on event ``i``, or a direct
+acquiring it: a ``DB_MODE_SCALAR`` dependence on event ``i``, or a direct
 :c:func:`arts_edt_satisfy_slot` from a producer that knows the name.  It
 destroys the block after the block's last reader, and the event after the
 last dependence on it was served.

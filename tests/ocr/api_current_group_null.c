@@ -113,7 +113,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* (3) done_edt fires when the group fires (member + child done). */
   arts_edt_hint_t dh = ARTS_EDT_HINT_DEFAULTS;
   arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, &dh);
-  arts_add_dependence(g, done, 0, DB_MODE_NULL);
+  arts_add_dependence(g, done, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

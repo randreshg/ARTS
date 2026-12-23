@@ -185,7 +185,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t sh = ARTS_EDT_HINT_DEFAULTS;
   sh.rank = home;
   arts_guid_t s = arts_edt_create(shutdown_edt, 0, NULL, 1, &sh);
-  arts_add_dependence(done, s, 0, DB_MODE_NULL);
+  arts_add_dependence(done, s, 0, DB_MODE_SCALAR);
 
   arts_guid_t written = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   arts_edt_hint_t wh = ARTS_EDT_HINT_DEFAULTS;
@@ -199,7 +199,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   vh.rank = (home + 2u) % n;
   uint64_t vpv[1] = {(uint64_t)done};
   arts_guid_t v = arts_edt_create(ordered_reader_edt, 1, vpv, 2, &vh);
-  arts_add_dependence(written, v, 0, DB_MODE_NULL);
+  arts_add_dependence(written, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, v, 1, DB_MODE_RO);
 
   /* Issued with the writer, not after it: these reads race the ownership

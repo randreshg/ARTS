@@ -243,7 +243,7 @@ static void p_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t g =
         arts_edt_create(g_edt, 1, &rp, 1,
                         &(arts_edt_hint_t){.rank = arts_get_current_rank()});
-    arts_add_dependence(e, g, 0, DB_MODE_NULL);
+    arts_add_dependence(e, g, 0, DB_MODE_SCALAR);
     arts_guid_t t = arts_edt_create(
         t_edt, 1, &rp, 1,
         &(arts_edt_hint_t){.rank = readers, .completion_event = e});
@@ -307,7 +307,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t eparam[3] = {kind, hsel, rsel};
   arts_guid_t end =
       arts_edt_create(end_edt, 3, eparam, 2, &(arts_edt_hint_t){.rank = one});
-  arts_add_dependence(group, end, 0, DB_MODE_NULL);
+  arts_add_dependence(group, end, 0, DB_MODE_SCALAR);
 
   uint64_t pparam[4] = {kind, home, readers, (uint64_t)end};
   if (kind == 1u) {
@@ -332,7 +332,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t pe = arts_edt_create(
         p_edt, 4, pparam, 2, &(arts_edt_hint_t){.rank = 0u, .group = group});
     arts_add_dependence(d, pe, 0, DB_MODE_RW);
-    arts_add_dependence(m_done, pe, 1, DB_MODE_NULL);
+    arts_add_dependence(m_done, pe, 1, DB_MODE_SCALAR);
   }
 }
 

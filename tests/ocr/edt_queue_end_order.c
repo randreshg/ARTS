@@ -104,7 +104,7 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   fill((uint64_t *)depv[0].ptr, written, TAG_A);
   arts_db_release(a);
-  arts_edt_satisfy_slot(f, 1u, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(f, 1u, NULL_GUID, DB_MODE_SCALAR);
 
   fill((uint64_t *)depv[1].ptr, written, TAG_Z0);
   fill((uint64_t *)depv[2].ptr, written, TAG_Z1);
@@ -192,7 +192,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t gs =
       arts_edt_create(g_body, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(g, gs, 0, DB_MODE_NULL);
+  arts_add_dependence(g, gs, 0, DB_MODE_SCALAR);
 
   arts_guid_t f = arts_edt_create(f_body, 0, NULL, 2,
                                   &(arts_edt_hint_t){.rank = 0u, .group = g});

@@ -157,7 +157,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_add_dependence(group, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(group, shut, 0, DB_MODE_SCALAR);
 
   /* Step 1: create every DB with a NON-creator home and WRITE the pattern —
    * the write happens-before every satisfy below, so no legal snapshot may

@@ -76,7 +76,7 @@ static void consumer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy_slot(latch, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-/* verify_edt — bound to the storm-wide LATCH (slot 0, DB_MODE_NULL) + state
+/* verify_edt — bound to the storm-wide LATCH (slot 0, DB_MODE_SCALAR) + state
  * DB (slot 1, RO).  Runs strictly after the last consumer dropped the latch. */
 static void verify_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
@@ -161,7 +161,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* verify_edt fires when the whole storm drains the latch. */
   arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL);
-  arts_add_dependence(latch, v, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 
   /* main_edt terminates — no creator-hold remains on any iteration DB. */

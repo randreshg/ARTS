@@ -477,7 +477,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t opened = latch_here(1);
   uint64_t opv[1] = {(uint64_t)opened};
   arts_guid_t o = edt_on(opener, CREATOR, 1, opv, 1, NULL_GUID);
-  arts_add_dependence(go, o, 0, DB_MODE_NULL);
+  arts_add_dependence(go, o, 0, DB_MODE_SCALAR);
   uint64_t ppv[3] = {(uint64_t)g, (uint64_t)go, 0u};
   (void)edt_on(poll_parked, HOME, 3, ppv, 0, NULL_GUID);
 
@@ -492,7 +492,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t released = latch_here(1);
     arts_guid_t r = edt_on(reader, THIRD, 0, NULL, 2, NULL_GUID);
     arts_add_dependence(g, r, 0, DB_MODE_RO);
-    arts_add_dependence(released, r, 1, DB_MODE_NULL);
+    arts_add_dependence(released, r, 1, DB_MODE_SCALAR);
     arts_db_release(g);
     arts_event_satisfy(released, NULL_GUID);
     break;
@@ -502,7 +502,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t w = edt_on(writer, THIRD, 0, NULL, 1, wrote);
     arts_guid_t r = edt_on(reader, FOURTH, 0, NULL, 2, NULL_GUID);
     arts_add_dependence(g, r, 0, DB_MODE_RO);
-    arts_add_dependence(wrote, r, 1, DB_MODE_NULL);
+    arts_add_dependence(wrote, r, 1, DB_MODE_SCALAR);
     arts_add_dependence(g, w, 0, DB_MODE_RW);
     break;
   }
@@ -510,8 +510,8 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     write_pattern((uint64_t *)p);
     arts_guid_t r = edt_on(reader, HOME, 0, NULL, 3, NULL_GUID);
     arts_add_dependence(g, r, 0, DB_MODE_RO);
-    arts_add_dependence(done, r, 1, DB_MODE_NULL);
-    arts_add_dependence(opened, r, 2, DB_MODE_NULL);
+    arts_add_dependence(done, r, 1, DB_MODE_SCALAR);
+    arts_add_dependence(opened, r, 2, DB_MODE_SCALAR);
     arts_db_release(g);
     break;
   }
@@ -575,7 +575,7 @@ static void after_group(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int n = arts_get_total_ranks();
   arts_guid_t all = latch_here((int32_t)n);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(all, f, 0, DB_MODE_NULL);
+  arts_add_dependence(all, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     (void)edt_on(tally, r, 0, NULL, 0, all);
   }
@@ -621,7 +621,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   ch.completion_event = done;
   (void)arts_edt_create(creator, 1, cpv, 0, &ch);
   arts_guid_t a = edt_on(after_group, HOME, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(group, a, 0, DB_MODE_NULL);
+  arts_add_dependence(group, a, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

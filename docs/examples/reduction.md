@@ -44,7 +44,7 @@ to each of them as a parameter, so a `node_setup` on any rank names it; a
 satisfy that reaches rank 0 before the reduction is created there is held
 until it is. Rank `r`'s block reaches the reduction's slot `r` read-only,
 after its creator's release. The total reaches `shut_down`'s one slot as the
-64-bit value of a `DB_MODE_NULL` satisfaction, which `shut_down` reads back
+64-bit value of a `DB_MODE_SCALAR` satisfaction, which `shut_down` reads back
 from `depv[0].guid`. No event is involved.
 
 ## Flow

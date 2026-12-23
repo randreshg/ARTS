@@ -213,18 +213,18 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t write_done = latch_on(arts_get_current_rank(), 1);
   arts_guid_t w = edt_on(writer, (iter + 1u) % n, 1, pv0, 2, write_done);
   arts_add_dependence(g, w, 0, DB_MODE_RW);
-  arts_add_dependence(first_done, w, 1, DB_MODE_NULL);
+  arts_add_dependence(first_done, w, 1, DB_MODE_SCALAR);
   arts_guid_t second_done = latch_on(arts_get_current_rank(), (int32_t)n);
   for (unsigned int r = 0; r < n; r++) {
     arts_guid_t rd = edt_on(reader, r, 2, pv1, 2, second_done);
     arts_add_dependence(g, rd, 0, DB_MODE_RO);
-    arts_add_dependence(write_done, rd, 1, DB_MODE_NULL);
+    arts_add_dependence(write_done, rd, 1, DB_MODE_SCALAR);
   }
   uint64_t dpv[4] = {iter, (uint64_t)g, (uint64_t)lanes_done, total};
   arts_guid_t d = edt_on(destroyer, arts_get_current_rank(), 4, dpv, 2,
                          NULL_GUID);
-  arts_add_dependence(second_done, d, 0, DB_MODE_NULL);
-  arts_add_dependence((arts_guid_t)paramv[3], d, 1, DB_MODE_NULL);
+  arts_add_dependence(second_done, d, 0, DB_MODE_SCALAR);
+  arts_add_dependence((arts_guid_t)paramv[3], d, 1, DB_MODE_SCALAR);
 }
 
 static void start_iteration(unsigned int iter, unsigned int total,
@@ -375,7 +375,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int lanes = LANES < g_iterations ? LANES : g_iterations;
   arts_guid_t lanes_done = latch_on(0u, (int32_t)lanes);
   arts_guid_t after = edt_on(after_lanes, 0u, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(lanes_done, after, 0, DB_MODE_NULL);
+  arts_add_dependence(lanes_done, after, 0, DB_MODE_SCALAR);
   uint64_t pv[1] = {(uint64_t)lanes_done};
   (void)edt_on(baseline, 0u, 1, pv, 0, NULL_GUID);
 }

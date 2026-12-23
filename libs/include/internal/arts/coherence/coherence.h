@@ -431,8 +431,8 @@ void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot);
  * waits for nothing an EDT that is itself waiting for an acquire can hold
  * back: messages in flight, and answers a home or a holder gives without
  * waiting for such an EDT.
- * DB_MODE_NULL acquires nothing and is never serialized.  Defined in each
- * arm's own read-source TU. */
+ * DB_MODE_SCALAR and DB_MODE_NULL acquire nothing and are never serialized.
+ * Defined in each arm's own read-source TU. */
 bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
 
 /*--- Release path --------------------------------------------------------

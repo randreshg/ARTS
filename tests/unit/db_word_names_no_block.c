@@ -206,7 +206,7 @@ static void expect_parked(arts_guid_t word, ooo_kind_t kind,
   (void)arts_edt_create(watch_parked, 4, pv, 0, &wh);
   uint64_t fpv[1] = {(uint64_t)shape};
   arts_guid_t f = arts_edt_create(finish, 1, fpv, 1, &h);
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 #else
   (void)word;

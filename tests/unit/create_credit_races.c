@@ -348,7 +348,7 @@ static void write_then_read(arts_guid_t g, uint64_t landed) {
   arts_add_dependence(g, w, 0, DB_MODE_RW);
   arts_guid_t r = edt_on(reader, HOME, 0, NULL, 2, NULL_GUID);
   arts_add_dependence(g, r, 0, DB_MODE_RO);
-  arts_add_dependence(wdone, r, 1, DB_MODE_NULL);
+  arts_add_dependence(wdone, r, 1, DB_MODE_SCALAR);
 }
 
 /* --- first ------------------------------------------------------------ */
@@ -790,7 +790,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t group = arts_event_create(&gh);
   arts_guid_t f = edt_on(finish, HOME, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   start(group);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -807,15 +807,15 @@ static void start(arts_guid_t group) {
     arts_guid_t go = event_on(HOME);
     uint64_t opv[1] = {0u};
     arts_guid_t op = edt_in(refill_open, HOME, 1, opv, 1, NULL_GUID, group);
-    arts_add_dependence(go, op, 0, DB_MODE_NULL);
+    arts_add_dependence(go, op, 0, DB_MODE_SCALAR);
     (void)edt_in(creator, CREATOR, 1, cpv, 0, cdone, group);
     uint64_t wpv[1] = {(uint64_t)go};
     arts_guid_t w = edt_in(refill_writer, CREATOR, 1, wpv, 2, done, group);
     arts_add_dependence(named, w, 0, DB_MODE_RW);
-    arts_add_dependence(cdone, w, 1, DB_MODE_NULL);
+    arts_add_dependence(cdone, w, 1, DB_MODE_SCALAR);
     arts_guid_t r = edt_in(reader, HOME, 0, NULL, 2, NULL_GUID, group);
     arts_add_dependence(named, r, 0, DB_MODE_RO);
-    arts_add_dependence(done, r, 1, DB_MODE_NULL);
+    arts_add_dependence(done, r, 1, DB_MODE_SCALAR);
     return;
   }
 #if LAND_CELL
@@ -823,20 +823,20 @@ static void start(arts_guid_t group) {
     arts_guid_t go = event_on(HOME);
     uint64_t opv[1] = {0u};
     arts_guid_t op = edt_in(land_open, HOME, 1, opv, 1, NULL_GUID, group);
-    arts_add_dependence(go, op, 0, DB_MODE_NULL);
+    arts_add_dependence(go, op, 0, DB_MODE_SCALAR);
     uint64_t wpv[2] = {(uint64_t)go, 0u};
     (void)edt_in(land_watch, CREATOR, 2, wpv, 0, NULL_GUID, group);
     arts_guid_t c = edt_in(land_check, CREATOR, 0, NULL, 2, NULL_GUID, group);
-    arts_add_dependence(named, c, 0, DB_MODE_NULL);
-    arts_add_dependence(done, c, 1, DB_MODE_NULL);
+    arts_add_dependence(named, c, 0, DB_MODE_SCALAR);
+    arts_add_dependence(done, c, 1, DB_MODE_SCALAR);
     (void)edt_in(creator, CREATOR, 1, cpv, 0, done, group);
     return;
   }
 #endif
   uint64_t hpv[2] = {0u, 0u};
   arts_guid_t hw = edt_in(home_wait, HOME, 2, hpv, 2, NULL_GUID, group);
-  arts_add_dependence(named, hw, 0, DB_MODE_NULL);
-  arts_add_dependence(done, hw, 1, DB_MODE_NULL);
+  arts_add_dependence(named, hw, 0, DB_MODE_SCALAR);
+  arts_add_dependence(done, hw, 1, DB_MODE_SCALAR);
   (void)edt_in(creator, CREATOR, 1, cpv, 0, done, group);
 }
 

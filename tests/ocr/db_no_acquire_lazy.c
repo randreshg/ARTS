@@ -106,7 +106,7 @@ void first_read_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t vh = ARTS_EDT_HINT_DEFAULTS;
   vh.rank = home;
   arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, &vh);
-  arts_add_dependence(written, v, 0, DB_MODE_NULL);
+  arts_add_dependence(written, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, v, 1, DB_MODE_RO);
 }
 

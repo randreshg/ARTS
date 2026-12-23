@@ -9,7 +9,7 @@
  * receive what it was satisfied with.  The cases are the product of:
  *   - the source's home: the calling rank, or another rank, where the
  *     registration crosses the fabric (one rank runs the first half alone);
- *   - the dependent: an EDT in each access mode (NULL carrying an opaque
+ *   - the dependent: an EDT in each access mode (SCALAR carrying an opaque
  *     value, RW and RO carrying NULL_GUID, which keeps the mode and names no
  *     block), or an event that relays the value to an EDT;
  *   - when the registration is made:
@@ -68,7 +68,7 @@ static arts_guid_t case_data(unsigned int id, enum shape s) {
 static arts_db_access_mode_t case_mode(enum shape s) {
   return s == TO_EDT_RW   ? DB_MODE_RW
          : s == TO_EDT_RO ? DB_MODE_RO
-                          : DB_MODE_NULL;
+                          : DB_MODE_SCALAR;
 }
 
 /* The registration under test. */
@@ -88,7 +88,7 @@ static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   unsigned int id = (unsigned int)paramv[C_CASE];
-  if (depv[0].guid != MARK(id) || depv[0].mode != DB_MODE_NULL ||
+  if (depv[0].guid != MARK(id) || depv[0].mode != DB_MODE_SCALAR ||
       depv[1].guid != (arts_guid_t)paramv[C_DATA] || depv[1].ptr != NULL ||
       (uint64_t)depv[1].mode != paramv[C_MODE]) {
     arts_printf("FAIL: event_typed_dependence case %u: slot 0 holds %lu mode "
@@ -110,7 +110,7 @@ static void late_binder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   if (depv[0].guid != (arts_guid_t)paramv[B_DATA] ||
-      depv[0].mode != DB_MODE_NULL) {
+      depv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: event_typed_dependence case %u: the binder holds %lu "
                 "mode %u, want %lu\n",
                 (unsigned)paramv[B_CASE], (unsigned long)depv[0].guid,
@@ -145,13 +145,13 @@ static void run_case(unsigned int id, unsigned int home, enum timing t,
   arts_guid_t sink =
       arts_edt_create(checker, C_COUNT, cv, 2,
                       &(arts_edt_hint_t){.rank = ranks - 1u, .group = group});
-  arts_edt_satisfy_slot(sink, 0, MARK(id), DB_MODE_NULL);
+  arts_edt_satisfy_slot(sink, 0, MARK(id), DB_MODE_SCALAR);
   arts_guid_t dependent = sink;
   if (s == TO_EVENT) {
     arts_event_hint_t rh = ARTS_EVENT_HINT_DEFAULTS;
     rh.rank = (home + 1u) % ranks;
     dependent = arts_event_create(&rh);
-    arts_event_add_dependence_to_edt(dependent, sink, 1, DB_MODE_NULL);
+    arts_event_add_dependence_to_edt(dependent, sink, 1, DB_MODE_SCALAR);
     events[(*event_count)++] = (uint64_t)dependent;
   }
 
@@ -187,7 +187,7 @@ static void run_case(unsigned int id, unsigned int home, enum timing t,
     arts_guid_t binder = arts_edt_create(
         late_binder, B_COUNT, bv, 1,
         &(arts_edt_hint_t){.rank = arts_get_current_rank(), .group = group});
-    arts_event_add_dependence_to_edt(source, binder, 0, DB_MODE_NULL);
+    arts_event_add_dependence_to_edt(source, binder, 0, DB_MODE_SCALAR);
     arts_event_satisfy(source, data);
     break;
   }
@@ -223,7 +223,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t f = arts_edt_create(finale, event_count, events, 1,
                                   &(arts_edt_hint_t){.rank = self});
-  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

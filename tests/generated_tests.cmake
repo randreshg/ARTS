@@ -2530,7 +2530,7 @@ add_arts_test(edt_size_offsets)
 register_pure_unit_test(edt_size_offsets TIMEOUT 30)
 set_tests_properties(edt_size_offsets PROPERTIES PASS_REGULAR_EXPRESSION "PASS edt_size_offsets")
 
-# DB_MODE_NULL raw-uint64 dep delivered to depv[slot].
+# DB_MODE_SCALAR raw-uint64 dep delivered to depv[slot].
 add_arts_test(edt_value)
 register_single_node_test(edt_value TIMEOUT 30)
 set_tests_properties(edt_value PROPERTIES

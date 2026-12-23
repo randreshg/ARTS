@@ -78,7 +78,8 @@ void remote_task(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   arts_guid_t collector = (arts_guid_t)paramv[0];
   unsigned int my_rank = arts_get_current_rank();
-  arts_edt_satisfy_slot(collector, 0, (arts_guid_t)((uint64_t)my_rank), DB_MODE_NULL);
+  arts_edt_satisfy_slot(collector, 0, (arts_guid_t)((uint64_t)my_rank),
+                        DB_MODE_SCALAR);
 }
 
 /// depv[0] = the remote task's rank, depv[1] = the verdict block.
@@ -113,7 +114,8 @@ void all_nodes_task(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t collector = (arts_guid_t)paramv[0];
   uint32_t slot = (uint32_t)paramv[1];
   unsigned int my_rank = arts_get_current_rank();
-  arts_edt_satisfy_slot(collector, slot, (arts_guid_t)((uint64_t)my_rank), DB_MODE_NULL);
+  arts_edt_satisfy_slot(collector, slot, (arts_guid_t)((uint64_t)my_rank),
+                        DB_MODE_SCALAR);
 }
 
 /// Slot i < depc - 1 was given to a task placed on rank i / TASKS_PER_NODE;
@@ -150,7 +152,7 @@ void chain_hop(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   arts_guid_t next = (arts_guid_t)paramv[0];
   uint64_t value = (uint64_t)depv[0].guid;
-  arts_edt_satisfy_slot(next, 0, (arts_guid_t)(value + 10), DB_MODE_NULL);
+  arts_edt_satisfy_slot(next, 0, (arts_guid_t)(value + 10), DB_MODE_SCALAR);
 }
 
 /// Final hop: assert accumulated value.  depv[1] = the verdict block.
@@ -245,7 +247,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_add_dependence(group, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(group, shut, 0, DB_MODE_SCALAR);
   arts_add_dependence(verdicts, shut, 1, DB_MODE_RO);
 
   // Test 1: Create EDT on remote node 1, have it signal back.
@@ -294,7 +296,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t a =
         arts_edt_create(chain_hop, 1, &b_param, 1,
                         &(arts_edt_hint_t){.rank = 0, .group = group});
-    arts_edt_satisfy_slot(a, 0, (arts_guid_t)(100), DB_MODE_NULL);
+    arts_edt_satisfy_slot(a, 0, (arts_guid_t)(100), DB_MODE_SCALAR);
   }
 
   // Test 4: Paramv delivery to remote node.

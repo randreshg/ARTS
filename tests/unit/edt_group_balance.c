@@ -118,7 +118,7 @@ static void after_members(uint32_t pc, const uint64_t *pv, uint32_t dc,
   }
   arts_guid_t f =
       arts_edt_create(finale, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(verify_group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(verify_group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(verify_group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -173,7 +173,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t a = arts_edt_create(after_members, MEMBERS, bv, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, a, 0, DB_MODE_NULL);
+  arts_add_dependence(group, a, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

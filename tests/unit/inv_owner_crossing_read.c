@@ -511,7 +511,7 @@ static void observer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     bad(r, "the observer's step never fired");
   }
   arts_guid_t next = (arts_guid_t)(phase == 1u ? paramv[3] : paramv[2]);
-  arts_edt_satisfy_slot(next, 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(next, 1, NULL_GUID, DB_MODE_SCALAR);
   if (phase == 0u && g_shape == SHAPE_STALE) {
     uint64_t p[5] = {r, 1u, paramv[2], paramv[3],
                      (uint64_t)(now_ms() + 4L * g_hold_ms)};
@@ -533,7 +533,7 @@ static void observer_start(uint32_t paramc, const uint64_t *paramv,
   uint64_t p[5] = {paramv[0], 0u, paramv[1], paramv[2],
                    (uint64_t)(now_ms() + 4L * g_hold_ms)};
   arts_edt_create(observer, 5, p, 0u, &(arts_edt_hint_t){.rank = 1});
-  arts_edt_satisfy_slot((arts_guid_t)paramv[3], 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[3], 1, NULL_GUID, DB_MODE_SCALAR);
 }
 
 /* Rank 0's destroyer, after the reader's and rank 0's writer's completions:
@@ -602,8 +602,8 @@ static void round_create(uint64_t r, arts_guid_t prev_done) {
     uint64_t xp = (uint64_t)x;
     arts_guid_t dx = arts_edt_create(
         destroyer, 1, &xp, 2u, &(arts_edt_hint_t){.rank = 0, .group = group});
-    arts_add_dependence(r0_done, dx, 0, DB_MODE_NULL);
-    arts_add_dependence(w0_done, dx, 1, DB_MODE_NULL);
+    arts_add_dependence(r0_done, dx, 0, DB_MODE_SCALAR);
+    arts_add_dependence(w0_done, dx, 1, DB_MODE_SCALAR);
   }
   arts_guid_t w2 = NULL_GUID;
   if (g_shape == SHAPE_STALE) {
@@ -614,14 +614,14 @@ static void round_create(uint64_t r, arts_guid_t prev_done) {
   arts_guid_t o1 = arts_edt_create(
       observer_start, 4, op, 1u,
       &(arts_edt_hint_t){.rank = 1, .group = group});
-  arts_add_dependence(group, c1, 0, DB_MODE_NULL);
-  arts_add_dependence(c1_done, c0, 0, DB_MODE_NULL);
+  arts_add_dependence(group, c1, 0, DB_MODE_SCALAR);
+  arts_add_dependence(c1_done, c0, 0, DB_MODE_SCALAR);
   if (prev_done != NULL_GUID) {
-    arts_add_dependence(prev_done, c0, 1, DB_MODE_NULL);
+    arts_add_dependence(prev_done, c0, 1, DB_MODE_SCALAR);
   }
   arts_add_dependence(x, r0, 0, DB_MODE_RO);
-  arts_add_dependence(w1_done, o1, 0, DB_MODE_NULL);
-  arts_add_dependence(r0_done, wa, 0, DB_MODE_NULL);
+  arts_add_dependence(w1_done, o1, 0, DB_MODE_SCALAR);
+  arts_add_dependence(r0_done, wa, 0, DB_MODE_SCALAR);
   arts_add_dependence(x, w0, 0, DB_MODE_RW);
   if (g_shape == SHAPE_STALE) {
     arts_add_dependence(x, w2, 0, DB_MODE_RW);

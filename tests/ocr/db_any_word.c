@@ -35,7 +35,7 @@
  *                      and the write read back by start on another rank;
  *              carry   an event's data, an EDT's result, a satisfy and a
  *                      dependence on a value, each an interior word of the
- *                      block in a DB_MODE_NULL slot: delivered as given, with
+ *                      block in a DB_MODE_SCALAR slot: delivered as given, with
  *                      no pointer;
  *              holder  arts_db_destroy by an interior word from an EDT whose
  *                      slot holds the block by another word;
@@ -237,7 +237,7 @@ static arts_guid_t stage(arts_edt_t f, unsigned rank, const uint64_t *pv,
   uint64_t kp[3] = {idx, step, (uint64_t)g};
   arts_guid_t k = arts_edt_create(k_edt, 3, kp, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(e, k, 0, DB_MODE_NULL);
+  arts_add_dependence(e, k, 0, DB_MODE_SCALAR);
   return arts_edt_create(f, NPV, pv, depc,
                          &(arts_edt_hint_t){.rank = rank,
                                             .completion_event = e});
@@ -383,7 +383,7 @@ static void two_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
 }
 
 /* pv[1]: the block.  depv: the event's data, the completion's result, a
- * satisfy and a dependence on a value, all DB_MODE_NULL. */
+ * satisfy and a dependence on a value, all DB_MODE_SCALAR. */
 static void carry_y_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -393,7 +393,7 @@ static void carry_y_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
                                      "dependence"};
   const arts_guid_t want[4] = {g + 3, g + 6, g + 37, g + 64};
   for (unsigned i = 0; i < 4u; i++) {
-    if (depv[i].guid != want[i] || depv[i].mode != DB_MODE_NULL ||
+    if (depv[i].guid != want[i] || depv[i].mode != DB_MODE_SCALAR ||
         depv[i].ptr != NULL) {
       FAIL("%s of word %lld arrived as word %lld mode %d pointer %p", via[i],
            (long long)want[i], (long long)depv[i].guid, (int)depv[i].mode,
@@ -467,7 +467,7 @@ static void spawn_far_and_wait(unsigned kind, arts_guid_t g, unsigned q,
   arts_guid_t fl = arts_edt_create(
       flag_edt, 0, NULL, 1,
       &(arts_edt_hint_t){.rank = arts_get_current_rank()});
-  arts_add_dependence(e, fl, 0, DB_MODE_NULL);
+  arts_add_dependence(e, fl, 0, DB_MODE_SCALAR);
   uint64_t pv[NPV] = {kind, (uint64_t)g, 0, 0, 0, 0, 0, 0};
   int rw = kind == K_DEP_REL || kind == K_CRE_REL;
   arts_guid_t t = arts_edt_create(
@@ -663,10 +663,10 @@ static void launch(uint64_t idx, uint64_t step, arts_guid_t g) {
       zh.auto_destroy = true;
       arts_guid_t ez = arts_event_create(&zh);
       arts_guid_t y = stage(carry_y_edt, c->r, pv, 4, idx, 1, g);
-      arts_add_dependence(e, y, 0, DB_MODE_NULL);
-      arts_add_dependence(ez, y, 1, DB_MODE_NULL);
-      arts_edt_satisfy_slot(y, 2, g + 37, DB_MODE_NULL);
-      arts_add_dependence(g + 64, y, 3, DB_MODE_NULL);
+      arts_add_dependence(e, y, 0, DB_MODE_SCALAR);
+      arts_add_dependence(ez, y, 1, DB_MODE_SCALAR);
+      arts_edt_satisfy_slot(y, 2, g + 37, DB_MODE_SCALAR);
+      arts_add_dependence(g + 64, y, 3, DB_MODE_SCALAR);
       arts_edt_create(carry_z_edt, NPV, pv, 0,
                       &(arts_edt_hint_t){.rank = c->q, .completion_event = ez});
       arts_event_satisfy(e, g + 3);

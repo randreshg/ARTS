@@ -226,7 +226,7 @@ struct ARTS_PACKED arts_msg_add_dependence_packet_s {
 
 /* A try of the channel `channel` for `edt`'s `slot`: the channel's home answers
  * it with the oldest unmatched satisfy in `mode`, or NULL_GUID in
- * DB_MODE_NULL. */
+ * DB_MODE_SCALAR. */
 struct ARTS_PACKED arts_msg_event_try_dependence_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t channel;

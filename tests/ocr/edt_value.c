@@ -6,7 +6,7 @@ static void check(uint32_t pc, const uint64_t *pv, uint32_t dc,
     arts_abort(1);
   for (uint32_t i = 0; i < dc; ++i) {
     if ((uint64_t)dv[i].guid != pv[i] || dv[i].ptr != NULL ||
-        dv[i].mode != DB_MODE_NULL) {
+        dv[i].mode != DB_MODE_SCALAR) {
       arts_printf("FAIL edt_value: slot %u changed value, mode, or pointer\n", i);
       arts_abort(1);
     }
@@ -27,7 +27,7 @@ void main_edt(uint32_t pc, const uint64_t *pv, uint32_t dc,
   const uint32_t count = sizeof(values) / sizeof(values[0]);
   arts_guid_t sink = arts_edt_create(check, count, values, count, NULL);
   for (uint32_t i = 0; i < count; ++i)
-    arts_edt_satisfy_slot(sink, i, values[i], DB_MODE_NULL);
+    arts_edt_satisfy_slot(sink, i, values[i], DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv) != 0; }

@@ -73,7 +73,7 @@ void join_nqueens(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint32_t i = 0; i < depc; i++) {
     sum += (uint64_t)depv[i].guid;
   }
-  arts_edt_satisfy_slot(return_guid, slot, (arts_guid_t)sum, DB_MODE_NULL);
+  arts_edt_satisfy_slot(return_guid, slot, (arts_guid_t)sum, DB_MODE_SCALAR);
 }
 
 void fork_nqueens(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -86,13 +86,13 @@ void fork_nqueens(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   if (current_data->row == current_data->n) {
     arts_db_destroy(depv[0].guid);
-    arts_edt_satisfy_slot(return_guid, slot, 1, DB_MODE_NULL);
+    arts_edt_satisfy_slot(return_guid, slot, 1, DB_MODE_SCALAR);
     return;
   }
 
   if (current_data->row < 0 || current_data->row >= N_MAX) {
     arts_db_destroy(depv[0].guid);
-    arts_edt_satisfy_slot(return_guid, slot, 0, DB_MODE_NULL);
+    arts_edt_satisfy_slot(return_guid, slot, 0, DB_MODE_SCALAR);
     return;
   }
 
@@ -106,7 +106,7 @@ void fork_nqueens(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   if (count == 0) {
     arts_db_destroy(depv[0].guid);
-    arts_edt_satisfy_slot(return_guid, slot, 0, DB_MODE_NULL);
+    arts_edt_satisfy_slot(return_guid, slot, 0, DB_MODE_SCALAR);
     return;
   }
 

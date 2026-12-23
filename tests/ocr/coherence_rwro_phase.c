@@ -41,7 +41,7 @@
 #define N_CHAIN_WRITERS 12 /* > nranks, so the block migrates several times */
 
 /* Writer: DB (RW) is the LAST dep slot (slot 0 for phase 0, slot 1 otherwise —
- * the earlier slot is the prior phase's group, NULL/control).  Increment
+ * the earlier slot is the prior phase's group, a notification).  Increment
  * is HB-ordered after the prior phase, so a plain ++ is correct. */
 static void writer_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
@@ -66,7 +66,7 @@ static void chain_writer_edt(uint32_t paramc, const uint64_t *paramv,
   }
 }
 
-/* Reader: depv[0] = writer's completion_event (NULL/control), depv[1] = counter
+/* Reader: depv[0] = writer's completion_event (notification), depv[1] = counter
  * DB (RO).  Must observe exactly the post-write value paramv[0] (= phase+1). */
 static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
@@ -159,7 +159,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         writer_edt, 0, NULL, wdepc,
         &(arts_edt_hint_t){.rank = wr, .completion_event = ew[k]});
     if (k > 0u) {
-      arts_add_dependence(lk[k - 1u], w, 0, DB_MODE_NULL);
+      arts_add_dependence(lk[k - 1u], w, 0, DB_MODE_SCALAR);
       arts_add_dependence(counter, w, 1, DB_MODE_RW);
     } else {
       arts_add_dependence(counter, w, 0, DB_MODE_RW);
@@ -171,7 +171,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       unsigned int rr = (nranks > 1u) ? ((k + m + 1u) % nranks) : 0u;
       arts_guid_t rd = arts_edt_create(
           reader_edt, 1, rp, 2, &(arts_edt_hint_t){.rank = rr, .group = lk[k]});
-      arts_add_dependence(ew[k], rd, 0, DB_MODE_NULL);
+      arts_add_dependence(ew[k], rd, 0, DB_MODE_SCALAR);
       arts_add_dependence(counter, rd, 1, DB_MODE_RO);
     }
   }
@@ -200,15 +200,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         &(arts_edt_hint_t){.rank = r, .completion_event = oe[i]});
     arts_add_dependence(chain, w, 0, DB_MODE_RW);
     if (i > 0u) {
-      arts_add_dependence(oe[i - 1u], w, 1, DB_MODE_NULL);
+      arts_add_dependence(oe[i - 1u], w, 1, DB_MODE_SCALAR);
     }
   }
 
   arts_guid_t v =
       arts_edt_create(verify_edt, 0, NULL, 4, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(lk[N_PHASES - 1], v, 0, DB_MODE_NULL);
+  arts_add_dependence(lk[N_PHASES - 1], v, 0, DB_MODE_SCALAR);
   arts_add_dependence(counter, v, 1, DB_MODE_RO);
-  arts_add_dependence(oe[N_CHAIN_WRITERS - 1], v, 2, DB_MODE_NULL);
+  arts_add_dependence(oe[N_CHAIN_WRITERS - 1], v, 2, DB_MODE_SCALAR);
   arts_add_dependence(chain, v, 3, DB_MODE_RO);
   for (unsigned int k = 0; k < N_PHASES; k++) {
     arts_event_satisfy_slot(lk[k], NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

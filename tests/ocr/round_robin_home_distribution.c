@@ -194,7 +194,7 @@ static void checker_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   for (unsigned int i = 0; i < nedt; i++) {
     arts_edt_satisfy_slot(arts_guid_from_index(edt_range, i), me, NULL_GUID,
-                          DB_MODE_NULL);
+                          DB_MODE_SCALAR);
   }
   for (unsigned int i = 0; i < nev; i++) {
     arts_event_satisfy(arts_guid_from_index(ev_range, i), NULL_GUID);
@@ -310,7 +310,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_add_dependence(group, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(group, shut, 0, DB_MODE_SCALAR);
   arts_edt_hint_t in_group = ARTS_EDT_HINT_DEFAULTS;
   in_group.group = group;
 
@@ -322,14 +322,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_create(events_fired_edt, 1, &ev_param, nev, &in_group);
   for (unsigned int i = 0; i < nev; i++) {
     arts_add_dependence(arts_guid_from_index(ev_range, i), fired, i,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   }
 
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int32_t)nedt);
   lh.auto_destroy = true;
   arts_guid_t members_ran = arts_event_create(&lh);
   arts_guid_t ran = arts_edt_create(edts_ran_edt, 0, NULL, 1, &in_group);
-  arts_add_dependence(members_ran, ran, 0, DB_MODE_NULL);
+  arts_add_dependence(members_ran, ran, 0, DB_MODE_SCALAR);
 
   uint64_t params[5] = {(uint64_t)edt_range, (uint64_t)ev_range,
                         (uint64_t)nrank, (uint64_t)judge,

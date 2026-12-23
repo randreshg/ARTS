@@ -162,8 +162,8 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
   check((const uint64_t *)slot[B_CMP].ptr, g_base[B_CMP],
         "D's slot downgraded from a callback");
 
-  arts_edt_satisfy_slot(stage2, 1, cre, DB_MODE_NULL);
-  arts_edt_satisfy_slot(stage2, 2, lazy, DB_MODE_NULL);
+  arts_edt_satisfy_slot(stage2, 1, cre, DB_MODE_SCALAR);
+  arts_edt_satisfy_slot(stage2, 2, lazy, DB_MODE_SCALAR);
 }
 
 /* paramv[0]: the base to expect; depv[0]: the block, RW. */
@@ -219,7 +219,7 @@ static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   fparam[NB + 1] = paramv[3];
   arts_guid_t fin = arts_edt_create(finale_edt, NB + 2, fparam, 1,
                                     &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, fin, 0, DB_MODE_NULL);
+  arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -255,7 +255,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         (uint64_t)never};
   arts_guid_t stage2 =
       arts_edt_create(stage2_edt, 4, sparam, 3, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(d_done, stage2, 0, DB_MODE_NULL);
+  arts_add_dependence(d_done, stage2, 0, DB_MODE_SCALAR);
 
   uint64_t dparam[3] = {(uint64_t)stage2, (uint64_t)never, (uint64_t)event};
   arts_guid_t d = arts_edt_create(

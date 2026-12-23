@@ -1332,7 +1332,7 @@ static arts_shared_ptr_t acquire_resolve(struct arts_edt_s *edt,
  * the one a re-fire set as the slot's pin, or the one acquire_resolve finds;
  * either way its handle becomes the slot's pin, which the release consumes and
  * an alias copies.  The caller (arts_db_acquire_all / rw_fire_from_cursor)
- * has already filtered NULL_GUID / DB_MODE_NULL / pre-filled slots, so
+ * has already filtered NULL_GUID / DB_MODE_SCALAR / pre-filled slots, so
  * depv[i] is a not-yet-acquired slot whose mode says its word is a block's,
  * and the record holds that block's start: the arm is handed the start, and
  * the slot's payload is recorded as the block's base. */
@@ -1433,13 +1433,14 @@ static bool dep_order_after(const arts_edt_dep_t *depv,
 }
 
 /* A dep the acquire phase resolves: a slot whose mode says its word is a
- * block's name (any mode but DB_MODE_NULL, whose word is an opaque value),
+ * block's name (not DB_MODE_SCALAR's, a value),
  * naming a word other than NULL_GUID and carrying no pointer yet.  The mode
  * alone decides; a word that names no block ends the run at its acquire
  * (acquire_one_dep) or at its home.  A pure function of depv, which no frame
- * writes until the acquire phase ends. */
+ * writes until the acquire phase ends.  A slot no satisfaction wrote (another
+ * was satisfied twice) has no word either. */
 static bool dep_needs_acquire(const arts_edt_dep_t *depv, uint32_t i) {
-  return depv[i].guid != NULL_GUID && depv[i].mode != DB_MODE_NULL &&
+  return depv[i].guid != NULL_GUID && depv[i].mode != DB_MODE_SCALAR &&
          depv[i].ptr == NULL;
 }
 
@@ -1467,7 +1468,7 @@ static bool dep_needs_acquire(const arts_edt_dep_t *depv, uint32_t i) {
  * never wrote through can be the one that lands last.
  *
  * Only the slots that share a block's coherence acquisition are classified —
- * DB_MODE_RO and DB_MODE_RW.  A NULL GUID, a value slot (DB_MODE_NULL), a
+ * DB_MODE_RO and DB_MODE_RW.  A NULL GUID, a value slot (DB_MODE_SCALAR), a
  * slot already carrying a pointer and a device-side internal mode
  * (DB_MODE_LC_SYNC / MEMSET and the like, which the coherence protocol does
  * not acquire and which resolve on their own per-mode terms) are neither
@@ -2077,8 +2078,10 @@ static arts_shared_ptr_t release_one_dep(const struct arts_dep_release_s *dep,
   arts_db_access_mode_t access_mode = dep->mode;
   /* A NULL_GUID slot was never acquired, whatever its mode: dep_needs_acquire
    * skips it.  Every other word in a read or write slot was acquired, or
-   * ended the run at its acquire. */
-  if (access_mode == DB_MODE_NULL || dep->guid == NULL_GUID) {
+   * ended the run at its acquire.  The caller passes no value slot and no
+   * cleared one. */
+  assert(arts_db_mode_names_block(access_mode));
+  if (dep->guid == NULL_GUID) {
     return db_pin; /* NULL for such a slot */
   }
 
@@ -2238,8 +2241,9 @@ void arts_release_dbs(struct arts_edt_s *edt, bool gpu) {
   uint32_t depc = edt->depc;
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
   for (uint32_t i = 0; i < depc; i++) {
-    /* A NULL-mode slot holds no pin, or one the body's release consumed. */
-    if (depv[i].mode == DB_MODE_NULL) {
+    /* A value slot holds no pin, and the body's release consumed the pin of a
+     * slot it cleared. */
+    if (!arts_db_mode_names_block(depv[i].mode)) {
       continue;
     }
     /* Alias-vs-owner is decided before the acquire phase fires
@@ -2376,8 +2380,8 @@ static uint32_t db_dep_owner(const struct arts_edt_s *edt,
   }
   uint32_t unclassified = depc;
   for (uint32_t i = 0; i < depc; i++) {
-    if (edt->dep_acq[i].start != start || depv[i].mode == DB_MODE_NULL ||
-        edt->dep_acq[i].alias) {
+    if (edt->dep_acq[i].start != start ||
+        !arts_db_mode_names_block(depv[i].mode) || edt->dep_acq[i].alias) {
       continue;
     }
     if (depv[i].mode == DB_MODE_RO || depv[i].mode == DB_MODE_RW) {
@@ -2452,7 +2456,7 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
   for (uint32_t i = 0; i < depc; i++) {
     if (i == owner || edt->dep_acq[i].start != start ||
         depv[i].mode == DB_MODE_NULL || !edt->dep_acq[i].alias) {
-      continue;
+      continue; /* cleared already, or no alias (an alias is RO or RW) */
     }
     /* buffer ref + descriptor pin only */
     arts_shared_ptr_t pin = db_dep_release(edt, depv, i, gpu, false);

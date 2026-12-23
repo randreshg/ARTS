@@ -65,7 +65,7 @@ void sender(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t sink = (arts_guid_t)paramv[0];
   uint32_t base = (uint32_t)paramv[1] * PER_SENDER;
   for (uint32_t i = 0; i < PER_SENDER; i++) {
-    arts_edt_satisfy_slot(sink, base + i, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(sink, base + i, NULL_GUID, DB_MODE_SCALAR);
   }
 }
 

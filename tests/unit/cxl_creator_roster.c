@@ -214,7 +214,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t hc = arts_edt_create(
       home_check_edt, 2, hpv, 2,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = checked});
-  arts_add_dependence(made, hc, 0, DB_MODE_NULL);
+  arts_add_dependence(made, hc, 0, DB_MODE_SCALAR);
   arts_add_dependence(g, hc, 1, DB_MODE_RO);
 
   /* Every acquisition of the block is over before it is destroyed: the
@@ -224,7 +224,7 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t d = arts_edt_create(
       destroy_edt, 1, cpv, 1,
       &(arts_edt_hint_t){.rank = 0u, .completion_event = gone});
-  arts_add_dependence(checked, d, 0, DB_MODE_NULL);
+  arts_add_dependence(checked, d, 0, DB_MODE_SCALAR);
 
   arts_guid_t cc = arts_edt_create(creator_check_edt, 1, cpv, 1,
                                    &(arts_edt_hint_t){.rank = creator});
@@ -233,10 +233,10 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t rpv[2] = {(uint64_t)ended, 0u};
   arts_guid_t hr = arts_edt_create(home_round_edt, 2, rpv, 1,
                                    &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(gone, hr, 0, DB_MODE_NULL);
-  arts_add_dependence(ended, cc, 0, DB_MODE_NULL);
+  arts_add_dependence(gone, hr, 0, DB_MODE_SCALAR);
+  arts_add_dependence(ended, cc, 0, DB_MODE_SCALAR);
 #else
-  arts_add_dependence(gone, cc, 0, DB_MODE_NULL);
+  arts_add_dependence(gone, cc, 0, DB_MODE_SCALAR);
 #endif
 }
 

@@ -268,7 +268,7 @@ void update_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_db_release(depv[1].guid);
   arts_db_release(depv[0].guid);
-  arts_edt_satisfy_slot(next_guid, slot, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(next_guid, slot, NULL_GUID, DB_MODE_SCALAR);
 }
 
 void update_driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -333,7 +333,7 @@ void random_driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(frontier_guid, update_guid, 0, DB_MODE_RO);
   }
   else {
-    arts_edt_satisfy_slot(done_guid, num_tiles, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(done_guid, num_tiles, NULL_GUID, DB_MODE_SCALAR);
   }
 }
 

@@ -14,7 +14,7 @@ with `n < 2` delivers `n` to its parent at once; any other call creates a
 sum to its own parent, so the tree unfolds top-down through the forks and
 folds bottom-up through the joins until `fib_done` receives the root's value,
 prints it and shuts the runtime down. The program creates no data block:
-each result travels as the 64-bit value of a `DB_MODE_NULL` slot
+each result travels as the 64-bit value of a `DB_MODE_SCALAR` slot
 satisfaction (`arts_edt_satisfy_slot`), which the receiving EDT reads back
 from `depv[i].guid`.
 
@@ -81,7 +81,7 @@ GUID of `fib_done`, slot 0, `n`).
 
 ### Fork and join
 
-A fork with `n < 2` satisfies its parent's slot with `n` in `DB_MODE_NULL`,
+A fork with `n < 2` satisfies its parent's slot with `n` in `DB_MODE_SCALAR`,
 which carries the 64-bit value as opaque bits. Any other fork creates its
 join on the current rank (the join takes the fork's own destination
 parameters, so its sum goes where the fork's would have) and two child forks

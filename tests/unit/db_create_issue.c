@@ -38,7 +38,7 @@
  * are alive at once, so the names, which a destroy hands back for the next
  * create, are pairwise distinct.
  * A zero-size block's pointer is NULL on every rank.  Every creator gives its
- * block's name to one collector EDT as the value of a DB_MODE_NULL slot, and
+ * block's name to one collector EDT as the value of a DB_MODE_SCALAR slot, and
  * the names must be pairwise distinct.  After all destroys every rank's route
  * table holds none of the blocks; where the build counts the descriptors a
  * rank ended (ARTS_DEBUG_DB_QUARANTINE) a rank ended exactly one per block it
@@ -374,15 +374,15 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (sc.hold) {
     arts_db_release(g);
   }
-  arts_edt_satisfy_slot(collector, s, g, DB_MODE_NULL);
+  arts_edt_satisfy_slot(collector, s, g, DB_MODE_SCALAR);
 
   uint64_t pv[1] = {s};
   if (sc.size == BIG) {
     arts_guid_t checked = latch_on(sc.c, 1);
     uint64_t dpv[1] = {(uint64_t)g};
     arts_guid_t d = edt_on(destroyer, sc.c, 1, dpv, 2, destroyed);
-    arts_add_dependence(checked, d, 0, DB_MODE_NULL);
-    arts_add_dependence(created, d, 1, DB_MODE_NULL);
+    arts_add_dependence(checked, d, 0, DB_MODE_SCALAR);
+    arts_add_dependence(created, d, 1, DB_MODE_SCALAR);
     uint64_t bpv[4] = {s, (uint64_t)g, (uint64_t)checked, 0u};
     (void)edt_on(big_home_check, sc.h, 4, bpv, 0, NULL_GUID);
     return;
@@ -396,19 +396,19 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t w = edt_on(writer, sc.w, 1, pv, 2, write_done);
   arts_add_dependence(g, w, 0, DB_MODE_RW);
-  arts_add_dependence(home_done, w, 1, DB_MODE_NULL);
+  arts_add_dependence(home_done, w, 1, DB_MODE_SCALAR);
 
   arts_guid_t rc = edt_on(reader, sc.c, 1, pv, 2, reads_done);
   arts_add_dependence(g, rc, 0, DB_MODE_RO);
-  arts_add_dependence(write_done, rc, 1, DB_MODE_NULL);
+  arts_add_dependence(write_done, rc, 1, DB_MODE_SCALAR);
   arts_guid_t rh = edt_on(reader, sc.h, 1, pv, 2, reads_done);
   arts_add_dependence(g, rh, 0, DB_MODE_RO);
-  arts_add_dependence(write_done, rh, 1, DB_MODE_NULL);
+  arts_add_dependence(write_done, rh, 1, DB_MODE_SCALAR);
 
   uint64_t dpv[1] = {(uint64_t)g};
   arts_guid_t d = edt_on(destroyer, sc.c, 1, dpv, 2, destroyed);
-  arts_add_dependence(reads_done, d, 0, DB_MODE_NULL);
-  arts_add_dependence(created, d, 1, DB_MODE_NULL);
+  arts_add_dependence(reads_done, d, 0, DB_MODE_SCALAR);
+  arts_add_dependence(created, d, 1, DB_MODE_SCALAR);
 }
 
 /* runs on every rank, before any create. paramv: none */
@@ -598,10 +598,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t fpv[1] = {(uint64_t)final_latch};
   arts_guid_t col = edt_in(collector, 0u, 1, fpv, ns + 1u, NULL_GUID, group);
-  arts_add_dependence(destroyed, col, ns, DB_MODE_NULL);
+  arts_add_dependence(destroyed, col, ns, DB_MODE_SCALAR);
   arts_guid_t fin = edt_on(finish, 0u, 0, NULL, 2, NULL_GUID);
-  arts_add_dependence(final_latch, fin, 0, DB_MODE_NULL);
-  arts_add_dependence(group, fin, 1, DB_MODE_NULL);
+  arts_add_dependence(final_latch, fin, 0, DB_MODE_SCALAR);
+  arts_add_dependence(group, fin, 1, DB_MODE_SCALAR);
 
   for (unsigned int r = 0; r < n; r++) {
     (void)edt_in(baseline, r, 0, NULL, 0, start, group);
@@ -610,7 +610,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t pv[4] = {s, (uint64_t)col, (uint64_t)destroyed,
                       (uint64_t)created};
     arts_guid_t c = edt_in(creator, scen_of(s, n).c, 4, pv, 1, created, group);
-    arts_add_dependence(start, c, 0, DB_MODE_NULL);
+    arts_add_dependence(start, c, 0, DB_MODE_SCALAR);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

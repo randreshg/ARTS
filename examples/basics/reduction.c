@@ -54,7 +54,7 @@ void reduction(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_destroy(depv[i].guid);
   }
   arts_edt_satisfy_slot((arts_guid_t)paramv[0], 0, (arts_guid_t)total,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
 }
 
 void shut_down(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

@@ -913,12 +913,12 @@ static void runtime_exempt_caller(struct runtime_exempt_build_s *b,
     b->edts[b->ex.edt_count++] = edt;
     if (edt->dep_acq != NULL) {
       /* A slot holds its pin until its release, which a release in the body
-       * marks by the slot's NULL mode (as the epilogue reads it). */
+       * marks by clearing the slot; the pin of a value slot is none. */
       const arts_edt_dep_t *depv =
           (const arts_edt_dep_t *)arts_get_depv((void *)edt);
       for (uint32_t i = 0; i < edt->depc; i++) {
         arts_shared_ptr_t pin = edt->dep_acq[i].pin;
-        if (depv[i].mode != DB_MODE_NULL && pin) {
+        if (arts_db_mode_names_block(depv[i].mode) && pin) {
           runtime_exempt_db(b, (const struct arts_db_s *)arts_shared_get(pin));
         }
       }

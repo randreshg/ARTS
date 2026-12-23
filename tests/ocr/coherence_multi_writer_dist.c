@@ -137,7 +137,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t all = arts_event_create(&gh);
   arts_guid_t done =
       arts_edt_create(done_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(all, done, 0, DB_MODE_NULL);
+  arts_add_dependence(all, done, 0, DB_MODE_SCALAR);
 
   arts_guid_t writers[K_ITERS];
   arts_guid_t held[K_ITERS][N_DBS / 2u];
@@ -175,7 +175,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t v =
         arts_edt_create(verify_edt, 1, pv, 1u + N_DBS,
                         &(arts_edt_hint_t){.rank = 0u, .group = all});
-    arts_add_dependence(writers[iter], v, 0, DB_MODE_NULL);
+    arts_add_dependence(writers[iter], v, 0, DB_MODE_SCALAR);
     for (unsigned int i = 0; i < N_DBS; i++) {
       arts_add_dependence(dbs[i], v, 1u + i, DB_MODE_RO);
     }

@@ -214,11 +214,11 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               p[P_ROUNDS], p[P_K], (uint64_t)bg, (uint64_t)cg);
   arts_edt_hint_t h = on_rank(0u);
   arts_guid_t end = arts_edt_create(end_edt, P_COUNT, p, 3, &h);
-  arts_add_dependence(latch, end, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, end, 0, DB_MODE_SCALAR);
   arts_add_dependence(bg, end, 1, DB_MODE_RO);
   arts_add_dependence(cg, end, 2, DB_MODE_RO);
   arts_guid_t first = arts_edt_create(round_edt, P_COUNT, p, 1, &h);
-  arts_add_dependence((arts_guid_t)paramv[2], first, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)paramv[2], first, 0, DB_MODE_SCALAR);
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

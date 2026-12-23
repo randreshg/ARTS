@@ -21,7 +21,7 @@
  * The receiving EDTs record into one block with no order among them, which the
  * CDAG model does not admit.
  *
- * verify_edt deps: slot 0 = the group (DB_MODE_NULL), slot 1 = ref_db (RO),
+ * verify_edt deps: slot 0 = the group (DB_MODE_SCALAR), slot 1 = ref_db (RO),
  *                  slot 2 = results_db (RO).
  * counter_edt deps: slot 0 = the delivered data block, slot 1 = results_db
  * (RW).
@@ -158,7 +158,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* The group orders every counter_edt's release of results_db before
    * verify_edt's read. */
   arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 3, NULL);
-  arts_add_dependence(group, v, 0, DB_MODE_NULL);
+  arts_add_dependence(group, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(ref_db, v, 1, DB_MODE_RO);
   arts_add_dependence(results_db, v, 2, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

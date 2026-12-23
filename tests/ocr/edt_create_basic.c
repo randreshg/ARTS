@@ -63,7 +63,7 @@ typedef struct {
 #define PV_CTR  1
 
 /// Increment the appropriate counter in the counter DB (via DB_MODE_RW dep in
-/// depv[0]), print the result, then signal the collector via DB_MODE_NULL.
+/// depv[0]), print the result, then signal the collector via DB_MODE_SCALAR.
 /// Each subtest EDT acquires counter_db as depv[0] with DB_MODE_RW.
 static void report(arts_edt_dep_t depv[], const uint64_t *paramv,
                    const char *name, bool ok, unsigned int slot) {
@@ -77,7 +77,7 @@ static void report(arts_edt_dep_t depv[], const uint64_t *paramv,
     arts_test_fail();
   }
   arts_guid_t coll_guid = (arts_guid_t)paramv[PV_COLL];
-  arts_edt_satisfy_slot(coll_guid, slot, (arts_guid_t)(1), DB_MODE_NULL);
+  arts_edt_satisfy_slot(coll_guid, slot, (arts_guid_t)(1), DB_MODE_SCALAR);
 }
 
 /// 1) EDT with zero params and zero deps fires immediately.
@@ -135,7 +135,7 @@ void dep_true_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 /// Collector EDT: once all sub-tests have signaled, print summary and shutdown.
 /// paramv[0] = counter_db guid
-/// depv[0..NUM_SUBTESTS-1] = DB_MODE_NULL slots from each subtest
+/// depv[0..NUM_SUBTESTS-1] = DB_MODE_SCALAR slots from each subtest
 /// depv[NUM_SUBTESTS] = counter_db (RO) to read totals
 void collector_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
@@ -173,7 +173,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   atomic_init(&ctr->failed, 0u);
   arts_db_release(ctr_db);
 
-  /* Collector: NUM_SUBTESTS DB_MODE_NULL slots + 1 RO dep for the counter DB. */
+  /* Collector: NUM_SUBTESTS DB_MODE_SCALAR slots + 1 RO dep for the counter DB.
+   */
   arts_guid_t coll_guid =
       arts_edt_create(collector_edt, 0, NULL, NUM_SUBTESTS + 1,
                       &(arts_edt_hint_t){.rank = 0});

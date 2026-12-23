@@ -170,7 +170,7 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     w[j] = tag(2u, j);
   }
   arts_db_release(a);
-  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 0, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 0, NULL_GUID, DB_MODE_SCALAR);
 }
 
 /* Rank 0's observer.  paramv: F, the deadline (this rank's clock, ms).  It
@@ -190,7 +190,7 @@ static void observer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (late) {
     bad("the round's INVALIDATE of rank 0's copy never reached its hook");
   }
-  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, NULL_GUID, DB_MODE_SCALAR);
 }
 
 /* The reader on rank 0; arms the hook once it holds the valid copy.
@@ -260,13 +260,13 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t w1 = arts_edt_create(
       writer1, 0, NULL, 1u,
       &(arts_edt_hint_t){.rank = 1, .group = group, .completion_event = w1_done});
-  arts_add_dependence(group, chk, 0, DB_MODE_NULL);
-  arts_add_dependence((arts_guid_t)paramv[0], chk, 1, DB_MODE_NULL);
+  arts_add_dependence(group, chk, 0, DB_MODE_SCALAR);
+  arts_add_dependence((arts_guid_t)paramv[0], chk, 1, DB_MODE_SCALAR);
   arts_add_dependence(a, w1, 0, DB_MODE_RW);
   arts_add_dependence(a, rd, 0, DB_MODE_RO);
-  arts_add_dependence(w1_done, rd, 1, DB_MODE_NULL);
+  arts_add_dependence(w1_done, rd, 1, DB_MODE_SCALAR);
   arts_add_dependence(a, e, 0, DB_MODE_RW);
-  arts_add_dependence(rd_done, e, 1, DB_MODE_NULL);
+  arts_add_dependence(rd_done, e, 1, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

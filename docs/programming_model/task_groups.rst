@@ -80,7 +80,7 @@ the opener is still creating members:
 
        /* 3. the successor, wired outside the group */
        arts_guid_t d = arts_edt_create(done, 0, NULL, 1, NULL);
-       arts_add_dependence(group, d, 0, DB_MODE_NULL);
+       arts_add_dependence(group, d, 0, DB_MODE_SCALAR);
 
        /* 4. the opener releases its count */
        arts_event_satisfy_slot(group, NULL_GUID,

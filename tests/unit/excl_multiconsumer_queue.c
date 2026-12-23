@@ -70,7 +70,7 @@ static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
 }
 
-/* verify_edt — bound to the all-done LATCH (slot 0, DB_MODE_NULL) + DB RO
+/* verify_edt — bound to the all-done LATCH (slot 0, DB_MODE_SCALAR) + DB RO
  * (slot 1). */
 static void verify_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
@@ -152,7 +152,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * AND released).  The driver DECRs the group without waiting. */
   arts_guid_t v =
       arts_edt_create(verify_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, v, 0, DB_MODE_NULL);
+  arts_add_dependence(group, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, v, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

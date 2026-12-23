@@ -57,7 +57,7 @@ static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   (void)depv;
-  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[0], 1, NULL_GUID, DB_MODE_SCALAR);
 }
 
 /* [E, X, delay in ns] */
@@ -71,7 +71,7 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const uint64_t until = now_ns() + paramv[2];
   while (now_ns() < until) {
   }
-  arts_edt_satisfy_slot((arts_guid_t)paramv[1], 0, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot((arts_guid_t)paramv[1], 0, NULL_GUID, DB_MODE_SCALAR);
 }
 
 static void finale(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -102,7 +102,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int64_t)(2u * rounds));
   uint64_t latch = (uint64_t)arts_event_create(&lh);
   arts_guid_t end = arts_edt_create(finale, 0, NULL, 1, &here);
-  arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_NULL);
+  arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_SCALAR);
 
   for (uint64_t i = 0; i < rounds; i++) {
     arts_db_hint_t dh = ARTS_DB_HINT_DEFAULTS;
@@ -113,7 +113,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
     arts_guid_t e = arts_event_create(&eh);
     arts_guid_t d = arts_edt_create(count_down, 1, &latch, 1, &here);
-    arts_add_dependence(e, d, 0, DB_MODE_NULL);
+    arts_add_dependence(e, d, 0, DB_MODE_SCALAR);
     arts_guid_t x = arts_edt_create(count_down, 1, &latch, 1, &here);
     uint64_t wp[3] = {(uint64_t)e, (uint64_t)x, (i % 64u) * 4000u};
     arts_guid_t w = arts_edt_create(writer, 3, wp, 2, &here);

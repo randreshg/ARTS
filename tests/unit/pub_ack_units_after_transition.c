@@ -290,7 +290,7 @@ static void f_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     nap();
   }
   arts_db_release(depv[0].guid);
-  arts_edt_satisfy_slot(chk, 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(chk, 1, NULL_GUID, DB_MODE_SCALAR);
 }
 
 /* paramv: the round, the shape, F (NULL_GUID when the round has none), the
@@ -333,7 +333,7 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     x[j] = (r << 8) | j;
   }
   if (relaunch) {
-    arts_edt_satisfy_slot(f, 1, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(f, 1, NULL_GUID, DB_MODE_SCALAR);
     /* F's body runs once F holds X: its hold is on the rank's word before
      * E's release. */
     long deadline = now_ms() + g_hold_ms;
@@ -347,7 +347,7 @@ static void e_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_db_release(depv[0].guid);
   atomic_store_explicit(&g_e_released, 1, memory_order_release);
-  arts_edt_satisfy_slot(chk, 0, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(chk, 0, NULL_GUID, DB_MODE_SCALAR);
 }
 
 static arts_guid_t g_block;

@@ -188,7 +188,7 @@ static void after_round(const uint64_t *paramv) {
   unsigned int n = arts_get_total_ranks();
   arts_guid_t all = latch_on(0u, (int32_t)n);
   arts_guid_t f = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(all, f, 0, DB_MODE_NULL);
+  arts_add_dependence(all, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     (void)edt_on(final_count, r, 0, NULL, 0, all);
   }
@@ -565,10 +565,10 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                           paramv[P_PEER], (uint64_t)g,     (uint64_t)held,
                           0u,             0u,              0u};
   arts_guid_t c = edt_on(check, here, P_COUNT, pv, 1, NULL_GUID);
-  arts_add_dependence(held, c, 0, DB_MODE_NULL);
+  arts_add_dependence(held, c, 0, DB_MODE_SCALAR);
   uint64_t dpv[2] = {(uint64_t)g, paramv[P_ROUND]};
   arts_guid_t d = edt_on(destroyer, here, 2, dpv, 1, NULL_GUID);
-  arts_add_dependence(read_done, d, 0, DB_MODE_NULL);
+  arts_add_dependence(read_done, d, 0, DB_MODE_SCALAR);
   arts_guid_t rd = edt_on(reader, (unsigned int)paramv[P_PEER], P_COUNT, pv, 1,
                           read_done);
   arts_add_dependence(g, rd, 0, DB_MODE_RO);

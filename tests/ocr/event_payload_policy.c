@@ -1,4 +1,4 @@
-/* An event delivers its payload as an opaque value through a NULL-mode
+/* An event delivers its payload as an opaque value through a SCALAR
  * dependence: never acquired, whatever kind of GUID the value happens to be.
  *
  * Policy lane: a latch event created on each rank (with and without
@@ -20,7 +20,7 @@ static void check(uint32_t pc, const uint64_t *pv, uint32_t dc,
   (void)pc;
   (void)dc;
   if ((uint64_t)dv[0].guid != pv[0] || dv[0].ptr != NULL ||
-      dv[0].mode != DB_MODE_NULL) {
+      dv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: event payload was not delivered as an opaque value\n");
     arts_abort(1);
   }
@@ -50,11 +50,11 @@ static arts_guid_t policy_case(unsigned int rank, unsigned int discard,
   edt_hint.group = group;
   arts_guid_t sink = arts_edt_create(check, 1, &expected, 1, &edt_hint);
   if (!late)
-    arts_add_dependence(event, sink, 0, DB_MODE_NULL);
+    arts_add_dependence(event, sink, 0, DB_MODE_SCALAR);
   arts_event_satisfy(event, UINT64_MAX);
   arts_event_satisfy(event, UINT64_MAX);
   if (late)
-    arts_add_dependence(event, sink, 0, DB_MODE_NULL);
+    arts_add_dependence(event, sink, 0, DB_MODE_SCALAR);
   *event_out = event;
   return group;
 }
@@ -69,9 +69,9 @@ static arts_guid_t value_case(unsigned int rank, uint64_t payload,
   arts_guid_t source = arts_event_create(&hint);
   arts_guid_t sink = arts_edt_create(
       check, 1, &payload, 2, &(arts_edt_hint_t){.rank = rank, .group = group});
-  arts_add_dependence(source, sink, 0, DB_MODE_NULL);
+  arts_add_dependence(source, sink, 0, DB_MODE_SCALAR);
   arts_event_satisfy(source, (arts_guid_t)payload);
-  arts_edt_satisfy_slot(sink, 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(sink, 1, NULL_GUID, DB_MODE_SCALAR);
   *event_out = source;
   return group;
 }
@@ -123,7 +123,7 @@ static void step(const uint64_t *pv) {
   next[P_EVENT] = (uint64_t)event;
   arts_guid_t then = arts_edt_create(step_edt, P_COUNT, next, 1,
                                      &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, then, 0, DB_MODE_NULL);
+  arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

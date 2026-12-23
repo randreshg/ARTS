@@ -154,7 +154,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (int j = 0; j < M_DBS; j++) {
     arts_add_dependence(dbs[j], v, /*slot=*/(uint32_t)j, DB_MODE_RO);
   }
-  arts_add_dependence(latch, v, /*slot=*/M_DBS, DB_MODE_NULL);
+  arts_add_dependence(latch, v, /*slot=*/M_DBS, DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

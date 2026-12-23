@@ -156,7 +156,7 @@ static void wire_consumers(arts_guid_t db, unsigned int cell_idx, axis_t axis,
   arts_guid_t consumer = arts_edt_create(consumer_edt, 3, cparam, depc, NULL);
   arts_add_dependence(db, consumer, 0, DB_MODE_RO);
   if (gated) {
-    arts_add_dependence(gate_event, consumer, 1, DB_MODE_NULL);
+    arts_add_dependence(gate_event, consumer, 1, DB_MODE_SCALAR);
   }
 }
 
@@ -269,7 +269,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t outer = arts_event_create(&gh);
   arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL);
-  arts_add_dependence(outer, done, 0, DB_MODE_NULL);
+  arts_add_dependence(outer, done, 0, DB_MODE_SCALAR);
 
   uint64_t d0[1] = {0};
   arts_edt_create(driver_edt, 1, d0, 0,

@@ -88,7 +88,7 @@ static inline unsigned int check_and_set(uint64_t *mask, unsigned int index) {
   return 0;
 }
 
-/* Slot r: rank r's count; slot N + p: partition p's name, DB_MODE_NULL. */
+/* Slot r: rank r's count; slot N + p: partition p's name, DB_MODE_SCALAR. */
 void final_reduce(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                   arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -122,7 +122,7 @@ void local_reduce(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       atomic_load_explicit(&local_triangle_count, memory_order_relaxed) +
       atomic_load_explicit(&other_count, memory_order_relaxed);
   arts_edt_satisfy_slot(final_reduce_guid, arts_get_current_rank(),
-                        (arts_guid_t)count, DB_MODE_NULL);
+                        (arts_guid_t)count, DB_MODE_SCALAR);
 }
 
 void start_reduce(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -345,7 +345,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (arts_partition_t p = 0; p < distribution.num_blocks; ++p) {
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, p), final_reduce_guid,
-        arts_get_total_ranks() + p, DB_MODE_NULL);
+        arts_get_total_ranks() + p, DB_MODE_SCALAR);
   }
 
   // Start work on every node
@@ -356,7 +356,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_create(start_work, 0, NULL, 0,
                     &(arts_edt_hint_t){.rank = i, .group = work_done});
   }
-  arts_add_dependence(work_done, start_reduce_guid, 0, DB_MODE_NULL);
+  arts_add_dependence(work_done, start_reduce_guid, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(work_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -408,7 +408,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   free(init_paramv);
   arts_guid_t cont = arts_edt_create(main_continue, paramc, paramv, 1,
                                      &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(init_done, cont, 0, DB_MODE_NULL);
+  arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

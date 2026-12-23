@@ -67,10 +67,27 @@ bool arts_edt_admitted(arts_shared_ptr_t h);
  * calling thread runs, and asks that EDT's queue whether it runs at the call.
  * arts_edt_satisfy_slot_deliver is the same satisfy issued on behalf of no
  * EDT — an event's fire or a channel's answer reaching a dependent — and so
- * runs at the call, whatever the running EDT's queue holds. */
+ * runs at the call, whatever the running EDT's queue holds.
+ * arts_edt_satisfy_slot_issue is the public entry without its look at the mode:
+ * for a caller that has made it, and for the runtime's own satisfies, whose
+ * mode may be an internal one.  No mode is DB_MODE_NULL. */
+void arts_edt_satisfy_slot_issue(arts_guid_t edt_guid, uint32_t slot,
+                                 arts_guid_t data_guid,
+                                 arts_db_access_mode_t mode);
 void arts_edt_satisfy_slot_deliver(arts_guid_t edt_guid, uint32_t slot,
                                    arts_guid_t data_guid,
                                    arts_db_access_mode_t mode);
+/* Ends the run: `entry` was to satisfy an EDT's slot with `word` in `mode`,
+ * which is none a program gives (arts_db_mode_satisfies).  Called on the
+ * calling rank, the only one that can tell the program, before anything is
+ * queued or sent. */
+#ifdef __cplusplus
+[[noreturn]]
+#else
+_Noreturn
+#endif
+void arts_edt_refuse_mode(const char *entry, arts_guid_t edt, uint32_t slot,
+                          arts_guid_t word, arts_db_access_mode_t mode);
 
 /* OoO replay handlers (g_ooo_table) — operate on the acquired EDT. */
 void arts_handler_edt_satisfy_slot(void *item, void *args);

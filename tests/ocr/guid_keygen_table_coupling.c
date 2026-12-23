@@ -122,7 +122,8 @@ static void checker_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (!slots) {
     arts_printf("  FAIL: rank %u checker got NULL collection\n", me);
     arts_test_fail();
-    arts_edt_satisfy_slot((arts_guid_t)paramv[0], me, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot((arts_guid_t)paramv[0], me, NULL_GUID,
+                          DB_MODE_SCALAR);
     return;
   }
 
@@ -244,7 +245,7 @@ static void rank_driver_edt(uint32_t paramc, const uint64_t *paramv,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t inner = arts_event_create(&gh);
-  arts_add_dependence(inner, checker, 1, DB_MODE_NULL);
+  arts_add_dependence(inner, checker, 1, DB_MODE_SCALAR);
 
   /* Fan out reservers inside the inner group, all on this rank. */
   for (unsigned int k = 0; k < RESERVERS_PER_RANK; k++) {

@@ -262,7 +262,7 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
      * installed it. */
     uint64_t epv[5] = {(uint64_t)ev, GENERAL, 1u, 1u, (uint64_t)NULL_GUID};
     arts_guid_t chk = edt_on(check_other, r, 5, epv, 1, NULL_GUID, group);
-    arts_add_dependence(ev, chk, 0, DB_MODE_NULL);
+    arts_add_dependence(ev, chk, 0, DB_MODE_SCALAR);
     arts_event_satisfy(ev, NULL_GUID);
 
     arts_db_hint_t xh = ARTS_DB_HINT_DEFAULTS;
@@ -277,7 +277,7 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t after = arts_event_create(&ah);
     uint64_t hpv[5] = {(uint64_t)dr, GENERAL, 2u, 0u, (uint64_t)NULL_GUID};
     arts_guid_t home = edt_on(check_other, r, 5, hpv, 2, NULL_GUID, group);
-    arts_add_dependence(after, home, 0, DB_MODE_NULL);
+    arts_add_dependence(after, home, 0, DB_MODE_SCALAR);
     arts_add_dependence(dr, home, 1, DB_MODE_RO);
     uint64_t cpv[5] = {(uint64_t)dr, FRESH, 2u, 0u, (uint64_t)after};
     (void)edt_on(check_other, here, 5, cpv, 0, NULL_GUID, group);
@@ -296,8 +296,8 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Once every checker completed, each rank reaps its blocks. */
   arts_guid_t reaped = latch_on_rank(here, (int32_t)n);
   arts_guid_t fin = edt_on(finish, here, 0, NULL, 2, NULL_GUID, NULL_GUID);
-  arts_add_dependence(reaped, fin, 0, DB_MODE_NULL);
-  arts_add_dependence(setup_done, fin, 1, DB_MODE_NULL);
+  arts_add_dependence(reaped, fin, 0, DB_MODE_SCALAR);
+  arts_add_dependence(setup_done, fin, 1, DB_MODE_SCALAR);
   uint64_t rpv[3u + 2u + 2u * MAX_REMOTE];
   rpv[0] = (uint64_t)reaped;
   rpv[1] = 0u;
@@ -305,7 +305,7 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   memcpy(&rpv[3], blocks, nblocks * sizeof(uint64_t));
   for (unsigned int r = 0; r < n; r++) {
     arts_guid_t rp = edt_on(reap, r, 3u + nblocks, rpv, 1, NULL_GUID, NULL_GUID);
-    arts_add_dependence(group, rp, 0, DB_MODE_NULL);
+    arts_add_dependence(group, rp, 0, DB_MODE_SCALAR);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

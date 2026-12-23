@@ -137,7 +137,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         holder_writer_edt, 1, p, 2,
         &(arts_edt_hint_t){.rank = y, .group = f_hold});
     arts_add_dependence(g_db, w, 0, DB_MODE_RW);
-    arts_add_dependence(f_read, w, 1, DB_MODE_NULL);
+    arts_add_dependence(f_read, w, 1, DB_MODE_SCALAR);
   }
 
   /* Z asks while Y holds, and writes once it has the right. */
@@ -147,7 +147,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         next_writer_edt, 0, NULL, 2,
         &(arts_edt_hint_t){.rank = z, .group = f_next});
     arts_add_dependence(g_db, w, 0, DB_MODE_RW);
-    arts_add_dependence(ask, w, 1, DB_MODE_NULL);
+    arts_add_dependence(ask, w, 1, DB_MODE_SCALAR);
   }
 
   /* Y reads after both: the ex-holder's copy is one round behind. */
@@ -156,8 +156,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t r = arts_edt_create(reader_edt, 2, p, 3,
                                     &(arts_edt_hint_t){.rank = y});
     arts_add_dependence(g_db, r, 0, DB_MODE_RO);
-    arts_add_dependence(f_hold, r, 1, DB_MODE_NULL);
-    arts_add_dependence(f_next, r, 2, DB_MODE_NULL);
+    arts_add_dependence(f_hold, r, 1, DB_MODE_SCALAR);
+    arts_add_dependence(f_next, r, 2, DB_MODE_SCALAR);
   }
   arts_event_satisfy_slot(f_read, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   arts_event_satisfy_slot(f_hold, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

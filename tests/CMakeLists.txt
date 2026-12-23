@@ -83,6 +83,7 @@ set(TEST_PROGRAMS
     event_channel_fifo
     # --- EDT and DB API ---
     edt_create_basic
+    slot_modes
     edt_dep_slot_handoff
     edt_fanout_share
     db_null_control
@@ -1108,6 +1109,82 @@ foreach(_t edt_dep_slot_handoff edt_dep_slot_handoff_2n_9w_1p
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
 
+# slot_modes: what a body reads in its slots (tests/ocr/slot_modes.c): a value
+# and a notification are DB_MODE_SCALAR, an event delivers in the mode of the
+# registration, and a release, a downgrade and a publish leave the modes the
+# header states.  Every cell releases its own way.  DB_MODE_NULL (0), a number
+# past the modes (4) and the runtime's own range (64) are no mode of a
+# satisfaction: each of the four entries that end in an EDT's slot ends the run
+# with an error of the CALLING rank (rank 0's prefix), wherever the EDT is.
+register_single_node_test(slot_modes TIMEOUT 30)
+register_multinode_test(slot_modes TIMEOUT 60)
+foreach(_t slot_modes slot_modes_2n_9w_1p slot_modes_4n_4w_1p
+        slot_modes_2n_8w_2p)
+    arts_test_properties(${_t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: slot_modes"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endforeach()
+if(ARTS_TEST_REFERENCE_TREE)
+    set(_null "DB_MODE_NULL \\(0\\) is no mode of a satisfaction")
+    set(_number "is no mode of the interface")
+    set(_word "a value or a notification is DB_MODE_SCALAR \\(3\\)")
+    set(_words "a satisfaction is in DB_MODE_RO \\(1\\), DB_MODE_RW \\(2\\) or DB_MODE_SCALAR \\(3\\)")
+    set(_event "the mode is the one the event's data is delivered in, DB_MODE_RO \\(1\\) or DB_MODE_RW \\(2\\) for a data block, DB_MODE_SCALAR \\(3\\) for a value or a notification")
+    set(_edt "EDT\\[Guid:[0-9]+\\] slot 1")
+    set(_from "Event\\[Guid:[0-9]+\\] to ${_edt}")
+    set(_refused
+        "satisfy|arts_edt_satisfy_slot: ${_edt}, word 42|word"
+        "add_value|arts_add_dependence: ${_edt}, word 42|word"
+        "add_event|arts_add_dependence: ${_from}|event"
+        "register|arts_event_add_dependence_to_edt: ${_from}|event"
+        "try|arts_event_try_dependence_to_edt: ${_from}|event")
+    foreach(_row IN LISTS _refused)
+        string(REPLACE "|" ";" _parts "${_row}")
+        list(GET _parts 0 _case)
+        list(GET _parts 1 _what)
+        list(GET _parts 2 _source)
+        foreach(_mode 0 4 64)
+            # One regex character for the text's semicolon, a list separator.
+            if(_mode EQUAL 0)
+                set(_text "${_null}. ")
+            else()
+                set(_text "${_mode} ${_number}. ")
+            endif()
+            if(_source STREQUAL "event")
+                string(APPEND _text "${_event}")
+            elseif(_mode EQUAL 0)
+                string(APPEND _text "${_word}")
+            else()
+                string(APPEND _text "${_words}")
+            endif()
+            foreach(_v 1n_20w 2n_9w_1p)
+                set(_t slot_modes_refused_${_case}_${_mode}_${_v})
+                arts_test_cfg(_cfg ${_v})
+                if(_v STREQUAL "1n_20w")
+                    arts_add_test(${_t} STATUS 1
+                                  COMMAND slot_modes ${_case} ${_mode})
+                    set(_label single_node)
+                else()
+                    arts_add_multinode_test(${_t} STATUS 1
+                                            COMMAND slot_modes ${_case} ${_mode})
+                    set(_label multinode)
+                endif()
+                arts_test_properties(${_t} PROPERTIES
+                    LABELS "${_label}"
+                    TIMEOUT 30
+                    RESOURCE_LOCK "arts_runtime"
+                    ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                    PASS_REGULAR_EXPRESSION
+                    "\\[0:[0-9]+\\] \\[ERROR\\] ${_what}: ${_text}"
+                    FAIL_REGULAR_EXPRESSION "FAIL:;\\[1:[0-9]+\\] \\[ERROR\\]")
+            endforeach()
+        endforeach()
+    endforeach()
+    foreach(_u _null _number _word _words _event _edt _from _refused _text)
+        unset(${_u})
+    endforeach()
+endif()
+
 # edt_fanout_share: one fire readies 64 EDTs that hold blocks, through three
 # linked latches, fired by a worker and, on several ranks, by the thread that
 # handles the satisfy's message; every EDT runs once with its blocks.  Every
@@ -1392,7 +1469,7 @@ foreach(_t null_guid_names_nothing null_guid_names_nothing_2n_9w_1p)
 endforeach()
 
 # The try of a channel: its answer is the oldest unmatched satisfy in the try's
-# mode, or NULL_GUID in DB_MODE_NULL with nothing left on the channel, decided
+# mode, or NULL_GUID in DB_MODE_SCALAR with nothing left on the channel, decided
 # in the one arrival order of the channel's home.  The lock and the semaphore
 # drive the same decision from setters, testers and holders on every rank, the
 # fuzz variants with two progress threads.  Their shutdowns are quiescent, so a

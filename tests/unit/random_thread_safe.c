@@ -244,7 +244,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[1] = {(uint64_t)db};
   arts_guid_t then =
       arts_edt_create(after_samplers, 1, pv, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, then, 0, DB_MODE_NULL);
+  arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

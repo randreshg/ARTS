@@ -65,7 +65,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t e = arts_event_create(&eh);
   arts_guid_t succ =
       arts_edt_create(successor, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(e, succ, 0, DB_MODE_NULL);
+  arts_add_dependence(e, succ, 0, DB_MODE_SCALAR);
   for (int i = 0; i < N; i++) {
     (void)arts_edt_create(
         worker, 0, NULL, 0,

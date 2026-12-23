@@ -520,7 +520,7 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(b, wr, 0, DB_MODE_RW);
   if (w_done != NULL_GUID) {
     arts_guid_t wa = edt_on(watcher, REQ_RANK, 0, NULL, 1, fin);
-    arts_add_dependence(w_done, wa, 0, DB_MODE_NULL);
+    arts_add_dependence(w_done, wa, 0, DB_MODE_SCALAR);
   }
   bool destroys = destroys_block();
   if (!wait_for(destroys ? reader_ran : both_ran)) {
@@ -592,7 +592,7 @@ static void opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     if (r2_done != NULL_GUID) {
       arts_guid_t c = edt_on(checker, REQ_RANK, 0, NULL, 1, fin);
-      arts_add_dependence(r2_done, c, 0, DB_MODE_NULL);
+      arts_add_dependence(r2_done, c, 0, DB_MODE_SCALAR);
     } else {
       (void)edt_on(checker, REQ_RANK, 0, NULL, 0, fin);
     }
@@ -771,20 +771,20 @@ static void park_creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t rw_done = arts_event_create(&eh);
   uint64_t opv[1] = {(uint64_t)opened};
   arts_guid_t o = edt_on(park_opener, REQ_RANK, 1, opv, 1, NULL_GUID);
-  arts_add_dependence(go, o, 0, DB_MODE_NULL);
+  arts_add_dependence(go, o, 0, DB_MODE_SCALAR);
   uint64_t ppv[3] = {(uint64_t)b, (uint64_t)go, 0u};
   (void)edt_on(park_poll, HOME_RANK, 3, ppv, 0, NULL_GUID);
   /* The checker pins rank 1's descriptor before the destroy can retire it. */
   uint64_t cpv[3] = {(uint64_t)b, (uint64_t)checked, 0u};
   arts_guid_t c = edt_on(park_checker, REQ_RANK, 3, cpv, 1, NULL_GUID);
-  arts_add_dependence(rw_done, c, 0, DB_MODE_NULL);
+  arts_add_dependence(rw_done, c, 0, DB_MODE_SCALAR);
   uint64_t dpv[1] = {(uint64_t)b};
   arts_guid_t d = edt_on(destroyer, HOME_RANK, 1, dpv, 2, NULL_GUID);
-  arts_add_dependence(checked, d, 0, DB_MODE_NULL);
-  arts_add_dependence(opened, d, 1, DB_MODE_NULL);
+  arts_add_dependence(checked, d, 0, DB_MODE_SCALAR);
+  arts_add_dependence(opened, d, 1, DB_MODE_SCALAR);
   arts_guid_t wr = edt_on(writer, REQ_RANK, 0, NULL, 2, rw_done);
   arts_add_dependence(b, wr, 0, DB_MODE_RW);
-  arts_add_dependence(opened, wr, 1, DB_MODE_NULL);
+  arts_add_dependence(opened, wr, 1, DB_MODE_SCALAR);
   /* R's read request leaves for the home, where it parks. */
   arts_guid_t r = edt_on(reader, REQ_RANK, 0, NULL, 1, rw_done);
   arts_add_dependence(b, r, 0, DB_MODE_RO);
@@ -868,7 +868,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     ch.group = group;
     (void)arts_edt_create(park_creator, 0, NULL, 0, &ch);
     arts_guid_t f = edt_on(final_edt, HOME_RANK, 0, NULL, 1, NULL_GUID);
-    arts_add_dependence(group, f, 0, DB_MODE_NULL);
+    arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
     return;
   }
@@ -877,7 +877,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t filled = latch_on(HOME_RANK, 1);
     uint64_t spv[1] = {(uint64_t)fin};
     arts_guid_t s = edt_on(start_edt, HOME_RANK, 1, spv, 1, fin);
-    arts_add_dependence(filled, s, 0, DB_MODE_NULL);
+    arts_add_dependence(filled, s, 0, DB_MODE_SCALAR);
     uint64_t rpv[1] = {(uint64_t)filled};
     (void)edt_on(remote_creator, REQ_RANK, 1, rpv, 0, fin);
     return;
@@ -930,11 +930,11 @@ static void start(arts_guid_t b, arts_guid_t fin) {
   if (destroys) {
     uint64_t dpv[1] = {(uint64_t)b};
     arts_guid_t d = edt_on(destroyer, HOME_RANK, 1, dpv, 1, fin);
-    arts_add_dependence(rw_done, d, 0, DB_MODE_NULL);
+    arts_add_dependence(rw_done, d, 0, DB_MODE_SCALAR);
   }
   if (fin != NULL_GUID) {
     arts_guid_t f = edt_on(final_edt, HOME_RANK, 0, NULL, 1, NULL_GUID);
-    arts_add_dependence(fin, f, 0, DB_MODE_NULL);
+    arts_add_dependence(fin, f, 0, DB_MODE_SCALAR);
   }
   uint64_t opv[3] = {(uint64_t)b, (uint64_t)rw_done, (uint64_t)fin};
   (void)edt_on(opener, REQ_RANK, 3, opv, 0, fin);

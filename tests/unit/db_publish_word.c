@@ -495,13 +495,13 @@ static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
         credit_check_edt, 0, NULL, 1,
         &(arts_edt_hint_t){
             .rank = at, .group = group, .completion_event = checked});
-    arts_add_dependence(done, c, 0, DB_MODE_NULL);
-    arts_add_dependence(checked, reader, 1, DB_MODE_NULL);
+    arts_add_dependence(done, c, 0, DB_MODE_SCALAR);
+    arts_add_dependence(checked, reader, 1, DB_MODE_SCALAR);
   } else {
-    arts_add_dependence(done, reader, 1, DB_MODE_NULL);
+    arts_add_dependence(done, reader, 1, DB_MODE_SCALAR);
   }
 #else
-  arts_add_dependence(done, reader, 1, DB_MODE_NULL);
+  arts_add_dependence(done, reader, 1, DB_MODE_SCALAR);
 #endif
   uint64_t pv[2] = {s, (uint64_t)reader};
   bool created = s == S_CRE_HOME || s == S_CRE_OFF;
@@ -539,7 +539,7 @@ static void stage_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t next[2] = {s + 1u, paramv[1] + 1u};
   arts_guid_t st =
       arts_edt_create(stage_edt, 2, next, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, st, 0, DB_MODE_NULL);
+  arts_add_dependence(group, st, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -552,7 +552,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t first[2] = {0u, 0u};
   arts_guid_t st =
       arts_edt_create(stage_edt, 2, first, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(NULL_GUID, st, 0, DB_MODE_NULL);
+  arts_add_dependence(NULL_GUID, st, 0, DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) {

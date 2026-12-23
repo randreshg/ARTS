@@ -108,7 +108,7 @@ static arts_guid_t chain(arts_guid_t db, arts_edt_t body, uint64_t value,
                                   &(arts_edt_hint_t){.rank = rank, .group = e});
   arts_add_dependence(db, w, 0, mode);
   if (prev != NULL_GUID) {
-    arts_add_dependence(prev, w, 1, DB_MODE_NULL);
+    arts_add_dependence(prev, w, 1, DB_MODE_SCALAR);
   }
   return e;
 }
@@ -163,7 +163,7 @@ static void phase_a_done(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t d =
       arts_edt_create(phase_b_done, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(prev, d, 0, DB_MODE_NULL);
+  arts_add_dependence(prev, d, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < K; i++) {
     arts_event_satisfy_slot(links[i], NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }
@@ -187,7 +187,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t d =
       arts_edt_create(phase_a_done, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(prev, d, 0, DB_MODE_NULL);
+  arts_add_dependence(prev, d, 0, DB_MODE_SCALAR);
   for (unsigned int i = 0; i < K; i++) {
     arts_event_satisfy_slot(links[i], NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
   }

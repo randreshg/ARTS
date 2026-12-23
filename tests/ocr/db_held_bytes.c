@@ -135,7 +135,7 @@ static arts_guid_t step_on(unsigned int rank, const arts_guid_t *blocks,
   for (uint32_t b = 0; b < BLOCKS; b++) {
     arts_add_dependence(blocks[b], e, b, mode);
   }
-  arts_add_dependence(after, e, BLOCKS, DB_MODE_NULL);
+  arts_add_dependence(after, e, BLOCKS, DB_MODE_SCALAR);
   return done;
 }
 
@@ -313,7 +313,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = 0u;
     arts_guid_t end = arts_edt_create(wide_end, 0, NULL, 1, &h);
-    arts_add_dependence(all, end, 0, DB_MODE_NULL);
+    arts_add_dependence(all, end, 0, DB_MODE_SCALAR);
     h.completion_event = all;
     for (uint32_t i = 0; i < WIDE; i++) {
       (void)arts_edt_create(wide_create, 0, NULL, 0, &h);
@@ -359,7 +359,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = 0u;
   arts_guid_t e = arts_edt_create(end_step, 1u + BLOCKS, pv, 1, &h);
-  arts_add_dependence(done, e, 0, DB_MODE_NULL);
+  arts_add_dependence(done, e, 0, DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

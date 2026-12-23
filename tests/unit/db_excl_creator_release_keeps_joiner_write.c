@@ -152,7 +152,7 @@ void holder_admits_joiner(uint32_t paramc, const uint64_t *paramv,
 static void then(arts_edt_t next, const uint64_t *param, arts_guid_t group) {
   arts_guid_t n =
       arts_edt_create(next, 1, param, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
 }
 
 static void finale(uint32_t paramc, const uint64_t *paramv, uint32_t depc,

@@ -97,7 +97,7 @@ static arts_guid_t expect_after(arts_guid_t db, arts_guid_t gate, uint64_t want,
   arts_guid_t e = arts_edt_create(
       expect_edt, 2, pv, 2, &(arts_edt_hint_t){.rank = 0, .group = group});
   arts_add_dependence(db, e, 0, DB_MODE_RO);
-  arts_add_dependence(gate, e, 1, DB_MODE_NULL);
+  arts_add_dependence(gate, e, 1, DB_MODE_SCALAR);
   return e;
 }
 
@@ -137,7 +137,7 @@ static void case_chain(unsigned int away, arts_guid_t group) {
         &(arts_edt_hint_t){
             .rank = away, .group = group, .completion_event = done[i]});
     arts_add_dependence(db, e, 0, DB_MODE_RW);
-    arts_add_dependence((i == 0) ? start : done[i - 1], e, 1, DB_MODE_NULL);
+    arts_add_dependence((i == 0) ? start : done[i - 1], e, 1, DB_MODE_SCALAR);
   }
   arts_event_satisfy(start, NULL_GUID);
 }
@@ -175,12 +175,12 @@ static void case_racing_readers(unsigned int ranks, arts_guid_t group) {
         &(arts_edt_hint_t){
             .rank = writer, .group = group, .completion_event = done[i]});
     arts_add_dependence(db, e, 0, DB_MODE_RW);
-    arts_add_dependence(gate, e, 1, DB_MODE_NULL);
+    arts_add_dependence(gate, e, 1, DB_MODE_SCALAR);
     arts_guid_t r =
         arts_edt_create(race_reader_edt, 0, NULL, 2,
                         &(arts_edt_hint_t){.rank = reader, .group = group});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
-    arts_add_dependence(gate, r, 1, DB_MODE_NULL);
+    arts_add_dependence(gate, r, 1, DB_MODE_SCALAR);
   }
   arts_event_satisfy(start, NULL_GUID);
 }
@@ -206,7 +206,7 @@ static void case_volume(unsigned int ranks, arts_guid_t group) {
                              .group = group,
                              .completion_event = done[j]});
       arts_add_dependence(db, e, 0, DB_MODE_RW);
-      arts_add_dependence((j == 0) ? start : done[j - 1], e, 1, DB_MODE_NULL);
+      arts_add_dependence((j == 0) ? start : done[j - 1], e, 1, DB_MODE_SCALAR);
     }
     arts_event_satisfy(start, NULL_GUID);
   }
@@ -253,7 +253,7 @@ static void case_creator_away(unsigned int home, arts_guid_t group) {
       &(arts_edt_hint_t){
           .rank = 0, .group = group, .completion_event = after_rewrite});
   arts_add_dependence(db, rew, 0, DB_MODE_RW);
-  arts_add_dependence(after_read, rew, 1, DB_MODE_NULL);
+  arts_add_dependence(after_read, rew, 1, DB_MODE_SCALAR);
 
   uint64_t epv[2] = {AFTER_HOME_WRITE, 1};
   arts_guid_t rdr = arts_edt_create(
@@ -261,7 +261,7 @@ static void case_creator_away(unsigned int home, arts_guid_t group) {
       &(arts_edt_hint_t){
           .rank = 0, .group = group, .completion_event = after_read});
   arts_add_dependence(db, rdr, 0, DB_MODE_RO);
-  arts_add_dependence(after_home, rdr, 1, DB_MODE_NULL);
+  arts_add_dependence(after_home, rdr, 1, DB_MODE_SCALAR);
 
   uint64_t hpv[2] = {SEED, AFTER_HOME_WRITE};
   arts_guid_t hw = arts_edt_create(
@@ -331,7 +331,7 @@ static void case_private_copy(unsigned int away, arts_guid_t group) {
       arts_edt_create(overlap_reader_edt, 0, NULL, 2,
                       &(arts_edt_hint_t){.rank = away, .group = group});
   arts_add_dependence(db, rdr, 0, DB_MODE_RO);
-  arts_add_dependence(go, rdr, 1, DB_MODE_NULL);
+  arts_add_dependence(go, rdr, 1, DB_MODE_SCALAR);
 
   uint64_t pv[1] = {(uint64_t)go};
   arts_guid_t wtr = arts_edt_create(
@@ -362,7 +362,7 @@ static void case_zero_size(unsigned int away, arts_guid_t group) {
   arts_guid_t w = arts_edt_create(
       zero_edt, 0, NULL, 2, &(arts_edt_hint_t){.rank = away, .group = group});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
-  arts_add_dependence(after_ro, w, 1, DB_MODE_NULL);
+  arts_add_dependence(after_ro, w, 1, DB_MODE_SCALAR);
   arts_guid_t r = arts_edt_create(
       zero_edt, 0, NULL, 1,
       &(arts_edt_hint_t){
@@ -482,14 +482,14 @@ static void case_odd_size(unsigned int ranks, arts_guid_t group) {
       odd_reader_edt, 1, wpv, 2,
       &(arts_edt_hint_t){.rank = reader, .group = group});
   arts_add_dependence(db, last, 0, DB_MODE_RO);
-  arts_add_dependence(after_write, last, 1, DB_MODE_NULL);
+  arts_add_dependence(after_write, last, 1, DB_MODE_SCALAR);
 
   arts_guid_t wtr = arts_edt_create(
       odd_writer_edt, 1, wpv, 2,
       &(arts_edt_hint_t){
           .rank = writer, .group = group, .completion_event = after_write});
   arts_add_dependence(db, wtr, 0, DB_MODE_RW);
-  arts_add_dependence(after_first, wtr, 1, DB_MODE_NULL);
+  arts_add_dependence(after_first, wtr, 1, DB_MODE_SCALAR);
 
   uint64_t spv[1] = {ODD_SALT_SEED};
   arts_guid_t first = arts_edt_create(
@@ -525,7 +525,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = arts_event_create(&gh);
   arts_guid_t done =
       arts_edt_create(done_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, done, 0, DB_MODE_NULL);
+  arts_add_dependence(group, done, 0, DB_MODE_SCALAR);
 
   case_chain(away, group);
   case_volume(ranks, group);

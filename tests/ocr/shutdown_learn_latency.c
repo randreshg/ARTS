@@ -42,7 +42,7 @@ void sender(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t sink = (arts_guid_t)paramv[1];
   uint32_t base = (uint32_t)paramv[2] * PER_SENDER;
   for (uint32_t i = 0; i < PER_SENDER; i++) {
-    arts_edt_satisfy_slot(sink, base + i, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(sink, base + i, NULL_GUID, DB_MODE_SCALAR);
     if (i + 1u == FIRST) {
       arts_event_satisfy_slot((arts_guid_t)paramv[0], NULL_GUID,
                               ARTS_EVENT_LATCH_DECR_SLOT);
@@ -106,7 +106,7 @@ void start(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t touched = arts_event_create(&lh);
   arts_guid_t end = arts_edt_create(initiator, 0, NULL, 1,
                                     &(arts_edt_hint_t){.rank = INITIATOR});
-  arts_add_dependence(touched, end, 0, DB_MODE_NULL);
+  arts_add_dependence(touched, end, 0, DB_MODE_SCALAR);
   uint64_t p[2] = {(uint64_t)touched, paramv[0]};
   for (unsigned int r = 0; r < RANKS; r++) {
     if (r != INITIATOR) {

@@ -77,7 +77,7 @@ count has finished, and `start_reduce`'s control slot is wired on it.
 `start_reduce` creates one `local_reduce` per rank, each of which sends its
 rank's count to `final_reduce`'s slot of that rank as a slot value.
 `final_reduce`'s slot `N + p` is wired on partition `p`'s event in
-`DB_MODE_NULL`, which delivers the partition's name without acquiring it.
+`DB_MODE_SCALAR`, which delivers the partition's name without acquiring it.
 `start_reduce` and `final_reduce` are created under GUIDs that `main_edt`
 reserves and every `init_node` copies into its rank's memory, so a
 `local_reduce` on any rank names `final_reduce`. The counters are C11 atomic

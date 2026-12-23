@@ -42,6 +42,8 @@
 extern "C" {
 #endif
 
+#include <assert.h>
+
 #include "arts/coherence/census.h" /* ARTS_DB_CENSUS */
 #include "arts/ooo.h" /* ooo_kind_t: a home's resolve parks a miss */
 #include "arts/runtime_types.h"
@@ -61,9 +63,32 @@ extern "C" {
 #define DB_MODE_MEMSET ((arts_db_access_mode_t)(DB_MODE_INTERNAL_BASE + 2))
 #endif
 
+/* Is this a mode a program gives a slot in?  The entries that satisfy or
+ * register an EDT's slot take these three and no other; what the runtime
+ * satisfies itself, internal modes included, goes by the internal entries. */
+static_assert(DB_MODE_RO == 1 && DB_MODE_RW == 2 && DB_MODE_SCALAR == 3,
+              "the modes of a satisfaction are the three values after NULL");
+static inline bool arts_db_mode_satisfies(arts_db_access_mode_t mode) {
+  return (uint32_t)mode - (uint32_t)DB_MODE_RO <=
+         (uint32_t)DB_MODE_SCALAR - (uint32_t)DB_MODE_RO;
+}
+
+/* Is a slot's word in this mode a block's?  Not a value's (DB_MODE_SCALAR),
+ * and not in a slot that holds nothing (DB_MODE_NULL).
+ *
+ * A slot whose mode is DB_MODE_NULL has the guid NULL_GUID and no pointer: a
+ * slot is made of zeros, a satisfaction carries another mode, and a release
+ * clears all three.  A reader that has looked at the guid need not ask for
+ * DB_MODE_NULL.  This holds for a program that keeps the count's rule; what the
+ * slots of one that satisfies more than is owed are read as, until the run
+ * ends, is not specified. */
+static inline bool arts_db_mode_names_block(arts_db_access_mode_t mode) {
+  return mode != DB_MODE_SCALAR && mode != DB_MODE_NULL;
+}
+
 #define DB_MODE_NAME                                                           \
   const char *const arts_db_mode_name[] = {"DB_MODE_NULL", "DB_MODE_RO",       \
-                                           "DB_MODE_RW"};                      \
+                                           "DB_MODE_RW", "DB_MODE_SCALAR"};    \
   const char *const arts_db_mode_internal_name[] = {                           \
       "DB_MODE_LC_SYNC", "DB_MODE_LC_NO_COPY", "DB_MODE_MEMSET"}
 
@@ -262,7 +287,7 @@ bool arts_dep_is_serialized(const arts_edt_dep_t *depv, uint32_t i);
  * keeping slot order.  `acq[].alias` receives the classification: the first
  * slot of each block's group owns that block's single acquisition, every
  * later slot naming it is an alias on that acquisition.  Slots that acquire
- * nothing — NULL GUID, DB_MODE_NULL, a slot already carrying a pointer — are
+ * nothing — NULL GUID, DB_MODE_SCALAR, a slot already carrying a pointer — are
  * neither, and their alias bit is left untouched.
  *
  * A pure function of depv, with no runtime state behind it: the classification

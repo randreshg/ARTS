@@ -169,7 +169,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t read_done = arts_event_create(&eh);
   uint64_t dpv[2] = {(uint64_t)b, (uint64_t)shape};
   arts_guid_t d = edt_on(destroyer, destroyer_rank, 2, dpv, 1, NULL_GUID);
-  arts_add_dependence(read_done, d, 0, DB_MODE_NULL);
+  arts_add_dependence(read_done, d, 0, DB_MODE_SCALAR);
   arts_guid_t r = edt_on(reader, PEER_RANK, 0, NULL, 1, read_done);
   arts_add_dependence(b, r, 0, DB_MODE_RO);
 }

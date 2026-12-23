@@ -197,14 +197,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
     arts_guid_t cons = arts_edt_create(
         null_consumer, 1, pv, 2, &(arts_edt_hint_t){.rank = 0, .group = group});
-    arts_add_dependence(oe, cons, 0, DB_MODE_NULL);
+    arts_add_dependence(oe, cons, 0, DB_MODE_SCALAR);
     arts_add_dependence(tally, cons, 1, DB_MODE_RW);
   }
 
   /* Collector gated on the group. */
   arts_guid_t coll =
       arts_edt_create(collector, 1, pv, 2, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, coll, 0, DB_MODE_NULL);
+  arts_add_dependence(group, coll, 0, DB_MODE_SCALAR);
   arts_add_dependence(tally, coll, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

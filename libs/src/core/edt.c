@@ -651,6 +651,7 @@ static void edt_apply_satisfy(struct arts_edt_s *edt, uint32_t slot,
                               arts_guid_t data_guid,
                               arts_db_access_mode_t mode) {
   arts_edt_dep_t *edt_dep = (arts_edt_dep_t *)arts_get_depv(edt);
+  assert(mode != DB_MODE_NULL);
   /* A slot at or above depc names no dependence of this EDT: a program error
    * that only this rank, which holds the EDT, can see, and the sender has no
    * path back, so it is fatal here. */
@@ -782,10 +783,38 @@ edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid,
 #endif
 }
 
+ARTS_ATTRIBUTE(__noinline__)
+ARTS_ATTRIBUTE(__cold__)
+_Noreturn void arts_edt_refuse_mode(const char *entry, arts_guid_t edt,
+                                    uint32_t slot, arts_guid_t word,
+                                    arts_db_access_mode_t mode) {
+  if (mode == DB_MODE_NULL) {
+    ARTS_ERROR("%s: EDT[Guid:%lu] slot %u, word %lu: DB_MODE_NULL (0) is no "
+               "mode of a satisfaction; a value or a notification is "
+               "DB_MODE_SCALAR (3)",
+               entry, (unsigned long)edt, slot, (unsigned long)word);
+  }
+  ARTS_ERROR("%s: EDT[Guid:%lu] slot %u, word %lu: %u is no mode of the "
+             "interface; a satisfaction is in DB_MODE_RO (1), DB_MODE_RW (2) "
+             "or DB_MODE_SCALAR (3)",
+             entry, (unsigned long)edt, slot, (unsigned long)word,
+             (unsigned int)mode);
+}
+
 /* arts_edt_satisfy_slot — OCR-standard API: supply depv[slot] on an EDT, as
  * a synchronizing operation of the running EDT. */
 void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
                            arts_guid_t data_guid, arts_db_access_mode_t mode) {
+  if (ARTS_UNLIKELY(!arts_db_mode_satisfies(mode)) && edt_guid != NULL_GUID) {
+    arts_edt_refuse_mode("arts_edt_satisfy_slot", edt_guid, slot, data_guid,
+                         mode);
+  }
+  edt_satisfy_slot(edt_guid, slot, data_guid, mode, true);
+}
+
+void arts_edt_satisfy_slot_issue(arts_guid_t edt_guid, uint32_t slot,
+                                 arts_guid_t data_guid,
+                                 arts_db_access_mode_t mode) {
   edt_satisfy_slot(edt_guid, slot, data_guid, mode, true);
 }
 
@@ -797,7 +826,7 @@ void arts_edt_satisfy_slot_deliver(arts_guid_t edt_guid, uint32_t slot,
 
 #ifdef ARTS_USE_GPU
 void arts_lc_sync(arts_guid_t edt_guid, uint32_t slot, arts_guid_t data_guid) {
-  arts_edt_satisfy_slot(edt_guid, slot, data_guid, DB_MODE_LC_SYNC);
+  arts_edt_satisfy_slot_issue(edt_guid, slot, data_guid, DB_MODE_LC_SYNC);
 }
 
 void arts_gpu_signal_edt_memset(arts_guid_t edt_guid, uint32_t slot,
@@ -811,7 +840,7 @@ void arts_gpu_signal_edt_memset(arts_guid_t edt_guid, uint32_t slot,
   if (db) {
     arts_shared_release(&dh);
   }
-  arts_edt_satisfy_slot(edt_guid, slot, data_guid, mode);
+  arts_edt_satisfy_slot_issue(edt_guid, slot, data_guid, mode);
 }
 #endif /* ARTS_USE_GPU */
 

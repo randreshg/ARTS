@@ -78,7 +78,7 @@ by their readers before the satisfy that leads to it: `visit_source` once it
 has copied the source's row for every rank (at once for a vertex with no
 neighbour), `visit_one_hop_neighbor_on_rank` once its intersections are
 done. `max_reducer`'s slot `n + p` is wired on partition `p`'s event in
-`DB_MODE_NULL`, which delivers the partition's name without acquiring it.
+`DB_MODE_SCALAR`, which delivers the partition's name without acquiring it.
 The loaders are members of the one group, on whose latch `main_continue`
 waits through its control slot. `max_reducer` is created under a GUID that
 `main_edt` reserves and every `init_node` copies into its rank's memory, so

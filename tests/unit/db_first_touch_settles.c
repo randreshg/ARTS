@@ -157,7 +157,7 @@ static void trigger(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   for (uint32_t i = 0; i < paramc; i++) {
-    arts_edt_satisfy_slot((arts_guid_t)paramv[i], 1, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot((arts_guid_t)paramv[i], 1, NULL_GUID, DB_MODE_SCALAR);
   }
 }
 
@@ -233,11 +233,11 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t hpv[1] = {nw};
   arts_guid_t hr =
       edt_on(home_reader, (unsigned int)paramv[8], 1, hpv, 2, read);
-  arts_add_dependence(latch, hr, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, hr, 0, DB_MODE_SCALAR);
   arts_add_dependence(g, hr, 1, DB_MODE_RO);
   uint64_t dpv[2] = {(uint64_t)g, paramv[3]};
   arts_guid_t d = edt_on(destroyer, where, 2, dpv, 1, NULL_GUID);
-  arts_add_dependence(read, d, 0, DB_MODE_NULL);
+  arts_add_dependence(read, d, 0, DB_MODE_SCALAR);
 }
 
 /* Runs on the block's home. paramv: latch, destroyer rank, all, spin_us,
@@ -362,7 +362,7 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int n = arts_get_total_ranks();
   arts_guid_t done = latch_on(0u, (int32_t)n);
   arts_guid_t f = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(done, f, 0, DB_MODE_NULL);
+  arts_add_dependence(done, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     unsigned int homed = 0;
     for (unsigned int b = 0; b < g_blocks; b++) {
@@ -422,7 +422,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 #endif
   arts_guid_t all = latch_on(0u, (int32_t)g_blocks);
   arts_guid_t t = edt_on(settle, 0u, 0, NULL, 1, NULL_GUID);
-  arts_add_dependence(all, t, 0, DB_MODE_NULL);
+  arts_add_dependence(all, t, 0, DB_MODE_SCALAR);
   for (unsigned int b = 0; b < g_blocks; b++) {
     unsigned int h = b % n;
     unsigned int c = (h + 1u) % n;

@@ -28,9 +28,9 @@ static void body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t block = (arts_guid_t)paramv[1];
   bool ok = true;
   if (depv[0].guid != value || depv[0].ptr != NULL ||
-      depv[0].mode != DB_MODE_NULL) {
+      depv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: edt_dep_slot_handoff: the value slot holds guid %lu "
-                "ptr %p mode %u, want guid %lu ptr NULL mode NULL\n",
+                "ptr %p mode %u, want guid %lu ptr NULL mode SCALAR\n",
                 (unsigned long)depv[0].guid, depv[0].ptr,
                 (unsigned)depv[0].mode, (unsigned long)value);
     ok = false;
@@ -95,7 +95,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     ((uint64_t *)p)[i] = SEED + i;
   }
   arts_db_release(block);
-  /* The event's value: any GUID; a dependence of mode NULL acquires nothing
+  /* The event's value: any GUID; a value slot acquires nothing
    * it names. */
   arts_guid_t value = group;
   arts_guid_t ev = arts_event_create(NULL);
@@ -103,14 +103,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t e = arts_edt_create(
       body, 2, pv, 3,
       &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u, .group = group});
-  arts_add_dependence(ev, e, 0, DB_MODE_NULL);
+  arts_add_dependence(ev, e, 0, DB_MODE_SCALAR);
   arts_add_dependence(block, e, 1, DB_MODE_RO);
   arts_add_dependence(block, e, 2, DB_MODE_RO);
   arts_event_satisfy(ev, value);
   uint64_t fv[2] = {(uint64_t)ev, (uint64_t)block};
   arts_guid_t f =
       arts_edt_create(finale, 2, fv, 1, &(arts_edt_hint_t){.rank = 0u});
-  arts_add_dependence(group, f, 0, DB_MODE_NULL);
+  arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

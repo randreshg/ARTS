@@ -348,7 +348,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)edt_on(watcher, RANK_O, 0, NULL, 0, latch);
   uint64_t dpv[1] = {(uint64_t)b};
   arts_guid_t d = edt_on(destroyer, RANK_H, 1, dpv, 1, NULL_GUID);
-  arts_add_dependence(latch, d, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, d, 0, DB_MODE_SCALAR);
   uint64_t wpv[1] = {(uint64_t)latch};
   arts_guid_t w = edt_on(wh, RANK_H, 1, wpv, 1, NULL_GUID);
   arts_add_dependence(b, w, 0, DB_MODE_RW);

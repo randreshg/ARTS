@@ -103,7 +103,7 @@ static void start_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t work = arts_event_create(&gh);
-  arts_add_dependence(work, done, 0, DB_MODE_NULL);
+  arts_add_dependence(work, done, 0, DB_MODE_SCALAR);
   for (uint32_t d = 0; d < paramc; d++) {
     uint64_t home = d % nranks;
     uint64_t pv[4] = {d, 1u, paramv[d], home};
@@ -139,7 +139,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t stamps = arts_event_create(&gh);
-  arts_add_dependence(stamps, start, 0, DB_MODE_NULL);
+  arts_add_dependence(stamps, start, 0, DB_MODE_SCALAR);
   for (uint32_t d = 0; d < N_DBS; d++) {
     uint64_t pv[1] = {d};
     arts_guid_t e = arts_edt_create(

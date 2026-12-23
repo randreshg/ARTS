@@ -123,7 +123,7 @@ Wiring Dependencies
                                            uint32_t slot);
 
    /* A channel's non-queueing take: the oldest unmatched satisfy, or
-    * NULL_GUID in DB_MODE_NULL at once. */
+    * NULL_GUID in DB_MODE_SCALAR at once. */
    void arts_event_try_dependence_to_edt(arts_guid_t channel, arts_guid_t edt,
                                          uint32_t slot,
                                          arts_db_access_mode_t mode);
@@ -136,8 +136,8 @@ A dependent is registered on an event by one of two typed entries, and the
 call states what the dependent is.
 :c:func:`arts_event_add_dependence_to_edt` registers an EDT: when the event
 fires, its data lands in the EDT's ``slot`` with the given access mode
-(``DB_MODE_RO``, ``DB_MODE_RW``, or ``DB_MODE_NULL`` for opaque values and
-control dependencies), as by :c:func:`arts_edt_satisfy_slot`.
+(``DB_MODE_RO``, ``DB_MODE_RW``, or ``DB_MODE_SCALAR`` for values and pure
+notifications), as by :c:func:`arts_edt_satisfy_slot`.
 :c:func:`arts_event_add_dependence_to_event` registers another event: the
 fire satisfies that event's ``slot`` (``ARTS_EVENT_LATCH_DECR_SLOT`` or
 ``ARTS_EVENT_LATCH_INCR_SLOT``) with the data, as by
@@ -148,7 +148,11 @@ if the channel holds one.
 The calling rank checks both names first: an ``event`` that is not an event,
 or a destination that is not what the entry names (an EDT for the try), is a
 program error that ends the run with a fatal error naming both GUIDs (a
-reserved GUID of the right kind passes before its object exists).
+reserved GUID of the right kind passes before its object exists).  It checks
+the mode of a dependence that ends in an EDT's slot too: it is the one the
+event's data is delivered in, ``DB_MODE_RO``, ``DB_MODE_RW`` or
+``DB_MODE_SCALAR``, and any other, ``DB_MODE_NULL`` included, ends the run with
+a fatal error.
 
 :c:func:`arts_add_dependence` is OCR's polymorphic entry over the two typed
 entries that register a dependent.  It reads what ``destination`` is from its
@@ -195,8 +199,8 @@ channel's home in the same arrival order and never queues.  If an unmatched
 satisfy is there, the oldest one is delivered to the EDT's ``slot`` with the
 try's ``mode``, as a dependence registered at that moment would receive it;
 otherwise the slot is satisfied at once with ``NULL_GUID`` in
-``DB_MODE_NULL`` and the try leaves nothing on the channel.  In
-``DB_MODE_NULL`` a taken satisfy whose data is ``NULL_GUID`` reads like a try
+``DB_MODE_SCALAR`` and the try leaves nothing on the channel.  In
+``DB_MODE_SCALAR`` a taken satisfy whose data is ``NULL_GUID`` reads like a try
 that took nothing; a program that must tell them apart tries in
 ``DB_MODE_RO`` or ``DB_MODE_RW``, or satisfies the channel with non-null
 words.  The calling rank checks that ``channel`` is an event and ``edt`` an
@@ -211,16 +215,16 @@ A channel as a lock
 A channel holding one satisfy is a lock whose token is that satisfy: the
 creator satisfies it once, *set* is a dependence (the EDT runs when it holds
 the token), *unset* is a satisfy that returns the token, and *test* is a try,
-which gets the token if it is free and ``NULL_GUID`` in ``DB_MODE_NULL``
+which gets the token if it is free and ``NULL_GUID`` in ``DB_MODE_SCALAR``
 otherwise.
 
 .. code-block:: c
 
    arts_event_satisfy(lock, token);                    /* initially free */
-   arts_add_dependence(lock, owner_edt, 0, DB_MODE_NULL);     /* set    */
+   arts_add_dependence(lock, owner_edt, 0, DB_MODE_SCALAR);   /* set    */
    arts_event_satisfy(lock, token);                           /* unset  */
    arts_event_try_dependence_to_edt(lock, probe_edt, 0,
-                                    DB_MODE_NULL);            /* test   */
+                                    DB_MODE_SCALAR);          /* test   */
 
 A channel as a counting semaphore
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -299,7 +303,7 @@ EDT runs only after both satisfies arrive.
        arts_guid_t ev = arts_event_create(&h);
 
        arts_guid_t dep = arts_edt_create(dependent_edt, 0, NULL, 1, NULL);
-       arts_add_dependence(ev, dep, 0, DB_MODE_NULL);
+       arts_add_dependence(ev, dep, 0, DB_MODE_SCALAR);
 
        /* Two producers each decrement the latch; the second fires it. */
        arts_event_satisfy_slot(ev, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

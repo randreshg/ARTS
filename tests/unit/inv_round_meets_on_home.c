@@ -490,7 +490,7 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     atomic_store_explicit(&g_f_q, arts_current_edt->q, memory_order_release);
     atomic_store_explicit(&g_f_returned, 1, memory_order_release);
   }
-  arts_edt_satisfy_slot(succ, 1, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(succ, 1, NULL_GUID, DB_MODE_SCALAR);
   arts_db_publish(x);
 }
 
@@ -553,7 +553,7 @@ static void round_create(uint64_t r) {
   atomic_store_explicit(&g_on, 1, memory_order_release);
   arts_add_dependence(g_x, chk, 0, DB_MODE_RO);
   for (unsigned int i = 0; i < 4u; i++) {
-    arts_add_dependence(done[i], chk, 1u + i, DB_MODE_NULL);
+    arts_add_dependence(done[i], chk, 1u + i, DB_MODE_SCALAR);
   }
   for (unsigned int k = 0; k < 2u; k++) {
     arts_add_dependence(g_x, succ[k], 0, DB_MODE_RO);

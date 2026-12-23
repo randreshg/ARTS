@@ -52,7 +52,7 @@ at least one safe column in their next row:
 ## Wiring
 
 A fork's board arrives on its slot read-only, after its creator released it.
-Counts travel as slot values (`DB_MODE_NULL`): a leaf fork or a join
+Counts travel as slot values (`DB_MODE_SCALAR`): a leaf fork or a join
 delivers its count to slot `i` of its parent's join, `i` being the index of
 its column among the parent's safe columns, or the root's count to
 `final_nqueens`' one slot. No event is involved: every delivery fills one

@@ -24,7 +24,7 @@
  * rather than #including a heavyweight TU — it never starts the runtime, it
  * only calls the pure query function.
  *
- * DB_MODE_NULL never acquires a DB and is never serialized.
+ * DB_MODE_SCALAR and DB_MODE_NULL never acquire a DB and are never serialized.
  */
 
 #include "arts.h" /* arts_db_access_mode_t, DB_MODE_* */
@@ -39,7 +39,8 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
 int main(void) {
   bool rw = arts_db_acquire_is_serialized(DB_MODE_RW);
   bool ro = arts_db_acquire_is_serialized(DB_MODE_RO);
-  bool null_mode = arts_db_acquire_is_serialized(DB_MODE_NULL);
+  bool null_mode = arts_db_acquire_is_serialized(DB_MODE_NULL) ||
+                   arts_db_acquire_is_serialized(DB_MODE_SCALAR);
 
   bool exp_rw, exp_ro;
   const char *proto;
@@ -75,9 +76,10 @@ int main(void) {
     rc = 1;
   }
   if (null_mode) {
-    (void)fprintf(stderr,
-                  "FAIL acquire_is_serialized[%s]: NULL mode serialized\n",
-                  proto);
+    (void)fprintf(
+        stderr,
+        "FAIL acquire_is_serialized[%s]: a value's or no mode serialized\n",
+        proto);
     rc = 1;
   }
   if (rc != 0) {

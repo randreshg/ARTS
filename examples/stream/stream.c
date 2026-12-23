@@ -292,7 +292,7 @@ void run_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t done_args[4] = {iter, kernel, start_bits, (uint64_t)latch};
   arts_guid_t done_edt = arts_edt_create(phase_done, 4, done_args, 2,
                                          &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(latch, done_edt, 0, DB_MODE_NULL);
+  arts_add_dependence(latch, done_edt, 0, DB_MODE_SCALAR);
   arts_add_dependence(meta_guid, done_edt, 1, DB_MODE_RW);
 }
 

@@ -46,7 +46,7 @@ static arts_guid_t take(arts_edt_t fn, uint32_t paramc,
 
 static bool is_permit(const arts_edt_dep_t *d) {
   return d->guid >= WORD(1) && d->guid <= WORD(TOKENS) &&
-         d->mode == DB_MODE_NULL && d->ptr == NULL;
+         d->mode == DB_MODE_SCALAR && d->ptr == NULL;
 }
 
 /* A holder's continuation.  paramv = {channel, acquires left including this
@@ -67,7 +67,7 @@ static void acquire_holder(uint32_t paramc, const uint64_t *paramv,
   if (paramv[S_LEFT] > 1u) {
     uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], paramv[S_LEFT] - 1u};
     arts_event_add_dependence_to_edt(channel, take(acquire_holder, S_COUNT, pv),
-                                     0, DB_MODE_NULL);
+                                     0, DB_MODE_SCALAR);
   }
 }
 
@@ -80,7 +80,7 @@ static void acquirer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], ACQUIRES};
   arts_event_add_dependence_to_edt((arts_guid_t)paramv[S_CHANNEL],
                                    take(acquire_holder, S_COUNT, pv), 0,
-                                   DB_MODE_NULL);
+                                   DB_MODE_SCALAR);
 }
 
 /* The answer of a try.  paramv = {channel, takes left}. */
@@ -103,7 +103,7 @@ static void test_answer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (left > 0u) {
     uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], left};
     arts_event_try_dependence_to_edt(channel, take(test_answer, S_COUNT, pv), 0,
-                                     DB_MODE_NULL);
+                                     DB_MODE_SCALAR);
   }
 }
 
@@ -116,7 +116,7 @@ static void tester(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[S_COUNT] = {paramv[S_CHANNEL], TAKES};
   arts_event_try_dependence_to_edt((arts_guid_t)paramv[S_CHANNEL],
                                    take(test_answer, S_COUNT, pv), 0,
-                                   DB_MODE_NULL);
+                                   DB_MODE_SCALAR);
 }
 
 /* The one try after every permit was taken.  paramv = {channel}. */
@@ -124,7 +124,7 @@ static void last_try(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                      arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
-  if (depv[0].guid != NULL_GUID || depv[0].mode != DB_MODE_NULL ||
+  if (depv[0].guid != NULL_GUID || depv[0].mode != DB_MODE_SCALAR ||
       depv[0].ptr != NULL) {
     arts_printf("FAIL: event_channel_semaphore: a permit beyond the %u: %lu "
                 "mode %u\n",
@@ -160,7 +160,7 @@ static void final_take(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[1] = {paramv[S_CHANNEL]};
   arts_guid_t last = take(last_try, 1, pv);
   arts_event_try_dependence_to_edt((arts_guid_t)paramv[S_CHANNEL], last, 0,
-                                   DB_MODE_NULL);
+                                   DB_MODE_SCALAR);
 }
 
 /* Runs once the group fired.  paramv = {channel}. */
@@ -174,7 +174,7 @@ static void finale(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_create(final_take, 1, paramv, TOKENS,
                       &(arts_edt_hint_t){.rank = arts_get_current_rank()});
   for (uint32_t s = 0; s < TOKENS; s++) {
-    arts_event_add_dependence_to_edt(channel, f, s, DB_MODE_NULL);
+    arts_event_add_dependence_to_edt(channel, f, s, DB_MODE_SCALAR);
   }
 }
 
@@ -211,7 +211,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t f =
       arts_edt_create(finale, 1, pv, 1, &(arts_edt_hint_t){.rank = self});
-  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

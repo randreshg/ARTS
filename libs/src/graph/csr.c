@@ -171,7 +171,7 @@ arts_guid_t arts_csr_init(arts_partition_t part_index, arts_graph_sz_t localv,
 void arts_csr_free(arts_csr_graph_t *csr) {
   // A slot that acquired nothing holds a NULL graph; freeing it must be a
   // no-op rather than dereferencing the NULL.  A partition such a slot names
-  // (a DB_MODE_NULL slot on its event) is destroyed by the slot's guid.
+  // (a DB_MODE_SCALAR slot on its event) is destroyed by the slot's guid.
   if (csr == NULL) {
     return;
   }

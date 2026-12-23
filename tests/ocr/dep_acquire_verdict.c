@@ -19,7 +19,7 @@
  *           right and its bytes, so the acquisition is a local hit.
  *   local   on rank 0: slot 0 names B for writing, slot 1 names it again for
  *           reading (the same acquisition), slot 2 is NULL_GUID and slot 3 a
- *           value, both in DB_MODE_NULL; a local hit again.  Slots 2 and 3,
+ *           value, both in DB_MODE_SCALAR; a local hit again.  Slots 2 and 3,
  *           the slot of the step before and a slot past the last have no
  *           verdict.
  *   reader  on rank 1, with a second rank: rank 1 has never held B, so its
@@ -179,9 +179,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   e = step_on(local_step, 0u, census, 0u, 5, next);
   arts_add_dependence(b, e, 0, DB_MODE_RW);
   arts_add_dependence(b, e, 1, DB_MODE_RO);
-  arts_add_dependence(NULL_GUID, e, 2, DB_MODE_NULL);
-  arts_add_dependence((arts_guid_t)42, e, 3, DB_MODE_NULL);
-  arts_add_dependence(done, e, 4, DB_MODE_NULL);
+  arts_add_dependence(NULL_GUID, e, 2, DB_MODE_SCALAR);
+  arts_add_dependence((arts_guid_t)42, e, 3, DB_MODE_SCALAR);
+  arts_add_dependence(done, e, 4, DB_MODE_SCALAR);
   done = next;
 
   if (arts_get_total_ranks() > 1u) {
@@ -190,13 +190,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       next = latch();
       e = step_on(one_slot_step, 1u, census, ARTS_ACQUIRE_REMOTE, 2, next);
       arts_add_dependence(b, e, 0, mode_of[s]);
-      arts_add_dependence(done, e, 1, DB_MODE_NULL);
+      arts_add_dependence(done, e, 1, DB_MODE_SCALAR);
       done = next;
     }
   }
 
   e = step_on(end_step, 0u, (uint64_t)b, 0u, 1, NULL_GUID);
-  arts_add_dependence(done, e, 0, DB_MODE_NULL);
+  arts_add_dependence(done, e, 0, DB_MODE_SCALAR);
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

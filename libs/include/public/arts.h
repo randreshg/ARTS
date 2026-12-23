@@ -117,17 +117,29 @@ typedef enum {
 } arts_guid_kind_t;
 
 /**
- * @brief DataBlock access mode (per-dependency, stored in @c
- * arts_edt_dep_t.mode).
+ * @brief What a dependency slot's word is, and how the EDT accesses it
+ * (stored in @c arts_edt_dep_t.mode).
  *
- * Specifies how an EDT accesses a datablock dependency.  Set via
- * @c arts_add_dependence(), not at DB creation.
+ * The mode alone says what the word is.  The word's bits decide in one place,
+ * the @c source of @c arts_add_dependence, whose lowest bit tells an event
+ * from a word to deliver; a value, which may have any bits, goes to
+ * @c arts_edt_satisfy_slot.  Every satisfaction of an EDT's slot carries
+ * DB_MODE_RO, DB_MODE_RW or DB_MODE_SCALAR: a call that would satisfy or
+ * register an EDT's slot in any other mode, DB_MODE_NULL included, ends the run
+ * with a fatal error on the calling rank.
  */
 typedef enum {
-  DB_MODE_NULL = 0, /**< Opaque value or control payload; no DB access. */
-  DB_MODE_RO = 1,   /**< Read-Only (shared readers, no publish). */
-  /** Read-Write (one writer node, concurrent local writers). */
+  /** No mode: the slot holds nothing, not satisfied yet or released. */
+  DB_MODE_NULL = 0,
+  /** A DataBlock's word, read-only (shared readers, no publish);
+   *  @c NULL_GUID: no block in this slot. */
+  DB_MODE_RO = 1,
+  /** A DataBlock's word, read-write (one writer node, concurrent local
+   *  writers); @c NULL_GUID: no block in this slot. */
   DB_MODE_RW = 2,
+  /** A 64-bit value, delivered as given; no DB access.  @c NULL_GUID in this
+   *  mode is a notification that carries no value. */
+  DB_MODE_SCALAR = 3,
   /** Values >= this are reserved for runtime-internal dispatch (GPU LC
    * sync/alloc, GPU memset).  They never appear in user-facing
    * arts_add_dependence() arguments.  The enumerator itself only anchors
@@ -347,22 +359,31 @@ typedef struct {
 /**
  * @brief Describes a single dependency slot delivered to an EDT.
  *
- * Mode is set via @c arts_add_dependence(); @c arts_db_downgrade_release()
- * turns DB_MODE_RW into DB_MODE_RO, @c arts_db_release() clears the slot and
- * @c arts_db_publish() leaves it as it is.
+ * The mode is the one the slot's satisfaction carried: that of
+ * @c arts_edt_satisfy_slot or @c arts_add_dependence, or, for a slot an event
+ * satisfies, that of the registration (@c arts_event_add_dependence_to_edt,
+ * @c arts_add_dependence or @c arts_event_try_dependence_to_edt).  A try that
+ * took nothing leaves @c NULL_GUID in DB_MODE_SCALAR, whatever mode it asked
+ * for.  In the body, @c arts_db_downgrade_release() turns the DB_MODE_RW of
+ * the block's slots into DB_MODE_RO, @c arts_db_release() and the holder's own
+ * @c arts_db_destroy() clear them (@c NULL_GUID, NULL, DB_MODE_NULL), and
+ * @c arts_db_publish() leaves them as they are.
  * User EDTs typically read @c guid / @c ptr and ignore @c mode.
  */
 typedef struct {
   /** The word the slot was given: in DB_MODE_RO or DB_MODE_RW a DataBlock's
-   *  word, its start or any other word of the block; in DB_MODE_NULL an
-   *  opaque value. */
+   *  word, its start or any other word of the block, or @c NULL_GUID for no
+   *  block; in DB_MODE_SCALAR a 64-bit value. */
   arts_guid_t guid;
   /** In DB_MODE_RO or DB_MODE_RW, the address on this rank of the byte
    *  @c guid names (arts_db_offset bytes past the block's first byte, an
    *  offset below the block's length); NULL when the slot holds no payload:
-   *  DB_MODE_NULL, @c NULL_GUID, or a block of size zero. */
+   *  DB_MODE_SCALAR, @c NULL_GUID, or a block of size zero. */
   void *ptr;
-  arts_db_access_mode_t mode; /**< Access mode for this dependency slot. */
+  /** The mode, as above; DB_MODE_NULL in a slot that holds nothing: one the
+   *  body has released, or one that was never satisfied because another slot
+   *  was satisfied twice. */
+  arts_db_access_mode_t mode;
 } arts_edt_dep_t;
 
 /**
@@ -788,7 +809,7 @@ int arts_argv_from_params(const uint64_t *paramv, uint32_t paramc,
  * acquire one of this EDT's data blocks before the writes are published.  A
  * later call replaces the value; without a call the completion event fires
  * with NULL_GUID.  No-op for EDTs created without a completion event, or
- * outside a running EDT.  A DB_MODE_NULL consumer receives opaque bits; RO/RW
+ * outside a running EDT.  A DB_MODE_SCALAR consumer receives opaque bits; RO/RW
  * consumers acquire the payload as a DB GUID.
  */
 void arts_edt_set_result(arts_guid_t result_guid);
@@ -827,7 +848,7 @@ typedef struct {
  * @c kind is also ARTS_ACQUIRE_UNKNOWN when no EDT runs on the calling
  * thread, when @p slot is not a slot of the running EDT, and for a slot whose
  * acquisition those counters do not count: one that acquired no block
- * (DB_MODE_NULL, NULL_GUID) among them.  Slots of one EDT that name
+ * (DB_MODE_SCALAR, NULL_GUID) among them.  Slots of one EDT that name
  * one block share one acquisition, and each of them reports it.  A block the
  * body holds by its own call (the hold of @c arts_db_create) has no slot.
  *
@@ -983,8 +1004,12 @@ void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
  * pending-dependency count, scheduling the EDT once the last dependency
  * lands.  Home-routed: the home rank's handler does the work (forwarded via
  * MSG_EDT_SATISFY_SLOT when @p edt_guid is remote).
- * With DB_MODE_NULL, @p data_guid is an opaque uint64 value: it is preserved
- * without DB lookup or acquisition, and the slot pointer remains NULL.
+ * @p mode says what @p data_guid is: in DB_MODE_RO or DB_MODE_RW a DataBlock's
+ * word, any word of the block, or @c NULL_GUID for no block; in
+ * DB_MODE_SCALAR an opaque uint64 value, preserved without DB lookup or
+ * acquisition, the slot pointer remaining NULL (@c NULL_GUID for a satisfy
+ * that only notifies).  Any other mode, DB_MODE_NULL included, ends the run
+ * with a fatal error on the calling rank.
  * A @p slot at or above the EDT's @c depc names no dependence of it: the rank
  * that holds the EDT ends the process with a fatal error naming the EDT, the
  * slot and the count, since the caller, possibly on another rank, cannot be
@@ -993,7 +1018,8 @@ void arts_event_satisfy_slot(arts_guid_t event_guid, arts_guid_t data_guid,
  * satisfy that reaches the EDT, while it is still installed, after all of them
  * is the same kind of program error: that rank ends the process with a fatal
  * error naming the EDT and its dependence count.  @c NULL_GUID as
- * @p edt_guid names no EDT: the call does nothing and sends nothing.
+ * @p edt_guid names no EDT: the call does nothing and sends nothing, whatever
+ * @p mode is.
  */
 void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
                            arts_guid_t data_guid, arts_db_access_mode_t mode);
@@ -1015,7 +1041,9 @@ void arts_edt_satisfy_slot(arts_guid_t edt_guid, uint32_t slot,
  * the calling rank checks both names first: an @p event that is not an event
  * or an @p edt that is not an EDT ends the run with a fatal error naming
  * both GUIDs.  A reserved GUID of the right kind passes before its object is
- * created.
+ * created.  @p mode is the one the event's data is delivered in: DB_MODE_RO,
+ * DB_MODE_RW or DB_MODE_SCALAR.  Any other, DB_MODE_NULL included, ends the run
+ * there the same way.
  */
 void arts_event_add_dependence_to_edt(arts_guid_t event, arts_guid_t edt,
                                       uint32_t slot,
@@ -1043,8 +1071,8 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
  * dependences and tries, the oldest satisfy no dependence or try has taken is
  * delivered to @p edt's @p slot with @p mode, as a dependence registered at
  * that moment would receive it; when none is left, the slot is satisfied with
- * @c NULL_GUID in @c DB_MODE_NULL and the try leaves nothing on the channel.
- * In @c DB_MODE_NULL a taken satisfy whose data is @c NULL_GUID reads like a
+ * @c NULL_GUID in @c DB_MODE_SCALAR and the try leaves nothing on the channel.
+ * In @c DB_MODE_SCALAR a taken satisfy whose data is @c NULL_GUID reads like a
  * try that took nothing; a program that must tell them apart tries in
  * @c DB_MODE_RO or @c DB_MODE_RW, or satisfies the channel with non-null
  * words.
@@ -1055,7 +1083,8 @@ void arts_event_add_dependence_to_event(arts_guid_t event,
  *
  * The calling rank checks both names first: a @p channel that is not an
  * event or an @p edt that is not an EDT ends the run with a fatal error
- * naming both GUIDs.  That the event is a channel is checked at its home,
+ * naming both GUIDs, and so does a @p mode other than DB_MODE_RO, DB_MODE_RW
+ * and DB_MODE_SCALAR.  That the event is a channel is checked at its home,
  * which ends the run there with a fatal error naming both GUIDs and the slot,
  * since the caller, possibly on another rank, cannot be told.
  */
@@ -1108,7 +1137,8 @@ arts_guid_t arts_current_group(void);
  * is no rank of the run ends the run when the EDT acquires it, while one
  * whose word names no block of its home waits there for that block's create.
  * A DataBlock is passed here by its start: a word inside a block at an odd
- * offset has its lowest bit set and is read as an event's GUID.  Any other
+ * offset has its lowest bit set and is read as an event's GUID.  Such a word,
+ * and a value that may be odd, goes to @c arts_edt_satisfy_slot.  Any other
  * pair is a program error: a @p destination that is neither an EDT nor an
  * event, or a
  * @p source whose lowest bit is set and that names no event (an EDT's GUID
@@ -1120,8 +1150,9 @@ arts_guid_t arts_current_group(void);
  *                    name, any even word).
  * @param destination Destination EDT or event GUID.
  * @param slot        Dependency slot on the destination.
- * @param mode        Access mode for DB data (@c DB_MODE_RO, @c DB_MODE_RW,
- *                    etc.).
+ * @param mode        For an EDT, what the slot's word is: @c DB_MODE_RO,
+ *                    @c DB_MODE_RW or @c DB_MODE_SCALAR; any other ends the
+ *                    run with a fatal error on the calling rank.
  */
 void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
                          uint32_t slot, arts_db_access_mode_t mode);

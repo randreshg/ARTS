@@ -4,12 +4,12 @@
  * home, in the one arrival order of its satisfies, dependences and tries, the
  * oldest satisfy no dependence or try has taken is delivered to the EDT's slot
  * with the try's mode, and when none is left the slot is satisfied with
- * NULL_GUID in DB_MODE_NULL and the try leaves nothing on the channel.
+ * NULL_GUID in DB_MODE_SCALAR and the try leaves nothing on the channel.
  *
  * Every lane is one scenario on its own channel, and its EDTs run on the
  * channel's home (rank 0, where main_edt runs) unless the lane says otherwise;
  * a checking EDT states the guid and the mode its slot must hold.  The lanes:
- *   1  a try on an empty channel is answered NULL_GUID in DB_MODE_NULL;
+ *   1  a try on an empty channel is answered NULL_GUID in DB_MODE_SCALAR;
  *   2  three satisfies, then four chained tries: the three words in arrival
  *      order, then NULL_GUID;
  *   3  a dependence waiting, then a try: the try takes nothing, and the next
@@ -25,7 +25,7 @@
  *      last rank, and a try from rank 0 crosses the fabric to it; an EDT
  *      holding two direct satisfies and the try finds the try's answer in the
  *      slot the try named, in the mode it named; a second try of the empty
- *      channel is answered in DB_MODE_NULL whatever mode it named (one rank
+ *      channel is answered in DB_MODE_SCALAR whatever mode it named (one rank
  *      runs the lane inline);
  *   8  a channel registered three times as a dependent of itself, one satisfy
  *      of word 31: the cascade leaves one satisfy, which a try takes, and the
@@ -153,7 +153,7 @@ static void waiter(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   (void)slot_is(3, "the dependence", &depv[0], (arts_guid_t)paramv[0],
-                DB_MODE_NULL);
+                DB_MODE_SCALAR);
 }
 
 /* Lane 5: a holder of the token unsets it and tries in the same body.
@@ -164,7 +164,7 @@ static void holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
-  if (!slot_is(5, "the token", &depv[0], TOKEN, DB_MODE_NULL)) {
+  if (!slot_is(5, "the token", &depv[0], TOKEN, DB_MODE_SCALAR)) {
     return;
   }
   arts_guid_t channel = (arts_guid_t)paramv[L_CHANNEL];
@@ -172,7 +172,7 @@ static void holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (paramv[L_INDEX] + 1u < LOOP_TRIES) {
     uint64_t pv[L_COUNT] = {paramv[L_CHANNEL], paramv[L_INDEX] + 1u};
     arts_guid_t next = make_edt(holder, L_COUNT, pv, 1, 0, NULL_GUID);
-    arts_event_try_dependence_to_edt(channel, next, 0, DB_MODE_NULL);
+    arts_event_try_dependence_to_edt(channel, next, 0, DB_MODE_SCALAR);
   }
 }
 
@@ -183,10 +183,11 @@ static void reserved_first(uint32_t paramc, const uint64_t *paramv,
   (void)paramc;
   (void)depc;
   if (!slot_is(6, "the try before the create", &depv[0], NULL_GUID,
-               DB_MODE_NULL)) {
+               DB_MODE_SCALAR)) {
     return;
   }
-  try_probe((arts_guid_t)paramv[0], 6, WORD(21), DB_MODE_NULL, DB_MODE_NULL);
+  try_probe((arts_guid_t)paramv[0], 6, WORD(21), DB_MODE_SCALAR,
+            DB_MODE_SCALAR);
 }
 
 /* Lane 7: the checker holds two direct satisfies and the try's answer.
@@ -203,7 +204,7 @@ static void try_checker(arts_guid_t channel, uint64_t round) {
   for (uint32_t s = 0; s < K_DEPC; s++) {
     if (s != pv[K_SLOT]) {
       arts_edt_satisfy_slot(c, s, WORD(50u + 10u * (unsigned int)round + s),
-                            DB_MODE_NULL);
+                            DB_MODE_SCALAR);
     }
   }
   arts_event_try_dependence_to_edt(channel, c, (uint32_t)pv[K_SLOT],
@@ -219,10 +220,10 @@ static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint32_t s = 0; s < K_DEPC; s++) {
     if (s == slot) {
       (void)slot_is(7, "the slot the try named", &depv[s], NULL_GUID,
-                    round == 0 ? DB_MODE_RO : DB_MODE_NULL);
+                    round == 0 ? DB_MODE_RO : DB_MODE_SCALAR);
     } else {
       (void)slot_is(7, "a direct slot", &depv[s],
-                    WORD(50u + 10u * (unsigned int)round + s), DB_MODE_NULL);
+                    WORD(50u + 10u * (unsigned int)round + s), DB_MODE_SCALAR);
     }
   }
   if (round == 0) {
@@ -292,9 +293,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t c1 = make_channel(self);
   channels[channel_count++] = (uint64_t)c1;
   {
-    uint64_t pv[P_COUNT] = {1, (uint64_t)NULL_GUID, (uint64_t)DB_MODE_NULL};
+    uint64_t pv[P_COUNT] = {1, (uint64_t)NULL_GUID, (uint64_t)DB_MODE_SCALAR};
     arts_guid_t p = arts_edt_create(probe, P_COUNT, pv, 1, &in_group);
-    arts_event_try_dependence_to_edt(c1, p, 0, DB_MODE_NULL);
+    arts_event_try_dependence_to_edt(c1, p, 0, DB_MODE_SCALAR);
   }
 
   /* Lane 2. */
@@ -305,10 +306,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy(c2, WORD(13));
   {
     static const uint64_t steps[4][STEP_FIELDS] = {
-        {DB_MODE_NULL, 0x200b, DB_MODE_NULL},
-        {DB_MODE_NULL, 0x200c, DB_MODE_NULL},
-        {DB_MODE_NULL, 0x200d, DB_MODE_NULL},
-        {DB_MODE_NULL, 0, DB_MODE_NULL}};
+        {DB_MODE_SCALAR, 0x200b, DB_MODE_SCALAR},
+        {DB_MODE_SCALAR, 0x200c, DB_MODE_SCALAR},
+        {DB_MODE_SCALAR, 0x200d, DB_MODE_SCALAR},
+        {DB_MODE_SCALAR, 0, DB_MODE_SCALAR}};
     start_chain(2, c2, 4, steps, group);
   }
 
@@ -318,10 +319,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     uint64_t wv[1] = {(uint64_t)WORD(41)};
     arts_guid_t w = arts_edt_create(waiter, 1, wv, 1, &in_group);
-    arts_event_add_dependence_to_edt(c3, w, 0, DB_MODE_NULL);
-    uint64_t pv[P_COUNT] = {3, (uint64_t)NULL_GUID, (uint64_t)DB_MODE_NULL};
+    arts_event_add_dependence_to_edt(c3, w, 0, DB_MODE_SCALAR);
+    uint64_t pv[P_COUNT] = {3, (uint64_t)NULL_GUID, (uint64_t)DB_MODE_SCALAR};
     arts_guid_t p = arts_edt_create(probe, P_COUNT, pv, 1, &in_group);
-    arts_event_try_dependence_to_edt(c3, p, 0, DB_MODE_NULL);
+    arts_event_try_dependence_to_edt(c3, p, 0, DB_MODE_SCALAR);
     arts_event_satisfy(c3, WORD(41));
   }
 
@@ -331,7 +332,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy(c4, NULL_GUID);
   {
     static const uint64_t steps[2][STEP_FIELDS] = {
-        {DB_MODE_RO, 0, DB_MODE_RO}, {DB_MODE_NULL, 0, DB_MODE_NULL}};
+        {DB_MODE_RO, 0, DB_MODE_RO}, {DB_MODE_SCALAR, 0, DB_MODE_SCALAR}};
     start_chain(4, c4, 2, steps, group);
   }
 
@@ -342,7 +343,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   {
     uint64_t pv[L_COUNT] = {(uint64_t)c5, 0};
     arts_guid_t h = arts_edt_create(holder, L_COUNT, pv, 1, &in_group);
-    arts_event_try_dependence_to_edt(c5, h, 0, DB_MODE_NULL);
+    arts_event_try_dependence_to_edt(c5, h, 0, DB_MODE_SCALAR);
   }
 
   /* Lane 6. */
@@ -351,12 +352,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     channels[channel_count++] = (uint64_t)c6;
     uint64_t pv[1] = {(uint64_t)c6};
     arts_guid_t first = arts_edt_create(reserved_first, 1, pv, 2, &in_group);
-    arts_event_try_dependence_to_edt(c6, first, 0, DB_MODE_NULL);
+    arts_event_try_dependence_to_edt(c6, first, 0, DB_MODE_SCALAR);
     arts_event_hint_t ch = ARTS_EVENT_HINT_CHANNEL;
     ch.guid = c6;
     (void)arts_event_create(&ch);
     arts_event_satisfy(c6, WORD(21));
-    arts_edt_satisfy_slot(first, 1, NULL_GUID, DB_MODE_NULL);
+    arts_edt_satisfy_slot(first, 1, NULL_GUID, DB_MODE_SCALAR);
   }
 
   /* Lane 7. */
@@ -372,13 +373,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy(c8, WORD(31));
   {
     static const uint64_t steps[2][STEP_FIELDS] = {
-        {DB_MODE_NULL, 0x201f, DB_MODE_NULL}, {DB_MODE_NULL, 0, DB_MODE_NULL}};
+        {DB_MODE_SCALAR, 0x201f, DB_MODE_SCALAR},
+        {DB_MODE_SCALAR, 0, DB_MODE_SCALAR}};
     start_chain(8, c8, 2, steps, group);
   }
 
   arts_guid_t f = arts_edt_create(finale, channel_count, channels, 1,
                                   &(arts_edt_hint_t){.rank = self});
-  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

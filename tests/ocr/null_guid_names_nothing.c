@@ -24,7 +24,7 @@ static void caller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   arts_edt_destroy(NULL_GUID);
-  arts_edt_satisfy_slot(NULL_GUID, 0, NULL_GUID, DB_MODE_NULL);
+  arts_edt_satisfy_slot(NULL_GUID, 0, NULL_GUID, DB_MODE_SCALAR);
   arts_event_destroy(NULL_GUID);
   arts_event_satisfy(NULL_GUID, NULL_GUID);
   arts_event_satisfy_slot(NULL_GUID, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -56,7 +56,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t latch = arts_event_create(&lh);
   arts_guid_t f = arts_edt_create(finale, 0, NULL, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_event_add_dependence_to_edt(latch, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(latch, f, 0, DB_MODE_SCALAR);
   uint64_t pv[1] = {(uint64_t)latch};
   for (unsigned int r = 0; r < ranks; r++) {
     (void)arts_edt_create(caller, 1, pv, 0, &(arts_edt_hint_t){.rank = r});

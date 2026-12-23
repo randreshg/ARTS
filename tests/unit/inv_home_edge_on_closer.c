@@ -360,7 +360,7 @@ static void w1_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Rank 1's verdict reaches rank 0's checker through W1's completion. */
   uint64_t verdict = ok ? 1u : 0u;
   arts_edt_satisfy_slot((arts_guid_t)paramv[P_COUNT], 1,
-                        (arts_guid_t)(0x7000000ull + verdict), DB_MODE_NULL);
+                        (arts_guid_t)(0x7000000ull + verdict), DB_MODE_SCALAR);
 }
 
 /* On rank 0, after W1's verdict and its completion and E's.  depv[1]: W1's
@@ -475,15 +475,15 @@ static void start_round(uint64_t r, uint64_t rounds) {
   uint64_t p[P_COUNT] = {r, rounds, (uint64_t)x, (uint64_t)w1_done};
   arts_guid_t chk =
       arts_edt_create(checker, P_COUNT, p, 1u, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(fin_done, chk, 0, DB_MODE_NULL);
+  arts_add_dependence(fin_done, chk, 0, DB_MODE_SCALAR);
   arts_guid_t fin = arts_edt_create(
       final_reader, P_COUNT, p, 3u,
       &(arts_edt_hint_t){.rank = 0, .completion_event = fin_done});
   arts_guid_t vrd = arts_edt_create(
       w1_verdict, P_COUNT, p, 3u,
       &(arts_edt_hint_t){.rank = 0, .completion_event = v_done});
-  arts_add_dependence(w1_done, vrd, 0, DB_MODE_NULL);
-  arts_add_dependence(e_done_ev, vrd, 2, DB_MODE_NULL);
+  arts_add_dependence(w1_done, vrd, 0, DB_MODE_SCALAR);
+  arts_add_dependence(e_done_ev, vrd, 2, DB_MODE_SCALAR);
   uint64_t ep[P_COUNT + 1] = {r, rounds, (uint64_t)x, (uint64_t)w1_done,
                               (uint64_t)vrd};
   arts_guid_t e = arts_edt_create(
@@ -492,14 +492,14 @@ static void start_round(uint64_t r, uint64_t rounds) {
   atomic_store_explicit(&g_e_guid, e, memory_order_relaxed);
   atomic_store_explicit(&g_on, 1, memory_order_release);
   arts_add_dependence(x, fin, 0, DB_MODE_RO);
-  arts_add_dependence(v_done, fin, 1, DB_MODE_NULL);
-  arts_add_dependence(e_done_ev, fin, 2, DB_MODE_NULL);
+  arts_add_dependence(v_done, fin, 1, DB_MODE_SCALAR);
+  arts_add_dependence(e_done_ev, fin, 2, DB_MODE_SCALAR);
   if (kind == KIND_PROGRESS) {
     arts_guid_t rd_done = done_event();
     arts_guid_t rd = arts_edt_create(
         reader, 0, NULL, 1u,
         &(arts_edt_hint_t){.rank = 1, .completion_event = rd_done});
-    arts_add_dependence(rd_done, e, 1, DB_MODE_NULL);
+    arts_add_dependence(rd_done, e, 1, DB_MODE_SCALAR);
     arts_add_dependence(x, rd, 0, DB_MODE_RO);
   }
   arts_add_dependence(x, e, 0, DB_MODE_RW);

@@ -4,11 +4,11 @@
  * delivered to the destination as a value, whatever its other bits, with no
  * data block behind it.  Each value (42, and 2^63, whose top bits no rank
  * field could hold) goes to
- *   - an EDT's slot in DB_MODE_NULL, the EDT homed on the calling rank and,
+ *   - an EDT's slot in DB_MODE_SCALAR, the EDT homed on the calling rank and,
  *     with peers, on the last rank;
  *   - an event, homed on the calling rank and, with peers, on the next, whose
  *     dependent EDT (on the last rank) reads it.
- * The dependent must see the value unchanged, in DB_MODE_NULL, with no
+ * The dependent must see the value unchanged, in DB_MODE_SCALAR, with no
  * pointer.  Every dependent is a member of one group, so the finale runs only
  * once each was satisfied.
  */
@@ -30,12 +30,12 @@ static void checker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)depc;
   if (depv[0].guid != (arts_guid_t)paramv[0] || depv[0].ptr != NULL ||
-      depv[0].mode != DB_MODE_NULL) {
+      depv[0].mode != DB_MODE_SCALAR) {
     arts_printf("FAIL: add_dependence_value_source: slot 0 holds %lu ptr %p "
                 "mode %u, want %lu with no pointer and mode %u\n",
                 (unsigned long)depv[0].guid, depv[0].ptr,
                 (unsigned)depv[0].mode, (unsigned long)paramv[0],
-                (unsigned)DB_MODE_NULL);
+                (unsigned)DB_MODE_SCALAR);
     arts_test_fail();
   }
 }
@@ -75,14 +75,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_guid_t sink = arts_edt_create(
           checker, 1, cv, 1,
           &(arts_edt_hint_t){.rank = homes[h], .group = group});
-      arts_add_dependence(value_of(v), sink, 0, DB_MODE_NULL);
+      arts_add_dependence(value_of(v), sink, 0, DB_MODE_SCALAR);
     }
     arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
     eh.rank = (self + 1u) % ranks;
     arts_guid_t event = arts_event_create(&eh);
     arts_guid_t reader = arts_edt_create(
         checker, 1, cv, 1, &(arts_edt_hint_t){.rank = last, .group = group});
-    arts_add_dependence(event, reader, 0, DB_MODE_NULL);
+    arts_add_dependence(event, reader, 0, DB_MODE_SCALAR);
     arts_add_dependence(value_of(v), event, ARTS_EVENT_LATCH_DECR_SLOT,
                         DB_MODE_NULL);
     events[event_count++] = (uint64_t)event;
@@ -90,7 +90,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t f = arts_edt_create(finale, event_count, events, 1,
                                   &(arts_edt_hint_t){.rank = self});
-  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_NULL);
+  arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

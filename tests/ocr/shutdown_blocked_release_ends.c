@@ -247,7 +247,7 @@ static void warmup(const uint64_t *paramv) {
               .rank = h % nranks, .group = group, .completion_event = oe});
       arts_add_dependence(db, e, 0, DB_MODE_RW);
       if (prev != NULL_GUID) {
-        arts_add_dependence(prev, e, 1, DB_MODE_NULL);
+        arts_add_dependence(prev, e, 1, DB_MODE_SCALAR);
       }
       prev = oe;
     }
@@ -255,7 +255,7 @@ static void warmup(const uint64_t *paramv) {
                               paramv[P_FORM]};
     arts_guid_t n = arts_edt_create(warmup_edt, P_COUNT, next, 1,
                                     &(arts_edt_hint_t){.rank = 0});
-    arts_add_dependence(group, n, 0, DB_MODE_NULL);
+    arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
     return;
   }
@@ -285,7 +285,7 @@ static void warmup(const uint64_t *paramv) {
   blocks[2u * BURST] = paramv[P_FORM];
   arts_guid_t n = arts_edt_create(burst_edt, 2u * BURST + 1u, blocks, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

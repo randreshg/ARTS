@@ -146,9 +146,9 @@ void init_block_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy(a_event, a_guid);
   arts_event_satisfy(b_event, b_guid);
   arts_edt_satisfy_slot(done_guid, 1 + (num_blocks * num_blocks) + idx, a_guid,
-                        DB_MODE_NULL);
+                        DB_MODE_SCALAR);
   arts_edt_satisfy_slot(done_guid, 1 + (2 * num_blocks * num_blocks) + idx,
-                        b_guid, DB_MODE_NULL);
+                        b_guid, DB_MODE_SCALAR);
   arts_event_satisfy(init_latch, NULL_GUID);
 }
 
@@ -376,7 +376,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         arts_event_add_dependence_to_edt(
             arts_guid_from_index(b_tile_guids, (k * num_blocks) + j), mul_guid,
             1, DB_MODE_RO);
-        arts_add_dependence(init_latch, mul_guid, 2, DB_MODE_NULL);
+        arts_add_dependence(init_latch, mul_guid, 2, DB_MODE_SCALAR);
       }
     }
   }

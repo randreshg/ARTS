@@ -434,15 +434,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t shut =
       arts_edt_create(shutdown_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(verified, shut, 0, DB_MODE_NULL);
+  arts_add_dependence(verified, shut, 0, DB_MODE_SCALAR);
   arts_guid_t ver = arts_edt_create(
       verify_edt, 0, NULL, 3, &(arts_edt_hint_t){.rank = 0, .group = verified});
   arts_add_dependence(x, ver, 0, DB_MODE_RO);
-  arts_add_dependence(writers, ver, 1, DB_MODE_NULL);
+  arts_add_dependence(writers, ver, 1, DB_MODE_SCALAR);
   arts_add_dependence(y, ver, 2, DB_MODE_RO);
   arts_guid_t setter = arts_edt_create(
       setter_edt, 0, NULL, 1, &(arts_edt_hint_t){.rank = 1, .group = writers});
-  arts_add_dependence(go, setter, 0, DB_MODE_NULL);
+  arts_add_dependence(go, setter, 0, DB_MODE_SCALAR);
   uint64_t sp[3] = {(uint64_t)x, (uint64_t)y, (uint64_t)go};
   (void)arts_edt_create(setup_edt, 3, sp, 0,
                         &(arts_edt_hint_t){.rank = 1, .group = writers});

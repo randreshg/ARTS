@@ -167,7 +167,7 @@ static void judged_create(uint64_t cid, uint64_t phase, uint64_t creator_depth,
     }
   }
   for (unsigned int k = 0; k < n; k++) {
-    arts_add_dependence(go, e[k], 0, DB_MODE_NULL);
+    arts_add_dependence(go, e[k], 0, DB_MODE_SCALAR);
   }
   arts_event_satisfy(go, NULL_GUID);
 }
@@ -329,7 +329,7 @@ static void q(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t go = arts_event_create(NULL);
   arts_guid_t e = arts_edt_create(z, 1, paramv, 1, NULL);
-  arts_add_dependence(go, e, 0, DB_MODE_NULL);
+  arts_add_dependence(go, e, 0, DB_MODE_SCALAR);
   arts_event_satisfy(go, NULL_GUID);
 }
 
@@ -374,7 +374,7 @@ static arts_guid_t latch_on_rank0(uint32_t count) {
 static arts_guid_t gated(arts_edt_t f, uint32_t paramc, const uint64_t *p,
                          const arts_edt_hint_t *hint, arts_guid_t gate) {
   arts_guid_t g = arts_edt_create(f, paramc, p, 1, hint);
-  arts_add_dependence(gate, g, 0, DB_MODE_NULL);
+  arts_add_dependence(gate, g, 0, DB_MODE_SCALAR);
   return g;
 }
 

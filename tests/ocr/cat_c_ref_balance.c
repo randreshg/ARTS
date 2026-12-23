@@ -142,7 +142,7 @@ static void generation(const uint64_t *paramv) {
   uint64_t next[2] = {it + 1u, (uint64_t)db};
   arts_guid_t n = arts_edt_create(generation_edt, 2, next, 1,
                                   &(arts_edt_hint_t){.rank = 0});
-  arts_add_dependence(group, n, 0, DB_MODE_NULL);
+  arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
