@@ -74,6 +74,7 @@ static void two_nodes(void) {
   assert(regpool_sim_policy_ok(b));
   assert(carved_nodes() == 2);
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   memset(p, 0xA5, 1 << 20);
   arts_regpool_free(p);
@@ -108,6 +109,7 @@ static void highest_node(void) {
   assert(regpool_sim_policy_ok(b));
   assert(carved_nodes() == 2);
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   memset(p, 0xA5, 1 << 20);
   arts_regpool_free(p);

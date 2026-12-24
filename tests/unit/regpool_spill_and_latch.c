@@ -12,7 +12,8 @@
  *   (ii)  once the arena table refuses a slab, no later grow maps again
  *         (the table never gives a slot back, so every such map would be
  *         refused in turn), whether asked for explicitly or by allocations
- *         from a node that has room again;
+ *         from a node that has room again; what the node did not give the
+ *         refused slab is not held against its file cache;
  *   (iii) after the refusal, an allocation another node's arena can serve
  *         is served, and the node keeps drawing from that arena on the fast
  *         path rather than re-entering the exhaustion cascade;
@@ -213,8 +214,24 @@ int main(void) {
    * slab (the table is what refuses it); after it, nothing may be mapped. */
   unsigned maps0 =
       atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed);
+  /* Node b gives the refused slab no page, so its moves are stopped; its
+   * memory is given back, so the node's file cache stays room. */
+  regpool_sim_set_node_file(b, NODE_FREE, NODE_FREE, 0, 0);
+  regpool_sim_set_node_pages(b, 0, 0);
   bool grew = arts_regpool_grow(b);
   CHECK(!grew, "a grow succeeded against a full table");
+  unsigned fruitless = 0;
+  for (unsigned i = 0; i < regpool_sim_nmoves; i++)
+    fruitless += regpool_sim_moves[i].move && regpool_sim_moves[i].moved == 0;
+  bool stopped = fruitless == 2; /* the slab has more batches than two */
+  size_t withheld =
+      atomic_load_explicit(&g_node_reclaim_floor[b], memory_order_relaxed);
+  CHECK(stopped && withheld == 0,
+        "moves of the refused slab %s; %zu bytes of node %d's file cache are "
+        "remembered as not given",
+        stopped ? "were stopped" : "were not stopped", withheld, b);
+  regpool_sim_set_node_file(b, 0, 0, 0, 0);
+  regpool_sim_set_node_pages(b, SIZE_MAX, SIZE_MAX);
   unsigned maps_latched =
       atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed);
   CHECK(maps_latched == maps0 + 1,
@@ -362,6 +379,9 @@ int main(void) {
   free(out);
   CHECK(regpool_sim_all_policies_ok(),
         "a placement policy was set after population or with bad arguments");
+  CHECK(regpool_sim_all_moves_ok(),
+        "a page that was not resident, or of a range with no one node, was "
+        "asked about or moved");
   CHECK(regpool_sim_consulted(), "the declared machine was not consulted");
 
   arts_regpool_cleanup();

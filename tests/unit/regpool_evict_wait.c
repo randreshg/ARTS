@@ -252,7 +252,8 @@ int main(void) {
   CHECK(node_of(mine) == 0, "setup: node 0's 16 MiB block on node %d",
         node_of(mine));
   arts_regpool_set_forced_full(0x3);
-  bool setup_policies_ok = regpool_sim_all_policies_ok();
+  bool setup_policies_ok =
+      regpool_sim_all_policies_ok() && regpool_sim_all_moves_ok();
   kernel_t k0 = kernel_placed();
 
   sem_init(&g_in_teardown, 0, 0);

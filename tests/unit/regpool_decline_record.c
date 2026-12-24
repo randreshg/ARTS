@@ -1,7 +1,8 @@
 /* A full node's reading is taken only by asks of a cascade it ended in.
  *
  * A grow that reads its node full (the node's free pages cannot take the
- * slab) maps nothing and records the table length it read at.  An ask made
+ * slab, and it has no file cache to give for it: the nodes declared here
+ * have none) maps nothing and records the table length it read at.  An ask made
  * at that length takes the reading instead of reading the node again only
  * when the grow ended after its cascade's first ask, so a cascade that
  * begins after the declining grow ended never takes its reading.  Checked

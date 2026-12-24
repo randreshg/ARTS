@@ -21,7 +21,8 @@
  * It defines what the pool's log and fatal paths and its per-thread tables
  * reference, so it goes into one translation unit of a program that links the
  * allocator and the fabric library but neither the runtime nor the pool's
- * object.  A test that defines REGPOOL_COUNTED_OWN_EXIT defines arts_exit. */
+ * object.  A test that defines REGPOOL_COUNTED_OWN_EXIT or
+ * REGPOOL_COUNTED_OWN_CALLOC defines arts_exit or arts_calloc. */
 
 #include <stdio.h>
 #include <unistd.h>
@@ -36,7 +37,9 @@
 
 unsigned int arts_global_rank_id = 0;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
+#ifndef REGPOOL_COUNTED_OWN_CALLOC
 void *arts_calloc(size_t nmemb, size_t size) { return mi_calloc(nmemb, size); }
+#endif
 void arts_free(void *ptr) { mi_free(ptr); }
 
 #define FATAL_STATUS 3

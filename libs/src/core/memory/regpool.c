@@ -43,9 +43,12 @@
  * NUMA node for an arena slab, the caller's whole node set for an oversize
  * one (see regpool_place) — and populated at creation, so a slab's
  * residency is decided when the slab is made and the pool's resident set is
- * its mapped capacity.  When a fabric domain is supplied the whole mapping
- * is pinned behind one memory-registration handle so a NIC can target any
- * byte with no per-alloc registration.  The mapping is then handed to an
+ * its mapped capacity.  The pages of a mapping placed on one node that the
+ * preference left on another are moved to it as the mapping is populated,
+ * where the node can take them (see regpool_settle_run).  When a fabric
+ * domain is supplied the whole mapping is pinned behind one
+ * memory-registration handle so a NIC can target any byte with no per-alloc
+ * registration.  The mapping is then handed to an
  * allocator arena that is *exclusive* — the arena's heaps allocate only
  * inside it and, on exhaustion, return NULL instead of falling back to
  * unregistered OS memory.  That is the mechanism that keeps every returned
@@ -111,28 +114,57 @@
 #include <rdma/fi_domain.h>
 #include <rdma/fi_endpoint.h> /* struct fid_ep for endpoint-bound MRs */
 
-/* Per-node availability estimate over one node's meminfo stream: the node's
- * free pages, and nothing else.
+/* What one node's meminfo stream says a mapping placed there can be given,
+ * as two figures, because a placement takes them at different times.
  *
- * A mapping placed on a node by preference takes that node's free pages and
- * spills onto other nodes past them; it does not reclaim the node's file
- * cache to stay local.  Reclaimable cache is therefore not room a local
- * mapping can take, and the estimate answers "how much of this mapping
- * would land on this node", never "can this mapping be made" — under a
- * placement preference it always can.
+ * `free` is the node's free pages.  A mapping placed on the node by
+ * preference takes them as it is populated and spills onto other nodes past
+ * them; it does not reclaim the node's file cache to stay local.  So `free`
+ * answers "how much of this mapping lands on the node at once".
  *
- * Contract: SIZE_MAX when MemFree cannot be read (unknown must not veto
- * placement).  Allocator-independent and pure over the stream, so it is
- * testable in isolation. */
-size_t arts_regpool_parse_node_avail(FILE *f) {
+ * `reclaimable` is what the node can be made to give beyond them: a page
+ * moved to the node afterwards is allocated on that node alone, which
+ * reclaims its file cache (regpool_settle_run).  Counted as half of the
+ * pages on the node's active and inactive file lists that are neither
+ * dirty nor under writeback: both lists, since kernels divide a cache
+ * between them differently; not the dirty pages or those under writeback,
+ * which are not freed without waiting on storage; and the other half is
+ * the margin for what the lists hold and reclaim cannot take.
+ * Anonymous and shared memory, a memory file system's pages among it, are
+ * on neither list and never counted.  A line the stream lacks counts as
+ * zero, so a stream without the file lines counts nothing reclaimable.
+ *
+ * Contract: `free` is SIZE_MAX, and `reclaimable` 0, when MemFree cannot be
+ * read (unknown must not veto placement).  Allocator-independent and pure
+ * over the stream, so it is testable in isolation. */
+arts_regpool_node_room_t arts_regpool_parse_node_room(FILE *f) {
   char line[192];
+  unsigned long v;
+  bool have_free = false;
+  size_t free_kb = 0, active_kb = 0, inactive_kb = 0, dirty_kb = 0,
+         writeback_kb = 0;
   while (fgets(line, sizeof(line), f) != NULL) {
-    unsigned long v;
     if (sscanf(line, "Node %*d MemFree: %lu", &v) == 1) {
-      return (size_t)v * 1024;
+      free_kb = v;
+      have_free = true;
+    } else if (sscanf(line, "Node %*d Active(file): %lu", &v) == 1) {
+      active_kb = v;
+    } else if (sscanf(line, "Node %*d Inactive(file): %lu", &v) == 1) {
+      inactive_kb = v;
+    } else if (sscanf(line, "Node %*d Dirty: %lu", &v) == 1) {
+      dirty_kb = v;
+    } else if (sscanf(line, "Node %*d Writeback: %lu", &v) == 1) {
+      writeback_kb = v;
     }
   }
-  return SIZE_MAX;
+  arts_regpool_node_room_t r = {SIZE_MAX, 0};
+  if (!have_free)
+    return r;
+  size_t file_kb = active_kb + inactive_kb;
+  size_t held_kb = dirty_kb + writeback_kb;
+  r.free = free_kb * 1024;
+  r.reclaimable = file_kb > held_kb ? (file_kb - held_kb) / 2 * 1024 : 0;
+  return r;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -167,6 +199,11 @@ size_t arts_regpool_parse_node_avail(FILE *f) {
 #ifndef ARTS_MPOL_INTERLEAVE
 #define ARTS_MPOL_INTERLEAVE 3
 #endif
+/* MPOL_MF_MOVE from the same ABI, as move_pages takes it: move the pages
+ * this process alone maps. */
+#ifndef ARTS_MPOL_MF_MOVE
+#define ARTS_MPOL_MF_MOVE (1 << 1)
+#endif
 /* madvise advice that faults a range in and REPORTS failure (Linux 5.14+),
  * declared locally for older toolchain headers. */
 #ifndef MADV_POPULATE_WRITE
@@ -199,7 +236,8 @@ _Static_assert(REGPOOL_BASE_ALIGN == (size_t)1
 #define REGPOOL_SLAB_CAP ((size_t)16 * 1024 * 1024 * 1024)
 /* The part of a grow's slab one thread populates at a time (see
  * regpool_grow_node).  A thread that finds every part of a slab claimed
- * waits for at most one part in flight per populating thread, and the
+ * waits for at most one batch of parts in flight per populating thread —
+ * its population and its settle (regpool_settle_run) — and the
  * registration. */
 #define REGPOOL_POPULATE_CHUNK REGPOOL_BASE_ALIGN
 _Static_assert(REGPOOL_SLAB_GRANULE % REGPOOL_POPULATE_CHUNK == 0 &&
@@ -417,6 +455,24 @@ static uint64_t regpool_now_ns(void) {
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 #endif /* ARTS_REGPOOL_REPORTS */
+
+/* The kernel refused to say where pages are or to move them: no mapping is
+ * settled any more, and no node's file cache is room for one
+ * (regpool_node_room), since nothing would bring the mapping's pages to it.
+ * Set under g_lock, on a refusal alone; read relaxed by the settles and the
+ * placement screens: only its own value, and a thread that misses it asks once
+ * more and is refused again. */
+static _Atomic(bool) g_settle_refused;
+
+/* What a node's reclaimable figure read when a mapping placed on it had its
+ * moves stopped: file cache the node counted and did not give (pinned or
+ * protected pages, a file system that keeps its cache).  The figure still
+ * shows that cache, so only what a later reading holds beyond this is room
+ * (regpool_node_room); a later mapping that ends the same way replaces it.
+ * Written under g_lock, for a mapping whose moves were stopped alone; read
+ * relaxed by the placement screens: only its own value, and a sizing that
+ * misses a store sizes once more against the cache that was not given. */
+static _Atomic(size_t) g_node_reclaim_floor[REGPOOL_MAX_NODES];
 
 /* Size in bytes of the largest arena slab MAPPED for a node, which is what
  * the next rung is derived from (0 = none yet).  Guarded by g_lock. */
@@ -889,6 +945,13 @@ static bool regpool_is_node(int node) {
          (g_nodes & ((uint64_t)1 << (unsigned)node)) != 0;
 }
 
+/* Whether the machine has a second node, so that a page can be on another
+ * than the one asked for.  The count of node numbers does not say: they need
+ * not be consecutive. */
+static bool regpool_several_nodes(void) {
+  return (g_nodes & (g_nodes - 1)) != 0;
+}
+
 /* The node a demand made from `node` is served as: `node` itself, or the
  * lowest node of the caller's set for a number that names none (0 before an
  * init, which has no set). */
@@ -899,8 +962,8 @@ static int regpool_asking_node(int node) {
 }
 
 /* How far `to` is from `from`, by the caller's keys; every node is
- * equidistant when the caller gave none, which reduces the fallback order to
- * free memory alone. */
+ * equidistant when the caller gave none, which leaves free memory the only
+ * thing ordering the fallback. */
 static uint32_t regpool_node_distance(int from, int to) {
   if (!g_distance_known || g_numa_nodes == 0)
     return (from == to) ? 0u : 1u;
@@ -922,40 +985,79 @@ static bool regpool_node_in_set(int node) {
   return (g_node_set & (1ULL << (unsigned)node)) != 0;
 }
 
-/* Bytes of one NUMA node a mapping placed there could land on (see
- * arts_regpool_parse_node_avail for the estimate), or SIZE_MAX when the
- * kernel does not expose it (no sysfs, single-node) — unknown must not
- * veto placement. */
-static size_t regpool_node_avail_bytes(int node) {
+/* What one NUMA node can give a mapping placed there (see
+ * arts_regpool_parse_node_room for the two figures); `free` is SIZE_MAX when
+ * the kernel does not expose it (no sysfs) — unknown must not veto
+ * placement.  On a machine of several nodes the reclaimable figure is what
+ * the node's meminfo shows (`*read`, when asked for) less the cache the
+ * node did not give an earlier mapping, and nothing at all once the kernel
+ * refused to move pages: nothing would bring a mapping's pages to it. */
+static arts_regpool_node_room_t regpool_node_room(int node, size_t *read) {
+  arts_regpool_node_room_t r = {SIZE_MAX, 0};
+  if (read != NULL)
+    *read = 0;
 #ifdef ARTS_DEBUG_INJECTION
   uint64_t forced = atomic_load_explicit(&g_forced_full, memory_order_relaxed);
   if (node >= 0 && node < (int)REGPOOL_MAX_NODES &&
       (forced & (1ULL << (unsigned)node)) != 0) {
-    return 0;
+    r.free = 0;
+    return r;
   }
 #endif
   char path[64];
   snprintf(path, sizeof path, "/sys/devices/system/node/node%d/meminfo", node);
   FILE *f = fopen(path, "r");
   if (f == NULL)
-    return SIZE_MAX;
-  size_t r = arts_regpool_parse_node_avail(f);
+    return r;
+  r = arts_regpool_parse_node_room(f);
   fclose(f);
+  if (read != NULL)
+    *read = r.reclaimable;
+  if (regpool_several_nodes() && regpool_is_node(node)) {
+    size_t floor =
+        atomic_load_explicit(&g_node_reclaim_floor[node], memory_order_relaxed);
+    r.reclaimable = r.reclaimable > floor ? r.reclaimable - floor : 0;
+    if (atomic_load_explicit(&g_settle_refused, memory_order_relaxed))
+      r.reclaimable = 0;
+  }
   return r;
 }
 
-/* Fault every page of `len` bytes of a fresh anonymous mapping whose
- * placement policy is already set.  False means the range could not be made
- * resident and the caller must give the mapping up.
+/* Both figures of a reading together: what the node holds for a mapping
+ * once its file cache is given up for it.  SIZE_MAX stays unknown. */
+static size_t regpool_room_total(arts_regpool_node_room_t r) {
+  if (r.free == SIZE_MAX)
+    return SIZE_MAX;
+  return r.reclaimable >= SIZE_MAX - r.free ? SIZE_MAX - 1
+                                            : r.free + r.reclaimable;
+}
+
+/* The part of a node figure a mapping may be sized against: what is left
+ * above the headroom held back for concurrent consumers.  SIZE_MAX stays
+ * unknown. */
+static size_t regpool_usable(size_t avail) {
+  if (avail == SIZE_MAX)
+    return SIZE_MAX;
+  return avail > ARTS_REGPOOL_NODE_HEADROOM ? avail - ARTS_REGPOOL_NODE_HEADROOM
+                                            : 0;
+}
+
+/* Fault every page of `len` bytes of an anonymous mapping whose placement
+ * policy is already set.  False means the range could not be made resident: a
+ * mapping being made is then given up, one being settled is kept (below).
  *
  * Every slab is populated in full before it is registered or handed to the
  * allocator, so its residency is decided when it is made and the pool's
- * resident set is its mapped capacity on every transport: a registration
- * pins, and so faults, every page anyway, and without population an
- * unregistered run's resident set would depend on first touch.  An
- * interruption (EINTR, EAGAIN) is retried over the same range, whose
- * populated pages are cheap no-ops; any other failure fails it, since a
- * partly populated slab would fault its tail later.
+ * resident set is its mapped capacity: a registration pins, and so faults,
+ * every page anyway, and without population an unregistered run's resident set
+ * would depend on first touch.  The exception is a huge page a move splits,
+ * whose zero-filled parts may lose their memory: the settle populates them
+ * again (regpool_settle_run), once a batch, and what a later move of the batch
+ * empties, or that population fails to back, gets its memory at the
+ * registration or at the first write.
+ *
+ * An interruption (EINTR, EAGAIN) is retried over the same range, whose
+ * populated pages are cheap no-ops; any other failure is the caller's.
  *
  * Without the advice a write per page populates and places the range
  * identically, from this thread alone and with no effect on any other CPU,
@@ -1113,21 +1215,268 @@ static bool regpool_register(void *base, size_t len, struct fid_mr **out_mr,
   return true;
 }
 
-/* Reserve, populate and register one range on the calling thread alone:
- * an oversize mapping, which no other thread waits on.  On success fills
- * *out_* and returns true; on any failure unwinds and returns false. */
+/* Chunks a populating thread settles together (regpool_settle_run).  A
+ * thread settles what it populated before it populates more, so the pages
+ * of a mapping that are populated and not yet settled are at most this many
+ * chunks for each thread populating it, whatever the mapping's length: a
+ * mapping settled only once it is whole would first sit on its neighbours,
+ * and push a mapping a neighbour makes at that moment off that neighbour
+ * for good.  A page a settle could not move, and the pages of a mapping whose
+ * moves have stopped or are refused, are outside that bound.  Asking where
+ * pages are is cheap and drains nothing, so the smaller the batch the tighter
+ * the bound; a call that moves pages first drains the page caches of the CPUs
+ * that hold any, and takes longer where the cache the node must give is on the
+ * kernel's active list, so a batch is several chunks. */
+#define REGPOOL_SETTLE_CHUNKS 4u
+/* The pages of one batch at the smallest page size of a supported target. */
+#define REGPOOL_SETTLE_PAGES                                                   \
+  (REGPOOL_SETTLE_CHUNKS * (REGPOOL_POPULATE_CHUNK / 4096u))
+/* The calls one batch may make to move its pages. */
+#define REGPOOL_SETTLE_PASSES 4
+/* A batch is short when its calls end with pages on another node and it moved
+ * fewer than those, and REGPOOL_SETTLE_SHORT short batches in a row stop the
+ * moves of their mapping.  A node that gives moves what it is asked, however
+ * slowly; one that does not moves nothing or a trickle.  One short batch may
+ * be bad luck; two in a row is the node. */
+#define REGPOOL_SETTLE_SHORT 2u
+
+/* The pages a thread names to the kernel for one batch, the node each is
+ * sent to and the kernel's answer for each.  Too large for a stack a
+ * configuration may size, so a populating thread takes one from the
+ * runtime's heap for as long as it populates a mapping. */
+typedef struct {
+  void *pages[REGPOOL_SETTLE_PAGES];
+  int nodes[REGPOOL_SETTLE_PAGES];
+  int status[REGPOOL_SETTLE_PAGES];
+} regpool_settle_batch_t;
+
+/* The settle of one mapping, shared by the threads that populate it, for the
+ * one decision they take together: whether the node still gives.  The atomics
+ * are only their own values.  A batch whose pages are all on the node writes
+ * neither while no batch before it ended short. */
+typedef struct {
+  int node; /* the node the mapping is placed on, or -1: it is not settled */
+  /* No thread asks the node to take another page of this mapping: the node
+   * did not give its pages (regpool_settle_run).  A thread that misses it
+   * asks once more. */
+  _Atomic(bool) stopped;
+  _Atomic(unsigned) shorts; /* batches in a row that ended short */
+} regpool_settle_t;
+
+/* Whether the mappings placed on `node` are settled: there is another node
+ * for a page to be on, and the kernel has not refused to move pages. */
+static bool regpool_settles(int node) {
+  return regpool_several_nodes() && regpool_is_node(node) &&
+         !atomic_load_explicit(&g_settle_refused, memory_order_relaxed);
+}
+
+static void regpool_settle_begin(regpool_settle_t *s, int node) {
+  s->node = regpool_settles(node) ? node : -1;
+  atomic_store_explicit(&s->stopped, false, memory_order_relaxed);
+  atomic_store_explicit(&s->shorts, 0u, memory_order_relaxed);
+}
+
+/* A batch for a thread that is about to populate a mapping settled on `node`,
+ * or NULL for one that is not settled (-1). */
+static regpool_settle_batch_t *regpool_settle_batch(int node) {
+  if (node < 0)
+    return NULL;
+  regpool_settle_batch_t *b = arts_calloc(1, sizeof *b);
+  for (unsigned long i = 0; i < REGPOOL_SETTLE_PAGES; i++)
+    b->nodes[i] = node;
+  return b;
+}
+
+/* move_pages over the first `n` pages of `b`: with `move` false it reports each
+ * page's node in the status array and moves nothing. */
+static long regpool_move_pages(regpool_settle_batch_t *b, unsigned long n,
+                               bool move) {
+  return syscall(SYS_move_pages, 0L, n, b->pages, move ? b->nodes : NULL,
+                 b->status, move ? (long)ARTS_MPOL_MF_MOVE : 0L);
+}
+
+/* Remember that the kernel refused the call with `err`, and say so once.  It
+ * costs nothing where the mappings have free pages; a node it leaves without
+ * room is warned of when a grow finds it so.  Runs without g_lock. */
+static void regpool_settle_refuse(int err) {
+  pthread_mutex_lock(&g_lock);
+  bool before = atomic_load_explicit(&g_settle_refused, memory_order_relaxed);
+  atomic_store_explicit(&g_settle_refused, true, memory_order_relaxed);
+  pthread_mutex_unlock(&g_lock);
+  (void)err; /* the message may be compiled out */
+  if (!before)
+    ARTS_INFO("regpool: the kernel does not report or move pages (%s); the "
+              "pages of every mapping stay where they land, and no node's "
+              "file cache is taken for room",
+              strerror(err));
+}
+
+/* Populate again the chunks of the first `n` pages of `b` that hold a page
+ * whose status is on no node; the pages of the others keep their place. */
+static void regpool_settle_refill(const regpool_settle_batch_t *b,
+                                  unsigned long n) {
+  uintptr_t done = 0;
+  for (unsigned long i = 0; i < n; i++) {
+    uintptr_t chunk =
+        (uintptr_t)b->pages[i] & ~(uintptr_t)(REGPOOL_POPULATE_CHUNK - 1);
+    if (b->status[i] >= 0 || chunk == done)
+      continue;
+    (void)regpool_populate((void *)chunk, REGPOOL_POPULATE_CHUNK);
+    done = chunk;
+  }
+}
+
+/* Bring home the first `n` pages of batch `b`, which the calling thread has
+ * just populated in a mapping placed on `s->node`.  A preference places a
+ * page on the node only while the node has one to give without reclaiming,
+ * and says nothing of where the others went; this asks the kernel where
+ * each page is and has those on another node moved.  A moved page is
+ * allocated on the node alone, which makes the kernel reclaim that node's
+ * file cache for it, and a page the node cannot back is not moved: it stays
+ * valid where it is, and nothing is killed or failed for it.  So a settle
+ * never fails a mapping; it only decides how much of it is local.
+ *
+ * A call that moves pages says little that can be relied on: it may report
+ * a count of pages it did not move and fill in no status, fail as a whole,
+ * or report success with a status a page that names no node.  So neither its
+ * statuses nor its count is read; where each page is now is asked after every
+ * call, and the pages still on another node are sent again, until a call
+ * changes nothing or REGPOOL_SETTLE_PASSES calls were made.
+ *
+ * A page may be reported on no node: a move that could not allocate a huge
+ * page splits it and may leave its zero-filled parts with no memory until they
+ * are written.  That says nothing of whether the node gives; where such a part
+ * lands does.  So the first time a batch shows one, its chunk is populated
+ * again and the batch's pages are asked about once more: a page then on
+ * another node is sent home like any other.  A page still on no node is not
+ * sent and is no evidence; it may yet be backed on the node.
+ *
+ * Whether the node gives is judged once a batch's calls are over, by what the
+ * batch ends with: REGPOOL_SETTLE_SHORT short batches in a row stop the moves
+ * of the mapping for every thread, whatever their calls returned, and a batch
+ * that is not short starts the count again.  So a mapping whose node gives
+ * nothing makes one moving call, two where the first split a huge page, for
+ * each of one batch more than it has populating threads, and one whose node
+ * gives a trickle at most REGPOOL_SETTLE_PASSES.  Until the stop the moves take
+ * the node's free pages down to its watermark, so a mapping the node does not
+ * give the cache it was sized on spends them, the headroom included; what the
+ * node then still shows is remembered (g_node_reclaim_floor) and its next
+ * mapping does not repeat it.  Pages are still asked about after a stop.
+ *
+ * The range is not yet registered: a pinned page cannot be moved.  Runs
+ * without g_lock. */
+static void regpool_settle_run(regpool_settle_t *s, regpool_settle_batch_t *b,
+                               unsigned long n) {
+  int node = s->node;
+  if (!regpool_settles(node))
+    return;
+  /* k: the pages, at the front of the batch, last reported off the node. */
+  unsigned long k = n, sent = 0, moved = 0;
+  int moves = 0;
+  bool refilled = false;
+  for (;;) {
+    if (regpool_move_pages(b, k, false) != 0) {
+      regpool_settle_refuse(errno);
+      k = 0; /* where the pages asked about are is not known */
+      break;
+    }
+    unsigned long was = k, empty = 0;
+    k = 0;
+    for (unsigned long i = 0; i < was; i++) {
+      int at = b->status[i];
+      if (at == node) {
+        moved += moves != 0 ? 1u : 0u;
+      } else if (at >= 0 || !refilled) {
+        b->pages[k] = b->pages[i];
+        b->status[k++] = at;
+        empty += at < 0 ? 1u : 0u;
+      }
+    }
+    if (empty != 0) {
+      regpool_settle_refill(b, k);
+      refilled = true;
+      sent = 0; /* what the last call found has changed */
+      continue;
+    }
+    if (k == 0 || k == sent || moves == REGPOOL_SETTLE_PASSES ||
+        atomic_load_explicit(&s->stopped, memory_order_relaxed))
+      break;
+    if (regpool_move_pages(b, k, true) < 0 && errno != ENOMEM &&
+        errno != EBUSY && errno != EAGAIN && errno != EINTR) {
+      regpool_settle_refuse(errno);
+      break;
+    }
+    moves++;
+    sent = k;
+  }
+  if (k > moved) {
+    if (atomic_fetch_add_explicit(&s->shorts, 1u, memory_order_relaxed) + 1 >=
+        REGPOOL_SETTLE_SHORT)
+      atomic_store_explicit(&s->stopped, true, memory_order_relaxed);
+  } else if (atomic_load_explicit(&s->shorts, memory_order_relaxed) != 0) {
+    atomic_store_explicit(&s->shorts, 0u, memory_order_relaxed);
+  }
+}
+
+/* Name the pages of [base, base + len) in batch `b` after its first `n`;
+ * returns the pages then in it.  The caller settles REGPOOL_SETTLE_CHUNKS
+ * chunks at most. */
+static unsigned long regpool_settle_add(regpool_settle_batch_t *b,
+                                        unsigned long n, char *base,
+                                        size_t len) {
+  size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  for (size_t off = 0; off < len; off += page)
+    b->pages[n++] = base + off;
+  return n;
+}
+
+/* The mapping of settle `s` is registered: where its moves were stopped,
+ * remember the file cache the node's meminfo still shows, which it did not
+ * give (g_node_reclaim_floor).  Runs without g_lock. */
+static void regpool_settle_end(const regpool_settle_t *s) {
+  if (s->node < 0 || !atomic_load_explicit(&s->stopped, memory_order_relaxed))
+    return;
+  size_t read = 0;
+  (void)regpool_node_room(s->node, &read);
+  pthread_mutex_lock(&g_lock);
+  atomic_store_explicit(&g_node_reclaim_floor[s->node], read,
+                        memory_order_relaxed);
+  pthread_mutex_unlock(&g_lock);
+}
+
+/* Reserve, populate and register one range on the calling thread alone: an
+ * oversize mapping, which no other thread waits on.  A range placed on one
+ * node is populated a batch of chunks at a time, each settled before the
+ * next is populated (regpool_settle_run).  On success fills *out_* and
+ * returns true; on any failure unwinds and returns false. */
 static bool regpool_map_slab(int node, uint64_t set, size_t len, size_t align,
                              void **out_base, struct fid_mr **out_mr,
                              uint64_t *out_rkey) {
   void *base = NULL;
   if (!regpool_reserve(node, set, len, align, &base))
     return false;
-  if (!regpool_populate(base, len)) {
+  regpool_settle_t settle;
+  regpool_settle_begin(&settle, set == 0 ? node : -1);
+  regpool_settle_batch_t *batch = regpool_settle_batch(settle.node);
+  const size_t step =
+      batch != NULL ? REGPOOL_SETTLE_CHUNKS * REGPOOL_POPULATE_CHUNK : len;
+  bool ok = true;
+  for (size_t off = 0; ok && off < len; off += step) {
+    char *part = (char *)base + off;
+    size_t part_len = len - off < step ? len - off : step;
+    ok = regpool_populate(part, part_len);
+    if (ok && batch != NULL)
+      regpool_settle_run(&settle, batch,
+                         regpool_settle_add(batch, 0, part, part_len));
+  }
+  arts_free(batch);
+  if (!ok) {
     munmap(base, len);
     return false;
   }
   if (!regpool_register(base, len, out_mr, out_rkey))
     return false;
+  regpool_settle_end(&settle);
   *out_base = base;
   return true;
 }
@@ -1409,7 +1758,8 @@ static size_t regpool_floor_bytes(size_t mach_avail, unsigned slots_held) {
 }
 
 /* Whose demand a grow serves, which decides what it may do when the node is
- * full (its free pages cannot take the node's floor). */
+ * full (neither its free pages nor those and its file cache together can
+ * take the node's floor). */
 typedef enum {
   /* The node's own threads: nothing, and the node is warned full.  Its
    * demand is then served from memory that exists — other nodes' arenas,
@@ -1427,24 +1777,27 @@ typedef enum {
 
 /* A node's grow in flight: what its grower decided, and the round of
  * population open now.  A round is one reserved range whose placement is
- * set; every thread that finds the grow in flight claims chunks of it and
- * populates them, and the thread whose chunk ends the round registers the
- * range, hands it to the allocator and publishes it, or gives the range up
- * and opens the next round a step down, or ends the grow.  The plain fields
- * are written by the grower before its first round opens and under g_lock at
- * each open, and read under g_lock or by the round's finisher, which joined
- * the round under g_lock like every claimer; only that finisher's next open
- * or the grow's end comes before a rewrite. */
+ * set; every thread that finds the grow in flight claims chunks of it,
+ * populates and settles them, and the thread whose chunks end the round
+ * registers the range, hands it to the allocator and publishes it, or gives
+ * the range up and opens the next round a step down, or ends the grow.  The
+ * plain fields are written by the grower before its first round opens and
+ * under g_lock at each open, and read under g_lock or by the round's finisher;
+ * `settle.node` also by a thread with a claimed chunk not yet counted done.
+ * Such a chunk keeps the round open, so no reader sees a rewrite. */
 typedef struct {
   regpool_grow_mode_t mode;
   int placed;        /* node the slab is placed on, or -1: the kernel's */
-  bool fits_node;    /* the node's free pages could take the slab */
+  /* The node could take the slab: by its free pages, or by them and its
+   * file cache together. */
+  bool fits_node;
+  size_t reclaim_read; /* the file cache its meminfo showed, all of it */
   bool superseded;   /* a kernel-placed grow found another slab first */
   size_t seen_slabs; /* the table length the grow was decided against */
   unsigned cleared;  /* g_declines_cleared when it began reading */
   size_t floor_bytes;
-  size_t node_avail; /* the readings the sizing took, for the warnings */
-  size_t mach_avail;
+  arts_regpool_node_room_t node_room; /* the readings the sizing took, for */
+  size_t mach_avail;                  /* the warnings                      */
 #if ARTS_REGPOOL_REPORTS
   uint64_t t0; /* when its mapping began, for the report */
 #endif
@@ -1460,15 +1813,18 @@ typedef struct {
    * population did reaches the finisher through done. */
   _Atomic(uint64_t) claim;
   /* The round's chunks whose population has ended.  Stored 0 under g_lock at
-   * an open; each claimer adds one per chunk, acq_rel, after the chunk's
-   * population and its store to failed.  The add that reaches nchunks is
-   * the last in the word's order: its thread finishes the round, and its
-   * acquire reads every chunk's store to failed. */
+   * an open; each claimer adds the chunks it claimed, acq_rel, after their
+   * population, their settle and its store to failed.  The add that reaches
+   * nchunks is the last in the word's order: its thread finishes the round,
+   * and its acquire reads every chunk's store to failed and every batch's
+   * to the settle's stop. */
   _Atomic(uint32_t) done;
   /* A chunk of the round failed to populate.  Stored false under g_lock at
    * an open, and true, relaxed, by that chunk's claimer before its add to
    * done; a claimer that reads it true skips its chunk, which is moot. */
   _Atomic(bool) failed;
+  /* The settle of the open round's range; begun under g_lock at an open. */
+  regpool_settle_t settle;
 } regpool_grow_t;
 static regpool_grow_t g_grow[REGPOOL_MAX_NODES];
 
@@ -1491,6 +1847,7 @@ typedef struct {
   uint32_t gen;
   char *base;
   uint32_t nchunks;
+  int settle_node; /* the node its pages are settled on, or -1 */
 } regpool_round_t;
 
 typedef enum {
@@ -1608,10 +1965,26 @@ static void regpool_grow_end(int node, regpool_grow_outcome_t outcome,
                                                       : 0;
     if (warn != 0 && (g_node_full_warned[node] & warn) == 0) {
       g_node_full_warned[node] |= warn;
-      if (warn == REGPOOL_WARNED_SPILL)
-        ARTS_WARN("regpool: node %d has %zu MiB free — no room for a %zu MiB "
-                  "slab there; its threads are served from memory elsewhere",
-                  node, g->node_avail >> 20, g->floor_bytes >> 20);
+      /* All the file cache the node showed would have made room. */
+      arts_regpool_node_room_t shown = {g->node_room.free, g->reclaim_read};
+      if (warn == REGPOOL_WARNED_SPILL &&
+          g->floor_bytes <= regpool_usable(regpool_room_total(shown)))
+        ARTS_WARN("regpool: node %d has %zu MiB free and %zu MiB of file "
+                  "cache to reclaim, %s — no room for a %zu MiB slab there; "
+                  "its threads are served from memory "
+                  "elsewhere",
+                  node, g->node_room.free >> 20, g->reclaim_read >> 20,
+                  regpool_settles(node)
+                      ? "of which what it did not release to an earlier "
+                        "mapping is not counted"
+                      : "none of it counted: the kernel does not move pages",
+                  g->floor_bytes >> 20);
+      else if (warn == REGPOOL_WARNED_SPILL)
+        ARTS_WARN("regpool: node %d has %zu MiB free and %zu MiB of file "
+                  "cache to reclaim — no room for a %zu MiB slab there; its "
+                  "threads are served from memory elsewhere",
+                  node, g->node_room.free >> 20, g->node_room.reclaimable >> 20,
+                  g->floor_bytes >> 20);
       else if (warn == REGPOOL_WARNED_UNPLACED)
         ARTS_WARN("regpool: no node has room for a %zu MiB slab; node %d's "
                   "slab is placed by the kernel",
@@ -1651,6 +2024,7 @@ static bool regpool_round_open(int node, size_t want) {
       g->nchunks = (uint32_t)(want / REGPOOL_POPULATE_CHUNK);
       atomic_store_explicit(&g->done, 0, memory_order_relaxed);
       atomic_store_explicit(&g->failed, false, memory_order_relaxed);
+      regpool_settle_begin(&g->settle, g->placed);
       atomic_store_explicit(&g->claim, gen << 32, memory_order_relaxed);
       g->open = true;
       pthread_cond_broadcast(&g_grow_cv);
@@ -1664,9 +2038,10 @@ static bool regpool_round_open(int node, size_t want) {
 }
 
 /* End the round of `node`'s grow whose last chunk the caller populated:
- * register the range, hand it to an exclusive arena and end the grow with
- * it; when a chunk or the registration failed, give the range up and open
- * the next round a step down, or end the grow with nothing at the floor. */
+ * register the range, which every claimer has settled on its node chunk by
+ * chunk, hand it to an exclusive arena and end the grow with it; when a
+ * chunk or the registration failed, give the range up and open the next
+ * round a step down, or end the grow with nothing at the floor. */
 static void regpool_round_end(int node) {
   regpool_grow_t *g = &g_grow[node];
   void *base = g->base;
@@ -1693,6 +2068,7 @@ static void regpool_round_end(int node) {
     if (mi_manage_os_memory_ex(base, len, /*is_committed=*/true,
                                /*is_pinned=*/true, /*is_zero=*/true, g->placed,
                                /*exclusive=*/true, &arena)) {
+      regpool_settle_end(&g->settle);
       regpool_grow_end(node, REGPOOL_GROW_MAPPED, base, len, mr, rkey, arena);
     } else {
       if (regpool_mr_close(mr))
@@ -1708,33 +2084,61 @@ static void regpool_round_end(int node) {
 }
 
 /* Populate chunks of round `r` of `node`'s grow until none is left to
- * claim, and end the round when the caller's chunk is its last.  Runs
- * without g_lock.  Returns the chunks the caller populated (a chunk claimed
- * after a failure in its round is not populated). */
+ * claim, and end the round when the caller's chunks are its last.  In a
+ * round whose range is settled the caller settles the chunks it populated,
+ * REGPOOL_SETTLE_CHUNKS at a time and the last few when no chunk is left,
+ * and only then counts them done: so the thread that ends the round may
+ * register the range at once, and the range's pages that are populated and
+ * not yet settled are at most a batch for each thread in here.  Runs without
+ * g_lock.  Until the caller has claimed a chunk the round may end and another
+ * open, so of the grow's state it reads only `claim` before.  Returns the
+ * chunks the caller populated (a chunk claimed after a failure in its round
+ * is not populated). */
 static unsigned regpool_round_work(int node, const regpool_round_t *r) {
   regpool_grow_t *g = &g_grow[node];
+  regpool_settle_batch_t *batch = regpool_settle_batch(r->settle_node);
   unsigned mine = 0;
+  uint32_t held = 0;       /* chunks claimed and not yet counted done */
+  unsigned long pages = 0; /* the pages of those in the batch */
+  bool more = true, last = false;
   uint64_t c = atomic_load_explicit(&g->claim, memory_order_relaxed);
-  for (;;) {
-    if ((uint32_t)(c >> 32) != r->gen || (uint32_t)c >= r->nchunks)
-      return mine;
-    if (!atomic_compare_exchange_weak_explicit(
-            &g->claim, &c, c + 1, memory_order_relaxed, memory_order_relaxed))
-      continue;
-    char *part = r->base + (size_t)(uint32_t)c * REGPOOL_POPULATE_CHUNK;
-    if (!atomic_load_explicit(&g->failed, memory_order_relaxed)) {
-      if (regpool_populate(part, REGPOOL_POPULATE_CHUNK))
-        mine++;
-      else
-        atomic_store_explicit(&g->failed, true, memory_order_relaxed);
+  while (more && !last) {
+    more = (uint32_t)(c >> 32) == r->gen && (uint32_t)c < r->nchunks;
+    if (more) {
+      if (!atomic_compare_exchange_weak_explicit(
+              &g->claim, &c, c + 1, memory_order_relaxed, memory_order_relaxed))
+        continue;
+      char *part = r->base + (size_t)(uint32_t)c * REGPOOL_POPULATE_CHUNK;
+      if (!atomic_load_explicit(&g->failed, memory_order_relaxed)) {
+        if (!regpool_populate(part, REGPOOL_POPULATE_CHUNK)) {
+          atomic_store_explicit(&g->failed, true, memory_order_relaxed);
+        } else {
+          mine++;
+          if (batch != NULL)
+            pages =
+                regpool_settle_add(batch, pages, part, REGPOOL_POPULATE_CHUNK);
+        }
+      }
+      held++;
+      c = atomic_load_explicit(&g->claim, memory_order_relaxed);
+      if (batch != NULL && held < REGPOOL_SETTLE_CHUNKS)
+        continue;
     }
-    if (atomic_fetch_add_explicit(&g->done, 1, memory_order_acq_rel) + 1 ==
-        r->nchunks) {
-      regpool_round_end(node);
-      return mine;
-    }
-    c = atomic_load_explicit(&g->claim, memory_order_relaxed);
+    if (held == 0)
+      break;
+    /* A round a chunk failed in is given up whole: nothing of it is moved. */
+    if (pages != 0 && !atomic_load_explicit(&g->failed, memory_order_relaxed))
+      regpool_settle_run(&g->settle, batch, pages);
+    last = atomic_fetch_add_explicit(&g->done, held, memory_order_acq_rel) +
+               held ==
+           r->nchunks;
+    held = 0;
+    pages = 0;
   }
+  if (last)
+    regpool_round_end(node);
+  arts_free(batch);
+  return mine;
 }
 
 /* One step of a thread that finds `node`'s grow in flight, entered and left
@@ -1749,7 +2153,8 @@ static unsigned regpool_grow_join_locked(int node, int here, bool grower,
   uint64_t c = atomic_load_explicit(&g->claim, memory_order_relaxed);
   if (g->open && (uint32_t)c < g->nchunks &&
       (grower || g->placed >= 0 || here == node)) {
-    regpool_round_t r = {(uint32_t)(c >> 32), g->base, g->nchunks};
+    regpool_round_t r = {(uint32_t)(c >> 32), g->base, g->nchunks,
+                         g->settle.node};
     pthread_mutex_unlock(&g_lock);
     unsigned n = regpool_round_work(node, &r);
     pthread_mutex_lock(&g_lock);
@@ -1780,30 +2185,34 @@ static unsigned regpool_grow_join_locked(int node, int here, bool grower,
  * g_lock.  The grower sizes the slab, reserves its range and sets its
  * placement (two availability reads and a few system calls whatever the
  * slab's size), then opens the range's population as chunks.  Every thread
- * that finds the grow in flight, the grower included, claims chunks and
- * populates them; the thread whose chunk ends the round registers the range
- * and publishes the slab, so the registration stays one per slab.  A thread
- * sleeps only while no round is open (the grower sizing, waiting for the
- * kernel-placed turn or reserving, or a failed round's finisher reserving
- * the next), once every chunk is claimed, for the chunks in flight and the
- * registration, or, on a kernel-placed slab, which carries no placement
- * policy and so is populated only by its grower and the node's own threads,
- * as any other thread.  Nothing that sleeps or populates holds g_lock.  A
+ * that finds the grow in flight, the grower included, claims chunks,
+ * populates them and settles them on the slab's node; the thread whose
+ * chunks end the round registers the range and publishes the slab, so the
+ * registration stays one per slab.  A thread sleeps only while no round is
+ * open (the grower sizing, waiting for the kernel-placed turn or reserving,
+ * or a failed round's finisher reserving the next), once every chunk is
+ * claimed, for the chunks in flight, their settle and the registration,
+ * or, on a kernel-placed slab, which carries no placement policy and so is
+ * populated only by its grower and the node's own threads, as any other
+ * thread.  Nothing that sleeps or populates holds g_lock.  A
  * waiter whose table length the slab moved returns true; one whose grow
  * ended with nothing grows in turn, unless that grow read the node full at
  * its length and ended after its cascade's first ask (g_node_declined).
  *
- * A node whose free pages cannot take its floor is FULL, and gets no slab
- * placed on it: one sized for what it has left spends a table slot on a
- * fraction of what the slot must cover.  What the grow does instead depends
- * on `mode` (above); an own or peer ask at a length the node was read full
- * at, by a grow that ended after its cascade's first ask, takes that
- * reading.  Only REGPOOL_GROW_LAST maps a slab the kernel places, sized by
- * what the machine can still give — the node figures count free pages
- * alone, so a machine whose every node is full by them may still give
- * reclaimable cache, which only the machine's figure counts — and such a
- * grow is the cascade's last step, after every arena and every other node
- * was asked, so it maps whenever the machine can still give a slab.
+ * A slab is sized against its node's free pages, which it takes as it is
+ * populated; where those cannot take even the floor, against the node's
+ * free pages and file cache together, which the settle of each populated
+ * batch makes the kernel give up for it (regpool_settle_run).  A node that
+ * can take its floor neither way is FULL, and gets no slab placed on it: one
+ * sized for what it has left spends a table slot on a fraction of what the slot
+ * must cover.  What the grow does instead depends on `mode` (above); an
+ * own or peer ask at a length the node was read full at, by a grow that
+ * ended after its cascade's first ask, takes that reading.  Only
+ * REGPOOL_GROW_LAST maps a slab the kernel places, sized by what the machine
+ * can still give — a node's figures leave out memory the machine's figure
+ * counts, so a machine whose every node is full by them may still give a slab —
+ * and such a grow is the cascade's last step, after every arena and every other
+ * node was asked, so it maps whenever the machine can still give a slab.
  *
  * The allocator's arena table refuses a slab only when it is full (the
  * range is granule-sized, based on the arena alignment, committed and at
@@ -1881,18 +2290,25 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
   while (mach_avail != SIZE_MAX && want > mach_avail && want > floor_bytes)
     want = regpool_step_down(want, floor_bytes);
 
-  /* A slab placed on a node must land there, so its size is also clamped
-   * to what the node itself can absorb (headroom held back for concurrent
-   * consumers). */
-  size_t node_avail = regpool_node_avail_bytes(node);
+  /* A slab placed on a node is sized to what the node can take (headroom
+   * held back for concurrent consumers): its free pages; and where those
+   * cannot take even the floor, its free pages and file cache together. */
+  size_t reclaim_read = 0;
+  arts_regpool_node_room_t node_room = regpool_node_room(node, &reclaim_read);
   bool fits_node = true;
-  if (node_avail != SIZE_MAX) {
-    size_t usable = node_avail > ARTS_REGPOOL_NODE_HEADROOM
-                        ? node_avail - ARTS_REGPOOL_NODE_HEADROOM
-                        : 0;
-    while (want > usable && want > floor_bytes)
-      want = regpool_step_down(want, floor_bytes);
-    fits_node = want <= usable;
+  if (node_room.free != SIZE_MAX) {
+    size_t usable = regpool_usable(node_room.free);
+    size_t by_free = want;
+    while (by_free > usable && by_free > floor_bytes)
+      by_free = regpool_step_down(by_free, floor_bytes);
+    if (by_free <= usable) {
+      want = by_free;
+    } else {
+      usable = regpool_usable(regpool_room_total(node_room));
+      while (want > usable && want > floor_bytes)
+        want = regpool_step_down(want, floor_bytes);
+      fits_node = want <= usable;
+    }
   }
   if (!fits_node)
     INCREMENT_NUM_POOL_NODE_FULL_BY(1);
@@ -1946,7 +2362,8 @@ static bool regpool_grow_node(int node, size_t seen_slabs, bool carve,
   g->superseded = superseded;
   g->seen_slabs = seen_slabs;
   g->floor_bytes = floor_bytes;
-  g->node_avail = node_avail;
+  g->node_room = node_room;
+  g->reclaim_read = reclaim_read;
   g->mach_avail = mach_avail;
 #if ARTS_REGPOOL_REPORTS
   g->t0 = g0;
@@ -1981,8 +2398,9 @@ out:
  * Three keys, in order: a node outside this rank's set comes after every one
  * inside it (a mapping the rank's own memory controllers cannot serve is the
  * last resort, however near it looks); then distance, because a farther node
- * costs every access for the mapping's whole life; then free memory, which
- * only breaks ties between equals. */
+ * costs every access for the mapping's whole life; then free memory, which only
+ * breaks ties between equals: a node's file cache makes it a candidate and
+ * never the better one, since taking it costs whoever uses the cache. */
 static bool regpool_node_worse(int a, int b, int from, const size_t *avail) {
   bool a_in = regpool_node_in_set(a);
   bool b_in = regpool_node_in_set(b);
@@ -2007,7 +2425,7 @@ unsigned int arts_regpool_node_order(int from, int *out, unsigned int max) {
   size_t avail[REGPOOL_MAX_NODES];
   for (unsigned i = 0; i < n; i++) {
     if (regpool_is_node((int)i))
-      avail[i] = regpool_node_avail_bytes((int)i);
+      avail[i] = regpool_node_room((int)i, NULL).free;
   }
   int order[REGPOOL_MAX_NODES];
   unsigned cnt = 0;
@@ -2034,7 +2452,8 @@ unsigned int arts_regpool_node_order(int from, int *out, unsigned int max) {
 }
 
 /* Screen the nodes by availability and map an exactly sized mapping on the
- * first that can absorb it, in the candidate order above.  Placement is a
+ * first that can absorb it — by its free pages, or by them and its file
+ * cache together — in the candidate order above.  Placement is a
  * preference, so a mapping is worth making wherever it lands; the screen
  * only picks WHERE (unknown availability never vetoes).  A candidate that
  * passes the screen can still fail the map itself, which just moves on to
@@ -2046,9 +2465,7 @@ static bool regpool_map_screened(size_t len, size_t a, int node,
   unsigned cnt = arts_regpool_node_order(node, order, REGPOOL_MAX_NODES);
   for (unsigned k = 0; k < cnt; k++) {
     int cand = order[k];
-    size_t av = regpool_node_avail_bytes(cand);
-    if (av != SIZE_MAX && (av <= ARTS_REGPOOL_NODE_HEADROOM ||
-                           av - ARTS_REGPOOL_NODE_HEADROOM < len))
+    if (regpool_usable(regpool_room_total(regpool_node_room(cand, NULL))) < len)
       continue;
     if (regpool_map_slab(cand, /*set=*/0, len, a, out_base, out_mr, out_rkey)) {
       *out_node = cand;
@@ -2059,12 +2476,14 @@ static bool regpool_map_screened(size_t len, size_t a, int node,
 }
 
 /* Which members of this rank's node set an interleaved mapping of `len`
- * bytes should spread over: the ones that can still absorb pages, provided
- * their estimates TOGETHER cover the length — an interleave puts an equal
- * share on each member, so what matters is the set's capacity, not any one
- * node's.  0 means "do not place it interleaved"; unknown availability never
- * vetoes (a member whose estimate is unknown counts as room), while a
- * member known to have no room is left out whatever the others report. */
+ * bytes should spread over: the ones whose free pages can still absorb
+ * pages (an interleaved mapping is not settled, so its members' file cache
+ * is no room for it), provided their estimates TOGETHER cover the length —
+ * an interleave puts an equal share on each member, so what matters is the
+ * set's capacity, not any one node's.  0 means "do not place it
+ * interleaved"; unknown availability never vetoes (a member whose estimate
+ * is unknown counts as room), while a member known to have no room is left
+ * out whatever the others report. */
 static uint64_t regpool_interleave_set(size_t len) {
   uint64_t set = g_node_set;
   if (set == 0)
@@ -2074,11 +2493,7 @@ static uint64_t regpool_interleave_set(size_t len) {
   for (unsigned i = 0; i < g_numa_nodes && i < REGPOOL_MAX_NODES; i++) {
     if ((set & (1ULL << i)) == 0)
       continue;
-    size_t av = regpool_node_avail_bytes((int)i);
-    size_t usable = (av == SIZE_MAX) ? SIZE_MAX
-                    : (av > ARTS_REGPOOL_NODE_HEADROOM)
-                        ? av - ARTS_REGPOOL_NODE_HEADROOM
-                        : 0;
+    size_t usable = regpool_usable(regpool_node_room((int)i, NULL).free);
     if (usable == 0)
       continue;
     usable_set |= 1ULL << i;
@@ -2132,11 +2547,16 @@ static bool regpool_map_placed(size_t len, size_t a, int node, int *out_node,
  * one object many threads sweep, so it has no owning node and is
  * INTERLEAVED over the caller's whole node set — every memory controller of
  * the set serves a share of it, and its placement no longer depends on which
- * thread created it.  Only when the set cannot absorb it does the mapping
- * fall back to a single node, and then to the kernel's own choice.  A
- * reused retired mapping keeps whatever placement it was created with:
- * re-binding cannot move pages that are already resident. */
-static void *regpool_alloc_direct(size_t size, size_t align, int node) {
+ * thread created it.  Only when the set's free pages cannot absorb it does
+ * the mapping fall back to a single node, where it is settled as a slab is
+ * (regpool_settle_run), and then to the kernel's own choice.  A reused
+ * retired mapping keeps whatever placement it was created with: a
+ * registered page cannot be moved.
+ *
+ * Out of line, so that no register of the arena path is spent on this one. */
+static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
+                                                               size_t align,
+                                                               int node) {
   size_t a = align > REGPOOL_BASE_ALIGN ? align : REGPOOL_BASE_ALIGN;
   size_t len = align_up_sz(size, a);
   void *base = NULL;
@@ -2712,11 +3132,13 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
                           memory_order_relaxed);
     g_node_last_slab[i] = 0;
+    atomic_store_explicit(&g_node_reclaim_floor[i], 0, memory_order_relaxed);
     g_node_declined[i] = 0;
     g_node_full_warned[i] = 0;
     g_node_growing[i] = false;
   }
   g_unplaced_growing = false;
+  atomic_store_explicit(&g_settle_refused, false, memory_order_relaxed);
 #if ARTS_REGPOOL_REPORTS
   regpool_tallies_clear_locked();
   g_report_enabled = getenv("ARTS_REGPOOL_REPORT") != NULL;
@@ -3006,11 +3428,13 @@ void arts_regpool_cleanup(void) {
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
                           memory_order_release);
     g_node_last_slab[i] = 0;
+    atomic_store_explicit(&g_node_reclaim_floor[i], 0, memory_order_relaxed);
     g_node_declined[i] = 0;
     g_node_full_warned[i] = 0;
     g_node_growing[i] = false;
   }
   g_unplaced_growing = false;
+  atomic_store_explicit(&g_settle_refused, false, memory_order_relaxed);
   /* The table-slot count and the refusal latch are not reset: arena slabs
    * outlive the pool and keep their slots, so both describe the process's
    * arena table, which no cleanup gives back. */

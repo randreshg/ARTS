@@ -245,17 +245,40 @@ Networking
      - Registered-memory base slab size in MB: the first slab carved for a
        NUMA node, on that node's first use. Backs the libfabric memory
        registration the DB payload buffers draw from. The pool grows on
-       demand by half of the last slab mapped for the node, up to 16 GiB per
-       slab; a payload above 32 MiB is served by a dedicated mapping kept for
-       reuse, interleaved across the NUMA nodes this rank's threads are
-       pinned to (one object every thread sweeps has no owning node), while a
-       smaller payload comes from the allocating thread's own node. Placement
-       is a preference throughout: a node that cannot take a mapping hands it
-       to another: the nodes the rank's threads run on come first, and among
-       those, as among the rest, the nearer by the machine's distance table,
-       then, where the table ties two, the one that shares more of the machine
-       with the full node (a die or group before a package before the whole
-       machine), then the one with more free memory.
+       demand: a node's next slab is half again the largest one mapped for
+       it, carried up to a multiple of 32 MiB, up to 16 GiB per slab. A
+       payload above the smaller of half the base slab and 32 MiB, or one
+       aligned to more than 64 KiB, is served by a dedicated mapping kept
+       for reuse, interleaved across the NUMA nodes this rank's threads are
+       pinned to (one object every thread sweeps has no owning node), while
+       a smaller payload comes from the allocating thread's own node.
+       Placement is a preference throughout: a page its node cannot give at
+       once lands on another node. A mapping placed on one node is settled
+       as it is populated: each thread has the pages it just populated that
+       landed elsewhere moved to that node, a few 2 MiB parts at a time and
+       all of it before the mapping is registered, which makes the kernel
+       give up the node's file cache for them; a page that cannot be moved is
+       left valid. So a slab, or a dedicated mapping that goes to one
+       node, passes a node over only when neither the node's free memory nor
+       that and half of the pages on its active and inactive file lists that
+       are neither dirty nor under writeback (a memory file system's pages
+       are on neither list) could hold it, 2 GiB held back, and then goes to
+       the nearest node that can take it: the nodes the rank's threads run on
+       come first, and among those, as among the rest, the nearer by the
+       machine's distance table, then, where the table ties two, the one that
+       shares more of the machine with the full node (a die or group before a
+       package before the whole machine), then the one with more free memory.
+       An interleaved mapping, which is not settled, counts its nodes' free
+       memory alone. Once the kernel refuses to move pages, no node's file
+       cache is counted; and where a node did not give the pages of a mapping
+       being moved to it, so that the mapping's moves were stopped, the file
+       cache it still showed then is not counted for the rest of the run,
+       only what it shows beyond that. A node that gave up its file cache for
+       the pool is left with little free memory, so what the process
+       allocates outside the pool on it afterwards may land on other nodes;
+       a mapping settled on such a node may hold fewer transparent huge pages
+       than one made on a free node; and where the machine has swap, the
+       kernel may also swap out other memory of the node to make that room.
    * - ``ports``
      - (see below)
      - The one port every rank listens on under a remote launcher, a number

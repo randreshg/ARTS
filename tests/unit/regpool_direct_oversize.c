@@ -158,6 +158,7 @@ int main(void) {
     arts_regpool_free(q);
   }
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   arts_regpool_cleanup();
 
@@ -174,9 +175,12 @@ int main(void) {
   memset(first, 0x5A, big);
   arts_regpool_free(first);
 
-  /* Retained: the same shape gets the same mapping back. */
+  /* Retained: the same shape gets the same mapping back, as it is: a
+   * registered range is asked nothing about its pages. */
+  unsigned asked = regpool_sim_moves_in(first, big);
   unsigned char *again = (unsigned char *)arts_regpool_alloc_aligned(big, 64);
   assert(again == first);
+  assert(regpool_sim_moves_in(first, big) == asked);
 
   arts_regpool_free(again);
 
@@ -193,6 +197,7 @@ int main(void) {
   assert(retired == 1);
   assert_spread(arts_regpool_lookup(other));
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   arts_regpool_free(other);
   arts_regpool_cleanup();
@@ -233,6 +238,7 @@ int main(void) {
     q[0] = 0x5A;
     q[wider - 1] = 0x5A;
     assert(regpool_sim_all_policies_ok());
+    assert(regpool_sim_all_moves_ok());
     assert(regpool_sim_consulted());
     arts_regpool_set_forced_full(0);
     arts_regpool_free(q);
@@ -265,6 +271,7 @@ int main(void) {
   assert(interleaved_count() == 0 &&
          "a set of one full node has nothing to spread the mapping over");
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   int relocated = m->numa_node;
   p[0] = 0x5A;

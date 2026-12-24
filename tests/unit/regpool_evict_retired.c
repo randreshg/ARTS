@@ -148,6 +148,7 @@ static void scenario(int nodes) {
              policies &&
          "a mapping no node can place is left to the kernel, unbound");
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   for (int i = 0; i < ARENA_BLOCKS; i++)
     arts_regpool_free(blocks[i]);

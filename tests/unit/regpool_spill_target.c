@@ -1,7 +1,8 @@
 /* What serves a full node's demand, in order.
  *
- * A node whose free memory cannot take its next slab is full, and its own
- * grow maps nothing.  Its demand is then served from memory that exists
+ * A node whose free memory cannot take its next slab, and which has no file
+ * cache to give for it (the nodes declared here have none), is full, and
+ * its own grow maps nothing.  Its demand is then served from memory that exists
  * before any is mapped where the kernel chooses:
  *
  *   (i)   other nodes' arenas, while they have space — however full their
@@ -20,7 +21,8 @@
  * the allocator's arena-table size, so each node's floor is its next rung:
  * 32 MiB for a node with no slab, 64 MiB for a node whose one slab is the
  * 32 MiB base.  A node's usable room is its free memory above the pool's
- * headroom; a 32 MiB arena holds fewer than BLOCKS 1 MiB blocks.
+ * headroom, the nodes here having no file cache; a 32 MiB arena holds fewer
+ * than BLOCKS 1 MiB blocks.
  *
  * Whitebox unit test: no ARTS runtime, no ports, no config. */
 #ifndef _GNU_SOURCE
@@ -141,6 +143,10 @@ static void finish(const char *leg) {
   CHECK(regpool_sim_all_policies_ok(),
         "%s: a placement policy was set after population or with bad "
         "arguments",
+        leg);
+  CHECK(regpool_sim_all_moves_ok(),
+        "%s: a page that was not resident, or of a range with no one node, "
+        "was asked about or moved",
         leg);
   CHECK(regpool_sim_consulted(), "%s: the declared machine was not consulted",
         leg);

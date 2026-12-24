@@ -78,17 +78,28 @@ extern "C" {
  * whole node set instead — one object that every thread sweeps has no one
  * owning node, so spreading it puts every memory controller of the set
  * behind it and makes its placement independent of which thread happened to
- * create it.  Neither is a requirement.  A node with no room for a slab is
+ * create it.  Neither is a requirement: a page the target cannot give at
+ * once lands on another node.  A mapping placed on one node is settled as
+ * it is populated: each thread has the pages it just populated that landed
+ * elsewhere moved to the mapping's node, which makes the kernel give up
+ * that node's file cache for them, and a page the node cannot take is left
+ * valid; all of it before the mapping is registered.  Once the kernel
+ * refuses to move pages no node's file cache is room; and where a node did
+ * not give a mapping's pages, so that their moves were stopped, the file
+ * cache it still showed then was not given, and only what it shows beyond
+ * that is room for the rest of the run.  A node with no room for a slab —
+ * neither in its free memory nor in that and its file cache together — is
  * full, and its threads are served from memory that exists before any is
- * mapped where the kernel chooses: its own arenas, then other nodes'
- * arenas, nearest first, then a slab placed on the nearest node that can
- * take one (the caller's set before any other), then the memory retired
- * oversize mappings hold, and only when none of these serves does the
- * kernel place a slab.  Room in an arena is per thread and per request class
- * (its free slices are shared, its pages are not), so a thread takes these
- * steps for one class at a time, and one class moved elsewhere moves no
- * other.  An oversize mapping the set cannot absorb goes to the nearest
- * single node that can, and failing all of them is placed by the kernel.
+ * mapped where the kernel chooses: its own arenas, then other nodes' arenas,
+ * nearest first, then a slab placed on the nearest node that can take one
+ * (the caller's set before any other), then the memory retired oversize
+ * mappings hold, and only when none of these serves does the kernel place a
+ * slab.  Room in an arena is per thread and per request class (its free
+ * slices are shared, its pages are not), so a thread takes these steps for
+ * one class at a time, and one class moved elsewhere moves no other.  An
+ * oversize mapping the set's free memory cannot absorb goes to the nearest
+ * single node that can take it, where it is settled as a slab is, and failing
+ * all of them is placed by the kernel.
  *
  * Nodes are named by OS number, below a bound; the numbers need not be
  * consecutive.  Every node id the pool lists, grows or places on is a node of
@@ -277,21 +288,44 @@ const arts_regpool_mr_t *arts_regpool_lookup(const void *p);
  * other call reads. */
 bool arts_regpool_grow(int numa_node);
 
-/* Availability estimate over one NUMA node's meminfo stream: the node's free
- * pages.  Under a placement preference a mapping takes a node's free pages
- * and spills past them rather than reclaiming that node's file cache, so the
- * estimate answers how much of a mapping would land on the node, never
- * whether it can be made.  SIZE_MAX when MemFree cannot be read (unknown
- * must not veto placement).  Pure over the stream — exposed for hermetic
- * testing. */
-size_t arts_regpool_parse_node_avail(FILE *f);
+/* What one NUMA node can give a mapping placed on it, read from its meminfo
+ * stream.  `free` is the node's free pages: how much of the mapping lands on
+ * the node as it is populated, since a preferred fault spills past them
+ * rather than reclaiming the node's file cache.  `reclaimable` is what the
+ * node gives beyond them when the mapping's other pages are moved to it,
+ * since a move reclaims that cache: half of the pages on the node's active
+ * and inactive file lists that are neither dirty nor under writeback (a
+ * memory file system's pages are on neither list), with any line the
+ * stream lacks counted as zero.  `free` is SIZE_MAX, and `reclaimable` 0,
+ * when MemFree cannot be read (unknown must not veto placement). */
+typedef struct {
+  size_t free;
+  size_t reclaimable;
+} arts_regpool_node_room_t;
 
-/* Held back from a node's availability estimate before a mapping is sized
- * against it — room for concurrent consumers, so a slab sized to the
- * estimate still lands where it was placed.  A node whose estimate does not
- * exceed a slab plus this is full: its threads are served from other
- * nodes' memory, and a slab is placed by the kernel only when no node can
- * take one. */
+/* Pure over the stream — exposed for hermetic testing. */
+arts_regpool_node_room_t arts_regpool_parse_node_room(FILE *f);
+
+/* Held back from a node's figures before a mapping is sized against them.
+ * It covers what the figures do not show: concurrent consumers, the lag of
+ * the kernel's per-CPU counters behind the figures, and the pages of other
+ * nodes' mappings that are populated and not yet settled, which sit on the
+ * node until their settle moves them home — at most a batch of chunks,
+ * 8 MiB, for each thread populating at that moment, so 128 such threads
+ * take half of it and 256 all of it.  Nothing caps the threads that
+ * populate at once; past that count what is at risk is the locality of a
+ * slab sized near the limit, never an allocation.  Pages a settle left
+ * where they landed are not transient and are outside this: they are the
+ * node's used memory, which its figures show.  This is what the SIZING
+ * leaves free when the node gives the cache that was counted; a mapping
+ * whose counted cache the node does not give has its moves take the node's
+ * free pages, this margin included, down to the node's watermark before
+ * they are stopped — at most the free pages the node had, since nothing
+ * else is given — and the cache then remembered as not given keeps the
+ * node's next mapping from doing the same.  A node whose free pages,
+ * and whose free and reclaimable pages together, cannot take a slab plus
+ * this is full: its threads are served from other nodes' memory, and a
+ * slab is placed by the kernel only when no node can take one. */
 #define ARTS_REGPOOL_NODE_HEADROOM ((size_t)2 * 1024 * 1024 * 1024)
 
 #ifdef ARTS_DEBUG_INJECTION

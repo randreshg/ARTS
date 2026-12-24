@@ -621,10 +621,12 @@ on each node (``ARTS_REGPOOL_REPORT``, below).
      - Those of them the pool asked for on a NUMA node outside the rank's own
        set (the nodes of the CPUs its threads are bound to), or left to the
        kernel to place.  It counts what the pool asked for, not where the
-       kernel put the pages: a placement is a preference, and the kernel may
-       put a part of a slab on another node with no refusal, no warning and
-       nothing counted here.  Where the pages lie is read from
-       ``/proc/<pid>/numa_maps``.
+       pages are: a placement is a preference, so pages of a mapping asked for
+       on one node can land on another.  The pool has those moved to the node
+       before it uses the mapping, but one the node cannot take stays where it
+       is, and nothing is counted here for it; the pages of a mapping spread
+       over several nodes, or placed by the kernel, are not looked at.  Where
+       the pages lie is read from ``/proc/<pid>/numa_maps``.
 
 Network — Bytes
 ~~~~~~~~~~~~~~~
@@ -1047,7 +1049,8 @@ under the owner bit), and the request stays out in the same way.
    that finds the node's grow in flight populates part of its slab, and
    sleeps only while no part is open (the grower sizing, waiting for the
    kernel-placed turn or reserving, or a failed round's finisher reserving
-   the next), once every part is claimed, for the parts in flight and the
+   the next), once every part is claimed, for the parts in flight, which
+   their threads populate and settle on the slab's node, and the
    registration, or, on a kernel-placed slab, which carries no placement
    policy and so is populated only by its grower and the node's own
    threads, as any other thread — ``sleeps``, the times those attempts

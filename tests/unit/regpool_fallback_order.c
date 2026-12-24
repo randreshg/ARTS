@@ -1,7 +1,8 @@
 /* The order in which the pool tries other nodes when one cannot take a
  * mapping.  Ascending node index says nothing about a machine; the order the
  * pool uses is the requesting node first, then the nodes of the caller's own
- * set before any outside it, nearer before farther, free memory breaking ties.
+ * set before any outside it, nearer before farther, and between equals the
+ * one with more free memory, however much file cache another could give up.
  *
  * Every key is checked against a supplied distance table on a declared
  * machine (regpool_numa_sim.h) whose nodes' free memory is fixed, so none
@@ -77,8 +78,22 @@ int main(void) {
     assert(order[0] == 0 && order[1] == 1);
     assert(order[2] == 3 && order[3] == 2 &&
            "free memory orders equidistant nodes, more free first");
+
+    /* Node 3 could give more with its file cache, node 2 has more free. */
+    const size_t gib = (size_t)1 << 30;
+    regpool_sim_set_node_free(2, 100 * gib);
+    regpool_sim_set_node_free(3, 3 * gib);
+    regpool_sim_set_node_file(3, 220 * gib, 220 * gib, 0, 0);
+    n = arts_regpool_node_order(0, order, NODES);
+    assert(n == NODES);
+    assert(order[2] == 2 && order[3] == 3 &&
+           "file cache does not outrank free memory");
+    regpool_sim_set_node_free(2, 4 * gib);
+    regpool_sim_set_node_free(3, 8 * gib);
+    regpool_sim_set_node_file(3, 0, 0, 0, 0);
   }
   assert(regpool_sim_all_policies_ok());
+  assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
   arts_regpool_cleanup();
 

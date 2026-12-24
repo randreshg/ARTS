@@ -134,7 +134,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     config_flux_setup
     port_block_relocation
     regpool_basic
-    regpool_node_avail
+    regpool_node_room
     regpool_fallback_order
     regpool_topology_order
     rdzv_payload_flood
@@ -3037,6 +3037,17 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     # in at every level a tree may have.
     add_regpool_counted_test(regpool_mapped_bytes)
     set_test_log_level(regpool_mapped_bytes 1)
+    # The pages of a mapping placed on one node that landed on another are
+    # moved to it before the mapping is registered, and a node is declined
+    # only when neither its free pages nor its file cache could hold it.  It
+    # logs the pool's population calls and the ranges it gives up, holds
+    # population calls until several threads are in one, and hands the pool a
+    # fabric domain of its own that records each registration.  It reads the
+    # pool's INFO and WARN lines.
+    add_regpool_counted_test(regpool_settle)
+    set_test_log_level(regpool_settle 2)
+    target_link_options(regpool_settle PRIVATE
+        -Wl,--wrap=madvise,--wrap=munmap)
     # The allocator serves or refuses two requests of one class alike.  It
     # links the allocator directly, with neither the pool nor the runtime.
     add_executable(regpool_request_classes unit/regpool_request_classes.c)
@@ -3089,7 +3100,7 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     add_regpool_counted_test(regpool_fast_path)
     set(_regpool_numa_tests regpool_basic regpool_fallback_order
         regpool_topology_order regpool_theap_no_room regpool_room_per_thread
-        regpool_mapped_bytes
+        regpool_mapped_bytes regpool_settle
         regpool_fast_path ${_allocator_error_tests})
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         list(APPEND _regpool_numa_tests ${ARTS_REGPOOL_REPORT_TESTS})
@@ -3126,8 +3137,8 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     set_property(TEST ${_regpool_numa_tests}
         APPEND PROPERTY ENVIRONMENT "MIMALLOC_USE_NUMA_NODES=1")
 endif()
-# The availability parser is allocator-independent (pure over a stream).
-register_pure_unit_test(regpool_node_avail TIMEOUT 30)
+# The node meminfo parser is allocator-independent (pure over a stream).
+register_pure_unit_test(regpool_node_room TIMEOUT 30)
 # The table entry word a lock-free lookup reads: pack and unpack at its
 # limits, and the fatal refusal of a range it cannot name, one forked child
 # per refusal.  Header-only: no pool, no runtime.
