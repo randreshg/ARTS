@@ -623,10 +623,32 @@ on each node (``ARTS_REGPOOL_REPORT``, below).
        kernel to place.  It counts what the pool asked for, not where the
        pages are: a placement is a preference, so pages of a mapping asked for
        on one node can land on another.  The pool has those moved to the node
-       before it uses the mapping, but one the node cannot take stays where it
-       is, and nothing is counted here for it; the pages of a mapping spread
-       over several nodes, or placed by the kernel, are not looked at.  Where
-       the pages lie is read from ``/proc/<pid>/numa_maps``.
+       before it uses the mapping (``BYTES_POOL_MOVED``), and what it could not
+       bring there is in ``BYTES_POOL_STRAY``, not here.  The pages of a
+       mapping spread over several nodes, or placed by the kernel, are not
+       looked at: where they lie is read from ``/proc/<pid>/numa_maps``.
+   * - ``BYTES_POOL_MOVED``
+     - Bytes of the pages the pool found on another NUMA node than the one it
+       had placed their mapping on, and moved to that one.  The threads that
+       populate a slab, or an oversize mapping placed on one node, check the
+       pages each of them populated before the mapping is used, and each
+       counts its own.  A mapping that was checked and then given up, because
+       the rest of it could not be populated or registered, stays counted.  0
+       on a machine of one node, and where every page landed on its node.
+   * - ``BYTES_POOL_STRAY``
+     - Bytes of the pages of those mappings that were not on their node when
+       the check ended.  Such a page is on another node, because this one did
+       not give the memory or the kernel could not or would not move it; or it
+       is on none: a move that finds no free huge page can split a huge page
+       and leave its zero-filled parts with no memory; the pool populates them
+       again once, and one that has none even then may still land on the node
+       when it is written.  Only what the kernel reported is in either count:
+       pages populated after it refused the question or the move are in
+       neither, nor are pages whose place it refused to say when it was asked
+       again.  A mapping given up stays counted here
+       too.  Both counts say where the pages were when the check ended: a
+       fabric registration that pins them for long can make a kernel move them
+       again, off memory it keeps movable.
 
 Network — Bytes
 ~~~~~~~~~~~~~~~

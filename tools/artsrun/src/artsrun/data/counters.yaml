@@ -245,6 +245,16 @@ counters:
     unit: bytes
     help: 'The bytes BYTES_POOL_MAPPED counts that the pool asked for on a NUMA node outside the rank''s own set, or left to the kernel to place; where the pages lie is read from numa_maps; read it as a node SUM'
 
+  BYTES_POOL_MOVED:
+    group: 'Memory'
+    unit: bytes
+    help: 'Bytes of the pages the registered pool, populating a mapping it had placed on one NUMA node, found on another node and moved to that one'
+
+  BYTES_POOL_STRAY:
+    group: 'Memory'
+    unit: bytes
+    help: 'Bytes of the pages of mappings the registered pool had placed on one NUMA node that were not on it when their check ended: on another node, or on none yet, and those may still land on it'
+
   BYTES_REMOTE_SENT:
     group: 'Network bytes'
     unit: bytes

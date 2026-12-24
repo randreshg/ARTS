@@ -143,6 +143,11 @@ extern "C" {
   X(NUM_POOL_NODE_FULL)                                                        \
   X(BYTES_POOL_MAPPED)                                                         \
   X(BYTES_POOL_MAPPED_OUTSIDE)                                                 \
+  /* Bytes: pages of the pool's one-node mappings that the thread populating   \
+   * them found on another node and moved to the mapping's, and those not on   \
+   * it when that check ended. */                                              \
+  X(BYTES_POOL_MOVED)                                                          \
+  X(BYTES_POOL_STRAY)                                                          \
   /* Bytes: network — two-sided messages and one-sided payloads together */    \
   X(BYTES_REMOTE_SENT)                                                         \
   X(BYTES_REMOTE_RECEIVED)                                                     \

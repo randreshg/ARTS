@@ -1326,6 +1326,17 @@ static void regpool_settle_refill(const regpool_settle_batch_t *b,
   }
 }
 
+/* A batch ended with `moved` pages brought to the mapping's node and `left`
+ * not on it: counted by the thread that settled it. */
+static void regpool_count_settled(size_t moved, size_t left) {
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  INCREMENT_BYTES_POOL_MOVED_BY(moved * page);
+  INCREMENT_BYTES_POOL_STRAY_BY(left * page);
+  (void)page;
+  (void)moved;
+  (void)left;
+}
+
 /* Bring home the first `n` pages of batch `b`, which the calling thread has
  * just populated in a mapping placed on `s->node`.  A preference places a
  * page on the node only while the node has one to give without reclaiming,
@@ -1349,7 +1360,8 @@ static void regpool_settle_refill(const regpool_settle_batch_t *b,
  * lands does.  So the first time a batch shows one, its chunk is populated
  * again and the batch's pages are asked about once more: a page then on
  * another node is sent home like any other.  A page still on no node is not
- * sent and is no evidence; it may yet be backed on the node.
+ * sent and is no evidence; it counts as off the node (BYTES_POOL_STRAY) and may
+ * yet be backed on it.
  *
  * Whether the node gives is judged once a batch's calls are over, by what the
  * batch ends with: REGPOOL_SETTLE_SHORT short batches in a row stop the moves
@@ -1371,7 +1383,7 @@ static void regpool_settle_run(regpool_settle_t *s, regpool_settle_batch_t *b,
   if (!regpool_settles(node))
     return;
   /* k: the pages, at the front of the batch, last reported off the node. */
-  unsigned long k = n, sent = 0, moved = 0;
+  unsigned long k = n, sent = 0, moved = 0, none = 0;
   int moves = 0;
   bool refilled = false;
   for (;;) {
@@ -1390,6 +1402,8 @@ static void regpool_settle_run(regpool_settle_t *s, regpool_settle_batch_t *b,
         b->pages[k] = b->pages[i];
         b->status[k++] = at;
         empty += at < 0 ? 1u : 0u;
+      } else {
+        none++;
       }
     }
     if (empty != 0) {
@@ -1416,6 +1430,8 @@ static void regpool_settle_run(regpool_settle_t *s, regpool_settle_batch_t *b,
   } else if (atomic_load_explicit(&s->shorts, memory_order_relaxed) != 0) {
     atomic_store_explicit(&s->shorts, 0u, memory_order_relaxed);
   }
+  if (moved + k + none != 0)
+    regpool_count_settled(moved, k + none);
 }
 
 /* Name the pages of [base, base + len) in batch `b` after its first `n`;

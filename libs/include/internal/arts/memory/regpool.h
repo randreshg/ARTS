@@ -360,7 +360,8 @@ void arts_regpool_set_forced_full(uint64_t node_mask);
  * slots the pool's slabs hold and the slabs the table refused.  The
  * allocations that left the fast path, and those another node's memory served,
  * are the counters NUM_POOL_CASCADE and NUM_POOL_SPILL, and what the pool has
- * mapped is BYTES_POOL_MAPPED, in every build.
+ * mapped is BYTES_POOL_MAPPED, in every build; what the settles moved home and
+ * what they left are BYTES_POOL_MOVED and BYTES_POOL_STRAY.
  * Takes the pool lock, so the lines are consistent with each other.
  * Printed to stderr at the rank's end when ARTS_REGPOOL_REPORT is set in the
  * environment (arts_regpool_report_at_exit), and before the fatal error of an

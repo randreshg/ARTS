@@ -488,7 +488,8 @@ def test_the_validation_cfg_states_every_counter_and_captures_once():
         "NUM_PURGE_RETURN", "NUM_ROUTE_PROBE", "NUM_ROUTE_PIN",
         "NUM_CXL_FLUSH_PRODUCER", "NUM_CXL_FLUSH_CONSUMER",
         "NUM_POOL_CASCADE", "NUM_POOL_SPILL", "NUM_POOL_NODE_FULL",
-        "BYTES_POOL_MAPPED", "BYTES_POOL_MAPPED_OUTSIDE"}
+        "BYTES_POOL_MAPPED", "BYTES_POOL_MAPPED_OUTSIDE",
+        "BYTES_POOL_MOVED", "BYTES_POOL_STRAY"}
     # A largest value is reduced with MAX; every count is summed.
     assert settings["NUM_EDT_MAX_DEPTH"] == "ONCE,NODE,MAX"
     assert {settings[k] for k in captured

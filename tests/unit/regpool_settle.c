@@ -100,6 +100,12 @@
  * A bounded wait only limits how long the test waits for threads that must
  * arrive; no assertion depends on how fast anything runs.
  *
+ * In every leg the bytes the pool counts as moved (BYTES_POOL_MOVED) are those
+ * of the pages the model moved, and the bytes it counts as stray
+ * (BYTES_POOL_STRAY) those of the pages it found away from their node, or on
+ * none, and left so, a mapping given up included; a machine of one node counts
+ * neither.
+ *
  * Where the pages are is read from the model, and the pool's table and the
  * cache a node did not give from the pool's own state, whose source this
  * program compiles.
@@ -736,7 +742,19 @@ static void init(const char *leg) {
     ABANDON("%s: init failed", leg);
 }
 
-static void finish(const char *leg) {
+/* `stray`: the pages the pool found away from their node, or on none, and left
+ * so; `untold`: the pages moved whose place the kernel then refused to say. */
+static void finish_counted(const char *leg, size_t stray, size_t untold) {
+  size_t moved = 0;
+  for (unsigned i = 0; i < regpool_sim_nmoves; i++)
+    moved += regpool_sim_moves[i].moved;
+  moved += regpool_sim_came_home; /* emptied by a move, and home since */
+  moved -= untold;
+  CHECK(pool_moved() == moved * g_page && pool_stray() == stray * g_page,
+        "%s: %llu bytes counted as moved and %llu as stray, expected those of "
+        "the %zu pages the model moved and of %zu",
+        leg, (unsigned long long)pool_moved(), (unsigned long long)pool_stray(),
+        moved, stray);
   CHECK(regpool_sim_all_policies_ok(),
         "%s: a policy was set with bad arguments, on resident pages, or one "
         "that confines its range",
@@ -748,6 +766,10 @@ static void finish(const char *leg) {
         leg);
   CHECK(!g_log_full, "%s: a call log overflowed", leg);
   arts_regpool_cleanup();
+}
+
+static void finish(const char *leg) {
+  finish_counted(leg, regpool_sim_off_home + regpool_sim_unbacked, 0);
 }
 
 /* Where a block allocated by the calling thread lands; the block is kept. */
@@ -1145,7 +1167,8 @@ static void leg_floor_given_up(void) {
         "%s: %zu MiB of file cache are remembered as not given to a mapping "
         "that is gone",
         leg, floor_mb(0));
-  finish(leg);
+  /* What the pool found stays counted when the mapping is given up. */
+  finish_counted(leg, PAGES(SLAB_BYTES), 0);
 }
 
 static void leg_interrupted(int err) {
@@ -1357,7 +1380,9 @@ static void leg_refused(int err, refused_t what, unsigned after) {
         "expected 2 of each",
         leg, printed("none of it counted: the kernel does not move pages"),
         printed("WARN"));
-  finish(leg);
+  /* The batch that met the refusal at a moving call was asked about. */
+  finish_counted(leg, what == MOVES ? in_batch[after] : 0,
+                 what == RECHECK_TOO ? in_batch[after - 1] : 0);
 }
 
 static void leg_home(void) {
@@ -1796,6 +1821,8 @@ static void leg_one_node(int only) {
   CHECK(only != 0 || atomic_load_explicit(&regpool_sim_mbind_calls,
                                           memory_order_relaxed) == 0,
         "%s: a machine of one node was asked for a policy", leg);
+  CHECK(pool_moved() == 0 && pool_stray() == 0,
+        "%s: a page was counted as moved or stray", leg);
   CHECK(!g_log_full, "%s: a call log overflowed", leg);
   arts_regpool_free(p);
   arts_regpool_cleanup();

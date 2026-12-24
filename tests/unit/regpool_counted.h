@@ -14,6 +14,9 @@
  *   pool_mapped(),
  *   pool_mapped_outside()  the bytes BYTES_POOL_MAPPED and
  *                          BYTES_POOL_MAPPED_OUTSIDE hold;
+ *   pool_moved(),
+ *   pool_stray()           the bytes BYTES_POOL_MOVED and BYTES_POOL_STRAY
+ *                          hold;
  *   pool_refused_binds()   binds that found an arena with no room for the
  *                          thread's part of its heap.
  * pool_counts_reset() sets all to 0.
@@ -59,6 +62,8 @@ static _Atomic(unsigned) g_pool_refused_binds;
 static _Atomic(unsigned) g_pool_node_fulls;
 static _Atomic(uint64_t) g_pool_mapped;
 static _Atomic(uint64_t) g_pool_mapped_outside;
+static _Atomic(uint64_t) g_pool_moved;
+static _Atomic(uint64_t) g_pool_stray;
 
 /* Both sites have the asking thread's node in scope. */
 #undef INCREMENT_NUM_POOL_CASCADE_BY
@@ -82,6 +87,13 @@ static _Atomic(uint64_t) g_pool_mapped_outside;
 #undef DECREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY
 #define DECREMENT_BYTES_POOL_MAPPED_OUTSIDE_BY(v)                              \
   atomic_fetch_sub_explicit(&g_pool_mapped_outside, (v), memory_order_relaxed)
+
+#undef INCREMENT_BYTES_POOL_MOVED_BY
+#define INCREMENT_BYTES_POOL_MOVED_BY(v)                                       \
+  atomic_fetch_add_explicit(&g_pool_moved, (v), memory_order_relaxed)
+#undef INCREMENT_BYTES_POOL_STRAY_BY
+#define INCREMENT_BYTES_POOL_STRAY_BY(v)                                       \
+  atomic_fetch_add_explicit(&g_pool_stray, (v), memory_order_relaxed)
 
 /* A bind makes the thread's part of the heap inside its window, which reads
  * other than open afterwards when the arena had no room. */
@@ -113,6 +125,12 @@ static inline uint64_t pool_mapped(void) {
 static inline uint64_t pool_mapped_outside(void) {
   return atomic_load_explicit(&g_pool_mapped_outside, memory_order_relaxed);
 }
+static inline uint64_t pool_moved(void) {
+  return atomic_load_explicit(&g_pool_moved, memory_order_relaxed);
+}
+static inline uint64_t pool_stray(void) {
+  return atomic_load_explicit(&g_pool_stray, memory_order_relaxed);
+}
 static inline void pool_counts_reset(void) {
   for (int n = 0; n < POOL_COUNTED_NODES; n++) {
     atomic_store_explicit(&g_pool_cascades[n], 0, memory_order_relaxed);
@@ -122,6 +140,8 @@ static inline void pool_counts_reset(void) {
   atomic_store_explicit(&g_pool_node_fulls, 0, memory_order_relaxed);
   atomic_store_explicit(&g_pool_mapped, 0, memory_order_relaxed);
   atomic_store_explicit(&g_pool_mapped_outside, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_pool_moved, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_pool_stray, 0, memory_order_relaxed);
 }
 
 #endif /* ARTS_TESTS_REGPOOL_COUNTED_H */

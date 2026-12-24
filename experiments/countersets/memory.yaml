@@ -24,6 +24,14 @@ counters:
     mode: ONCE
     level: NODE
     reduce: SUM
+  BYTES_POOL_MOVED:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
+  BYTES_POOL_STRAY:
+    mode: ONCE
+    level: NODE
+    reduce: SUM
   NUM_POOL_NODE_FULL:
     mode: ONCE
     level: NODE
