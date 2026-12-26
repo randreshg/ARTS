@@ -92,11 +92,12 @@ void arts_sched_idle_end(uint8_t cause);
 static inline void arts_sched_idle_begin(void) {}
 static inline void arts_sched_idle_end(uint8_t cause) { (void)cause; }
 #endif
-/* Schedule a fully DB-acquired EDT onto the calling thread's own
- * work-stealing deque; the caller must own one.  Reached when the acquire
- * phase ends: every acquisition resolved at this rank, or none was needed.
- * The one place an EDT is handed to the workers: the cause the thread acts
- * under becomes the EDT's here, before any queue can publish it. */
+/* Queue a fully DB-acquired EDT: on the queue of the worker it named, from any
+ * thread; else on the calling thread's own work-stealing deque, which the
+ * caller must own.  Reached when the acquire phase ends: every acquisition
+ * resolved at this rank, or none was needed.  The one place an EDT is handed
+ * to the workers: the cause the thread acts under becomes the EDT's here,
+ * before any queue can publish it. */
 void arts_schedule_ready_edt(struct arts_edt_s *edt);
 void arts_thread_zero_node_start(int argc, char **argv, arts_edt_t entry);
 void arts_runtime_private_init(struct thread_mask_s *thread,

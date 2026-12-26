@@ -48,6 +48,7 @@ extern "C" {
 #include "arts/system/topology.h"
 #include "arts/utils/array_list.h"
 #include "arts/utils/gated_mpsc.h"
+#include "arts/utils/mpsc.h"
 #include "arts/utils/stdatomic_compat.h"
 #include "arts/utils/vector.h"
 #ifdef ARTS_USE_CXL
@@ -55,9 +56,23 @@ extern "C" {
 #include <pthread.h>
 #endif
 
+/* The runnable EDTs that named one worker, in the order they became runnable,
+ * linked by arts_edt_s.worker_link.  Any thread pushes: the one that makes the
+ * EDT runnable.  That worker alone pops, so the EDTs are out of every thief's
+ * reach.  The push's release of the link and the pop's acquire of it carry
+ * what was written into the EDT before it was queued.  A pop that meets a push
+ * not linked yet takes nothing; the worker pops again at its next scheduler
+ * pass, which may come after a whole body. */
+typedef struct {
+  arts_mpsc_t q;
+} ARTS_ALIGNED(64) arts_worker_queue_t;
+
 struct arts_runtime_shared_s {
   bool (*scheduler)();
   struct arts_deque_s **deque;
+  /* [worker] -> its queue; worker_thread_count of them, numbered as
+   * arts_get_current_worker numbers a rank's workers. */
+  arts_worker_queue_t *worker_queue;
   /* [thread_id] -> the deliveries to EDTs of the fires that thread has in
    * progress (struct arts_event_dep_s nodes); empty outside a fire. */
   arts_gated_mpsc_t *offer;
@@ -151,6 +166,8 @@ struct arts_runtime_shared_s {
 
 struct arts_runtime_private_s {
   struct arts_deque_s *my_deque;
+  /* A worker's own queue; NULL on a progress thread, which runs no EDT. */
+  arts_worker_queue_t *my_worker_queue;
   arts_gated_mpsc_t *my_offer;
   struct arts_deque_s *my_gpu_deque;
   unsigned int pu_id;

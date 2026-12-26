@@ -87,6 +87,7 @@ set(TEST_PROGRAMS
     slot_modes
     edt_dep_slot_handoff
     edt_fanout_share
+    edt_named_worker
     worker_idle_cause
     db_null_control
     db_no_acquire_lazy
@@ -1273,6 +1274,138 @@ unset(_helped_1)
 unset(_helped_2)
 unset(_helped_4)
 
+# edt_named_worker: an EDT whose hint names a worker runs on that worker (the
+# modes: tests/ocr/edt_named_worker.c).  Every cell resolves the EDTs'
+# acquisitions its own way, on the thread that handles the reply where the
+# block is another rank's, so every tree runs `ways`.  No cell compiles the
+# queues, the scheduler loops or the create path differently: the reference
+# tree alone runs the rest, and some of it under the other loops.  Writers of
+# one rank share its write turn in every cell; but under EXCL with PURGE the
+# home opens a write turn only once every read grant is back, so a writer there
+# waits for a reader of its own rank, and `contended` runs there.
+set(_runs ways:1n_20w ways:2n_9w_1p ways:4n_4w_1p ways:2n_8w_2p)
+if(ARTS_TEST_REFERENCE_TREE)
+    list(APPEND _runs ways:2n_8w_2p:1 ways:2n_8w_2p:2
+         held:1n_20w held:2n_9w_1p held:4n_4w_1p held:2n_8w_2p
+         held:1n_20w:1 held:2n_8w_2p:1 stress:1n_20w:1 stress:2n_8w_2p:1
+         order:1n_20w:0 order:1n_20w:1 order:1n_20w:2
+         stress:1n_20w stress:2n_9w_1p stress:4n_4w_1p stress:2n_8w_2p
+         uneven:2n_9w_1p range_here:1n_20w range_here:2n_9w_1p
+         range_rank:2n_9w_1p range_guid:2n_9w_1p range_uneven:2n_9w_1p
+         range_max:2n_9w_1p range_parked:2n_9w_1p)
+endif()
+if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE")
+    list(APPEND _runs contended:1n_20w contended:2n_9w_1p contended:2n_8w_2p)
+endif()
+foreach(_r IN LISTS _runs)
+    string(REPLACE ":" ";" _r "${_r}")
+    list(GET _r 0 _mode)
+    list(GET _r 1 _v)
+    list(LENGTH _r _n)
+    arts_test_cfg(_cfg ${_v})
+    set(_name edt_named_worker_${_mode}_${_v})
+    set(_env "ARTS_CONFIG=${_cfg}")
+    if(_n GREATER 2)
+        list(GET _r 2 _loop)
+        string(APPEND _name "_loop${_loop}")
+        list(APPEND _env "scheduler=${_loop}")
+    endif()
+    if(_mode STREQUAL "order")
+        list(APPEND _env "worker_threads=1")
+    endif()
+    # The EDT's rank ends the run: the creating one, the last, for an EDT of
+    # its own, before the creation makes it; rank 0 when one arrives there.
+    set(_status 0)
+    set(_pass "PASS: edt_named_worker ${_mode}")
+    set(_fail "FAIL:")
+    if(_mode MATCHES "^range_")
+        set(_status 1)
+        set(_last 1)
+        set(_workers 9)
+        if(_v STREQUAL "1n_20w")
+            set(_last 0)
+            set(_workers 20)
+        endif()
+        if(_mode STREQUAL "range_here")
+            string(CONCAT _pass "\\[${_last}:[0-9]+\\] \\[ERROR\\] "
+                   "arts_edt_create: the hint names worker ${_workers}, "
+                   "but rank ${_last} has ${_workers} worker")
+        else()
+            set(_named ${_workers})
+            if(_mode STREQUAL "range_uneven")
+                set(_named 8)
+                set(_workers 7)
+            elseif(_mode STREQUAL "range_max")
+                set(_named 4294967295)
+            endif()
+            string(CONCAT _pass "\\[0:[0-9]+\\] \\[ERROR\\] "
+                   "EDT\\[Guid:[0-9]+\\], created by rank ${_last}, names "
+                   "worker ${_named}, but its rank 0 has ${_workers} worker")
+            list(APPEND _fail "\\[${_last}:[0-9]+\\] \\[ERROR\\]")
+        endif()
+    endif()
+    if(_v STREQUAL "1n_20w")
+        arts_add_test(${_name} STATUS ${_status}
+                      COMMAND edt_named_worker ${_mode})
+        set(_label single_node)
+    else()
+        arts_add_multinode_test(${_name} STATUS ${_status}
+                                COMMAND edt_named_worker ${_mode})
+        set(_label multinode)
+    endif()
+    arts_test_properties(${_name} PROPERTIES
+        LABELS "${_label}"
+        TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "${_env}"
+        PASS_REGULAR_EXPRESSION "${_pass}"
+        FAIL_REGULAR_EXPRESSION "${_fail}")
+endforeach()
+unset(_runs)
+
+# edt_named_worker_paths: the same rule where only the runtime's own words show
+# it (the modes: tests/unit/edt_named_worker_paths.c).  `dispatch` holds the
+# create body of a message by the installed hook.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(edt_named_worker_paths)
+    set(_runs first:1n_20w flags:1n_20w helper:1n_20w taken:1n_20w)
+    if(ARTS_DEBUG_INJECTION)
+        list(APPEND _runs dispatch:2n_9w_1p dispatch:2n_8w_2p)
+    endif()
+    foreach(_r IN LISTS _runs)
+        string(REPLACE ":" ";" _r "${_r}")
+        list(GET _r 0 _mode)
+        list(GET _r 1 _v)
+        arts_test_cfg(_cfg ${_v})
+        set(_name edt_named_worker_paths_${_mode}_${_v})
+        set(_env "ARTS_CONFIG=${_cfg}")
+        set(_status 0)
+        if(_mode STREQUAL "first")
+            set(_status 1)
+            list(APPEND _env "nohint_edt_spread_depth=0")
+        elseif(_mode STREQUAL "taken")
+            list(APPEND _env "worker_threads=2")
+        endif()
+        if(_v STREQUAL "1n_20w")
+            arts_add_test(${_name} STATUS ${_status}
+                          COMMAND edt_named_worker_paths ${_mode})
+            set(_label single_node)
+        else()
+            arts_add_multinode_test(${_name} STATUS ${_status}
+                                    COMMAND edt_named_worker_paths ${_mode})
+            set(_label multinode)
+        endif()
+        arts_test_properties(${_name} PROPERTIES
+            LABELS "${_label}"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "PASS: edt_named_worker_paths ${_mode}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+    unset(_runs)
+endif()
+
 # db_held_bytes: what a rank holds of 1 MiB blocks as the held-bytes counters
 # report it (tests/ocr/db_held_bytes.c), read as each rank's SUM at the run's
 # end.  A buffer is drawn where its cell's protocol needs one, so the values
@@ -2251,12 +2384,12 @@ if(_c)
     set(_turn "")
     set(_arg "")
     set(_marks 7)
-    set(_far_marks 18)
+    set(_far_marks 20)
     if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE")
         set(_turn TRUE)
         set(_arg turn)
         set(_marks 9)
-        set(_far_marks 20)
+        set(_far_marks 22)
     endif()
 
     set(_one 0:marks=${_marks} ${_main})
@@ -2272,10 +2405,11 @@ if(_c)
     _idle_case(_two 1 10 SIGNAL_REMOTE 9)
     _idle_case(_two 1 12 ACQUIRE_REMOTE 1)
     _idle_case(_two 1 14 ACQUIRE_REMOTE 1)
-    _idle_case(_two 1 16 SIGNAL_LOCAL 1)
+    _idle_case(_two 1 16 SIGNAL_REMOTE 1)
+    _idle_case(_two 1 18 SIGNAL_LOCAL 1)
     if(_turn)
         _idle_case(_one 0 7 ACQUIRE_LOCAL 1)
-        _idle_case(_two 1 18 ACQUIRE_LOCAL 1)
+        _idle_case(_two 1 20 ACQUIRE_LOCAL 1)
     endif()
     register_single_node_test(worker_idle_cause TIMEOUT 60 ARGS ${_arg}
         RECORDS 1 RECORD_CHECK record_marks.cmake ${_one})
@@ -6512,15 +6646,19 @@ endif()
 
 # quiescence_walk_counts_abandoned: the one worker's deque still holds the EDTs
 # its main_edt made when that EDT ends the run, so the walk finds the shutdown
-# non-quiescent and names how many it left there.  What a deque holds at the
-# stop reaches the walk the same way in every cell.
+# non-quiescent and names how many it left there; so do that worker's deque and
+# its queue of EDTs that named it, together.  What either holds at the stop
+# reaches the walk the same way in every cell.
 if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_TEARDOWN AND
    ARTS_LOG_LEVEL GREATER_EQUAL 3)
     add_arts_test(quiescence_walk_counts_abandoned)
     arts_test_cfg(_cfg 1n_20w)
     arts_add_test(quiescence_walk_counts_abandoned
                   COMMAND quiescence_walk_counts_abandoned)
-    set_tests_properties(quiescence_walk_counts_abandoned PROPERTIES
+    arts_add_test(quiescence_walk_counts_abandoned_named
+                  COMMAND quiescence_walk_counts_abandoned named)
+    set_tests_properties(quiescence_walk_counts_abandoned
+                         quiescence_walk_counts_abandoned_named PROPERTIES
         LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
         ENVIRONMENT "ARTS_CONFIG=${_cfg};worker_threads=1"
         PASS_REGULAR_EXPRESSION

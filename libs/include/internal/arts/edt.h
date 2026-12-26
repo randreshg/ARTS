@@ -51,8 +51,7 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
                           size_t edt_space, arts_edt_t func_ptr,
                           uint32_t paramc, const uint64_t *paramv,
                           uint32_t depc, const arts_edt_dep_t *depv,
-                          arts_guid_t hint_group,
-                          arts_guid_t hint_completion_event, uint32_t flags);
+                          const arts_edt_hint_t *hint);
 void arts_edt_delete(struct arts_edt_s *edt);
 #ifdef ARTS_DEBUG_TEARDOWN
 /* Whether `h` holds an EDT every dependence of which was satisfied, so that

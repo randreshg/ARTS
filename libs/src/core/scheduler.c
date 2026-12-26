@@ -40,6 +40,7 @@
 #include "arts/utils/malloc.h"
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -90,14 +91,27 @@ scheduler_t arts_scheduler_loop[] = {
 const unsigned int arts_scheduler_loop_count =
     sizeof(arts_scheduler_loop) / sizeof(arts_scheduler_loop[0]);
 
-/* Schedule a fully DB-acquired EDT onto the calling thread's own
- * work-stealing deque.  Reached when the acquire phase ends: every
- * acquisition resolved at this rank, or none was needed — either
- * synchronously (initial arts_handle_ready_edt on a worker) or asynchronously
- * (a coherence wake / OoO drain resumes the walk on the progress thread that
- * dispatches the waking message).  A deque has one owner, the only thread that
- * pushes onto it, so only a thread that owns a deque may get here: every thread
- * that dispatches a message owns one. */
+/* A runnable EDT to the queue of the worker it named.  Out of line, so that
+ * one that named none carries only the test. */
+static ARTS_ATTRIBUTE(__noinline__) void sched_queue_named(
+    struct arts_edt_s *edt) {
+  const unsigned int worker = edt->worker - 1u;
+  assert(worker < arts_node_info.worker_thread_count);
+  ARTS_INFO("EDT[Guid:%lu] pushed to worker %u's queue", edt->guid, worker);
+  arts_net_held_edt_runnable();
+  arts_mpsc_push(&arts_node_info.worker_queue[worker].q, &edt->worker_link);
+}
+
+/* Queue a fully DB-acquired EDT where a worker takes it: on the queue of the
+ * worker it named, else on the calling thread's own work-stealing deque.
+ * Reached when the acquire phase ends: every acquisition resolved at this
+ * rank, or none was needed — either synchronously (initial
+ * arts_handle_ready_edt on a worker) or asynchronously (a coherence wake / OoO
+ * drain resumes the walk on the progress thread that dispatches the waking
+ * message).  A deque has one owner, the only thread that pushes onto it, so an
+ * EDT that named no worker is brought here only by a thread that owns a deque:
+ * every thread that dispatches a message owns one.  A worker's queue takes a
+ * push from any thread. */
 void arts_schedule_ready_edt(struct arts_edt_s *edt) {
   INCREMENT_NUM_EDT_ACQUIRE_BY(1);
 #if ARTS_IDLE_CAUSED
@@ -108,13 +122,18 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
       edt->edt_type == ARTS_EDT_GPU) {
     /* CUDA callback thread, GPU EDT: deferred via new_edts. */
     arts_store_new_edts(edt);
-  } else
-#endif
-      if (edt->edt_type == ARTS_EDT_GPU) {
+  } else if (edt->edt_type == ARTS_EDT_GPU) {
     struct arts_deque_s *q = arts_thread_info.my_gpu_deque;
     assert(q != NULL && "only the owner of a GPU deque pushes onto it");
     ARTS_INFO("EDT[Guid:%lu] pushed to GPU deque", edt->guid);
     arts_deque_push_front(q, edt, 0);
+  } else
+#else
+  /* Only a GPU build has a creation that makes one of the GPU type. */
+  assert(edt->edt_type == ARTS_EDT_CPU);
+#endif
+      if (ARTS_UNLIKELY(edt->worker != 0u)) {
+    sched_queue_named(edt);
   } else {
     struct arts_deque_s *q = arts_thread_info.my_deque;
     assert(q != NULL && "only the owner of a deque pushes onto it");
@@ -353,6 +372,32 @@ void arts_run_edt(struct arts_edt_s *edt) {
   }
 }
 
+/* The oldest EDT that named the calling worker, or NULL.  A worker takes these
+ * before anything else: only it can run them, while its deque is open to every
+ * thief.  So a steady stream of them holds the deque's EDTs back only while no
+ * other worker is free to steal: on a rank of one worker, or where every worker
+ * has such a stream.  First is of what the worker finds queued: a push
+ * between its two steps hides its own EDT, those behind it and the one just
+ * ahead, queued whole before, from a pass made at that moment. */
+static inline struct arts_edt_s *sched_take_named(void) {
+  arts_lf_link_t *n = arts_mpsc_pop(&arts_thread_info.my_worker_queue->q);
+  if (ARTS_UNLIKELY(n != NULL)) {
+    return (struct arts_edt_s *)((char *)n -
+                                 offsetof(struct arts_edt_s, worker_link));
+  }
+  return NULL;
+}
+
+/* The calling worker's next EDT of its own: one that named it, else the newest
+ * of its deque. */
+static inline struct arts_edt_s *sched_take_own(void) {
+  struct arts_edt_s *edt = sched_take_named();
+  if (edt == NULL) {
+    edt = (struct arts_edt_s *)arts_deque_pop_front(arts_thread_info.my_deque);
+  }
+  return edt;
+}
+
 inline struct arts_edt_s *arts_runtime_steal_from_network() {
   struct arts_edt_s *edt = NULL;
   if (arts_global_rank_count > 1) {
@@ -403,8 +448,8 @@ static bool sched_help_fanout(void) {
 }
 
 /* An EDT from another thread's deque; failing that, a delivery of a fire in
- * progress made here, and then the EDT that delivery left on this thread's
- * own deque, if it left one. */
+ * progress made here, and then the EDT that delivery left this worker to run,
+ * if it left one. */
 inline struct arts_edt_s *arts_runtime_steal_from_worker() {
   struct arts_edt_s *edt = NULL;
   if (arts_node_info.total_thread_count > 1) {
@@ -421,8 +466,7 @@ inline struct arts_edt_s *arts_runtime_steal_from_worker() {
     if (edt) {
       INCREMENT_NUM_STEAL_SUCCESS_BY(1);
     } else if (sched_help_fanout()) {
-      edt =
-          (struct arts_edt_s *)arts_deque_pop_front(arts_thread_info.my_deque);
+      edt = sched_take_own();
     }
   }
   return edt;
@@ -430,10 +474,12 @@ inline struct arts_edt_s *arts_runtime_steal_from_worker() {
 
 bool arts_network_first_scheduler_loop() {
   struct arts_edt_s *edt_found;
-  if (!(edt_found = arts_runtime_steal_from_network())) {
-    if (!(edt_found = (struct arts_edt_s *)arts_deque_pop_front(
-              arts_thread_info.my_deque))) {
-      edt_found = arts_runtime_steal_from_worker();
+  if (!(edt_found = sched_take_named())) {
+    if (!(edt_found = arts_runtime_steal_from_network())) {
+      if (!(edt_found = (struct arts_edt_s *)arts_deque_pop_front(
+                arts_thread_info.my_deque))) {
+        edt_found = arts_runtime_steal_from_worker();
+      }
     }
   }
   if (edt_found) {
@@ -445,8 +491,7 @@ bool arts_network_first_scheduler_loop() {
 
 bool arts_network_before_steal_scheduler_loop() {
   struct arts_edt_s *edt_found;
-  if (!(edt_found = (struct arts_edt_s *)arts_deque_pop_front(
-            arts_thread_info.my_deque))) {
+  if (!(edt_found = sched_take_own())) {
     if (!(edt_found = arts_runtime_steal_from_network())) {
       edt_found = arts_runtime_steal_from_worker();
     }
@@ -461,8 +506,7 @@ bool arts_network_before_steal_scheduler_loop() {
 
 bool arts_default_scheduler_loop() {
   struct arts_edt_s *edt_found = NULL;
-  if (!(edt_found = (struct arts_edt_s *)arts_deque_pop_front(
-            arts_thread_info.my_deque))) {
+  if (!(edt_found = sched_take_own())) {
     if (!edt_found) {
       if (!(edt_found = arts_runtime_steal_from_worker())) {
         edt_found = arts_runtime_steal_from_network();

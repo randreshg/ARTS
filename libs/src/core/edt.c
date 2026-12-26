@@ -104,8 +104,27 @@ bool arts_edt_admitted(arts_shared_ptr_t h) {
  * the stack. */
 #define EDT_CREATE_ARGS_INLINE 1024
 
+/* The home's judgement of the worker an arriving creation names (the word of
+ * its image: edt_worker_word).  Made here, once, before the engine may park
+ * the creation behind its GUID's live EDT. */
+static void
+edt_judge_arrival(const struct arts_msg_object_blob_packet_s *packet,
+                  const void *edt) {
+  uint32_t word;
+  memcpy(&word, (const char *)edt + offsetof(struct arts_edt_s, worker),
+         sizeof(word));
+  if (ARTS_UNLIKELY(word > arts_node_info.worker_thread_count)) {
+    ARTS_ERROR("EDT[Guid:%lu], created by rank %u, names worker %u, but its "
+               "rank %u has %u worker(s), numbered from 0",
+               (unsigned long)packet->guid, packet->header.rank,
+               word < UINT32_MAX ? word - 1u : word, arts_global_rank_id,
+               arts_node_info.worker_thread_count);
+  }
+}
+
 void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
                            const void *edt, uint32_t edt_size) {
+  edt_judge_arrival(packet, edt);
   struct arts_ooo_args_create_blob_s a = {
       .size = (uint32_t)sizeof(*packet) + edt_size};
   uint32_t args_size = (uint32_t)sizeof(a) + a.size;
@@ -266,6 +285,55 @@ static ARTS_ATTRIBUTE(__noinline__)
   }
 }
 
+/* Whether a creation with no placement preference takes the node's rotation:
+ * while its creator's depth is below nohint_edt_spread_depth. */
+static inline bool edt_spreads(const struct arts_edt_s *creator) {
+  return (creator != NULL ? creator->depth : 0u) <
+         arts_node_info.nohint_edt_spread_depth;
+}
+
+/* The words of an EDT that its hint's flags change: its `depth` and its
+ * `worker`. */
+struct edt_flagged_s {
+  uint32_t depth;
+  uint32_t worker;
+};
+
+/* A worker's number is judged by the rank that has the workers, since ranks
+ * may have different numbers of them: here for an EDT homed here, and by its
+ * home, when the creation arrives (edt_judge_arrival), for another. */
+static void edt_judge_worker(unsigned int rank, const arts_edt_hint_t *hint) {
+  if ((hint->flags & ARTS_EDT_FLAG_WORKER) && rank == arts_global_rank_id &&
+      hint->worker >= arts_node_info.worker_thread_count) {
+    ARTS_ERROR("arts_edt_create: the hint names worker %u, but rank %u has "
+               "%u worker(s), numbered from 0",
+               hint->worker, rank, arts_node_info.worker_thread_count);
+  }
+}
+
+/* An EDT's `worker` for the number its hint names.  No plus one holds
+ * UINT32_MAX, so it shares the word of the number below it: no rank has
+ * either. */
+static inline uint32_t edt_worker_word(unsigned int worker) {
+  return worker + (worker < UINT32_MAX ? 1u : 0u);
+}
+
+/* A creation whose hint sets a flag; the judgement comes before anything of
+ * the creation is made. */
+static ARTS_ATTRIBUTE(__noinline__) struct edt_flagged_s
+    edt_take_flags(struct edt_flagged_s f, const struct arts_edt_s *creator,
+                   unsigned int rank, const arts_edt_hint_t *hint) {
+  edt_judge_worker(rank, hint);
+  if (hint->flags & ARTS_EDT_FLAG_WORKER) {
+    f.worker = edt_worker_word(hint->worker);
+  }
+  if (hint->flags & ARTS_EDT_FLAG_SAME_DEPTH) {
+    f.depth = creator != NULL ? creator->depth : 0u;
+    INCREMENT_NUM_EDT_CREATE_SAME_DEPTH_BY(1);
+  }
+  return f;
+}
+
 /*
  * arts_edt_create_core — build an EDT (header + paramv + depv), assign its
  * GUID, copy its parameters and join its group, then hand it to its
@@ -281,14 +349,27 @@ static ARTS_ATTRIBUTE(__noinline__)
  * the object's depv and left out of depc_needed while the object is still the
  * create's alone, so it reaches the home with the object (its image, on another
  * rank) and no satisfy names the EDT for it.
+ *
+ * `hint` is read before the hand-off, its flags before anything else is done;
+ * the caller has settled the GUID and the rank, which it reads again only to
+ * count a creation with no placement preference.
  */
 bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
                           arts_guid_t *guid, unsigned int rank,
                           size_t edt_space, arts_edt_t func_ptr,
                           uint32_t paramc, const uint64_t *paramv,
                           uint32_t depc, const arts_edt_dep_t *depv,
-                          arts_guid_t hint_group,
-                          arts_guid_t hint_completion_event, uint32_t flags) {
+                          const arts_edt_hint_t *hint) {
+  /* The flags come first: a worker out of range ends the run before the
+   * creation has made anything. */
+  const struct arts_edt_s *creator = arts_current_edt;
+  struct edt_flagged_s f = {0u, 0u};
+  if (creator != NULL) {
+    f.depth = creator->depth + (creator->depth < UINT32_MAX - 1u ? 1u : 0u);
+  }
+  if (ARTS_UNLIKELY(hint->flags != ARTS_EDT_FLAG_NONE)) {
+    f = edt_take_flags(f, creator, rank, hint);
+  }
   if (*guid != NULL_GUID && arts_guid_get_kind(*guid) != guid_kind) {
     ARTS_ERROR("arts_edt_create: GUID %lu cannot name an EDT: its kind is %u, "
                "and an EDT is created under an EDT GUID or NULL_GUID",
@@ -319,15 +400,8 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
    * arts_edt_total_size(paramc/depc) — no per-object header stores them. */
   edt->guid = *guid;
 
-  const struct arts_edt_s *creator = arts_current_edt;
-  if (creator == NULL) {
-    edt->depth = 0u;
-  } else if (flags & ARTS_EDT_FLAG_SAME_DEPTH) {
-    edt->depth = creator->depth;
-  } else {
-    edt->depth = creator->depth + (creator->depth < UINT32_MAX - 1u ? 1u : 0u);
-  }
-
+  edt->depth = f.depth;
+  edt->worker = f.worker;
   edt->func_ptr = func_ptr;
   edt->depc = depc;
   edt->paramc = paramc;
@@ -350,6 +424,7 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
    * counted (`looked`).  A member homed here keeps a reference of its
    * own, a copy of the borrowed one or the looked-up count itself; a member
    * homed on another rank keeps none (its image ships group_ref NULL). */
+  const arts_guid_t hint_group = hint->group;
   arts_guid_t parent_group;
   arts_shared_ptr_t group = NULL;
   arts_shared_ptr_t looked = NULL;
@@ -402,7 +477,7 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   /* Completion event (per-EDT result channel): never inherited — it belongs to
    * this EDT only.  The run path satisfies it with the EDT's returned GUID
    * after the EDT's data-block releases. */
-  edt->completion_event = hint_completion_event;
+  edt->completion_event = hint->completion_event;
 
   /* Copy inline parameter values into the EDT's trailing storage.
    * Layout: [<edt header> | paramv[paramc] | depv[depc]].
@@ -438,8 +513,12 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
   if (rank != arts_global_rank_id) {
     INCREMENT_NUM_EDT_CREATE_REMOTE_BY(1);
   }
-  if (flags & ARTS_EDT_FLAG_SAME_DEPTH) {
-    INCREMENT_NUM_EDT_CREATE_SAME_DEPTH_BY(1);
+  if (minted && hint->rank == ARTS_HINT_ANY_RANK) {
+    if (edt_spreads(creator)) {
+      INCREMENT_NUM_EDT_CREATE_SPREAD_BY(1);
+    } else {
+      INCREMENT_NUM_EDT_CREATE_LOCAL_BY(1);
+    }
   }
   edt_count_depth(edt->depth);
   struct arts_edt_queue_s *q = creator != NULL ? creator->q : NULL;
@@ -480,40 +559,37 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
 static ARTS_ALWAYS_INLINE arts_guid_t edt_create(
     arts_edt_t func_ptr, uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     const arts_edt_dep_t *depv, const arts_edt_hint_t *hint) {
-  /* Snapshot hint (NULL = ARTS_EDT_HINT_DEFAULTS).  After this all optional
-   * fields are well-defined and follow the documented precedence:
+  /* A NULL hint is ARTS_EDT_HINT_DEFAULTS but for the rank.  The optional
+   * fields follow the documented precedence:
    *   - if .guid != NULL_GUID, the GUID's home overrides .rank
    *   - if .rank == ARTS_HINT_ANY_RANK (or hint itself is NULL), the rank is
    *     selected below by the creator's depth rather than taken from .rank
    *   - if .group == NULL_GUID, the EDT inherits the caller's current
    *     group (handled inside arts_edt_create_core). */
-  arts_edt_hint_t snap = hint
-                             ? *hint
-                             : (arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK,
-                                                 .guid = NULL_GUID};
+  static const arts_edt_hint_t none = {.rank = ARTS_HINT_ANY_RANK,
+                                       .guid = NULL_GUID};
+  if (hint == NULL) {
+    hint = &none;
+  }
 
-  arts_guid_t guid = snap.guid;
+  arts_guid_t guid = hint->guid;
   unsigned int rank;
   if (guid != NULL_GUID) {
     rank = arts_guid_get_rank(guid);
-  } else if (hint == NULL || snap.rank == ARTS_HINT_ANY_RANK) {
+  } else if (hint->rank == ARTS_HINT_ANY_RANK) {
     /* No placement preference: the node's rotation while the creator's depth
      * is below nohint_edt_spread_depth, the creating rank otherwise (the
      * rotation is untouched then).  Either way a concrete rank results; the
      * sentinel never reaches guid encoding. */
-    const struct arts_edt_s *creator = arts_current_edt;
-    if ((creator ? creator->depth : 0u) <
-        arts_node_info.nohint_edt_spread_depth) {
+    if (edt_spreads(arts_current_edt)) {
       rank = atomic_fetch_add_explicit(&arts_node_info.edt_rr_route, 1U,
                                        memory_order_relaxed) %
              arts_global_rank_count;
-      INCREMENT_NUM_EDT_CREATE_SPREAD_BY(1);
     } else {
       rank = arts_global_rank_id;
-      INCREMENT_NUM_EDT_CREATE_LOCAL_BY(1);
     }
-  } else if (snap.rank != ARTS_HINT_CURRENT_RANK) {
-    rank = snap.rank;
+  } else if (hint->rank != ARTS_HINT_CURRENT_RANK) {
+    rank = hint->rank;
   } else {
     rank = arts_global_rank_id;
   }
@@ -522,8 +598,7 @@ static ARTS_ALWAYS_INLINE arts_guid_t edt_create(
                            (paramc * sizeof(uint64_t)) +
                            (depc * sizeof(arts_edt_dep_t));
   bool ok = arts_edt_create_core(NULL, ARTS_GUID_EDT, &guid, rank, edt_space,
-                                 func_ptr, paramc, paramv, depc, depv,
-                                 snap.group, snap.completion_event, snap.flags);
+                                 func_ptr, paramc, paramv, depc, depv, hint);
   return ok ? guid : NULL_GUID;
 }
 
@@ -534,6 +609,12 @@ static ARTS_ATTRIBUTE(__noinline__) arts_guid_t
     edt_create_held(arts_edt_t func_ptr, uint32_t paramc,
                     const uint64_t *paramv, uint32_t depc,
                     const arts_edt_dep_t *depv, const arts_edt_hint_t *hint) {
+  if (hint != NULL) {
+    const unsigned int rank =
+        hint->guid != NULL_GUID ? arts_guid_get_rank(hint->guid) : hint->rank;
+    edt_judge_worker(
+        rank == ARTS_HINT_CURRENT_RANK ? arts_global_rank_id : rank, hint);
+  }
   arts_edt_dep_t *given =
       (arts_edt_dep_t *)arts_malloc((size_t)depc * sizeof(*given));
   for (uint32_t i = 0; i < depc; i++) {
@@ -1013,8 +1094,10 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
       ARTS_ERROR("EDT[Guid:%lu] image owes %u of %u dependence(s)",
                  (unsigned long)guid, owed, edt->depc);
     }
+    assert(edt->worker <= arts_node_info.worker_thread_count);
     atomic_store_explicit(&edt->depc_needed, owed, memory_order_relaxed);
     atomic_store_explicit(&edt->acquire_remaining, 0u, memory_order_relaxed);
+    atomic_store_explicit(&edt->worker_link.next, NULL, memory_order_relaxed);
     /* Address-carrying words of the building rank start empty here. */
     edt->dep_acq = NULL;
     edt->rw_sorted = NULL;

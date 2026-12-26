@@ -201,6 +201,20 @@ struct arts_edt_s {
    * is freed, so the pointer is valid while any count is held, and copies
    * are only ever taken under another count. */
   arts_shared_ptr_t self_cb;
+  /* From here on the members fill the prefix's padding: 8 bytes, 4, and the
+   * one that only some counter sets have. */
+  /* The EDT's place in its worker's queue (arts_worker_queue_t) while it is
+   * runnable and named a worker; unused in any other EDT and at any other
+   * time.  An EDT becomes runnable once, so it is linked at most once.  The
+   * queue's own order: written by the thread that makes the EDT runnable and
+   * by the next push, taken by the named worker, after whose pop no thread
+   * touches it. */
+  arts_lf_link_t worker_link;
+  /* The worker that runs the body, plus one; 0: any.  Written by the creating
+   * thread before the install publishes the EDT, or carried in the image a
+   * remote creation ships; constant from then on, and read by the thread that
+   * makes the EDT runnable. */
+  uint32_t worker;
 #if ARTS_IDLE_CAUSED
   /* What the EDT waited for last (arts/idle_cause.h): written once, by the
    * thread that makes it runnable, before the push that publishes it to the

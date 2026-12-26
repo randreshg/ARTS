@@ -1236,7 +1236,7 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
   const unsigned int nt = (unsigned int)arts_guid_table_count;
   /* Whether this shutdown was quiescent, named by contributor so a log's
    * reader knows why a residue went unreported.  Every one is pending work
-   * the shutdown left undone: runnable EDTs dropped from a deque, EDTs
+   * the shutdown left undone: runnable EDTs that no worker took, EDTs
    * admitted (every dependence satisfied, acquisition begun) that never
    * finished -- these cover an EDT parked mid acquisition, which sits in no
    * queue a discard site sees, and overlap the first -- and messages parked

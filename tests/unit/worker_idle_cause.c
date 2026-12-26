@@ -31,6 +31,8 @@
  *   read_far     as satisfy_far, but the probe reads a block it finds only on
  *                the other rank, so it waits for the block after the satisfy
  *   write_far    the same for a write
+ *   named_far    as satisfy_far, but the probe's hint names a worker, so no
+ *                deque carries it: it is on that worker's own queue
  *   replay       the other rank satisfied the probe before it existed, so the
  *                satisfy is parked on this rank when the hold begins; a body of
  *                the rank then creates the probe, whose install replays it
@@ -63,6 +65,7 @@
 #define HOLD_NS 200000000ull
 #define FAN 1000u
 #define B_BYTES 4096u
+#define NAMED_WORKER 0u
 
 enum {
   SATISFY,
@@ -73,6 +76,7 @@ enum {
   FIRE_FAR,
   READ_FAR,
   WRITE_FAR,
+  NAMED_FAR,
   REPLAY,
   WRITE_TURN,
   CASES
@@ -158,6 +162,11 @@ static void probe(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const unsigned int c = (unsigned int)paramv[0];
   if (depc == 2u && depv[1].ptr == NULL) {
     arts_printf("FAIL: worker_idle_cause: case %u ran without its block\n", c);
+    arts_test_fail();
+  }
+  if (c == NAMED_FAR && arts_get_current_worker() != NAMED_WORKER) {
+    arts_printf("FAIL: worker_idle_cause: the named probe ran on worker %u\n",
+                arts_get_current_worker());
     arts_test_fail();
   }
   check_cause("a probe", c, cause_of(c));
@@ -281,7 +290,7 @@ static void next_case(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const unsigned int far = arts_get_total_ranks() - 1u;
   const uint64_t mark = paramv[1] + 1u;
   const bool fires = c == FIRE || c == FIRE_FAR;
-  const bool acts_far = c >= SATISFY_FAR && c <= WRITE_FAR;
+  const bool acts_far = c >= SATISFY_FAR && c <= NAMED_FAR;
   const unsigned int probes = fires ? FAN : 1u;
 
   /* Every EDT of the case: its probes, the preparing one, a far holder. */
@@ -312,7 +321,11 @@ static void next_case(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         {.guid = NULL_GUID, .mode = DB_MODE_NULL},
         {.guid = b, .mode = c == READ_FAR ? DB_MODE_RO : DB_MODE_RW}};
     object = arts_edt_create(probe, 2, pv, 2, given, &h);
-  } else if (c == SATISFY || c == SATISFY_FAR) {
+  } else if (c == SATISFY || c == SATISFY_FAR || c == NAMED_FAR) {
+    if (c == NAMED_FAR) {
+      h.flags = ARTS_EDT_FLAG_WORKER;
+      h.worker = NAMED_WORKER;
+    }
     object = arts_edt_create(probe, 2, pv, 1, NULL, &h);
   } else if (c == REPLAY) {
     /* Its message leaves before the preparing EDT's creation, and one progress

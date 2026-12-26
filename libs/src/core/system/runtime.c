@@ -248,6 +248,12 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   for (unsigned int t = 0; t < tc; t++) {
     arts_gated_mpsc_init(&arts_node_info.offer[t]);
   }
+  arts_node_info.worker_queue = (arts_worker_queue_t *)arts_calloc_aligned(
+      config->worker_thread_count, sizeof(arts_worker_queue_t),
+      sizeof(arts_worker_queue_t));
+  for (unsigned int w = 0; w < config->worker_thread_count; w++) {
+    arts_mpsc_init(&arts_node_info.worker_queue[w].q);
+  }
   atomic_init(&arts_node_info.fanout_active, 0u);
   arts_node_info.thread_stop = (struct arts_thread_stop_s *)arts_calloc_aligned(
       tc, sizeof(struct arts_thread_stop_s), sizeof(struct arts_thread_stop_s));
@@ -387,14 +393,23 @@ void arts_runtime_node_init(struct arts_config_s *config) {
 }
 
 #ifdef ARTS_DEBUG_TEARDOWN
-/* How many EDTs were left runnable in a deque at teardown.  The shutdown
- * abandoned them, and they stay as it left them, with every ref and hold they
- * took: their memory is reclaimed by the process exit, never by ending holds
- * no thread can release any more.  Every other runtime thread has stopped,
- * so the caller is the deque's only user and pops it as its owner. */
+/* How many EDTs were left runnable in a deque, or in a worker's queue, at
+ * teardown.  The shutdown abandoned them, and they stay as it left them, with
+ * every ref and hold they took: their memory is reclaimed by the process exit,
+ * never by ending holds no thread can release any more.  Every other runtime
+ * thread has stopped, so the caller is the only user of either and pops it as
+ * its owner. */
 static unsigned int arts_count_abandoned_edts(struct arts_deque_s *dq) {
   unsigned int n = 0;
   while (arts_deque_pop_front(dq) != NULL) {
+    n++;
+  }
+  return n;
+}
+
+static unsigned int arts_count_abandoned_named_edts(arts_worker_queue_t *wq) {
+  unsigned int n = 0;
+  while (arts_mpsc_pop(&wq->q) != NULL) {
     n++;
   }
   return n;
@@ -731,6 +746,10 @@ void arts_runtime_private_init(struct thread_mask_s *thread,
                                struct arts_config_s *config) {
   arts_node_info.deque[thread->id] = arts_thread_info.my_deque =
       arts_deque_new(config->deque_size);
+  arts_thread_info.my_worker_queue =
+      thread->role == ARTS_ROLE_WORKER
+          ? &arts_node_info.worker_queue[thread->group_pos]
+          : NULL;
   arts_thread_info.my_offer = &arts_node_info.offer[thread->id];
   arts_node_info.gpu_deque[thread->id] = arts_thread_info.my_gpu_deque =
       (config->gpu && thread->role == ARTS_ROLE_WORKER)
@@ -841,9 +860,10 @@ arts_runtime_stop_threads(const struct arts_thread_stop_s *self) {
   }
 }
 
-/* Frees every thread's deques, only after a stop that left no thread running
- * or stopped unsafe: no thief or owner can reach a deque any more.  Returns how
- * many EDTs they still held, which the shutdown abandoned. */
+/* Frees every thread's deques and every worker's queue, only after a stop that
+ * left no thread running or stopped unsafe: no thief, owner or producer can
+ * reach one any more.  Returns how many EDTs they still held, which the
+ * shutdown abandoned. */
 static unsigned int arts_runtime_delete_deques(void) {
   unsigned int abandoned = 0;
   /* An EDT still in a deque stays installed, so the deque holds no reference
@@ -865,8 +885,15 @@ static unsigned int arts_runtime_delete_deques(void) {
   for (unsigned int p = 0; p < arts_node_info.progress_thread_count; p++) {
     arts_node_info.progress_deque[p] = NULL;
   }
+  for (unsigned int w = 0; w < arts_node_info.worker_thread_count; w++) {
+    abandoned +=
+        arts_count_abandoned_named_edts(&arts_node_info.worker_queue[w]);
+  }
+  arts_free(arts_node_info.worker_queue);
+  arts_node_info.worker_queue = NULL;
   arts_free(arts_node_info.offer);
   arts_node_info.offer = NULL;
+  arts_thread_info.my_worker_queue = NULL;
   arts_thread_info.my_deque = NULL;
   arts_thread_info.my_offer = NULL;
   arts_thread_info.my_gpu_deque = NULL;

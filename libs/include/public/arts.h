@@ -242,6 +242,9 @@ typedef enum {
  *  changes the depth alone: the EDT is placed as without it, by its rank or,
  *  with no placement preference, by its creator's depth. */
 #define ARTS_EDT_FLAG_SAME_DEPTH 0x0001u
+/** The created EDT's body runs on the worker its hint names
+ *  (@c arts_edt_hint_t.worker) and on no other. */
+#define ARTS_EDT_FLAG_WORKER 0x0002u
 
 /** Hint passed to @c arts_edt_create.  Optional fields:
  *    - @c rank   selects the home node (default current rank).
@@ -253,6 +256,10 @@ typedef enum {
  *    - @c completion_event  when non-NULL_GUID is satisfied at this EDT's
  *                completion.
  *    - @c flags  bitfield of ARTS_EDT_FLAG_* (default ARTS_EDT_FLAG_NONE).
+ *    - @c worker with ARTS_EDT_FLAG_WORKER, the worker of the EDT's rank that
+ *                runs its body.
+ *  Of an EDT's scheduling a hint controls three things: its rank, its worker
+ *  and its depth.
  *  The two event slots are independent: either, both or neither may be
  *  set. */
 typedef struct {
@@ -315,6 +322,35 @@ typedef struct {
   /** Bitfield of ARTS_EDT_FLAG_*.  uint32_t for future flag growth.  Default
    * ARTS_EDT_FLAG_NONE (0). */
   uint32_t flags;
+  /** The worker that runs the EDT's body, read only when @c flags has
+   *  ARTS_EDT_FLAG_WORKER and ignored otherwise.  It is a worker of the EDT's
+   *  rank, numbered from 0 as @c arts_get_current_worker numbers them there.
+   *  The rank is chosen as without the flag, and the number is judged against
+   *  that rank's own count of workers, which may differ from the caller's.
+   *  One at or above it ends the run with an error: on the calling rank,
+   *  before the creation makes anything, when the EDT is homed there;
+   *  otherwise on the EDT's rank, when the creation arrives.
+   *
+   *  The body runs on that worker and on no other: the EDT is never stolen,
+   *  and it waits for as long as its worker is inside another body.  It is
+   *  queued for its worker only once its data blocks are acquired, as for any
+   *  EDT by whichever thread makes it ready, so while it waits it HOLDS them:
+   *  EDTs of this or another rank that need those blocks wait with it,
+   *  whichever workers are idle.  Its group, its completion and its depth are
+   *  as without the flag.  A worker takes first the EDTs that named it, in the
+   *  order they became runnable, but for those that a push still in progress
+   *  on another thread hides from that look; then it takes work as it does
+   *  without them, by default from its own deque, newest first, and then what
+   *  it can steal (the configuration key scheduler).  Those still queued when
+   *  the run ends are abandoned, as an EDT in a deque is.
+   *
+   *  Name a worker only for work whose worker is free when the work becomes
+   *  runnable and that returns to data that worker touched before, such as the
+   *  successive parts of one thread of an SPMD region.  For tasks leave the
+   *  flag clear: the runtime balances them over the workers, which it cannot
+   *  do for an EDT that named one.  A GPU EDT is queued by its device, and
+   *  names no worker. */
+  unsigned int worker;
 } arts_edt_hint_t;
 
 /* The hint macros below are C compound literals with designated initializers;
@@ -324,7 +360,8 @@ typedef struct {
                      .guid = NULL_GUID,                                        \
                      .group = NULL_GUID,                                       \
                      .completion_event = NULL_GUID,                            \
-                     .flags = ARTS_EDT_FLAG_NONE})
+                     .flags = ARTS_EDT_FLAG_NONE,                              \
+                     .worker = 0u})
 
 /** Hint passed to @c arts_db_create.
  *
@@ -748,8 +785,8 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  * The EDT will execute @p func_ptr once all @p depc dependency slots have
  * been satisfied: by the creation, through @p depv, or later, by
  * @c arts_edt_satisfy_slot, @c arts_add_dependence or an event's fire.  All
- * optional fields (target rank, pre-reserved GUID, group, profiling id) are
- * carried in the hint struct.  Pass @c NULL, or a hint with
+ * optional fields (target rank, worker, pre-reserved GUID, group, completion
+ * event, depth) are carried in the hint struct.  Pass @c NULL, or a hint with
  * @c rank == ARTS_HINT_ANY_RANK, for "no placement preference": the EDT is
  * placed by its creating node's rotation over the ranks while its creator's
  * depth is below the configuration key nohint_edt_spread_depth, and on the
@@ -791,8 +828,8 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  *                 entries, read during the call, before the EDT can run, so
  *                 the array may lie in a block the EDT writes.  @c ptr is
  *                 ignored.
- * @param hint     Advisory metadata (rank, guid, group, completion_event,
- *                 flags).
+ * @param hint     Placement and optional features (rank, guid, group,
+ *                 completion_event, flags, worker).
  *                 NULL = no preference, as above.
  * @return GUID of the EDT (== hint->guid when pre-reserved), whether the
  *         create installed at once or parked behind the GUID's live EDT;
@@ -1545,19 +1582,22 @@ unsigned int arts_get_current_rank(void);
 /** @brief Return the total number of ranks. */
 unsigned int arts_get_total_ranks(void);
 
-/** @brief Return the worker-thread id on this node. */
+/** @brief Called in an EDT's body, return the number of the worker that runs
+ *  it: 0 to @c arts_get_workers_per_rank() - 1 on its rank.  Anywhere else the
+ *  value names no worker. */
 unsigned int arts_get_current_worker(void);
 
 /**
- * @brief Workers per rank on this node (excluding progress threads).
+ * @brief Workers of the calling rank (excluding progress threads).
  */
 unsigned int arts_get_workers_per_rank(void);
 
 /**
- * @brief Total worker threads across all ranks.
+ * @brief This rank's workers times the number of ranks.
  *
- * Equals @c arts_get_workers_per_rank() * @c arts_get_total_ranks().
- * Does not include progress threads.
+ * Equals @c arts_get_workers_per_rank() * @c arts_get_total_ranks(), so it is
+ * the run's total only where every rank has as many workers as the calling
+ * one.  Does not include progress threads.
  */
 unsigned int arts_get_total_workers(void);
 

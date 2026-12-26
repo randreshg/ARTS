@@ -253,6 +253,7 @@ void arts_store_new_edts(void *edt) {
   pthread_mutex_unlock(new_edt_lock);
 }
 
+/* Only GPU EDTs are stored, which name no worker. */
 void arts_handle_new_edts() {
   pthread_mutex_lock(new_edt_lock);
   uint64_t size = arts_length_array_list(new_edts);
@@ -766,10 +767,12 @@ arts_guid_t internal_edt_create_gpu(arts_edt_t func_ptr, arts_guid_t *guid,
   edt->lib = lib;
 
   edt->wrapper_edt.edt_type = ARTS_EDT_GPU;
+  /* No group, completion event, flag or worker of its own. */
+  const arts_edt_hint_t hint = {};
   // artsIntrospectionEdtCreateBegin();
   (void)arts_edt_create_core((struct arts_edt_s *)edt, ARTS_GUID_EDT, guid,
                              rank, edt_space, func_ptr, paramc, paramv, depc,
-                             NULL, NULL_GUID, NULL_GUID, 0);
+                             NULL, &hint);
   // artsIntrospectionEdtCreateFinish(created);
   //    ARTSEDTCOUNTERTIMERENDINCREMENT(EDT_CREATE_COUNTER);
   return *guid;

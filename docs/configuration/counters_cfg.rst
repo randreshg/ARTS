@@ -756,8 +756,9 @@ Scheduling
        worker idle when the rank's record is written counts up to that
        moment.  Progress threads run no EDT and are not in it.  It says
        that a worker had no EDT, not why: the four parts below say what
-       ended each idle span.  A scheduler pass that ran only a GPU EDT
-       counts as one that found nothing.
+       ended each idle span.  An EDT whose hint names a busy worker waits
+       for that worker, however many others are idle.  A scheduler pass
+       that ran only a GPU EDT counts as one that found nothing.
    * - ``TIME_WORKER_IDLE_ACQUIRE_REMOTE``
      - The part of ``TIME_WORKER_IDLE`` whose spans ended with an EDT that
        waited last for an acquisition ``NUM_DB_ACQUIRE_REMOTE`` counts: the

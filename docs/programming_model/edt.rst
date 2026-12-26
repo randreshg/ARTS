@@ -82,7 +82,9 @@ task's level:
 The flag changes the depth alone: the EDT is placed as without it, by its
 rank or, with no preference, by its creator's depth.  Set ``.rank`` to place
 the EDT on a given node.  The EDT does not run until all its slots are
-satisfied.
+satisfied.  A hint can also name the worker of that node that runs the EDT
+(:ref:`below <edt_named_worker>`): a hint controls an EDT's rank, its worker
+and its depth, and nothing else of its scheduling.
 
 Signaling Dependencies
 ----------------------
@@ -184,14 +186,78 @@ in :c:type:`arts_edt_hint_t`:
 - ``completion_event`` — an event satisfied once when this EDT completes,
   after its DBs are released, carrying the result set via
   :c:func:`arts_edt_set_result` (see :doc:`task_groups`).
+- ``flags`` — ``ARTS_EDT_FLAG_SAME_DEPTH`` and ``ARTS_EDT_FLAG_WORKER``.
+- ``worker`` — with ``ARTS_EDT_FLAG_WORKER``, the worker that runs the EDT
+  (see :ref:`edt_named_worker`); ignored without it.
 
 See :doc:`/api/public_api` for the full list.
+
+.. _edt_named_worker:
+
+Naming the Worker
+-----------------
+
+An EDT whose hint sets no worker is run by any worker of its rank.  One whose
+hint sets ``ARTS_EDT_FLAG_WORKER`` is run by the worker in ``.worker`` and by no
+other:
+
+.. code-block:: c
+
+   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+   h.flags = ARTS_EDT_FLAG_WORKER;
+   h.worker = arts_get_current_worker();
+   arts_edt_create(next_part, paramc, paramv, depc, NULL, &h);
+
+``.worker`` is a worker of the EDT's rank, numbered from 0 as
+:c:func:`arts_get_current_worker` numbers them there.  The rank is chosen as
+without the flag: by ``.rank``, by a reserved GUID or, with no preference, by
+the runtime.  The number is judged against that rank's own count of workers;
+nothing makes every rank have the same, and :c:func:`arts_get_workers_per_rank`
+gives the calling rank's.  A number at or above the count is a program error
+and ends the run with a fatal error: on the calling rank, before the creation
+makes anything, when the EDT is homed there; otherwise on the EDT's rank, when
+the creation arrives, naming the EDT, the worker, the count and the creating
+rank.
+
+The flag places the body and changes nothing else.  The EDT's DataBlocks are
+acquired by whichever thread makes it ready, as for any EDT, and its slots,
+group, completion and depth are as without the flag.
+
+A worker takes first the EDTs that named it, in the order they became runnable;
+then it takes work as it does without them: by default from its own deque,
+newest first, then what it can steal from other threads (the ``scheduler`` key
+of :doc:`../configuration/arts_cfg` gives each loop's order).  The EDTs that
+named it come first because only it can run them, while its deque is open to
+every idle worker.  First is of those it finds: a push still in progress on
+another thread can hide its own EDT, those behind it and the one just ahead
+from a look made at that moment.  Where no other worker is free to steal (a
+rank of one worker, or one whose workers all have a steady stream of EDTs that
+named them), the deques' EDTs wait for that stream to end, so an EDT that polls
+by creating itself again on its worker must not wait for one of them.  EDTs
+still queued for their worker when the run ends are abandoned, as those in a
+deque are.
+
+An EDT that named a worker is never stolen, so nothing bounds how long it waits
+while its worker is inside another body, however many workers are idle.  And
+it is queued for its worker only after its DataBlocks are acquired, so it holds
+them while it waits: EDTs of this or another rank that need those blocks wait
+with it.  Hence name a worker only when that worker is free by the time the
+work becomes runnable, for work that returns to data it touched before: the
+parts of an SPMD region, where thread *i* of each phase works on the same part
+of an array and there are at most as many threads on a rank as workers.  Do not
+name one for tasks, whose number and length vary: the runtime's own placement
+keeps an EDT near the thread that made it ready and lets idle workers take what
+is left, and naming workers gives that balance up.
+
+The flag is not read for a GPU EDT, which its device's queue serves.
 
 Execution Guarantees
 --------------------
 
 - An EDT runs **exactly once** (or not at all if destroyed before firing).
 - The runtime does **not** preempt a running EDT.
+- An EDT whose hint names a worker runs on that worker
+  (:ref:`edt_named_worker`).
 - A CPU EDT's body **runs to completion on the worker thread that starts it**:
   the runtime never switches its stack or moves it to another thread. The one
   call the body makes that waits on that thread is a data-block create, and
@@ -211,8 +277,8 @@ Execution Guarantees
   ready (a create, a satisfy, an added dependence, a release that serves a
   waiting acquire) only queues it, and bodies run only from a worker's
   scheduler loop. Any other EDT, even one the body creates or makes ready,
-  may run on a different worker, so a body must not expect thread-local
-  state it sets to carry over to another EDT.
+  may run on a different worker unless its hint names this one, so a body must
+  not expect thread-local state it sets to carry over to another EDT.
 - EDTs are **node-affine**: the function executes on the node specified
   at creation time.
 - Static parameters are copied at creation; the runtime owns the copy.

@@ -83,6 +83,12 @@ static_assert(alignof(struct arts_edt_s) == ARTS_CACHE_LINE_SIZE,
               "an EDT starts on a cache line");
 static_assert(sizeof(struct arts_edt_s) == 2 * ARTS_CACHE_LINE_SIZE,
               "an EDT's fixed prefix is two cache lines");
+#if ARTS_IDLE_CAUSED
+/* The byte only some counter sets have is last, so it moves no other member. */
+static_assert(offsetof(struct arts_edt_s, idle_cause) ==
+                  offsetof(struct arts_edt_s, worker) + sizeof(uint32_t),
+              "idle_cause follows every member");
+#endif
 
 /* The words of the shared state that many threads write as they run lie on
  * lines of their own, at its end: beside a member read at every scheduler
@@ -227,6 +233,7 @@ static void print_fingerprint(void) {
   MEMBER(arts_gated_mpsc_t, q);
   MEMBER(arts_gated_mpsc_t, pending);
   MEMBER(arts_gated_mpsc_t, gate);
+  TYPE(arts_worker_queue_t);
   TYPE(arts_shared_slot_t);
   TYPE(_Atomic(arts_shared_slot_t));
   TYPE(rank_bitset_t);
@@ -264,6 +271,8 @@ static void print_fingerprint(void) {
   MEMBER(edt_t, invalidate_count);
   MEMBER(edt_t, q);
   MEMBER(edt_t, self_cb);
+  MEMBER(edt_t, worker_link);
+  MEMBER(edt_t, worker);
 #if ARTS_IDLE_CAUSED
   MEMBER(edt_t, idle_cause);
 #endif
@@ -305,6 +314,7 @@ static void print_fingerprint(void) {
 
   TYPE(runtime_shared_t);
   MEMBER(runtime_shared_t, scheduler);
+  MEMBER(runtime_shared_t, worker_queue);
   MEMBER(runtime_shared_t, offer);
   MEMBER(runtime_shared_t, route_table);
   MEMBER(runtime_shared_t, local_spin);
@@ -323,6 +333,7 @@ static void print_fingerprint(void) {
   MEMBER(runtime_shared_t, fanout_active);
   TYPE(runtime_private_t);
   MEMBER(runtime_private_t, my_deque);
+  MEMBER(runtime_private_t, my_worker_queue);
   MEMBER(runtime_private_t, my_offer);
   MEMBER(runtime_private_t, alive);
   MEMBER(runtime_private_t, rng_key);
