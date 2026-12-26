@@ -124,10 +124,9 @@ static uint64_t event_free_chain(arts_lf_link_t *chain) {
  * with a chain, and returns once every one of them has run.  First in, first
  * out, so that what one thread delivers to one channel arrives there in the
  * order it was delivered.  A satisfy and a registration take a list of their
- * own (event_operation_begin) and return with their deliveries to events
- * made, since they can run inside a delivery: readying an EDT can close a
- * record another EDT waits behind and run that EDT's queued operations.
- * Their deliveries to EDTs are not this list's (event_fanout_shared). */
+ * own (event_operation_begin), so each returns with its deliveries to events
+ * made, whatever frame it runs in.  Their deliveries to EDTs are not this
+ * list's (event_fanout_shared). */
 struct event_deliveries_s {
   struct arts_event_dep_s *head;
   struct arts_event_dep_s *tail;
