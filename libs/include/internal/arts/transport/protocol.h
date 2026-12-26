@@ -493,11 +493,11 @@ struct ARTS_PACKED arts_msg_grant_confirm_ack_packet_s {
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   uint64_t token; /* C's request's, from its CONFIRM: the ack answers it */
 #endif
-  /* OWNER: the CONFIRM_ACK that advances the round piggybacks the next
-   * transfer target so the new owner's handler applies the INVALIDATE effect
-   * (publish incoming_new_owner + withdraw the sentinel) in the same message,
-   * eliminating the separate INVALIDATE and its CONFIRM_ACK↔INVALIDATE reorder
-   * window.  ARTS_NO_PENDING_OWNER ⇒ plain ack, no piggybacked invalidate.
+  /* The next transfer's target, when the CONFIRM found a request queued: the
+   * new owner's handler applies the INVALIDATE effect itself (publish
+   * incoming_new_owner, withdraw the sentinel), and that transfer sends no
+   * GRANT_INVALIDATE.  ARTS_NO_PENDING_OWNER ⇒ plain ack; the next transfer's
+   * GRANT_INVALIDATE may then be handled before this ack or after it.
    * Mirrors GRANT_INVALIDATE's new_owner_rank field. */
   uint32_t new_owner_rank;
   uint8_t pad[4];

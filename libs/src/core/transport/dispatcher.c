@@ -568,7 +568,9 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   /* ===== coherence wire-message dispatch =============
    * No coherence message carries a block's payload on the wire: payloads
    * travel one-sided and pair with their packet by rdzv_txid inside the
-   * handler.  Only GRANT_RESPONSE has a trailer, its dedup map.
+   * handler.  Two have a trailer: NAME_BATCH, its names, and GRANT_RESPONSE,
+   * on INV·OWNER the old owner's list of the ranks it served, on every other
+   * cell that sends one a dedup map, which only VAL·OWNER fills.
    *
    * Each entry of a message that names a block reads from the packet only
    * what its resolve needs, resolves the block once and runs the message's
@@ -886,10 +888,10 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     break;
   }
 #endif /* ARTS_VALIDITY_FLUSH */
-  /* GRANT_RESPONSE: the single ownership-transfer wire message.  One layout
-   * carries the dedup map, which only VAL·OWNER fills (every other arm sends
-   * trailer_count=0); the payload travels one-sided.  EXCL has no
-   * ownership transfer and fatals to catch a binary mode mismatch. */
+  /* GRANT_RESPONSE: the single ownership-transfer wire message, one header
+   * with the cell's trailer (protocol.h) after it; the payload travels
+   * one-sided.  EXCL has no ownership transfer and fatals to catch a binary
+   * mode mismatch. */
 #if defined(ARTS_VALIDITY_FLUSH)
 /* Refused in one place below: this arm has none of these rounds. */
 #elif defined(ARTS_VALIDITY_EXCL)
@@ -900,12 +902,12 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
                packet->message_type, packet->rank);
     break;
   }
-#else  /* VAL, INV: one layout */
+#else  /* VAL, INV: one header */
   case MSG_DB_GRANT_RESPONSE: {
     ARTS_DEBUG("Coh GRANT_RESPONSE Received");
-    /* The (small) serialized map immediately follows the header and nothing
-     * trails it; the buffer payload travels one-sided and pairs by rdzv_txid
-     * inside the handler. */
+    /* The trailer immediately follows the header and nothing follows it; the
+     * buffer payload travels one-sided and pairs by rdzv_txid inside the
+     * handler. */
     arts_handler_db_grant_response((void *)packet, (size_t)packet->size);
     break;
   }

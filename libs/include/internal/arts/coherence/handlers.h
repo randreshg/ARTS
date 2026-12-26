@@ -378,11 +378,11 @@ void arts_db_destroy_arrived(struct arts_db_s *db);
 /* ===== Sharer-side (response) handlers =============================== */
 
 /* GRANT_RESPONSE at new owner C (an answer from another rank): payload = the
- * wire packet (header + the owner-side version map, nothing after it); size
+ * wire packet (header + the trailer protocol.h states, nothing after it); size
  * is its total bytes.  One signature for both read sources — HOME drains +
  * runs immediately, OWNER defers the RW drain to CONFIRM_ACK.  The entry takes
- * the descriptor from the token, loads the map (OWNER) and runs the grant on
- * it under the count of the write request it answers (a one-sided payload's
+ * the descriptor from the token, loads the map (VAL·OWNER) and runs the grant
+ * on it under the count of the write request it answers (a one-sided payload's
  * pairing borrows it): under HOME the commit closes the write axis and drops
  * that count; under OWNER the CONFIRM_ACK does, on the home rank inside the
  * commit (in this call, or in a one-sided payload's pairing callback), so
@@ -607,8 +607,9 @@ void arts_send_db_snapshot_redirect(struct arts_db_s *db,
  * handler inline.  piggyback_new_owner == ARTS_NO_PENDING_OWNER ⇒ plain
  * CONFIRM_ACK (no pending requester).  Otherwise the round advances and the
  * ack carries the next transfer target, its token and the home's (db's), so
- * the new owner's handler applies the INVALIDATE effect in the same message
- * (no separate INVALIDATE, no reorder window). */
+ * the new owner's handler applies that transfer's INVALIDATE effect itself.
+ * After a plain ack the next transfer's GRANT_INVALIDATE is a message of its
+ * own, which the new owner may handle before the ack or after it. */
 void arts_send_db_grant_confirm_ack(
     struct arts_db_s *db, unsigned int new_owner_rank, uint64_t new_owner_token,
     unsigned int piggyback_new_owner,
@@ -628,7 +629,7 @@ void arts_handler_db_grant_confirm_ack(
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 /* Shared owner→owner transfer ship (defined in coherence/grant.c): ship the
- * current buffer (+ serialized owner-side map for OWNER, empty map for HOME) to
+ * current buffer, with the trailer protocol.h states for the cell, to
  * new_owner via the GRANT_RESPONSE wire.  The target is an argument because
  * where it comes from is the retention's: a revocation round publishes
  * it on the holder's cache ahead of the sentinel withdrawal, a home serving

@@ -86,7 +86,7 @@ The contract delivered by the default build (OCR·INV·RETAIN·OWNER) is the
 memory model of the *Open Community Runtime Interface*, version 1.2.0, §1.6,
 with the ``synchronized-with`` relation completed as in Dokulil, "Consistency
 model for runtime objects in the Open Community Runtime", J. Supercomputing
-75:2725–2760, 2018 (doi:10.1007/s11227-018-2681-2), which this document
+75:2725–2760, 2019 (doi:10.1007/s11227-018-2681-2), which this document
 incorporates by reference. The version pin matters: the OCR specification
 itself reserves the right to relax its race rules in future versions.
 
@@ -1250,12 +1250,12 @@ References
 ----------
 
 * OCR working group, *The Open Community Runtime Interface*, v1.2.0, 2016 — §1.6.
-* J. Dokulil, *Consistency model for runtime objects in the Open Community Runtime*, J. Supercomputing, 2018.
+* J. Dokulil, *Consistency model for runtime objects in the Open Community Runtime*, J. Supercomputing, 2019.
 * P. McKenney, J. Slingwine, *Read-Copy Update: Using Execution History to Solve Concurrency Problems*, PDCS 1998.
 * J. Mellor-Crummey, M. Scott, *Scalable Reader-Writer Synchronization for Shared-Memory Multiprocessors*, PPoPP 1991.
 * S. Adve, M. Hill, *Weak Ordering — A New Definition*, ISCA 1990 (DRF).
 * D. Hower et al., *Heterogeneous-race-free Memory Models*, ASPLOS 2014 (HRF).
-* T. Landwehr et al., *Designing Scalable Distributed Memory Models*, SC 2017 (Cache DAG Consistency).
+* J. Landwehr et al., *Designing Scalable Distributed Memory Models: A Case Study*, Computing Frontiers 2017 (Cache DAG Consistency).
 * G. R. Gao, V. Sarkar, *Location Consistency — A New Memory Model and Cache Consistency Protocol*, IEEE TC 49(8), 2000.
 * L. Censier, P. Feautrier, *A New Solution to Coherence Problems in Multicache Systems*, IEEE ToC, 1978 (directory protocols).
 * J. Archibald, J.-L. Baer, *Cache Coherence Protocols: Evaluation Using a Multiprocessor Simulation Model*, ACM TOCS, 1986 (write-invalidate vs write-update).

@@ -1043,9 +1043,9 @@ static inline void net_cq_unlock(void) {
  * Every mutation happens under the CQ token, so plain pointers suffice.
  * Per-peer FIFO holds per splice: the token-serialized CQ consumer reaps in
  * arrival order and each spliced batch dispatches head-first.  With MULTIPLE
- * progress threads (io configs run two) two batches can dispatch concurrently,
- * so cross-batch per-peer FIFO is NOT total order — no coherence path relies
- * on it (all wire pairs are reorder-tolerant by version/txid pairing). */
+ * progress threads two batches can dispatch concurrently, so cross-batch
+ * per-peer FIFO is NOT total order: every handler must be correct for either
+ * order of two messages of one sender. */
 struct net_pending_s {
   struct net_pending_s *next;
   unsigned len; /* message byte count; the packet bytes follow the node inline */
@@ -2539,13 +2539,12 @@ void arts_net_init(const char *provider, const char *fabric_domain,
   hints->mode = 0;
   hints->ep_attr->type = FI_EP_RDM;
   hints->domain_attr->threading = FI_THREAD_SAFE;
-  /* Request send-after-send ordering (FI_ORDER_SAS): two messages this rank
-   * sends to a given peer are delivered to that peer's endpoint in send order
-   * (per-EP-pair FIFO).  The coherence rounds that ship a state update and
-   * then its acknowledgement to the same peer from the same thread rely on
-   * it.  The value the provider actually grants is stored and logged below; a
-   * provider that does not honor it would surface here rather than silently.
-   */
+  /* Ask for send-after-send ordering (FI_ORDER_SAS): two messages posted to
+   * one peer reach its endpoint in the order they were posted.  No handler
+   * may rely on it, since dispatch keeps no order between two messages of one
+   * sender.  The one posting order relied on is that of a payload's
+   * consecutive write pieces, which waw_ordered guards.  What the provider
+   * grants is stored and logged below. */
   hints->tx_attr->msg_order = FI_ORDER_SAS;
   hints->rx_attr->msg_order = FI_ORDER_SAS;
   /* Offer the common mr_mode bits and accept whatever subset the provider
