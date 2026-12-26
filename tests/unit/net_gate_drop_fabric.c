@@ -141,6 +141,9 @@ void arts_sched_fuzz_point(void) {
 
 ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
 arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
+#if ARTS_IDLE_CAUSED
+ARTS_THREAD_LOCAL_IE uint8_t arts_idle_cause;
+#endif
 
 /* The order in which the entry and the dispatcher saw their frames. */
 static _Atomic(int) g_seq;

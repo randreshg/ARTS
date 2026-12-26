@@ -216,7 +216,8 @@ static void resolve_slot_body(struct arts_edt_s *edt, unsigned int slot,
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
   rec->ptr = buf != NULL ? buf->data : NULL;
-  arts_dep_census_record(rec, arts_db_census_count_serve(depv[slot].guid));
+  const uint8_t verdict = arts_db_census_count_serve(depv[slot].guid);
+  arts_dep_census_record(rec, verdict);
   /* The block's payload is final for this EDT now: every other slot naming it
    * shares these bytes.  Before this slot's own account, which may be the one
    * that schedules the EDT. */
@@ -226,8 +227,12 @@ static void resolve_slot_body(struct arts_edt_s *edt, unsigned int slot,
     arts_db_drain_resume_list();
     return;
   }
-  /* The last touch: do NOT touch edt after the account returns. */
+  /* The last touch: do NOT touch edt after the account returns.  If it is the
+   * one that schedules the EDT, no walk of the EDT was in progress and this
+   * slot is what it waited for. */
+  uint8_t cause = arts_idle_cause_enter(arts_db_census_idle_cause(verdict));
   arts_db_acquire_account(edt);
+  arts_idle_cause_leave(cause);
 }
 
 #ifdef ARTS_VALIDITY_FLUSH

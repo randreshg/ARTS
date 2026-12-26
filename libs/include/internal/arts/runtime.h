@@ -46,6 +46,7 @@ extern "C" {
 
 #include "arts.h"
 #include "arts/counter/Preamble.h"
+#include "arts/idle_cause.h"
 
 /* Forward declarations of the types referenced (by pointer) in the runtime
  * function signatures below.  The concrete struct layouts live in
@@ -81,18 +82,21 @@ void arts_runtime_teardown_oracle(bool node_ready);
 void arts_handle_ready_edt(struct arts_edt_s *edt);
 void arts_run_edt(struct arts_edt_s *edt);
 /* A worker's idle time: begun by the worker whose scheduler pass found
- * nothing, ended by it when it has an EDT to run or a delivery to make.
- * Each is idempotent on its thread. */
-#if ENABLE_TIME_WORKER_IDLE
+ * nothing, ended by it when it has an EDT to run or a delivery to make, with
+ * what that EDT or delivery waited for last (arts/idle_cause.h).  Each is
+ * idempotent on its thread. */
+#if ENABLE_TIME_WORKER_IDLE || ARTS_IDLE_CAUSED
 void arts_sched_idle_begin(void);
-void arts_sched_idle_end(void);
+void arts_sched_idle_end(uint8_t cause);
 #else
 static inline void arts_sched_idle_begin(void) {}
-static inline void arts_sched_idle_end(void) {}
+static inline void arts_sched_idle_end(uint8_t cause) { (void)cause; }
 #endif
 /* Schedule a fully DB-acquired EDT onto the calling thread's own
  * work-stealing deque; the caller must own one.  Reached when the acquire
- * phase ends: every acquisition resolved at this rank, or none was needed. */
+ * phase ends: every acquisition resolved at this rank, or none was needed.
+ * The one place an EDT is handed to the workers: the cause the thread acts
+ * under becomes the EDT's here, before any queue can publish it. */
 void arts_schedule_ready_edt(struct arts_edt_s *edt);
 void arts_thread_zero_node_start(int argc, char **argv, arts_edt_t entry);
 void arts_runtime_private_init(struct thread_mask_s *thread,

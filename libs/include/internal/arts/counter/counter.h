@@ -171,7 +171,14 @@ extern "C" {
   X(NUM_EVENT_CREATE)                                                          \
   X(NUM_EVENT_DESTROY)                                                         \
   /* Time: a worker between a scheduler pass that found nothing and its next   \
-   * EDT or delivery */                                                        \
+   * EDT or delivery, and the parts of it that ended with an EDT, by what      \
+   * that EDT waited for last.  The parts stand first: a reading takes the     \
+   * counters of one level in this order, so none holds a span its whole does  \
+   * not where both are captured at one level. */                              \
+  X(TIME_WORKER_IDLE_ACQUIRE_REMOTE)                                           \
+  X(TIME_WORKER_IDLE_ACQUIRE_LOCAL)                                            \
+  X(TIME_WORKER_IDLE_SIGNAL_REMOTE)                                            \
+  X(TIME_WORKER_IDLE_SIGNAL_LOCAL)                                             \
   X(TIME_WORKER_IDLE)                                                          \
   /* Num: scheduling */                                                        \
   X(NUM_STEAL_SUCCESS)                                                         \

@@ -320,6 +320,26 @@ counters:
     unit: ns
     help: 'A worker''s time with nothing to run, summed over a rank''s workers: from a pass of its scheduler that found no EDT until it starts its next EDT or makes a delivery of another thread''s event fire. Finding that EDT, a steal that succeeds included, is in it; a worker idle when the rank''s record is written counts up to that moment. Progress threads run no EDT and are not in it. A scheduler pass that ran only a GPU EDT counts as one that found nothing'
 
+  TIME_WORKER_IDLE_ACQUIRE_REMOTE:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The part of TIME_WORKER_IDLE whose spans ended with an EDT that waited last for an acquisition NUM_DB_ACQUIRE_REMOTE counts: the right or the copy had to come from another rank. What ended a span, not what made it long'
+
+  TIME_WORKER_IDLE_ACQUIRE_LOCAL:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The part of TIME_WORKER_IDLE whose spans ended with an EDT that waited last for an acquisition NUM_DB_ACQUIRE_LOCAL_HIT counts and that did not resolve at once: it waited on this rank'
+
+  TIME_WORKER_IDLE_SIGNAL_REMOTE:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The part of TIME_WORKER_IDLE whose spans ended with an EDT made runnable by its last satisfaction, or by a creation that left no slot open, while the thread dispatched a message from another rank; or with a delivery of a fire made there'
+
+  TIME_WORKER_IDLE_SIGNAL_LOCAL:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The part of TIME_WORKER_IDLE whose spans ended with an EDT made runnable by its last satisfaction, or by a creation that left no slot open, of a thread of this rank acting for itself; or with a delivery of such a fire. Why the worker took nothing until then is not told here: a serial stretch, a wait further up the graph, or work its steals had not found'
+
   NUM_STEAL_SUCCESS:
     group: 'Scheduling'
     unit: count

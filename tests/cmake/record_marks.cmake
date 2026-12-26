@@ -27,6 +27,7 @@
 #                                  entry i's first instant to entry j's
 #                                  second, and the one that bounds from below
 #                                  from entry i's second to entry j's first.
+#   <rank>:<i>:<SUM><=<c>          entry i's value of <SUM> is at most c
 #   <rank>:<NAME>=<v>              the rank's final value of NAME, a number or
 #                                  <lo>..<hi>
 # Every expectation is checked, and every mismatch is named, before the check
@@ -86,6 +87,29 @@ function(_holds got want out)
     else()
         set(${out} FALSE PARENT_SCOPE)
     endif()
+endfunction()
+
+# Sets <out> to the signed sum <sum> of counters in entry <i> of <rank>, or to
+# the reason it has none, in which case <ok> is FALSE.
+function(_sum_at rank i sum out ok)
+    string(REGEX MATCHALL "[+-]?[A-Z0-9_]+" _terms "${sum}")
+    set(_total 0)
+    foreach(_t IN LISTS _terms)
+        set(_sign "+")
+        if(_t MATCHES "^([+-])(.*)$")
+            set(_sign "${CMAKE_MATCH_1}")
+            set(_t "${CMAKE_MATCH_2}")
+        endif()
+        _mark_value(${rank} _v _ok ${i} counters ${_t})
+        if(NOT _ok)
+            set(${out} "${_v}" PARENT_SCOPE)
+            set(${ok} FALSE PARENT_SCOPE)
+            return()
+        endif()
+        math(EXPR _total "${_total} ${_sign} (${_v})")
+    endforeach()
+    set(${out} "${_total}" PARENT_SCOPE)
+    set(${ok} TRUE PARENT_SCOPE)
 endfunction()
 
 # Sets <out> to what the signed sum <sum> of counters added from entry <i> to
@@ -271,6 +295,19 @@ foreach(_e IN LISTS _expect)
             else()
                 message(STATUS "record_marks: rank ${_rank} entry ${_i} ${_name} = ${_got}")
             endif()
+        endif()
+    elseif(_e MATCHES "^([0-9]+):([0-9]+):([A-Z0-9_+-]+)<=([0-9]+)$")
+        set(_rank ${CMAKE_MATCH_1})
+        set(_i ${CMAKE_MATCH_2})
+        set(_sum ${CMAKE_MATCH_3})
+        set(_want ${CMAKE_MATCH_4})
+        _sum_at(${_rank} ${_i} "${_sum}" _got _ok)
+        if(NOT _ok)
+            list(APPEND _bad "${_got}")
+        elseif(_got GREATER _want)
+            list(APPEND _bad "rank ${_rank} entry ${_i}: ${_sum} = ${_got}, expected at most ${_want}")
+        else()
+            message(STATUS "record_marks: rank ${_rank} entry ${_i}: ${_sum} = ${_got} <= ${_want}")
         endif()
     elseif(_e MATCHES "^([0-9]+):([A-Z0-9_]+)=([0-9]+(\\.\\.[0-9]+)?)$")
         set(_rank ${CMAKE_MATCH_1})

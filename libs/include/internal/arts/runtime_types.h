@@ -60,6 +60,7 @@ extern "C" {
  * live in the coherence module's own header; pulled in here so every
  * includer of runtime_types.h sees the DB types. */
 #include "arts/coherence/types.h"
+#include "arts/idle_cause.h"
 #include "arts/utils/lockfree_lifo.h" /* arts_lf_stack_t (event simple deps) */
 #include "arts/utils/mpsc.h"          /* arts_mpsc_t (event channel) */
 #include "arts/utils/shared.h"        /* arts_shared_ptr_t (EDT runnable ref) */
@@ -200,6 +201,12 @@ struct arts_edt_s {
    * is freed, so the pointer is valid while any count is held, and copies
    * are only ever taken under another count. */
   arts_shared_ptr_t self_cb;
+#if ARTS_IDLE_CAUSED
+  /* What the EDT waited for last (arts/idle_cause.h): written once, by the
+   * thread that makes it runnable, before the push that publishes it to the
+   * workers, and read by the one that takes it. */
+  uint8_t idle_cause;
+#endif
 } ARTS_ALIGNED_MAX;
 
 /* Total allocation size of an EDT = struct + trailing [paramv | depv].

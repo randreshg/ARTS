@@ -54,6 +54,7 @@
 #include "arts/event.h"       /* arts_event_fanout_deliver */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
+#include "arts/idle_cause.h"
 #include "arts/system/print.h"
 #include "arts/system/threads.h"
 #include "arts/system/topology.h"
@@ -99,6 +100,9 @@ const unsigned int arts_scheduler_loop_count =
  * that dispatches a message owns one. */
 void arts_schedule_ready_edt(struct arts_edt_s *edt) {
   INCREMENT_NUM_EDT_ACQUIRE_BY(1);
+#if ARTS_IDLE_CAUSED
+  edt->idle_cause = arts_idle_cause;
+#endif
 #ifdef ARTS_USE_GPU
   if (arts_node_info.gpu && !arts_thread_info.my_gpu_deque &&
       edt->edt_type == ARTS_EDT_GPU) {
@@ -126,23 +130,66 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
 static ARTS_THREAD_LOCAL bool tl_ready_timed;
 #endif
 
-#if ENABLE_TIME_WORKER_IDLE
+#if ENABLE_TIME_WORKER_IDLE || ARTS_IDLE_CAUSED
 /* Whether this worker's idle time is running: from a pass of its scheduler
  * that found nothing until it next has an EDT to run or a delivery to
  * make. */
 static ARTS_THREAD_LOCAL bool tl_idle;
 
+#if ENABLE_TIME_WORKER_IDLE
+/* The timer of the span: the worker's own row. */
+#define IDLE_TIMER (&arts_thread_local_counters[TIME_WORKER_IDLE])
+#else
+/* No row is captured to time the span on, so it is timed here. */
+static ARTS_THREAD_LOCAL arts_counter_t tl_idle_timer;
+#define IDLE_TIMER (&tl_idle_timer)
+#endif
+
 void arts_sched_idle_begin(void) {
   if (!tl_idle) {
     tl_idle = true;
-    TIME_WORKER_IDLE_START();
+    arts_counter_timer_start(IDLE_TIMER);
   }
 }
 
-void arts_sched_idle_end(void) {
+#if ARTS_IDLE_CAUSED
+/* What the timer's stop just added is the span: a part takes that value, and
+ * no clock of its own. */
+static void idle_split(uint64_t span, uint8_t cause) {
+  (void)span;
+  switch (cause) {
+  case ARTS_IDLE_SIGNAL_LOCAL:
+    INCREMENT_TIME_WORKER_IDLE_SIGNAL_LOCAL_BY(span);
+    break;
+  case ARTS_IDLE_SIGNAL_REMOTE:
+    INCREMENT_TIME_WORKER_IDLE_SIGNAL_REMOTE_BY(span);
+    break;
+  case ARTS_IDLE_ACQUIRE_LOCAL:
+    INCREMENT_TIME_WORKER_IDLE_ACQUIRE_LOCAL_BY(span);
+    break;
+  case ARTS_IDLE_ACQUIRE_REMOTE:
+    INCREMENT_TIME_WORKER_IDLE_ACQUIRE_REMOTE_BY(span);
+    break;
+  default:
+    break;
+  }
+}
+#endif
+
+void arts_sched_idle_end(uint8_t cause) {
   if (tl_idle) {
     tl_idle = false;
-    TIME_WORKER_IDLE_STOP();
+#if ARTS_IDLE_CAUSED
+    const uint64_t before =
+        atomic_load_explicit(&IDLE_TIMER->count, memory_order_relaxed);
+    arts_counter_timer_end(IDLE_TIMER);
+    idle_split(atomic_load_explicit(&IDLE_TIMER->count, memory_order_relaxed) -
+                   before,
+               cause);
+#else
+    (void)cause;
+    arts_counter_timer_end(IDLE_TIMER);
+#endif
   }
 }
 #endif
@@ -225,7 +272,11 @@ void arts_run_edt(struct arts_edt_s *edt) {
 
   ARTS_INFO("Running EDT[Guid:%lu, Deps: %u, Params: %u, DepvPtr: %p]",
             edt->guid, depc, paramc, depv);
-  arts_sched_idle_end();
+#if ARTS_IDLE_CAUSED
+  arts_sched_idle_end(edt->idle_cause);
+#else
+  arts_sched_idle_end(ARTS_IDLE_NONE);
+#endif
   arts_prep_dbs(edt, false);
 
   arts_set_thread_local_edt_info(edt);
@@ -335,9 +386,16 @@ static bool sched_help_fanout(void) {
     }
     arts_lf_link_t *n = arts_gated_mpsc_take(&arts_node_info.offer[v]);
     if (n != NULL) {
-      arts_sched_idle_end();
+      /* A worker's fires are its own acts; a progress thread's come from what
+       * it dispatches.  The threads' ids begin with the workers'. */
+      const uint8_t fired = v < arts_node_info.worker_thread_count
+                                ? ARTS_IDLE_SIGNAL_LOCAL
+                                : ARTS_IDLE_SIGNAL_REMOTE;
+      arts_sched_idle_end(fired);
       INCREMENT_NUM_EDT_FANOUT_HELPED_BY(1);
+      const uint8_t cause = arts_idle_cause_enter(fired);
       arts_event_fanout_deliver(n);
+      arts_idle_cause_leave(cause);
       return true;
     }
   }

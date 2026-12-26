@@ -873,11 +873,12 @@ typedef struct {
  *
  * A measurement, not a property of the program: the verdict is the one
  * NUM_DB_ACQUIRE_LOCAL_HIT and NUM_DB_ACQUIRE_REMOTE count the acquisition
- * with, and it exists only in a runtime built with one of those counters or
- * of TIME_DB_ACQUIRE_LOCAL and TIME_DB_ACQUIRE_REMOTE.  A runtime built with
- * none of the four keeps no verdict and answers ARTS_ACQUIRE_UNKNOWN and 0
- * for every slot.  A program that knows what each of its slots holds can
- * tally the answers by its own kinds of block.
+ * with, and it exists only in a runtime built with one of those counters, of
+ * TIME_DB_ACQUIRE_LOCAL and TIME_DB_ACQUIRE_REMOTE or of the four
+ * TIME_WORKER_IDLE_* parts.  A runtime built with none of these keeps no
+ * verdict and answers ARTS_ACQUIRE_UNKNOWN and 0 for every slot.  A program
+ * that knows what each of its slots holds can tally the answers by its own
+ * kinds of block.
  *
  * @c kind is also ARTS_ACQUIRE_UNKNOWN when no EDT runs on the calling
  * thread, when @p slot is not a slot of the running EDT, and for a slot whose

@@ -87,6 +87,7 @@ set(TEST_PROGRAMS
     slot_modes
     edt_dep_slot_handoff
     edt_fanout_share
+    worker_idle_cause
     db_null_control
     db_no_acquire_lazy
     db_no_acquire_remote_first_writer
@@ -2189,6 +2190,148 @@ if(_c)
 endif()
 unset(_c)
 endif()
+
+# worker_idle_cause: the four parts of TIME_WORKER_IDLE, by what the EDT that
+# ended a worker's idle span waited for last (tests/unit/worker_idle_cause.c).
+# Each case makes two marks on the measured rank, the last one, around a hold
+# of 200 ms after which the case's one cause ends as many idle spans as the
+# row says, and nothing else ends one: the case's class holds that many holds
+# less half of one (a worker may lose its CPU as its span begins) and the three
+# others next to nothing.  Each EDT also checks the cause it was given.  In
+# every entry the four are at most the whole.
+# The acquisitions are resolved and classified by each cell's own code, so
+# every tree runs it.  Where the write right is the home's and exclusion covers
+# readers (EXCL·PURGE) a writer on the home waits for a reader there, the one
+# wait on an acquisition a run of one rank can have; elsewhere a rank's writer
+# joins what its rank holds.
+# worker_idle_cause_install: a read and a write parked at their blocks' home
+# until the blocks' creates arrive, held at the other rank, are waits on the
+# home.  Two more probes have two blocks each: one waits for the create after
+# its other block came from the other rank, the other (not under FLUSH, where
+# no acquisition waits for a writer) for the other rank's writer after the
+# create.  The last acquisition decides; under EXCL, which acquires in the
+# names' order, it is the other rank's block in both.  Both ACQUIRE parts hold
+# the spans of their probes, less half a hold each, the SIGNAL parts next to
+# nothing, and in both entries the four are at most the whole.
+arts_counters_captured(_c TIME_WORKER_IDLE
+                       TIME_WORKER_IDLE_ACQUIRE_REMOTE
+                       TIME_WORKER_IDLE_ACQUIRE_LOCAL
+                       TIME_WORKER_IDLE_SIGNAL_REMOTE
+                       TIME_WORKER_IDLE_SIGNAL_LOCAL)
+if(_c)
+    # What holds in entry <i> of <rank>: the parts are at most the whole.
+    function(_idle_sum out rank i)
+        set(${out} "${rank}:${i}:TIME_WORKER_IDLE_ACQUIRE_REMOTE+TIME_WORKER_IDLE_ACQUIRE_LOCAL+TIME_WORKER_IDLE_SIGNAL_REMOTE+TIME_WORKER_IDLE_SIGNAL_LOCAL-TIME_WORKER_IDLE<=0"
+            PARENT_SCOPE)
+    endfunction()
+    # Appends to <out> what holds between entries <i> and <i>+1 of <rank>
+    # where <spans> idle spans ended by <cause>.
+    function(_idle_case out rank i cause spans)
+        math(EXPR _j "${i} + 1")
+        set(_l ${${out}})
+        foreach(_k ACQUIRE_REMOTE ACQUIRE_LOCAL SIGNAL_REMOTE SIGNAL_LOCAL)
+            if(_k STREQUAL cause)
+                math(EXPR _least "${spans} * 200000000 - 100000000")
+                list(APPEND _l ${rank}:${_j}-${i}:TIME_WORKER_IDLE_${_k}=${_least}..600000000000)
+            else()
+                list(APPEND _l ${rank}:${_j}-${i}:TIME_WORKER_IDLE_${_k}=0..10000000)
+            endif()
+        endforeach()
+        foreach(_e ${i} ${_j})
+            _idle_sum(_s ${rank} ${_e})
+            list(APPEND _l "${_s}")
+        endforeach()
+        set(${out} "${_l}" PARENT_SCOPE)
+    endfunction()
+    # main_edt's own mark: it waited for nothing.
+    set(_main "")
+    foreach(_k ACQUIRE_REMOTE ACQUIRE_LOCAL SIGNAL_REMOTE SIGNAL_LOCAL)
+        list(APPEND _main 0:0:TIME_WORKER_IDLE_${_k}=0)
+    endforeach()
+    set(_turn "")
+    set(_arg "")
+    set(_marks 7)
+    set(_far_marks 18)
+    if(ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE")
+        set(_turn TRUE)
+        set(_arg turn)
+        set(_marks 9)
+        set(_far_marks 20)
+    endif()
+
+    set(_one 0:marks=${_marks} ${_main})
+    _idle_case(_one 0 1 SIGNAL_LOCAL 1)
+    _idle_case(_one 0 3 SIGNAL_LOCAL 1)
+    _idle_case(_one 0 5 SIGNAL_LOCAL 19)
+    set(_two 0:marks=1 1:marks=${_far_marks} ${_main})
+    _idle_case(_two 1 0 SIGNAL_LOCAL 1)
+    _idle_case(_two 1 2 SIGNAL_LOCAL 1)
+    _idle_case(_two 1 4 SIGNAL_LOCAL 8)
+    _idle_case(_two 1 6 SIGNAL_REMOTE 1)
+    _idle_case(_two 1 8 SIGNAL_REMOTE 1)
+    _idle_case(_two 1 10 SIGNAL_REMOTE 9)
+    _idle_case(_two 1 12 ACQUIRE_REMOTE 1)
+    _idle_case(_two 1 14 ACQUIRE_REMOTE 1)
+    _idle_case(_two 1 16 SIGNAL_LOCAL 1)
+    if(_turn)
+        _idle_case(_one 0 7 ACQUIRE_LOCAL 1)
+        _idle_case(_two 1 18 ACQUIRE_LOCAL 1)
+    endif()
+    register_single_node_test(worker_idle_cause TIMEOUT 60 ARGS ${_arg}
+        RECORDS 1 RECORD_CHECK record_marks.cmake ${_one})
+    register_multinode_test(worker_idle_cause TIMEOUT 60 ARGS ${_arg}
+        VARIANTS 2n_9w_1p
+        RECORDS 2 RECORD_CHECK record_marks.cmake ${_two})
+    foreach(_t worker_idle_cause worker_idle_cause_2n_9w_1p)
+        arts_test_properties(${_t} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: worker_idle_cause"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endforeach()
+
+    if(ARTS_DEBUG_INJECTION)
+        set(_local 3)
+        set(_remote 1)
+        if(ARTS_VALIDITY STREQUAL "EXCL")
+            set(_local 2)
+            set(_remote 2)
+        elseif(ARTS_VALIDITY STREQUAL "FLUSH")
+            set(_remote 0)
+        endif()
+        math(EXPR _local "${_local} * 200000000 - 100000000")
+        if(_remote)
+            math(EXPR _remote "${_remote} * 200000000 - 100000000")
+            set(_remote ${_remote}..600000000000)
+        else()
+            set(_remote 0..10000000)
+        endif()
+        _idle_sum(_sum_0 0 0)
+        _idle_sum(_sum_1 0 1)
+        set(_install 0:marks=2
+            0:1-0:TIME_WORKER_IDLE_ACQUIRE_LOCAL=${_local}..600000000000
+            0:1-0:TIME_WORKER_IDLE_ACQUIRE_REMOTE=${_remote}
+            0:1-0:TIME_WORKER_IDLE_SIGNAL_LOCAL=0..10000000
+            0:1-0:TIME_WORKER_IDLE_SIGNAL_REMOTE=0..10000000
+            "${_sum_0}" "${_sum_1}")
+        add_arts_test(worker_idle_cause_install)
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            set(_t worker_idle_cause_install_${_v})
+            arts_add_multinode_test(${_t} RECORDS 2
+                RECORD_CHECK record_marks.cmake ${_install}
+                COMMAND worker_idle_cause_install)
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_DB_CREATE_HOLD=1"
+                PASS_REGULAR_EXPRESSION "PASS: worker_idle_cause_install"
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endforeach()
+    endif()
+    foreach(_u _main _turn _arg _marks _far_marks _one _two _install
+            _local _remote _sum_0 _sum_1)
+        unset(${_u})
+    endforeach()
+endif()
+unset(_c)
 
 if(ARTS_TEST_REFERENCE_TREE)
 register_single_node_test(stress_edt TIMEOUT 30)

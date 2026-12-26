@@ -61,6 +61,7 @@
 #include "arts/counter/Preamble.h" /* INCREMENT_{BYTES,NUM}_REMOTE_* */
 #include "arts/counter/counter.h"
 #include "arts/defs.h"
+#include "arts/idle_cause.h"
 #include "arts/memory/regpool.h"
 #include "arts/system/identity.h" /* arts_global_rank_id / arts_global_rank_count */
 #include "arts/system/print.h"
@@ -2269,6 +2270,15 @@ static bool net_reap_and_dispatch(void) {
      * gate, and resumes its end at its progress loop's top. */
     (void)arts_exit_take(0, ARTS_EXIT_WIRE);
   }
+#if ARTS_IDLE_CAUSED
+  /* The scope below is a dispatch's, never an empty poll's. */
+  if (head == NULL) {
+    return progressed;
+  }
+#endif
+  /* All a peer sent this rank enters its handler or its continuation in this
+   * loop. */
+  uint8_t cause = arts_idle_cause_enter(ARTS_IDLE_SIGNAL_REMOTE);
   while (head != NULL) {
     struct net_pending_s *next = head->next;
     if (head->rdzv_txid != 0) {
@@ -2284,6 +2294,7 @@ static bool net_reap_and_dispatch(void) {
     head = next;
     progressed = true;
   }
+  arts_idle_cause_leave(cause);
   return progressed;
 }
 

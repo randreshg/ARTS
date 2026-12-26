@@ -35,14 +35,16 @@
 
 #include "arts.h" /* arts_guid_get_rank */
 #include "arts/counter/Preamble.h"
+#include "arts/idle_cause.h"
 #include "arts/system/identity.h" /* arts_global_rank_id */
 
-/* A timer of the census needs the verdict to choose its counter. */
+/* A timer of the census needs the verdict to choose its counter, and so does
+ * a worker's idle time that an acquisition ended. */
 #define ARTS_DB_ACQUIRE_TIMED                                                  \
   (ENABLE_TIME_DB_ACQUIRE_LOCAL || ENABLE_TIME_DB_ACQUIRE_REMOTE)
 #define ARTS_DB_CENSUS                                                         \
   (ENABLE_NUM_DB_ACQUIRE_LOCAL_HIT || ENABLE_NUM_DB_ACQUIRE_REMOTE ||          \
-   ARTS_DB_ACQUIRE_TIMED)
+   ARTS_DB_ACQUIRE_TIMED || ARTS_IDLE_CAUSED)
 
 /* The kind of serve section a thread is in, and the verdict of the
  * acquisition it serves. */
@@ -110,6 +112,13 @@ static inline uint8_t arts_db_census_serving_waiter(bool held) {
   (void)held;
   return ARTS_DB_SERVE_NONE;
 #endif
+}
+
+/* The cause an EDT that waited for an acquisition of that verdict becomes
+ * runnable by. */
+static inline uint8_t arts_db_census_idle_cause(uint8_t verdict) {
+  return verdict == ARTS_DB_SERVE_REMOTE ? ARTS_IDLE_ACQUIRE_REMOTE
+                                         : ARTS_IDLE_ACQUIRE_LOCAL;
 }
 
 /* A serve section for what `rank` sent this rank. */

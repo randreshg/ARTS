@@ -713,7 +713,9 @@ void arts_thread_zero_node_start(int argc, char **argv, arts_edt_t entry) {
     ARTS_INFO("Thread 0: scheduling main_edt on rank 0 (argc=%d)", argc);
     uint64_t main_args[2] = {(uint64_t)argc, (uint64_t)argv};
     arts_edt_hint_t main_hint = ARTS_EDT_HINT_DEFAULTS;
+    uint8_t cause = arts_idle_cause_enter(ARTS_IDLE_NONE);
     arts_edt_create(entry, 2, main_args, 0, NULL, &main_hint);
+    arts_idle_cause_leave(cause);
   }
 
   // No EDT of this rank runs before this barrier releases the other threads.
@@ -1043,7 +1045,7 @@ int arts_runtime_loop() {
     while (
         atomic_load_explicit(&arts_thread_info.alive, memory_order_acquire)) {
       if (arts_node_info.scheduler()) {
-        arts_sched_idle_end();
+        arts_sched_idle_end(ARTS_IDLE_NONE);
       } else {
         arts_sched_idle_begin();
       }

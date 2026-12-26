@@ -53,6 +53,7 @@
 
 #include "arts.h"
 #include "arts/counter/json.h"
+#include "arts/idle_cause.h"
 #include "arts/runtime_state.h"
 #include "arts/system/print.h"
 #include "arts/system/shutdown.h"
@@ -68,6 +69,10 @@
 // No captures here - capture thread handles periodic snapshots separately.
 ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
 arts_counter_t arts_thread_local_counters[NUM_COUNTER_TYPES];
+
+#if ARTS_IDLE_CAUSED
+ARTS_THREAD_LOCAL_IE uint8_t arts_idle_cause;
+#endif
 
 // Capture thread state - only used for periodic counter capture.
 //

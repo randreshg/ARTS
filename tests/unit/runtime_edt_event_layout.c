@@ -264,6 +264,9 @@ static void print_fingerprint(void) {
   MEMBER(edt_t, invalidate_count);
   MEMBER(edt_t, q);
   MEMBER(edt_t, self_cb);
+#if ARTS_IDLE_CAUSED
+  MEMBER(edt_t, idle_cause);
+#endif
 
   TYPE(event_t);
   MEMBER(event_t, is_channel);

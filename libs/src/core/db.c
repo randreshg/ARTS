@@ -62,6 +62,7 @@
 #include "arts/gas/db_names.h"
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
+#include "arts/idle_cause.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
@@ -1572,7 +1573,15 @@ static ARTS_THREAD_LOCAL struct arts_edt_s *tl_acquiring = NULL;
  * cannot be scheduled has not run, so the reference arts_handle_ready_edt took
  * for the runnable phase is still held.  The entry never names the EDT by its
  * GUID, which may name a later EDT once this one completes. */
-static ARTS_THREAD_LOCAL struct arts_edt_s **tl_resume_buf = NULL;
+struct resume_entry_s {
+  struct arts_edt_s *edt;
+#if ARTS_IDLE_CAUSED
+  /* What the EDT becomes runnable by if this entry's account schedules it: the
+   * acquisition whose resolution made the entry. */
+  uint8_t idle_cause;
+#endif
+};
+static ARTS_THREAD_LOCAL struct resume_entry_s *tl_resume_buf = NULL;
 static ARTS_THREAD_LOCAL uint32_t tl_resume_len = 0;
 static ARTS_THREAD_LOCAL uint32_t tl_resume_cap = 0;
 static ARTS_THREAD_LOCAL bool tl_in_drain = false;
@@ -1590,14 +1599,60 @@ static ARTS_THREAD_LOCAL bool tl_in_drain = false;
  * untouchable by other threads' serves, so ownership is race-free. */
 static ARTS_THREAD_LOCAL bool tl_inline_advanced = false;
 
-static void resume_enqueue(struct arts_edt_s *edt) {
+static void resume_enqueue(struct arts_edt_s *edt, uint8_t idle_cause) {
   if (tl_resume_len == tl_resume_cap) {
     uint32_t ncap = tl_resume_cap ? tl_resume_cap * 2u : 16u;
-    tl_resume_buf = (struct arts_edt_s **)arts_realloc(
-        tl_resume_buf, ncap * sizeof(struct arts_edt_s *));
+    tl_resume_buf = (struct resume_entry_s *)arts_realloc(
+        tl_resume_buf, ncap * sizeof(struct resume_entry_s));
     tl_resume_cap = ncap;
   }
-  tl_resume_buf[tl_resume_len++] = edt;
+  struct resume_entry_s *entry = &tl_resume_buf[tl_resume_len++];
+  entry->edt = edt;
+#if ARTS_IDLE_CAUSED
+  entry->idle_cause = idle_cause;
+#else
+  (void)idle_cause;
+#endif
+}
+
+static inline uint8_t resume_entry_cause(const struct resume_entry_s *entry) {
+#if ARTS_IDLE_CAUSED
+  return entry->idle_cause;
+#else
+  (void)entry;
+  return ARTS_IDLE_NONE;
+#endif
+}
+
+#if ARTS_IDLE_CAUSED
+/* The EDT one of whose unserialized slots this thread re-fires: a resolution
+ * in that frame ends a wait, where one in the acquire phase's own frame ended
+ * none.  Compared, never followed. */
+static ARTS_THREAD_LOCAL const struct arts_edt_s *tl_refired;
+#endif
+
+/* The cause under which the frame that fired a slot of `edt` and resolved it
+ * on the spot accounts it. */
+static inline uint8_t on_the_spot_cause(const struct arts_edt_s *edt) {
+#if ARTS_IDLE_CAUSED
+  return edt == tl_refired ? ARTS_IDLE_ACQUIRE_LOCAL : arts_idle_cause;
+#else
+  (void)edt;
+  return ARTS_IDLE_NONE;
+#endif
+}
+
+/* What a slot its resolver took from a park makes the EDT runnable by: the
+ * verdict that resolver recorded before the cursor step. */
+static inline uint8_t parked_slot_cause(const struct arts_edt_s *edt,
+                                        unsigned int slot) {
+#if ARTS_IDLE_CAUSED
+  return arts_db_census_idle_cause(edt->dep_acq[slot].census);
+#else
+  (void)edt;
+  (void)slot;
+  return ARTS_IDLE_NONE;
+#endif
 }
 
 /* A home-rank acquire the out-of-order engine parked on its block's route
@@ -1607,7 +1662,8 @@ static void resume_enqueue(struct arts_edt_s *edt) {
  * else touches its record or the EDT's acquire state, and the EDT is valid
  * while acquire_remaining counts the slot.  A serialized slot is the one the
  * walk is parked at: its re-fire is a resume entry, carrying one account of
- * its own, added while the slot's account is still owed. */
+ * its own, added while the slot's account is still owed.  What the slot waited
+ * for until here, its block's install, is a wait on this rank. */
 void arts_db_acquire_refire(void *item, void *args) {
   const struct arts_ooo_args_db_acquire_s *a =
       (const struct arts_ooo_args_db_acquire_s *)args;
@@ -1622,9 +1678,16 @@ void arts_db_acquire_refire(void *item, void *args) {
                                                   memory_order_relaxed);
     assert(owed > 0u && "a parked slot's account is still owed");
     (void)owed;
-    resume_enqueue(edt);
+    resume_enqueue(edt, ARTS_IDLE_ACQUIRE_LOCAL);
   } else {
+#if ARTS_IDLE_CAUSED
+    const struct arts_edt_s *outer = tl_refired;
+    tl_refired = edt;
+#endif
     acquire_one_dep(edt, (arts_edt_dep_t *)arts_get_depv(edt), a->slot);
+#if ARTS_IDLE_CAUSED
+    tl_refired = outer;
+#endif
   }
   arts_db_drain_resume_list();
 }
@@ -1640,9 +1703,11 @@ void arts_db_drain_resume_list(void) {
   }
   tl_in_drain = true;
   while (tl_resume_len > 0) {
-    struct arts_edt_s *e = tl_resume_buf[--tl_resume_len];
-    rw_fire_from_cursor(e); /* flat: tl_acquiring is NULL here */
-    arts_db_acquire_account(e);
+    struct resume_entry_s e = tl_resume_buf[--tl_resume_len];
+    rw_fire_from_cursor(e.edt); /* flat: tl_acquiring is NULL here */
+    uint8_t cause = arts_idle_cause_enter(resume_entry_cause(&e));
+    arts_db_acquire_account(e.edt);
+    arts_idle_cause_leave(cause);
   }
   tl_in_drain = false;
 }
@@ -1738,7 +1803,7 @@ bool arts_db_rw_secure(struct arts_edt_s *edt, unsigned int slot) {
    * inline rw_fire_from_cursor, which would nest on the running loop =
    * recursion).  Exactly one side continues the loop, never both. */
   if (edt != tl_acquiring) {
-    resume_enqueue(edt);
+    resume_enqueue(edt, parked_slot_cause(edt, slot));
     return true;
   }
   tl_inline_advanced = true;
@@ -1894,8 +1959,10 @@ void arts_db_acquire_resolved(struct arts_edt_s *edt, unsigned int slot) {
    * aliases this acquisition BEFORE accounting the owner, because the owner's
    * account may be the one that schedules the EDT. */
   arts_db_fill_aliases(edt, slot);
+  uint8_t cause = arts_idle_cause_enter(on_the_spot_cause(edt));
   arts_db_acquire_account(
       edt); /* count THIS dep's data; outermost may schedule */
+  arts_idle_cause_leave(cause);
 }
 
 /* Order the deps and classify owner vs alias ONCE for the whole acquire

@@ -386,9 +386,10 @@ rank; a program that knows what each of its slots holds (which of its kinds of
 block) tallies these answers by kind in the body.
 
 The verdict is kept only in a runtime built with ``NUM_DB_ACQUIRE_LOCAL_HIT``,
-``NUM_DB_ACQUIRE_REMOTE``, ``TIME_DB_ACQUIRE_LOCAL`` or
-``TIME_DB_ACQUIRE_REMOTE``, and the nanoseconds only with one of the two
-timers; a runtime built with none of the four stores nothing for a slot and
+``NUM_DB_ACQUIRE_REMOTE``, ``TIME_DB_ACQUIRE_LOCAL``,
+``TIME_DB_ACQUIRE_REMOTE`` or one of the four ``TIME_WORKER_IDLE_*`` parts, and
+the nanoseconds only with one of the two ``TIME_DB_ACQUIRE_*`` timers; a
+runtime built with none of these stores nothing for a slot and
 answers ``ARTS_ACQUIRE_UNKNOWN`` and 0.  A slot whose acquisition the census
 does not count, one that acquired no block (``DB_MODE_SCALAR``, ``NULL_GUID``)
 among them, has no verdict either.  Slots of one EDT
@@ -754,12 +755,70 @@ Scheduling
        Finding that EDT, a steal that succeeds included, is in it.  A
        worker idle when the rank's record is written counts up to that
        moment.  Progress threads run no EDT and are not in it.  It says
-       that a worker had no EDT, not why: on several ranks the EDTs it
-       could run may be waiting for another rank.  A scheduler pass that
-       ran only a GPU EDT counts as one that found nothing.
+       that a worker had no EDT, not why: the four parts below say what
+       ended each idle span.  A scheduler pass that ran only a GPU EDT
+       counts as one that found nothing.
+   * - ``TIME_WORKER_IDLE_ACQUIRE_REMOTE``
+     - The part of ``TIME_WORKER_IDLE`` whose spans ended with an EDT that
+       waited last for an acquisition ``NUM_DB_ACQUIRE_REMOTE`` counts: the
+       right or the copy had to come from another rank.
+   * - ``TIME_WORKER_IDLE_ACQUIRE_LOCAL``
+     - The part whose spans ended with an EDT that waited last for an
+       acquisition ``NUM_DB_ACQUIRE_LOCAL_HIT`` counts and that did not
+       resolve at once: it waited on this rank, for another holder of the
+       block or for the block's create to arrive.
+   * - ``TIME_WORKER_IDLE_SIGNAL_REMOTE``
+     - The part whose spans ended with an EDT that waited last for a
+       satisfaction, or for its creation when that left no slot open, made
+       while the thread dispatched a message from another rank.
+   * - ``TIME_WORKER_IDLE_SIGNAL_LOCAL``
+     - The part whose spans ended with an EDT that waited last for such a
+       satisfaction or creation made by a thread of this rank acting for
+       itself.
    * - ``NUM_STEAL_SUCCESS``
      - EDTs a worker took from another thread's deque, a worker's or a
        progress thread's, and ran; counted on the thief.
+
+The four parts split the idle spans that ended with an EDT by the last thing
+that EDT waited for before it became runnable.  An EDT whose acquisitions
+were all in when the thread that began them had gone through its slots waited
+for its last satisfaction; any other waited for the acquisition whose
+resolution made it runnable.  A span that ended with a delivery of another
+thread's event fire is ``SIGNAL_REMOTE`` where the firing thread was
+dispatching a message from another rank and ``SIGNAL_LOCAL`` otherwise, and so
+is an EDT the delivery made ready, unless that EDT then waits for an
+acquisition.  An operation that was parked and is replayed later has the cause
+of the thread that replays it.
+
+.. code-block:: text
+
+   ACQUIRE_REMOTE + ACQUIRE_LOCAL + SIGNAL_REMOTE + SIGNAL_LOCAL  <=  TIME_WORKER_IDLE
+
+holds for the values of a run and of an entry of a mark, where the five are
+captured at one level, all per thread or all per node (a record writes the
+threads' files before the node's, and a worker may end a span in between).
+The remainder is the spans still open when the values are read and those that
+ended with the main EDT, which waited for nothing.  The sum rule does not hold for differences between two
+marks: a span is added to its part whole, when it ends, while
+``TIME_WORKER_IDLE`` counts an open span as it runs, so a span open at the
+first mark is wholly in the difference of its part.
+
+What they say is what ended the idleness, not what made it long: a span idle
+for one cause and ended by another is wholly the other's.  They look one step
+back: an EDT whose last satisfaction came from a body that itself ran late
+because it waited for another rank is ``SIGNAL_LOCAL``.
+
+So ``SIGNAL_LOCAL`` says only that the EDT that ended the span had last waited
+for a thread of this rank acting for itself.  It does not say why the worker
+took nothing until then, which may be any of these:
+
+- a serial stretch of the program;
+- a wait further up the graph, of any class.  If one EDT waits for a block from
+  another rank, and its body then creates W - 1 EDTs that acquire nothing that
+  waits and runs on, one worker's span is ``ACQUIRE_REMOTE`` and the spans of
+  the other W - 1 workers, as long and for the same wait, are ``SIGNAL_LOCAL``;
+- work that lay in another worker's deque and that this worker's steals had not
+  found: a span's length includes the worker's search.
 
 The timers of a rank do not partition its time, but two of them bound it.
 Over a span in which every worker of the rank exists,
