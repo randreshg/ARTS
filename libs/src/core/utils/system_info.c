@@ -41,8 +41,10 @@
 #include "arts.h"
 #include "arts/edt_context.h" /* arts_current_edt (per-worker running EDT) */
 #include "arts/runtime_state.h"
+#include "arts/system/print.h"
 #include "arts/system/threads.h"
 #include "arts/system/topology.h"
+#include "arts/utils/stdatomic_compat.h"
 
 arts_guid_t arts_edt_get_current_guid(void) {
   if (arts_current_edt) {
@@ -59,8 +61,27 @@ unsigned int arts_get_workers_per_rank(void) {
   return arts_node_info.worker_thread_count;
 }
 
+/* NULL before the ranks have told each other their counts. */
+static const unsigned int *first_worker(void) {
+  return atomic_load_explicit(&arts_node_info.first_worker,
+                              memory_order_acquire);
+}
+
+unsigned int arts_get_first_worker(unsigned int rank) {
+  const unsigned int *first = first_worker();
+  if (first == NULL) {
+    return 0;
+  }
+  if (rank > arts_global_rank_count) {
+    ARTS_ERROR("arts_get_first_worker: rank %u is above the run's %u rank(s)",
+               rank, arts_global_rank_count);
+  }
+  return first[rank];
+}
+
 unsigned int arts_get_total_workers(void) {
-  return arts_get_workers_per_rank() * arts_get_total_ranks();
+  const unsigned int *first = first_worker();
+  return first == NULL ? 0 : first[arts_global_rank_count];
 }
 
 unsigned int arts_get_current_worker(void) {

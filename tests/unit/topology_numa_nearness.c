@@ -142,7 +142,7 @@ static void facts_xml(const char *desc, unsigned nodes, const uint64_t *table,
   c.thread_count = 1;
   c.worker_thread_count = 1;
   c.shared_pu_pool = true;
-  c.my_rank = cpu;
+  c.pu_offset = cpu;
   struct thread_mask_s flat[1];
   arts_get_thread_mask(&c, flat, &facts);
   unsetenv("HWLOC_XMLFILE");

@@ -112,6 +112,10 @@ struct arts_config_s {
   bool core_dump;
   bool pin_threads;
   bool shared_pu_pool; /* true when all nodes share PUs (local multi-node) */
+  /* The PUs before this rank's own in the placement's order: under
+     shared_pu_pool the threads of the ranks below it, known once the ranks have
+     told each other their counts (arts_rank_threads_init); else 0. */
+  unsigned int pu_offset;
   uint64_t stack_size;
   unsigned int table_length;
   unsigned int gpu;

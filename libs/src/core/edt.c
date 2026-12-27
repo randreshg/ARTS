@@ -582,9 +582,9 @@ static ARTS_ALWAYS_INLINE arts_guid_t edt_create(
      * rotation is untouched then).  Either way a concrete rank results; the
      * sentinel never reaches guid encoding. */
     if (edt_spreads(arts_current_edt)) {
-      rank = atomic_fetch_add_explicit(&arts_node_info.edt_rr_route, 1U,
-                                       memory_order_relaxed) %
-             arts_global_rank_count;
+      const unsigned int turn = atomic_fetch_add_explicit(
+          &arts_node_info.edt_rr_route, 1U, memory_order_relaxed);
+      rank = arts_node_info.edt_round[turn % arts_node_info.edt_round_len];
     } else {
       rank = arts_global_rank_id;
     }

@@ -86,6 +86,16 @@ satisfied.  A hint can also name the worker of that node that runs the EDT
 (:ref:`below <edt_named_worker>`): a hint controls an EDT's rank, its worker
 and its depth, and nothing else of its scheduling.
 
+The rotation deals the EDTs a node creates without a preference to the ranks in
+proportion to their workers, which may differ from rank to rank.  In one round
+of it every rank has as many turns as its worker count, after the counts are
+divided by their greatest common divisor, spread so that of the round's first m
+turns, for any m, each rank has its share, rounded down or up.  Ranks of 4, 1 and
+1 workers have the round ``0 0 1 0 0 2``; where all have as many, a round is
+``0 1 .. N-1``.  Every node walks the same round, one turn for each such EDT, but
+begins at a turn of its own: of its own first m EDTs a rank may get one more or
+one fewer than that.  The rotation counts EDTs, whatever each of them costs.
+
 Signaling Dependencies
 ----------------------
 
@@ -212,12 +222,15 @@ other:
 :c:func:`arts_get_current_worker` numbers them there.  The rank is chosen as
 without the flag: by ``.rank``, by a reserved GUID or, with no preference, by
 the runtime.  The number is judged against that rank's own count of workers;
-nothing makes every rank have the same, and :c:func:`arts_get_workers_per_rank`
-gives the calling rank's.  A number at or above the count is a program error
-and ends the run with a fatal error: on the calling rank, before the creation
-makes anything, when the EDT is homed there; otherwise on the EDT's rank, when
-the creation arrives, naming the EDT, the worker, the count and the creating
-rank.
+nothing makes every rank have the same.  :c:func:`arts_get_workers_per_rank`
+gives the calling rank's, and :c:func:`arts_get_first_worker` every rank's: rank
+``r`` has ``arts_get_first_worker(r + 1) - arts_get_first_worker(r)``, and its
+worker ``w`` is number ``arts_get_first_worker(r) + w`` of the run's
+:c:func:`arts_get_total_workers`.  A number at or above the count is a program
+error and ends the run with a fatal error: on the calling rank, before the
+creation makes anything, when the EDT is homed there; otherwise on the EDT's
+rank, when the creation arrives, naming the EDT, the worker, the count and the
+creating rank.
 
 The flag places the body and changes nothing else.  The EDT's DataBlocks are
 acquired by whichever thread makes it ready, as for any EDT, and its slots,

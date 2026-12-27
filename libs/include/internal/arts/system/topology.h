@@ -124,6 +124,10 @@ struct thread_mask_s {
   bool pin;
 };
 
+/* The PUs the placement below can use: those of this machine that the process
+ * may run on by its cpuset, whatever its affinity mask.  Main thread. */
+unsigned int arts_topology_pu_count(void);
+
 /* Compute this rank's thread placement into `flat` (config->thread_count
  * entries) and, when `facts` is non-NULL, the machine's NUMA facts the same
  * traversal discovers.  Both are read from the machine once, here, so no

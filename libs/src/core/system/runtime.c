@@ -277,11 +277,16 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   atomic_init(&arts_node_info.ready_to_parallel_start, tc);
   atomic_init(&arts_node_info.ready_to_inspect, tc);
 
-  /* Seed at our own rank so different ranks pick different first targets;
-   * across ranks the round-robin then walks the cluster evenly instead of
-   * hammering rank 0. */
+  /* The ranks start their rotations evenly spaced over one round, so that what
+   * all of them place first is spread as the round is.  A round may be much
+   * longer than the ranks are many, and from its entries 0 to ranks - 1 they
+   * would all begin with nearly the same turns.  Where a round has every rank
+   * once, rank r starts at itself. */
   atomic_init(&arts_node_info.db_rr_route, arts_global_rank_id);
-  atomic_init(&arts_node_info.edt_rr_route, arts_global_rank_id);
+  atomic_init(&arts_node_info.edt_rr_route,
+              (unsigned int)((uint64_t)arts_global_rank_id *
+                             arts_node_info.edt_round_len /
+                             arts_global_rank_count));
 
   /* GPU config */
   arts_node_info.gpu = config->gpu;
@@ -612,6 +617,7 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
   arts_free(arts_node_info.gpu_deque);
   arts_free(arts_node_info.gpu_route_table);
   arts_free((void *)arts_node_info.local_spin);
+  arts_free(arts_node_info.edt_round);
   /* A stopped thread never reads its slot again. */
   arts_free(arts_node_info.thread_stop);
   arts_node_info.thread_stop = NULL;

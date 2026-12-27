@@ -201,27 +201,37 @@ static bool read_numa_apart(hwloc_topology_t topology, unsigned int node_count,
   return differs;
 }
 
+/* The machine, read at the first question and given back by the placement,
+ * which asks last.  The main thread's alone. */
+static hwloc_topology_t g_topology;
+static bool g_topology_loaded;
+
+unsigned int arts_topology_pu_count(void) {
+  if (!g_topology_loaded) {
+    if (hwloc_topology_init(&g_topology) < 0) {
+      ARTS_ERROR("hwloc_topology_init() failed");
+    }
+    if (hwloc_topology_load(g_topology) < 0) {
+      ARTS_ERROR("hwloc_topology_load() failed");
+    }
+    g_topology_loaded = true;
+  }
+  const int pus = hwloc_get_nbobjs_by_type(g_topology, HWLOC_OBJ_PU);
+  if (pus <= 0) {
+    ARTS_ERROR("hwloc detected 0 PUs — cannot assign thread topology");
+  }
+  return (unsigned int)pus;
+}
+
 void arts_get_thread_mask(struct arts_config_s *config,
                           struct thread_mask_s *flat,
                           struct arts_numa_facts_s *facts) {
-  /* Init hwloc topology */
-  hwloc_topology_t topology;
-  if (hwloc_topology_init(&topology) < 0) {
-    ARTS_ERROR("hwloc_topology_init() failed");
-  }
-  if (hwloc_topology_load(topology) < 0) {
-    ARTS_ERROR("hwloc_topology_load() failed");
-  }
+  const unsigned int total_pus = arts_topology_pu_count();
+  hwloc_topology_t topology = g_topology;
 
-  /* Oversubscription check (accounts for PU offset in local multi-node) */
-  unsigned int total_pus = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_PU);
-  if (total_pus == 0) {
-    ARTS_ERROR("hwloc detected 0 PUs — cannot assign thread topology");
-    return;
-  }
-  unsigned int pu_offset = 0;
+  /* Oversubscription check: the PUs before the offset are other ranks'. */
+  const unsigned int pu_offset = config->pu_offset;
   if (config->shared_pu_pool) {
-    pu_offset = config->my_rank * config->thread_count;
     ARTS_INFO("Local multi-node rank %u: PU offset %u (threads %u)",
               config->my_rank, pu_offset, config->thread_count);
   }
@@ -324,4 +334,5 @@ void arts_get_thread_mask(struct arts_config_s *config,
   arts_free(pus);
 
   hwloc_topology_destroy(topology);
+  g_topology_loaded = false;
 }

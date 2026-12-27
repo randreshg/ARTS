@@ -790,7 +790,9 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  * @c rank == ARTS_HINT_ANY_RANK, for "no placement preference": the EDT is
  * placed by its creating node's rotation over the ranks while its creator's
  * depth is below the configuration key nohint_edt_spread_depth, and on the
- * creating rank otherwise.  An EDT's depth is its level in the creation tree:
+ * creating rank otherwise.  The rotation gives each rank turns in proportion to
+ * its workers, spread evenly; where all have as many workers it is rank 0 to
+ * the last, again and again.  An EDT's depth is its level in the creation tree:
  * 0 for the main EDT and, for every other, its creator's plus one, or its
  * creator's own when the hint sets ARTS_EDT_FLAG_SAME_DEPTH; the hint's rank
  * never changes it.  The key's default is above every depth.
@@ -1589,15 +1591,34 @@ unsigned int arts_get_current_worker(void);
 
 /**
  * @brief Workers of the calling rank (excluding progress threads).
+ *
+ * The ranks of a run may have different counts: arts_get_first_worker() tells
+ * every rank's.
  */
 unsigned int arts_get_workers_per_rank(void);
 
 /**
- * @brief This rank's workers times the number of ranks.
+ * @brief The number of workers on the ranks below @p rank.
  *
- * Equals @c arts_get_workers_per_rank() * @c arts_get_total_ranks(), so it is
- * the run's total only where every rank has as many workers as the calling
- * one.  Does not include progress threads.
+ * It numbers the run's workers from 0, rank by rank: rank r's are
+ * @c arts_get_first_worker(r) to @c arts_get_first_worker(r + 1) - 1, as many
+ * as r has, and the one that arts_get_current_worker() calls w on r is
+ * @c arts_get_first_worker(r) + w.  Progress threads are not counted.  The
+ * answer is the same on every rank, from main_edt on and to the end of the
+ * process, in arts_app_exit_status() too.  Before the ranks have told each
+ * other their counts, where that function may ask when a rank's startup fails,
+ * it is 0.
+ *
+ * @param rank 0 to arts_get_total_ranks(), which itself gives the run's
+ *             total.  A greater one is a program error and ends the run with a
+ *             fatal error.
+ */
+unsigned int arts_get_first_worker(unsigned int rank);
+
+/**
+ * @brief The run's workers, every rank's together (excluding progress
+ * threads): @c arts_get_first_worker(arts_get_total_ranks()), 0 as that one is
+ * before the ranks have told each other their counts.
  */
 unsigned int arts_get_total_workers(void);
 

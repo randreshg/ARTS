@@ -86,8 +86,13 @@ void arts_socket_setup(struct arts_config_s *config);
  * another reason than being held, ends the run. */
 bool arts_transport_claim_local_ports(struct arts_config_s *config, int *fds);
 
+struct arts_rank_threads_s;
+
 /* The steps of a process's startup, in their order, and the phases a startup
- * failure line names: every step, and a peer's end seen before the arm. */
+ * failure line names: every step, and a peer's end seen before the arm.  The
+ * ranks' exchange of their thread counts opens the fabric step, since the
+ * placement of the threads needs it; a line that names the exchange phase is
+ * from this exchange or from the addresses' at the exchange step. */
 enum arts_mesh_phase {
   ARTS_MESH_PHASE_CONFIG,
   ARTS_MESH_PHASE_RESOLVE,
@@ -178,6 +183,16 @@ void arts_mesh_fail(enum arts_mesh_phase phase, const bool *missing);
  * rank's hello.  It reads no byte past a hello, and returns only with every
  * connection established; otherwise it ends the rank (arts_mesh_fail). */
 void arts_mesh_form(struct arts_config_s *config);
+
+/* Main thread, once the mesh is formed and before any thread is placed: every
+ * rank learns the thread counts of every rank.  `rank` has a row for each, of
+ * which the caller gives this rank's and the call fills in the others.  It runs
+ * under the startup deadline, waits for the peers in no order and reads no byte
+ * past a peer's counts, behind which that peer's address may already lie.  A
+ * peer whose counts have not arrived at the deadline ends this rank with an
+ * exchange line, and a peer's end that proves it never armed with a hangup line
+ * (arts_mesh_fail). */
+void arts_mesh_exchange_threads(struct arts_rank_threads_s *rank);
 
 /* Turns the mesh into payload-free liveness sentinels once the address
  * exchange has finished: every connection stays open (its lifetime doubles as

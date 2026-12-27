@@ -33,7 +33,11 @@ Threading
        this key has no effect.  A rank left with no worker is refused at
        load: ``worker_threads=0`` (unless a single-node run reclaims progress
        threads as workers), or ``progress_threads`` taking every thread
-       ``SLURM_CPUS_PER_TASK`` gives.
+       ``SLURM_CPUS_PER_TASK`` gives.  Each rank reads its own configuration,
+       so the ranks of a run may have different counts: every rank learns every
+       other's before any EDT runs (``arts_get_first_worker``), and the EDTs
+       with no placement preference are dealt in proportion to them (see
+       ``nohint_edt_spread_depth``).
    * - ``stack_size``
      - 0
      - Thread stack size in bytes (0 = OS default).
@@ -100,12 +104,14 @@ Scheduling
      - Bound on the depth of the creating EDT below which an EDT that
        ``arts_edt_create`` creates with no placement preference (a ``NULL``
        hint or ``ARTS_HINT_ANY_RANK``) is placed by its creating node's
-       rotation over the ranks; from that depth on it stays on its creating
-       rank.  An EDT's depth is its level in the creation tree: the main EDT's
-       is 0, and every other EDT's is its creator's plus one, or its creator's
-       own when its hint sets ``ARTS_EDT_FLAG_SAME_DEPTH``; the hint's rank
-       never changes it.  ``0`` keeps every such EDT on its creating rank; the
-       default is above every depth, so every such EDT takes the rotation.
+       rotation over the ranks, in which each rank's share is its share of the
+       run's workers (:doc:`../programming_model/edt`); from that depth on it
+       stays on its creating rank.  An EDT's depth is its level in the creation
+       tree: the main EDT's is 0, and every other EDT's is its creator's plus
+       one, or its creator's own when its hint sets
+       ``ARTS_EDT_FLAG_SAME_DEPTH``; the hint's rank never changes it.  ``0``
+       keeps every such EDT on its creating rank; the default is above every
+       depth, so every such EDT takes the rotation.
        The OCR shim's ``ocrEdtCreate`` with no affinity hint is such a
        creation, and an OCR program's main EDT is one level below the
        runtime's, so a bound acts one level shallower on an OCR program than
@@ -220,14 +226,14 @@ Networking
        carry. Either way every rank opens the same format — an address vector
        holds exactly one, and the provider on its own leads with a format
        that follows each node's interfaces. The fabric under ``cxi`` ignores
-       the key. The bootstrap socket mesh (the fabric-address exchange, then
-       the liveness sentinels) honours it under every provider, ``cxi``
-       included: a rank first finds its own row of the node table, from the
-       launcher's rank or else by the row a local interface carries, then
-       shifts every node's resolved address by the one offset from its own
-       row to the interface's address. That assumes the interface's network
-       numbers the hosts as their resolved addresses do. A node list that
-       already names that network is left as it is, and under
+       the key. The bootstrap socket mesh (the exchanges of the thread counts
+       and of the fabric addresses, then the liveness sentinels) honours it
+       under every provider, ``cxi`` included: a rank first finds its own row
+       of the node table, from the launcher's rank or else by the row a local
+       interface carries, then shifts every node's resolved address by the one
+       offset from its own row to the interface's address. That assumes the
+       interface's network numbers the hosts as their resolved addresses do. A
+       node list that already names that network is left as it is, and under
        ``launcher=local``, where every row is 127.0.0.1, every rank connects
        to the interface's address. On a run of more than one rank the
        bootstrap refuses to start, on every provider and before the fabric
@@ -318,16 +324,29 @@ together.
 Naming ``ports`` there is a configure error — it would only reintroduce the
 collisions the claim exists to avoid.
 
+The ranks of such a run share the machine's CPUs too, one thread a CPU.  Rank
+*i*'s threads, its workers and its progress threads, are placed on the CPUs
+after those of the ranks below it, however many threads each of these runs.
+The threads of all the ranks together must fit the CPUs the process you start
+may run on.  Only a rank's own configuration says how many threads it runs, so
+every rank checks the sum once the ranks have told each other, and where it does
+not fit all of them end with status 1 and an error.  A rank whose own threads
+are already too many ends so before it tells the others, under this launcher as
+under any other, and the others end with a ``hangup`` line naming it (below).  A
+run of more ranks than the CPUs can hold at two threads each, a worker and a
+progress thread, is refused before any rank starts.
+
 At startup every rank of a run of several opens the bootstrap socket mesh,
 one connection for each pair of ranks: the higher rank connects to the lower
-one's port and names itself first, and the lower one accepts.  The ranks then
-exchange their fabric addresses over these connections, which afterwards stay
-open, carrying nothing, so that a peer's end closes them (see `Ending a Run`_).
-A connection to the port that does not name a rank of the run is closed and
-ignored.
+one's port and names itself first, and the lower one accepts.  Over these
+connections the ranks tell each other how many worker and progress threads they
+run, place their threads and bring the fabric up, and then exchange their fabric
+addresses.  The connections afterwards stay open, carrying nothing, so that a
+peer's end closes them (see `Ending a Run`_).  A connection to the port that
+does not name a rank of the run is closed and ignored.
 
 Each rank has one **startup budget**, counted from the start of ``arts_rt``
-to the moment its mesh and its address exchange are complete.  Within it a
+to the moment its mesh and both exchanges are complete.  Within it a
 connect that fails is retried 100 ms later, a connect that has not completed
 after a second is issued afresh (so a peer that starts listening late is
 reached within a second of it), and a port another process holds is tried
@@ -354,11 +373,13 @@ rank's own name in the routing table, or, on a ``rank=-`` line, the node name
   passed, or the host's file table too full for the rank's sockets;
 - ``connect``: ``missing`` lists the peers whose connection never completed;
 - ``fabric``: thread placement, the fabric's bring-up and the pool's
-  registration, between the mesh and the exchange;
-- ``exchange``: ``missing`` lists the peers whose addresses did not arrive;
+  registration, between the exchange of the thread counts and that of the
+  addresses;
+- ``exchange``: ``missing`` lists the peers whose thread counts, or in the later
+  exchange whose addresses, did not arrive;
 - ``hangup``: ``missing`` lists the peers whose connection ended while that
-  still proved they never started the program: before the exchange, or in it
-  while a peer's addresses or this rank's addresses to it were incomplete.
+  still proved they never started the program: before an exchange, or in one
+  while what the peer or this rank had to send the other was incomplete.
 
 ``missing_hosts`` gives the listed ranks' routing-table names in the same
 order.  At most 16 ranks are listed and ``more`` counts the rest; every other
@@ -368,22 +389,23 @@ written in one ``write``, so the lines of ranks that share a pipe never
 interleave, and only if standard error takes it within a second.
 
 A rank that gives up closes its connections first, so every rank connected to
-it that still needed it (one still forming the mesh, or still lacking its
-addresses) ends at once with a ``hangup`` line naming it: a ``hangup`` line
-names a rank that gave up, not a cause.  A startup that fails by itself names
-its cause in a line of another phase, and ``artsrun`` relaunches such a run
-(``tools/artsrun/README.md``, "Mesh failures").  The run ends with 75, or with
-a higher status a rank ended with (one killed by a signal, for instance).  A
-rank stuck in a step that cannot wait on the deadline itself is ended a second
-after it by the startup timer (see `Ending a Run`_), whose line names that
-step.  A signal during startup ends the rank by the signal's own end, normally
-without a line.
+it that still needed it (one still forming the mesh, or still lacking its thread
+counts or its addresses) ends at once with a ``hangup`` line naming it: a
+``hangup`` line names a rank that gave up, not a cause.  A startup that fails by
+itself names its cause in a line of another phase, and ``artsrun`` relaunches
+such a run (``tools/artsrun/README.md``, "Mesh failures").  The run ends with 75,
+or with a higher status a rank ended with (one killed by a signal, for
+instance).  A rank stuck in a step that cannot wait on the deadline itself is
+ended a second after it by the startup timer (see `Ending a Run`_), whose line
+names that step.  A signal during startup ends the rank by the signal's own end,
+normally without a line.
 
 A configuration error is not a mesh failure: it ends the rank with status 1
 and an error message instead of the line.  So does another error binding or
-listening on the port, address bytes that are malformed or name a rank other
-than the connection's, a process out of file descriptors (``EMFILE``), and a
-descriptor limit the mesh cannot fit in.  Before its first connection a rank
+listening on the port, thread counts or address bytes that are malformed or
+name a rank other than the connection's, a process out of file descriptors
+(``EMFILE``), a local run whose threads do not fit the CPUs, and a descriptor
+limit the mesh cannot fit in.  Before its first connection a rank
 counts the descriptors the mesh needs (one per peer, one for its port and
 those already open) and, when the provider keeps a socket per peer (``tcp``,
 which the automatic choice tries first), as many again; when the soft

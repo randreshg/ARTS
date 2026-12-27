@@ -104,6 +104,17 @@ struct arts_runtime_shared_s {
   unsigned int worker_thread_count;
   unsigned int progress_thread_count;
   unsigned int total_thread_count;
+  /* [rank] -> the workers on the ranks below it, and one more entry, the run's
+   * workers: the same on every rank.  NULL until arts_rank_threads_init stores
+   * it (release), once, and valid from then to the process's end.  A reader
+   * acquires it: the program's exit status may ask on the thread that ends a
+   * rank whose startup is still under way. */
+  _Atomic(unsigned int *) first_worker;
+  /* One round of the rotation edt_rr_route walks, edt_round_len ranks, each as
+   * often as its share of the run's workers (arts_rotation_round).  Written
+   * before any runtime thread exists; read-only afterwards. */
+  uint16_t *edt_round;
+  unsigned int edt_round_len;
   /* Barriers counted down from the thread count (arts_runtime_barrier):
    * each arrival's decrement releases what its thread wrote before it, and
    * the acquire load that reads zero takes every arrival's. */
@@ -156,11 +167,13 @@ struct arts_runtime_shared_s {
   _Atomic(unsigned int) fanout_active ARTS_ALIGNED(64);
   /* Rotation over the ranks for an EDT created with no placement preference
    * (NULL hint or ARTS_HINT_ANY_RANK) while its creator's depth is below
-   * nohint_edt_spread_depth; moved by those creations alone.  Only its own
-   * value.  Every such creation writes it, so it too has a line of its own. */
+   * nohint_edt_spread_depth: modulo edt_round_len, the entry of edt_round that
+   * places the next one.  Moved by those creations alone.  Only its own
+   * value: it wraps at 2^32, which may fall inside a round.  Every such
+   * creation writes it, so it too has a line of its own. */
   _Atomic(unsigned int) edt_rr_route ARTS_ALIGNED(64);
-  /* The same for arts_db_create with a NULL hint (no node preference), where
-   * the build spreads those over the ranks. */
+  /* The next home, modulo the ranks, for arts_db_create with a NULL hint (no
+   * node preference), where the build spreads those over the ranks. */
   _Atomic(unsigned int) db_rr_route ARTS_ALIGNED(64);
 } ARTS_ALIGNED(64);
 

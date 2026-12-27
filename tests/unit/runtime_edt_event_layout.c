@@ -324,6 +324,9 @@ static void print_fingerprint(void) {
   MEMBER(runtime_shared_t, ready_to_inspect);
   MEMBER(runtime_shared_t, e2e_start_stamp);
   MEMBER(runtime_shared_t, e2e_marker_enabled);
+  MEMBER(runtime_shared_t, first_worker);
+  MEMBER(runtime_shared_t, edt_round);
+  MEMBER(runtime_shared_t, edt_round_len);
   MEMBER(runtime_shared_t, db_rr_route);
   MEMBER(runtime_shared_t, edt_rr_route);
   MEMBER(runtime_shared_t, nohint_edt_spread_depth);

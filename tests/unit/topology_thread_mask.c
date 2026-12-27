@@ -124,17 +124,18 @@ static void fail(const char *msg) {
 
 /* A config whose thread count is its worker and progress counts together:
  * arts_get_thread_mask places that many threads, workers in the low slots
- * [0, worker_thread_count) and progress threads in the rest. */
+ * [0, worker_thread_count) and progress threads in the rest, on the PUs of the
+ * base order from the offset on. */
 static struct arts_config_s make_config(unsigned int thread_count,
                                         unsigned int progress, bool shared_pool,
-                                        unsigned int my_rank) {
+                                        unsigned int pu_offset) {
   struct arts_config_s c;
   memset(&c, 0, sizeof(c));
   c.thread_count = thread_count;
   c.progress_thread_count = progress;
   c.worker_thread_count = thread_count - progress;
   c.shared_pu_pool = shared_pool;
-  c.my_rank = my_rank;
+  c.pu_offset = pu_offset;
   c.pin_threads = false;
   return c;
 }
@@ -207,11 +208,10 @@ static void death_test_offset_overflow(unsigned int total_pus) {
     fail("fork failed");
   }
   if (pid == 0) {
-    /* child: request a slice that overflows.  thread_count = total_pus, but
-     * shared_pu_pool with my_rank=1 => offset = total_pus => slice exceeds. */
-    struct arts_config_s c =
-        make_config(total_pus, 0, /*shared_pool=*/true, /*my_rank=*/1);
-    struct thread_mask_s *flat = calloc(total_pus, sizeof(*flat));
+    /* child: request a slice that ends one PU past the last. */
+    struct arts_config_s c = make_config(SLICE_TC, 1, /*shared_pool=*/true,
+                                         total_pus - SLICE_TC + 1u);
+    struct thread_mask_s *flat = calloc(SLICE_TC, sizeof(*flat));
     /* expected to ARTS_ERROR -> arts_abort */
     arts_get_thread_mask(&c, flat, NULL);
     /* If we get here, the bounds check did NOT fire — fail loudly. */
@@ -245,7 +245,7 @@ static void run_machine(unsigned int m) {
   /* Case 1: single-rank (no shared pool). */
   {
     struct arts_config_s c =
-        make_config(SINGLE_TC, 1, /*shared_pool=*/false, /*rank=*/0);
+        make_config(SINGLE_TC, 1, /*shared_pool=*/false, /*pu_offset=*/0);
     struct thread_mask_s *flat = calloc(SINGLE_TC, sizeof(*flat));
     if (!flat) {
       fail("calloc");
@@ -259,13 +259,13 @@ static void run_machine(unsigned int m) {
     free(flat);
   }
 
-  /* Case 2: local-multinode disjoint slices (shared_pu_pool=true).  Rank r's
-   * slice starts at PU offset r * SLICE_TC of the base order. */
+  /* Case 2: local-multinode disjoint slices (shared_pu_pool=true).  Rank 1's
+   * slice starts where rank 0's ends in the base order. */
   {
     struct arts_config_s c0 =
-        make_config(SLICE_TC, 1, /*shared_pool=*/true, /*rank=*/0);
+        make_config(SLICE_TC, 1, /*shared_pool=*/true, /*pu_offset=*/0);
     struct arts_config_s c1 =
-        make_config(SLICE_TC, 1, /*shared_pool=*/true, /*rank=*/1);
+        make_config(SLICE_TC, 1, /*shared_pool=*/true, /*pu_offset=*/SLICE_TC);
     struct thread_mask_s *f0 = calloc(SLICE_TC, sizeof(*f0));
     struct thread_mask_s *f1 = calloc(SLICE_TC, sizeof(*f1));
     if (!f0 || !f1) {

@@ -216,8 +216,8 @@ set_tests_properties(mesh_line_budget_set PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS mesh_line")
 # The mesh's formation over loopback ranks (a late listener, refused and
 # blackholed peers, strays, early frame bytes, a peer's end, a held port, the
-# descriptor limit, a signalled rank, a lost take) and the address exchange
-# under the startup deadline.
+# descriptor limit, a signalled rank, a lost take) and the exchanges of the
+# thread counts and of the addresses under the startup deadline.
 add_pure_unit_src(mesh_form PASS_REGEX "PASS mesh_form" TIMEOUT 120)
 set_property(TEST mesh_form APPEND PROPERTY RESOURCE_LOCK "arts_runtime")
 add_pure_unit_src(mesh_exchange PASS_REGEX "PASS mesh_exchange" TIMEOUT 60)
@@ -235,6 +235,9 @@ add_pure_unit_src(config_get_variables_oob PASS_REGEX "PASS config_get_variables
 add_pure_unit_src(config_routing_table_ssh_bracket PASS_REGEX "PASS config_routing_table_ssh_bracket" TIMEOUT 60)
 add_pure_unit_src(config_routing_table_slurm_hostlist PASS_REGEX "PASS config_routing_table_slurm_hostlist" TIMEOUT 60)
 add_pure_unit_src(placement_invariants SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/placement.c PASS_REGEX "PASS placement_invariants" TIMEOUT 60)
+# The order in which a node deals the EDTs that name no rank, from the worker
+# count of every rank.
+add_pure_unit_src(rotation_round SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/rotation.c PASS_REGEX "PASS rotation_round" TIMEOUT 60)
 # The key that orders a machine's nodes by nearness, from declared
 # containments and latency tables.
 add_pure_unit_src(numa_nearness SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/placement.c PASS_REGEX "PASS numa_nearness" TIMEOUT 60)
@@ -903,16 +906,16 @@ arts_test_properties(shutdown_startup_storm PROPERTIES
     LABELS "multinode" TIMEOUT 1200 RESOURCE_LOCK "arts_runtime"
     ENVIRONMENT "ARTS_CONFIG=${_cfg}")
 
-# A local run whose ranks would need more CPUs than the process may run on is
-# refused before any rank starts.
+# A local run of more ranks than the CPUs the process may run on can hold,
+# with a worker and a progress thread each, is refused before any rank starts.
 arts_test_cfg(_cfg 1n_20w)
 arts_add_test(spawner_oversubscription_refused STATUS 1
               COMMAND spawner_rank_probe)
 set_tests_properties(spawner_oversubscription_refused PROPERTIES
     LABELS "single_node" TIMEOUT 5 RESOURCE_LOCK "arts_runtime"
-    ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=64;SPAWNER_PROBE_NO_RANK=1"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=512;SPAWNER_PROBE_NO_RANK=1"
     PASS_REGULAR_EXPRESSION
-    "launcher=local: 64 ranks x [0-9]+ threads exceed the [0-9]+ CPUs"
+    "launcher=local: 512 ranks need at least 1024 CPUs, .* may run on [0-9]+: lower node_count"
     FAIL_REGULAR_EXPRESSION "SPAWNER_PROBE_RANK_STARTED")
 
 # An end grace that is not a whole number of seconds in 1-86400, or that is
@@ -1066,10 +1069,10 @@ if(ARTS_DEBUG_INJECTION)
         LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
         ENVIRONMENT "ARTS_CONFIG=${_cfg3};ARTS_STARTUP_TIMEOUT_S=10;ARTS_MESH_FAULT=3:stall:listen"
         ARTS_RANK_STATUSES 75)
-    # A rank stuck after the formation, or at the start of its exchange:
-    # each survivor holds the other's frame and wrote its own, so the first
-    # one's end does not end the second, and both end at their deadline
-    # naming the stuck rank.
+    # A rank stuck after the formation, before it told its thread counts, or
+    # at the start of the address exchange: each survivor holds the other's
+    # frame and wrote its own, so the first one's end does not end the second,
+    # and both end at their deadline naming the stuck rank.
     foreach(_step fabric exchange)
         arts_add_multinode_test(mesh_stall_${_step}_3n
             COMMAND ${ARTS_SPAWNER_DRIVER} --want 75 --bound-ms ${_mesh_bound}
@@ -1082,19 +1085,22 @@ if(ARTS_DEBUG_INJECTION)
             ENVIRONMENT "ARTS_CONFIG=${_cfg3};node_count=3;ARTS_STARTUP_TIMEOUT_S=10;ARTS_MESH_FAULT=1:stall:${_step}"
             ARTS_RANK_STATUSES 75)
     endforeach()
-    # A rank that exits after the formation ends its peers at once, well
-    # inside a 60 s budget, each with a hangup line and no cause line.
-    arts_add_multinode_test(mesh_exit_fabric_3n
-        COMMAND ${ARTS_SPAWNER_DRIVER} --want 75 --bound-ms ${_mesh_fast}
-                --bound-from launch
-                --lines "phase=hangup missing=[0-9,]*\\b1\\b" 1 2
-                --lines "phase=hangup missing=[0-9,]+ " 2 2
-                --lines "ARTS_MESH_FAILED .* phase=(config|resolve|listen|connect|fabric|exchange) " 0 0
-                -- $<TARGET_FILE:spawner_rank_probe>)
-    arts_test_properties(mesh_exit_fabric_3n PROPERTIES
-        LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
-        ENVIRONMENT "ARTS_CONFIG=${_cfg3};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:exit:fabric"
-        ARTS_RANK_STATUSES "1;75")
+    # A rank that exits after the formation, before it told its thread counts,
+    # or after those and before it sent its address, ends its peers at once,
+    # well inside a 60 s budget, each with a hangup line and no cause line.
+    foreach(_step fabric exchange)
+        arts_add_multinode_test(mesh_exit_${_step}_3n
+            COMMAND ${ARTS_SPAWNER_DRIVER} --want 75 --bound-ms ${_mesh_fast}
+                    --bound-from launch
+                    --lines "phase=hangup missing=[0-9,]*\\b1\\b" 1 2
+                    --lines "phase=hangup missing=[0-9,]+ " 2 2
+                    --lines "ARTS_MESH_FAILED .* phase=(config|resolve|listen|connect|fabric|exchange) " 0 0
+                    -- $<TARGET_FILE:spawner_rank_probe>)
+        arts_test_properties(mesh_exit_${_step}_3n PROPERTIES
+            LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg3};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:exit:${_step}"
+            ARTS_RANK_STATUSES "1;75")
+    endforeach()
     # A rank that exits once it listens leaves its port to nobody: no process
     # of the run keeps the port open after it, so a higher peer's connection
     # to it is refused, or ends with the rank, and no survivor gets past its
@@ -1193,24 +1199,26 @@ register_pure_unit_test(dep_alias_classify TIMEOUT 30)
 set_tests_properties(dep_alias_classify PROPERTIES PASS_REGULAR_EXPRESSION "PASS dep_alias_classify")
 
 # A rank ended before its node is ready writes its record without marks: rank
-# 1 stalls before its runtime's threads exist and the others wait for it in
-# the address exchange, inside the node's setup, when the spawner is
-# signalled.  Every rank ends with 143.
+# 1 stalls before its runtime's threads exist and the others wait for it, for
+# its thread counts before the node's setup or for its address inside it, when
+# the spawner is signalled.  Every rank ends with 143.
 if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
     arts_counters_recorded(_records)
     if(_records)
         add_arts_test(startup_end_record SOURCE counter_mark)
         arts_test_cfg(_cfg 4n_4w_1p)
         # No RECORDS: a rank that never learned the run's id names none.
-        arts_add_multinode_test(startup_end_record_3n
-            RECORD_CHECK record_marks.cmake 0:marks=0 1:marks=0 2:marks=0
-            COMMAND ${ARTS_SPAWNER_DRIVER} --want 143 --on launch
-                --signal CONT --target spawner --then TERM:spawner:5000
-                -- $<TARGET_FILE:startup_end_record>)
-        arts_test_properties(startup_end_record_3n PROPERTIES
-            LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
-            ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:stall:fabric"
-            ARTS_RANK_STATUSES 143)
+        foreach(_step fabric exchange)
+            arts_add_multinode_test(startup_end_record_${_step}_3n
+                RECORD_CHECK record_marks.cmake 0:marks=0 1:marks=0 2:marks=0
+                COMMAND ${ARTS_SPAWNER_DRIVER} --want 143 --on launch
+                    --signal CONT --target spawner --then TERM:spawner:5000
+                    -- $<TARGET_FILE:startup_end_record>)
+            arts_test_properties(startup_end_record_${_step}_3n PROPERTIES
+                LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:stall:${_step}"
+                ARTS_RANK_STATUSES 143)
+        endforeach()
     endif()
     unset(_records)
 endif()

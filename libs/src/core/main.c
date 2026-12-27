@@ -45,12 +45,15 @@
 #include "arts/runtime_state.h"
 #include "arts/system/config.h"
 #include "arts/system/print.h"
+#include "arts/system/rank_threads.h"
 #include "arts/system/shutdown.h"
 #include "arts/system/signals.h"
 #include "arts/system/threads.h"
+#include "arts/system/topology.h"
 #include "arts/transport/socket.h"
 #include "arts/transport/spawner.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <sched.h>
 #include <signal.h>
@@ -117,12 +120,15 @@ int arts_rt(int argc, char **argv) {
   (void)arts_end_grace_s();
   arts_startup_check_run(&config);
   const bool local = strcmp(config.launcher, "local") == 0;
-  if (local) {
-    int cpus = arts_rt_cpu_count();
-    if ((uint64_t)config.table_length * config.thread_count > (uint64_t)cpus) {
-      ARTS_ERROR("launcher=local: %u ranks x %u threads exceed the %d CPUs "
-                 "this process may run on",
-                 config.table_length, config.thread_count, cpus);
+  if (local && config.table_length > 1) {
+    /* How many threads a rank runs is its own configuration's to say; the
+     * least is known here, a worker and a progress thread each. */
+    const int cpus = arts_rt_cpu_count();
+    if (2u * config.table_length > (unsigned int)cpus) {
+      ARTS_ERROR("launcher=local: %u ranks need at least %u CPUs, for a worker "
+                 "and a progress thread each, and this process may run on %d: "
+                 "lower node_count",
+                 config.table_length, 2u * config.table_length, cpus);
     }
   }
   /* Under a launcher of this runtime's own, the process no launcher gave a
@@ -165,7 +171,19 @@ int arts_rt(int argc, char **argv) {
     arts_startup_step(ARTS_MESH_PHASE_FABRIC);
   }
 
+  const unsigned int own_workers = config.worker_thread_count;
+  const unsigned int own_threads = config.thread_count;
+  /* The ranks of a local run divide the CPUs the process that started them may
+   * run on; the placement of any other can use every CPU of its cpuset. */
+  arts_rank_threads_init(&config, local ? (unsigned int)arts_rt_cpu_count()
+                                        : arts_topology_pu_count());
+
   arts_thread_init(&config);
+  assert(arts_node_info.worker_thread_count == own_workers &&
+         arts_node_info.total_thread_count == own_threads &&
+         "a rank runs the threads it told every rank");
+  (void)own_workers;
+  (void)own_threads;
   arts_thread_zero_node_start(argc, argv, main_edt);
   arts_thread_main_loop();
 }

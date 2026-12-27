@@ -100,6 +100,8 @@ set(TEST_PROGRAMS
 set(ARTS_REFERENCE_TREE_PROGRAMS
     stress_edt
     edt_spread_depth
+    rank_threads
+    status_asks_workers
     edt_create_counters
     edt_create_depv_counters
     counter_open_timer
@@ -1978,6 +1980,152 @@ foreach(_v 2n_9w_1p 4n_4w_1p)
         endif()
     endforeach()
 endforeach()
+endif()
+
+# rank_threads: ranks that run different numbers of threads
+# (tests/unit/rank_threads.c).  Each rank sets its own counts, and the process
+# that starts the run reads the configuration's.  CPUs counted from a rank's own
+# threads times the ranks below it would be another's too in `falling`, and past
+# the last in `last_large`, where the configuration's threads times the ranks
+# would not fit either, though the run does.  No cell compiles any of it
+# differently.
+if(ARTS_TEST_REFERENCE_TREE)
+foreach(_case "even;4n_4w_1p;4;4+1,4+1,4+1,4+1"
+              "falling;4n_4w_1p;3;9+1,3+1,1+1"
+              "last_large;1n_20w;3;1+1,1+1,15+1"
+              "progress;4n_4w_1p;3;7+2,4+1,1+2"
+              "scaled;2n_9w_1p;2;4+1,8+1")
+    list(GET _case 0 _name)
+    list(GET _case 1 _cfg)
+    list(GET _case 2 _ranks)
+    list(GET _case 3 _counts)
+    arts_test_cfg(_cfg ${_cfg})
+    arts_add_multinode_test(rank_threads_${_name}_${_ranks}n
+                            COMMAND rank_threads ${_counts})
+    arts_test_properties(rank_threads_${_name}_${_ranks}n PROPERTIES
+        LABELS "multinode"
+        TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=${_ranks}"
+        ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
+        PASS_REGULAR_EXPRESSION "PASS: rank_threads: ${_ranks} ranks"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endforeach()
+# One rank turns its progress threads into workers.
+arts_test_cfg(_cfg 1n_20w)
+arts_add_test(rank_threads_1n COMMAND rank_threads 20+0)
+arts_test_properties(rank_threads_1n PROPERTIES
+    LABELS "single_node"
+    TIMEOUT 30
+    RESOURCE_LOCK "arts_runtime"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg};worker_threads=18;progress_threads=2"
+    ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
+    PASS_REGULAR_EXPRESSION "PASS: rank_threads: 1 ranks, 20 workers"
+    FAIL_REGULAR_EXPRESSION "FAIL:")
+# A rank above the number of ranks ends the run.
+foreach(_v 1n_20w 2n_9w_1p)
+    set(_ranks 2)
+    set(_name rank_threads_above_2n)
+    arts_test_cfg(_cfg ${_v})
+    if(_v STREQUAL "1n_20w")
+        set(_ranks 1)
+        set(_name rank_threads_above_1n)
+        arts_add_test(${_name} STATUS 1 COMMAND rank_threads above)
+        set(_label single_node)
+    else()
+        arts_add_multinode_test(${_name} STATUS 1 COMMAND rank_threads above)
+        set(_label multinode)
+    endif()
+    math(EXPR _above "${_ranks} + 1")
+    arts_test_properties(${_name} PROPERTIES
+        LABELS "${_label}"
+        TIMEOUT 30
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION "arts_get_first_worker: rank ${_above} is above the run's ${_ranks} rank"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endforeach()
+unset(_above)
+unset(_ranks)
+# Threads that do not fit the CPUs.  Where only the ranks' sum says so, each rank
+# ends with 1 and the error that says what to lower, whether it would fit alone
+# or not, and none reports another's end instead.
+arts_test_cfg(_cfg 2n_9w_1p)
+foreach(_how alike sum)
+    arts_add_multinode_test(rank_threads_refused_${_how}_2n
+        COMMAND ${ARTS_SPAWNER_DRIVER} --want 1 --bound-ms 16000
+                --bound-from launch
+                --lines "\\[ERROR\\] launcher=local: .* the run's 2 ranks, [0-9]+ together, exceed the [0-9]+ CPUs .*: lower worker_threads, progress_threads or node_count" 2 2
+                --lines "spawner: rank [01] \\(pid [0-9]+\\) ended with status 1$" 2 2
+                --lines "ARTS_MESH_FAILED" 0 0
+                -- $<TARGET_FILE:rank_threads> refused_${_how})
+    arts_test_properties(rank_threads_refused_${_how}_2n PROPERTIES
+        LABELS "multinode"
+        TIMEOUT 30
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_STARTUP_TIMEOUT_S=20"
+        ARTS_RANK_STATUSES 1
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endforeach()
+unset(_how)
+# A rank whose own threads are too many ends with 1 and its error before it
+# tells anyone, and the other rank with the line that names it.
+arts_add_multinode_test(rank_threads_refused_own_2n
+    COMMAND ${ARTS_SPAWNER_DRIVER} --want 75 --bound-ms 16000
+            --bound-from launch
+            --lines "\\[1:0\\] \\[ERROR\\] Rank 1: PU range .0\\.\\.[0-9]+\\) exceeds available PUs \\([0-9]+\\): lower worker_threads or progress_threads" 1 1
+            --lines "\\[ERROR\\]" 1 1
+            --lines "ARTS_MESH_FAILED rank=0 host=[^ ]+ phase=hangup missing=1 " 1 1
+            -- $<TARGET_FILE:rank_threads> refused_own)
+arts_test_properties(rank_threads_refused_own_2n PROPERTIES
+    LABELS "multinode"
+    TIMEOUT 30
+    RESOURCE_LOCK "arts_runtime"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_STARTUP_TIMEOUT_S=20"
+    ARTS_RANK_STATUSES "1;75"
+    FAIL_REGULAR_EXPRESSION "FAIL:")
+arts_test_cfg(_cfg 1n_20w)
+arts_add_test(rank_threads_refused_1n STATUS 1 COMMAND rank_threads above)
+arts_test_properties(rank_threads_refused_1n PROPERTIES
+    LABELS "single_node"
+    TIMEOUT 30
+    RESOURCE_LOCK "arts_runtime"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg};worker_threads=4000"
+    PASS_REGULAR_EXPRESSION "Rank 0: PU range .0\\.\\.4000\\) exceeds available PUs \\([0-9]+\\): lower worker_threads or progress_threads"
+    FAIL_REGULAR_EXPRESSION "FAIL:;arts_get_first_worker")
+
+# status_asks_workers: the program's exit status asks for the run's workers
+# (tests/ocr/status_asks_workers.c), when a rank's end begins and again as the
+# process ends, after the teardown where a tree has one; and where rank 1 ends
+# before the ranks have told each other their counts, so that the others end
+# with 75 and their lines, as without it.
+register_single_node_test(status_asks_workers TIMEOUT 30)
+set_tests_properties(status_asks_workers PROPERTIES
+    PASS_REGULAR_EXPRESSION "STATUS_ASKS: 20 workers.*STATUS_ASKS: 20 workers"
+    FAIL_REGULAR_EXPRESSION "FAIL STATUS_ASKS;STATUS_ASKS: 0")
+register_multinode_test(status_asks_workers TIMEOUT 60 VARIANTS 2n_9w_1p)
+arts_test_properties(status_asks_workers_2n_9w_1p PROPERTIES
+    PASS_REGULAR_EXPRESSION "STATUS_ASKS: 18 workers.*STATUS_ASKS: 18 workers"
+    FAIL_REGULAR_EXPRESSION "FAIL STATUS_ASKS;STATUS_ASKS: 0")
+if(ARTS_DEBUG_INJECTION)
+    arts_test_cfg(_cfg 4n_4w_1p)
+    foreach(_step connect fabric)
+        arts_add_multinode_test(status_asks_workers_exit_${_step}_3n
+            COMMAND ${ARTS_SPAWNER_DRIVER} --want 75
+                    --lines "ARTS_MESH_FAILED rank=[02] .* phase=(connect|hangup) missing=[0-9,]+ " 2 2
+                    --lines "STATUS_ASKS: 0 workers" 3 99
+                    --lines "STATUS_ASKS: [1-9]" 0 0
+                    -- $<TARGET_FILE:status_asks_workers>)
+        arts_test_properties(status_asks_workers_exit_${_step}_3n PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 90
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=3;ARTS_STARTUP_TIMEOUT_S=10;ARTS_MESH_FAULT=1:exit:${_step}"
+            ARTS_RANK_STATUSES "1;75"
+            FAIL_REGULAR_EXPRESSION "FAIL STATUS_ASKS")
+    endforeach()
+    unset(_step)
+endif()
 endif()
 
 # The counters of an EDT's creation on a fixed creation tree of 22 EDTs, all
