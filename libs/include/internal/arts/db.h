@@ -150,15 +150,18 @@ struct arts_dep_acq_s {
    * resolver through the handler's publication of the waiter, the release
    * through acquire_remaining's zero edge and the hand-off to the run. */
   arts_shared_ptr_t pin;
-  /* The storage kind: written before the handler, or by the alias fill; the
-   * release routes on it. */
-  arts_db_types_t subtype;
+  /* The storage kind, an arts_db_types_t (arts_dep_subtype): written before
+   * the handler, or by the alias fill; the release routes on it. */
+  uint8_t subtype;
   /* An alias on another slot's acquisition (arts_dep_sort_and_classify),
    * decided before anything fires. */
   bool alias;
   /* Written by Debug builds only: the slot's one resolver exchanges it to 1,
    * and a second resolution aborts.  Relaxed: only its own value. */
   _Atomic(uint8_t) resolved;
+  /* The acquisition's aliases, a list from its owner's record: the next one's
+   * slot plus one, 0 for none.  Decided with `alias`, and ordered as it is. */
+  uint32_t next_alias;
   /* The start of the block the slot's word names (arts_db_start), or the word
    * itself for a slot the phase does not acquire: written once, by
    * arts_dep_sort_and_classify, before anything fires; every frame reads it
@@ -211,7 +214,7 @@ static inline void arts_dep_census_record(struct arts_dep_acq_s *rec,
 /* The storage kind slot `slot` of `edt` resolved to. */
 static inline arts_db_types_t arts_dep_subtype(const struct arts_edt_s *edt,
                                                uint32_t slot) {
-  return edt->dep_acq[slot].subtype;
+  return (arts_db_types_t)edt->dep_acq[slot].subtype;
 }
 
 /* Every resolution's first act, before the record, the pin, the alias bit or
@@ -265,10 +268,10 @@ static inline void arts_db_census_local_hit(struct arts_edt_s *edt,
   arts_dep_census_record(&edt->dep_acq[slot], ARTS_DB_SERVE_LOCAL);
 }
 
-/* Begin one EDT's acquire phase: allocate its acquire record and visit order
- * and classify its dependence vector (arts_dep_sort_and_classify), once.  A
- * no-op for an EDT whose phase has begun or that has no dependence. */
-void arts_db_acquire_prepare(struct arts_edt_s *edt);
+/* Begin one EDT's acquire phase, once an EDT: allocate its acquire record,
+ * classify its dependence vector and order its walk
+ * (arts_dep_sort_and_classify).  Returns the number of slots that acquire. */
+uint32_t arts_db_acquire_prepare(struct arts_edt_s *edt);
 
 void arts_db_acquire_all(struct arts_edt_s *edt);
 
@@ -278,23 +281,37 @@ void arts_db_acquire_all(struct arts_edt_s *edt);
  * slot. */
 bool arts_dep_is_serialized(const arts_edt_dep_t *depv, uint32_t i);
 
-/* Order one EDT's dependence vector and classify it, once, before any of it
- * fires.  `acq[].start` receives every slot's start: the start of the block
- * its word names for a slot the phase acquires, the word itself for any
- * other.  `sorted` receives the visit order: by start (same-block deps
- * adjacent, whichever of the block's words they name, so a serialized walk
- * takes blocks in one global order), strongest mode first within a block, ties
- * keeping slot order.  `acq[].alias` receives the classification: the first
- * slot of each block's group owns that block's single acquisition, every
- * later slot naming it is an alias on that acquisition.  Slots that acquire
- * nothing — NULL GUID, DB_MODE_SCALAR, a slot already carrying a pointer — are
- * neither, and their alias bit is left untouched.
+/* The entries arts_dep_sort_and_classify needs in `order` for this vector: 0 on
+ * an arm that serializes nothing, unless many slots are in a read or write
+ * mode. */
+size_t arts_dep_order_room(const arts_edt_dep_t *depv, uint32_t depc);
+
+/* Ends a walk's order: no slot has this index. */
+#define ARTS_DEP_WALK_END UINT32_MAX
+
+/* Classify one EDT's dependence vector and order its walk, once, before any
+ * of it fires.  `acq`, depc records, and `order`, of `room` entries, the
+ * vector's arts_dep_order_room, are zero-filled.  Returns the number of slots
+ * that acquire.
  *
- * A pure function of depv, with no runtime state behind it: the classification
- * every later frame reads is decided here and nowhere else. */
-void arts_dep_sort_and_classify(const arts_edt_dep_t *depv,
-                                struct arts_dep_acq_s *acq, uint32_t depc,
-                                uint32_t *sorted);
+ * `acq[].start` receives every slot's start: the start of the block its word
+ * names for a slot that acquires, the word itself for any other.
+ *
+ * The slots in a read or write mode that name one block, whichever of its
+ * words each names, share one acquisition.  Its owner is the slot of the
+ * strongest mode, the lowest slot among equals; every other is its alias:
+ * `acq[].alias` is set, and the owner's `next_alias` leads through all of
+ * them.  No other slot is owner or alias.
+ *
+ * With any room, `order` receives the walk: the owners whose acquisitions the
+ * arm serializes, by ascending start, which is one order for every EDT of the
+ * run, then ARTS_DEP_WALK_END.
+ *
+ * A pure function of depv, with no runtime state behind it: what every later
+ * frame reads is decided here and nowhere else. */
+uint32_t arts_dep_sort_and_classify(const arts_edt_dep_t *depv,
+                                    struct arts_dep_acq_s *acq, uint32_t depc,
+                                    uint32_t *order, size_t room);
 
 /* Advance one EDT's serialized-acquire cursor past `slot`, which the cursor
  * must be at: a serialized slot is fired only at the cursor, the cursor moves

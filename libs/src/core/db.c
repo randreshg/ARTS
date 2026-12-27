@@ -1414,25 +1414,6 @@ static void acquire_one_dep(struct arts_edt_s *edt, arts_edt_dep_t *depv,
   arts_db_acquire_resolved(edt, i);
 }
 
-/* How much of a block a dep asks for: a write acquisition subsumes a read one,
- * and a slot that acquires nothing asks for neither. */
-static unsigned int dep_mode_strength(arts_db_access_mode_t mode) {
-  if (mode == DB_MODE_RW) {
-    return 2u;
-  }
-  return mode == DB_MODE_RO ? 1u : 0u;
-}
-
-/* True when dep `a` must be visited AFTER dep `b`. */
-static bool dep_order_after(const arts_edt_dep_t *depv,
-                            const struct arts_dep_acq_s *acq, uint32_t a,
-                            uint32_t b) {
-  if (acq[a].start != acq[b].start) {
-    return acq[a].start > acq[b].start;
-  }
-  return dep_mode_strength(depv[a].mode) < dep_mode_strength(depv[b].mode);
-}
-
 /* A dep the acquire phase resolves: a slot whose mode says its word is a
  * block's name (not DB_MODE_SCALAR's, a value),
  * naming a word other than NULL_GUID and carrying no pointer yet.  The mode
@@ -1445,70 +1426,206 @@ static bool dep_needs_acquire(const arts_edt_dep_t *depv, uint32_t i) {
          depv[i].ptr == NULL;
 }
 
-/* Visit order AND owner/alias classification for one EDT's whole dependence
- * vector — computed once, consumed by every later frame.
- *
- * Start: every slot's start is recorded first (arts_db_start of its word for a
- * slot the phase acquires, the word itself for any other), so no later frame
- * divides again.
- *
- * Order: by start, so deps on one block are adjacent whichever of its words
- * they name, and a serialized walk takes blocks in one global order; within a
- * block, STRONGEST MODE FIRST; ties keep slot order (insertion sort with a
- * strict comparison is stable).
- *
- * Classification: an EDT acquires each distinct block ONCE.  The first slot of
- * a block's group OWNS that acquisition and is the only slot that asks an arm
- * for the block; every later slot naming it is an ALIAS, which shares the
- * owner's payload pointer, requests nothing and skips the arm's release,
- * holding only its own buffer ref and descriptor pin.  Being first in the
- * order, the owner carries the strongest mode any slot asks for: a write
- * released as a read is not exclusive and, on an arm whose release is what
- * carries the bytes home, is dropped outright.  Two copies of one block inside
- * one EDT would also be written back over each other, and the copy the EDT
- * never wrote through can be the one that lands last.
- *
- * Only the slots that share a block's coherence acquisition are classified —
- * DB_MODE_RO and DB_MODE_RW.  A NULL GUID, a value slot (DB_MODE_SCALAR), a
- * slot already carrying a pointer and a device-side internal mode
- * (DB_MODE_LC_SYNC / MEMSET and the like, which the coherence protocol does
- * not acquire and which resolve on their own per-mode terms) are neither
- * owner nor alias and are left exactly as they are.
- *
- * A pure function of depv, which is fixed once the EDT is ready — so the answer
- * is the same for every frame that consumes it and nothing re-derives it. */
-void arts_dep_sort_and_classify(const arts_edt_dep_t *depv,
-                                struct arts_dep_acq_s *acq, uint32_t depc,
-                                uint32_t *sorted) {
-  for (uint32_t k = 0; k < depc; k++) {
-    sorted[k] = k;
-    acq[k].start =
-        dep_needs_acquire(depv, k) ? arts_db_start(depv[k].guid) : depv[k].guid;
-  }
-  for (uint32_t k = 1; k < depc; k++) {
-    uint32_t val = sorted[k];
-    int j = (int)k - 1;
-    while (j >= 0 && dep_order_after(depv, acq, sorted[j], val)) {
-      sorted[j + 1] = sorted[j];
-      j--;
+/* A dep that shares its block's one coherence acquisition with every other such
+ * dep on the block.  One in a device-side internal mode (DB_MODE_LC_SYNC /
+ * MEMSET and the like) does not: the coherence protocol does not acquire it,
+ * and it resolves on its own per-mode terms. */
+static bool dep_shares(const arts_edt_dep_t *depv, uint32_t i) {
+  return dep_needs_acquire(depv, i) &&
+         (depv[i].mode == DB_MODE_RO || depv[i].mode == DB_MODE_RW);
+}
+
+/* Up to this many deps that share, comparing each with the others is cheaper
+ * than a table to find those on one block. */
+#define DEP_FEW 16u
+
+/* Up to this many places, inserting each slot of a walk at its own is cheaper
+ * than a heap. */
+#define DEP_INSERTED 64u
+
+size_t arts_dep_order_room(const arts_edt_dep_t *depv, uint32_t depc) {
+  uint32_t shares = depc;
+  if (depc > DEP_FEW) {
+    shares = 0u;
+    for (uint32_t i = 0; i < depc; i++) {
+      shares += dep_shares(depv, i) ? 1u : 0u;
     }
-    sorted[j + 1] = val;
+    if (shares > DEP_FEW) {
+      /* A table, a power of two of entries that at most half fill, and then,
+       * in its place, the shorter walk. */
+      return (size_t)1 << (64 - __builtin_clzll(2u * (uint64_t)shares - 1u));
+    }
   }
-  /* A flag, not a NULL_GUID seed: a word 1..63 in a read or write slot has
-   * the start NULL_GUID, and it must own its group so that its acquire ends
-   * the run, never sit as an alias of an owner that does not exist. */
-  bool grouped = false;
-  arts_guid_t group = NULL_GUID;
-  for (uint32_t k = 0; k < depc; k++) {
-    uint32_t i = sorted[k];
-    if (!dep_needs_acquire(depv, i) ||
-        (depv[i].mode != DB_MODE_RO && depv[i].mode != DB_MODE_RW)) {
+  /* An arm that serializes no write serializes nothing. */
+  return arts_db_acquire_is_serialized(DB_MODE_RW) ? (size_t)shares + 1u : 0u;
+}
+
+/* The first entry a start looks at.  A search goes on to the first empty entry
+ * or its own, so its length is bounded by the blocks met before it and, with
+ * at most half the entries full, expected to be a few, given that the starts
+ * spread evenly.  The runtime makes the names, and a program's many blocks of
+ * one size are starts at one stride: one multiply crowds them into a few
+ * entries at some strides, and the second one breaks that up. */
+static inline size_t dep_table_first(arts_guid_t start, unsigned int bits) {
+  uint64_t x = (uint64_t)start;
+  x = (x ^ (x >> 32)) * 0xff51afd7ed558ccdull;
+  x = (x ^ (x >> 33)) * 0xc4ceb9fe1a85ec53ull;
+  return (size_t)(x >> (64u - bits));
+}
+
+/* Slot i joins the group of the block `owner` owns so far; returns the group's
+ * owner: the stronger mode, since a write acquisition subsumes a read one, and
+ * the lower slot among equals, which `owner` is.  An owner that gives way
+ * keeps its list, behind it on the new owner's. */
+static inline uint32_t dep_join(const arts_edt_dep_t *depv,
+                                struct arts_dep_acq_s *acq, uint32_t owner,
+                                uint32_t i) {
+  if (depv[i].mode == DB_MODE_RW && depv[owner].mode == DB_MODE_RO) {
+    acq[owner].alias = true;
+    acq[i].next_alias = owner + 1u;
+    return i;
+  }
+  acq[i].alias = true;
+  acq[i].next_alias = acq[owner].next_alias;
+  acq[owner].next_alias = i + 1u;
+  return owner;
+}
+
+/* Moves the slot at `at` down to its place in the heap of the n slots of
+ * `order`, whose top is the greatest start. */
+static void dep_heap_down(uint32_t *order, uint32_t at, uint32_t n,
+                          const struct arts_dep_acq_s *acq) {
+  const uint32_t slot = order[at];
+  while (at < n / 2u) {
+    uint32_t child = 2u * at + 1u;
+    if (child + 1u < n &&
+        acq[order[child]].start < acq[order[child + 1u]].start) {
+      child++;
+    }
+    if (acq[order[child]].start < acq[slot].start) {
+      break;
+    }
+    order[at] = order[child];
+    at = child;
+  }
+  order[at] = slot;
+}
+
+/* Adds slot i to a walk of n slots, which stays in order up to DEP_INSERTED of
+ * them. */
+static inline void dep_walk_add(uint32_t *order, uint32_t n, uint32_t i,
+                                const struct arts_dep_acq_s *acq) {
+  if (n < DEP_INSERTED) {
+    for (; n > 0u && acq[order[n - 1u]].start > acq[i].start; n--) {
+      order[n] = order[n - 1u];
+    }
+  }
+  order[n] = i;
+}
+
+/* Orders a walk of n slots, more than DEP_INSERTED. */
+static void dep_walk_sort(uint32_t *order, uint32_t n,
+                          const struct arts_dep_acq_s *acq) {
+  uint32_t k = DEP_INSERTED;
+  while (k < n && acq[order[k - 1u]].start < acq[order[k]].start) {
+    k++;
+  }
+  if (k == n) {
+    return;
+  }
+  for (k = n / 2u; k-- > 0u;) {
+    dep_heap_down(order, k, n, acq);
+  }
+  for (k = n - 1u; k > 0u; k--) {
+    const uint32_t greatest = order[0];
+    order[0] = order[k];
+    order[k] = greatest;
+    dep_heap_down(order, 0u, k, acq);
+  }
+}
+
+/* An EDT acquires each distinct block ONCE.  The owner is the only slot of a
+ * block that asks an arm for it; an alias shares the owner's payload pointer,
+ * requests nothing and skips the arm's release, holding only its own buffer
+ * ref and descriptor pin.  The owner carries the strongest mode any slot asks
+ * for: a write released as a read is not exclusive and, on an arm whose
+ * release is what carries the bytes home, is dropped outright.  Two copies of
+ * one block inside one EDT would also be written back over each other, and the
+ * copy the EDT never wrote through can be the one that lands last.
+ *
+ * A word 1..63 in a read or write slot has the start NULL_GUID, and it owns
+ * its group like any other: its acquire ends the run, where an alias of an
+ * owner that does not exist would wait for ever. */
+uint32_t arts_dep_sort_and_classify(const arts_edt_dep_t *depv,
+                                    struct arts_dep_acq_s *acq, uint32_t depc,
+                                    uint32_t *order, size_t room) {
+  /* The owners met so far: the first `met` places of two lists while they are
+   * few, else a table in `order` of their slots plus one, 0 where empty. */
+  const unsigned int bits =
+      room > DEP_FEW + 1u ? (unsigned int)__builtin_ctzll(room) : 0u;
+  arts_guid_t starts[DEP_FEW];
+  uint32_t owners[DEP_FEW];
+  uint32_t met = 0u;
+  arts_guid_t greatest = NULL_GUID; /* no start in the lists is above it */
+  uint32_t acquired = 0u;
+  for (uint32_t i = 0; i < depc; i++) {
+    if (!dep_needs_acquire(depv, i)) {
+      acq[i].start = depv[i].guid;
       continue;
     }
-    acq[i].alias = grouped && acq[i].start == group;
-    group = acq[i].start;
-    grouped = true;
+    acquired++;
+    const arts_guid_t start = arts_db_start(depv[i].guid);
+    acq[i].start = start;
+    if (!dep_shares(depv, i)) {
+      continue;
+    }
+    if (bits == 0u) {
+      assert(met < DEP_FEW);
+      starts[met] = start; /* ends the search */
+      uint32_t k = met;
+      if (start > greatest) {
+        greatest = start;
+      } else {
+        for (k = 0u; starts[k] != start; k++) {
+        }
+      }
+      if (k == met) {
+        owners[met++] = i;
+      } else {
+        owners[k] = dep_join(depv, acq, owners[k], i);
+      }
+      continue;
+    }
+    size_t k = dep_table_first(start, bits);
+    while (order[k] != 0u && acq[order[k] - 1u].start != start) {
+      k = (k + 1u) & (room - 1u);
+    }
+    order[k] =
+        1u + (order[k] == 0u ? i : dep_join(depv, acq, order[k] - 1u, i));
   }
+  if (room == 0u) {
+    return acquired;
+  }
+  uint32_t n = 0u;
+  if (bits == 0u) {
+    for (uint32_t k = 0; k < met; k++) {
+      if (arts_dep_is_serialized(depv, owners[k])) {
+        dep_walk_add(order, n++, owners[k], acq);
+      }
+    }
+  } else {
+    for (uint32_t i = 0; i < depc; i++) {
+      if (!acq[i].alias && dep_shares(depv, i) &&
+          arts_dep_is_serialized(depv, i)) {
+        dep_walk_add(order, n++, i, acq);
+      }
+    }
+    if (n > DEP_INSERTED) {
+      dep_walk_sort(order, n, acq);
+    }
+  }
+  order[n] = ARTS_DEP_WALK_END;
+  return acquired;
 }
 
 /* Ownership-serialized (RW cursor) dep? */
@@ -1730,9 +1847,10 @@ void arts_db_resume_list_free(void) {
  * AND RO are both serialized so an EDT can have very many serialized deps. */
 static void rw_fire_from_cursor(struct arts_edt_s *edt) {
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
-  const struct arts_dep_acq_s *acq = edt->dep_acq;
-  uint32_t depc = edt->depc;
-  const uint32_t *sorted = edt->rw_sorted; /* sorted ONCE in acquire_all */
+  const uint32_t *walk = edt->rw_sorted; /* decided ONCE in acquire_all */
+  if (walk == NULL) {
+    return;
+  }
   /* A walk can run beneath another's acquire_one_dep, on another EDT that
    * frame made ready, and sets the signal for its own deps: both words come
    * back as the enclosing walk left them, so that walk reads the outcome of
@@ -1740,21 +1858,14 @@ static void rw_fire_from_cursor(struct arts_edt_s *edt) {
   struct arts_edt_s *prev_acquiring = tl_acquiring;
   bool prev_inline_advanced = tl_inline_advanced;
   tl_acquiring = edt;
-  while (edt->rw_cursor < depc) {
-    uint32_t i = sorted[edt->rw_cursor];
-    /* An alias is not on this walk.  It holds no acquisition of its own, so it
-     * can neither wait on another EDT's release nor be waited on, and there is
-     * nothing about it to order: the owner's resolve hands it the block's
-     * payload (arts_db_fill_aliases).  Issuing an acquisition here instead
-     * would, under a protocol that lets one holder at a time write, queue the
-     * request behind the EDT's own unreleased hold and self-deadlock.  Nor is
-     * a slot off the walk, whose own wake may be resolving it right now: it is
-     * passed before anything about its resolution is asked. */
-    if (acq[i].alias || !arts_dep_is_serialized(depv, i) ||
-        !dep_needs_acquire(depv, i)) {
-      edt->rw_cursor++;
-      continue;
-    }
+  /* An alias is not on the walk.  It holds no acquisition of its own, so it can
+   * neither wait on another EDT's release nor be waited on, and there is
+   * nothing about it to order: the owner's resolve hands it the block's
+   * payload (arts_db_fill_aliases).  Issuing an acquisition for it instead
+   * would, under a protocol that lets one holder at a time write, queue the
+   * request behind the EDT's own unreleased hold and self-deadlock. */
+  uint32_t i;
+  while ((i = walk[edt->rw_cursor]) != ARTS_DEP_WALK_END) {
     tl_inline_advanced = false;
     /* A dependence fires only for an EDT that still owes an account: once
      * every account is in, the EDT is scheduled and its acquire state belongs
@@ -1789,11 +1900,8 @@ static void rw_fire_from_cursor(struct arts_edt_s *edt) {
  * The frame this runs in grows by nothing: the two outcomes are a thread-local
  * flag and an append to the worklist, neither of which fires a dependence. */
 bool arts_db_rw_secure(struct arts_edt_s *edt, unsigned int slot) {
-  const uint32_t *sorted = edt->rw_sorted; /* sorted ONCE in acquire_all */
   /* A wake follows an acquisition the walk issued, at the cursor. */
-  assert(sorted != NULL);
-  assert(edt->rw_cursor < edt->depc && sorted[edt->rw_cursor] == slot);
-  (void)sorted;
+  assert(edt->rw_sorted != NULL && edt->rw_sorted[edt->rw_cursor] == slot);
   (void)slot;
   edt->rw_cursor++;
   /* If this resume is for THIS thread's in-flight EDT (a same-rank grant
@@ -1891,36 +1999,32 @@ static void fill_one_alias(struct arts_edt_s *edt, uint32_t slot, void *payload,
  * whatever its storage kind (acquire_one_dep), so a payload never reaches an
  * alias without the descriptor it belongs to.
  *
- * One pass over depv in this frame, no recursion and no dispatch: an alias
- * needs nothing from the network, and the slots it fills were classified
- * before anything fired, so the walk is decided, not searched.
+ * One pass over the owner's list in this frame, no recursion and no dispatch:
+ * an alias needs nothing from the network, and the list was decided before
+ * anything fired.  An owner with no alias has an empty one, as has a slot of a
+ * device-side internal mode, which shares no acquisition and resolves on its
+ * own terms.
  *
  * The accounts are issued at the end.  An account may schedule the EDT, and
  * the loop must not read it after that; deferring them is safe because the
  * caller still owes the owner's own account, so the count cannot reach zero
  * while this loop runs. */
 void arts_db_fill_aliases(struct arts_edt_s *edt, unsigned int owner_slot) {
-  arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
   struct arts_dep_acq_s *acq = edt->dep_acq;
-  /* Only a classified owner has aliases: a slot of another mode on the same
-   * block (a device-side internal mode) resolves on its own terms, and the
-   * group's aliases are its owner's to fill. */
-  if (depv[owner_slot].mode != DB_MODE_RO &&
-      depv[owner_slot].mode != DB_MODE_RW) {
+  uint32_t next = acq[owner_slot].next_alias;
+  if (next == 0u) {
     return;
   }
-  arts_guid_t start = acq[owner_slot].start;
   void *payload = acq[owner_slot].ptr;
-  arts_db_types_t subtype = acq[owner_slot].subtype;
+  arts_db_types_t subtype = arts_dep_subtype(edt, owner_slot);
   arts_shared_ptr_t pin_src = acq[owner_slot].pin;
   assert(pin_src != NULL);
   /* A slot this loop resolves is a slot nobody has accounted, so the EDT
    * cannot have run yet and the owner's payload is alive under its own ref. */
   uint32_t owed = 0;
-  for (uint32_t k = 0; k < edt->depc; k++) {
-    if (!acq[k].alias || acq[k].start != start) {
-      continue;
-    }
+  for (; next != 0u; next = acq[next - 1u].next_alias) {
+    const uint32_t k = next - 1u;
+    assert(acq[k].alias && acq[k].start == acq[owner_slot].start);
     fill_one_alias(edt, k, payload, subtype, pin_src);
 #if ARTS_DB_CENSUS
     acq[k].census = acq[owner_slot].census;
@@ -1950,8 +2054,7 @@ void arts_db_acquire_resolved(struct arts_edt_s *edt, unsigned int slot) {
     /* A serialized slot is fired only by the walk, which runs on this thread
      * and is parked at it; nothing but this flag continues the walk. */
     assert(edt == tl_acquiring);
-    assert(edt->rw_cursor < edt->depc &&
-           edt->rw_sorted[edt->rw_cursor] == slot);
+    assert(edt->rw_sorted != NULL && edt->rw_sorted[edt->rw_cursor] == slot);
     edt->rw_cursor++; /* advance only; the loop fires the next dep */
     tl_inline_advanced = true;
   }
@@ -1965,27 +2068,31 @@ void arts_db_acquire_resolved(struct arts_edt_s *edt, unsigned int slot) {
   arts_idle_cause_leave(cause);
 }
 
-/* Order the deps and classify owner vs alias ONCE for the whole acquire
- * phase, BEFORE anything fires: both are pure functions of depv (fixed once
- * the EDT is ready), so rw_fire_from_cursor / arts_db_rw_secure /
+/* Classify owner vs alias and order the walk ONCE for the whole acquire phase,
+ * BEFORE anything fires: both are pure functions of depv (fixed once the EDT
+ * is ready), so rw_fire_from_cursor / arts_db_rw_secure /
  * arts_db_acquire_resolved / arts_db_fill_aliases all consume the one answer
- * and none re-derives it.  That is one O(depc²) pass per EDT, and it gives
- * every frame that meets a slot the same verdict about which slot owns its
- * block.  The visit order shares the record's allocation, which is freed with
- * the EDT (arts_edt_free). */
-void arts_db_acquire_prepare(struct arts_edt_s *edt) {
-  uint32_t depc = edt->depc;
-  if (depc == 0 || edt->dep_acq != NULL) {
-    return;
+ * and none re-derives it.  It gives every frame that meets a slot the same
+ * verdict about which slot owns its block.  The walk shares the record's
+ * allocation, which is freed with the EDT (arts_edt_free). */
+uint32_t arts_db_acquire_prepare(struct arts_edt_s *edt) {
+  const uint32_t depc = edt->depc;
+  if (depc == 0u) {
+    return 0u;
   }
+  assert(edt->dep_acq == NULL && "an EDT's acquire phase begins once");
+  const arts_edt_dep_t *depv = (const arts_edt_dep_t *)arts_get_depv(edt);
+  const size_t room = arts_dep_order_room(depv, depc);
   struct arts_dep_acq_s *acq = (struct arts_dep_acq_s *)arts_calloc(
-      depc, sizeof(struct arts_dep_acq_s) + sizeof(uint32_t));
+      1, depc * sizeof(struct arts_dep_acq_s) + room * sizeof(uint32_t));
+  uint32_t *order = (uint32_t *)(acq + depc);
   edt->dep_acq = acq;
-  edt->rw_sorted = (uint32_t *)(acq + depc);
+  edt->rw_sorted = room != 0u ? order : NULL;
   TIME_EDT_SORT_START();
-  arts_dep_sort_and_classify((const arts_edt_dep_t *)arts_get_depv(edt), acq,
-                             depc, edt->rw_sorted);
+  const uint32_t acquired =
+      arts_dep_sort_and_classify(depv, acq, depc, order, room);
   TIME_EDT_SORT_STOP();
+  return acquired;
 }
 
 /* Driver: fire all non-serialized deps (Pass 1), then fire the serialized ones
@@ -1997,16 +2104,8 @@ void arts_db_acquire_prepare(struct arts_edt_s *edt) {
 void arts_db_acquire_all(struct arts_edt_s *edt) {
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
   uint32_t depc = edt->depc;
-  arts_db_acquire_prepare(edt);
-  const uint32_t *sorted = edt->rw_sorted;
+  uint32_t n = arts_db_acquire_prepare(edt);
   const struct arts_dep_acq_s *acq = edt->dep_acq;
-
-  uint32_t n = 0;
-  for (uint32_t k = 0; k < depc; k++) {
-    if (dep_needs_acquire(depv, sorted[k])) {
-      n++;
-    }
-  }
   if (n == 0u) {
     arts_schedule_ready_edt(edt);
     arts_db_drain_resume_list();
@@ -2017,11 +2116,12 @@ void arts_db_acquire_all(struct arts_edt_s *edt) {
   atomic_store_explicit(&edt->acquire_remaining, 1u + n, memory_order_relaxed);
 
   /* Pass 1: every non-serialized real DB dep that OWNS its block's single
-   * acquisition, order-independent (the handler self-accounts via
-   * arts_db_acquire_resolved on a local hit; remote parks).  An alias asks for
-   * nothing — the owner's resolve fills it (arts_db_fill_aliases). */
-  for (uint32_t k = 0; k < depc; k++) {
-    uint32_t i = sorted[k];
+   * acquisition, order-independent: each is issued whatever became of the ones
+   * before it, so none is held back while another waits (the handler
+   * self-accounts via arts_db_acquire_resolved on a local hit; remote parks).
+   * An alias asks for nothing — the owner's resolve fills it
+   * (arts_db_fill_aliases). */
+  for (uint32_t i = 0; i < depc; i++) {
     if (acq[i].alias || !dep_needs_acquire(depv, i) ||
         arts_dep_is_serialized(depv, i)) {
       continue;
@@ -2109,7 +2209,7 @@ static struct arts_dep_release_s dep_release_of(const struct arts_edt_s *edt,
   return (struct arts_dep_release_s){.guid = edt->dep_acq[i].start,
                                      .ptr = edt->dep_acq[i].ptr,
                                      .mode = depv[i].mode,
-                                     .subtype = edt->dep_acq[i].subtype,
+                                     .subtype = arts_dep_subtype(edt, i),
                                      .alias = edt->dep_acq[i].alias};
 }
 
@@ -2520,11 +2620,9 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
   depv[owner].guid = NULL_GUID;
   depv[owner].ptr = NULL;
   depv[owner].mode = DB_MODE_NULL;
-  for (uint32_t i = 0; i < depc; i++) {
-    if (i == owner || edt->dep_acq[i].start != start ||
-        depv[i].mode == DB_MODE_NULL || !edt->dep_acq[i].alias) {
-      continue; /* cleared already, or no alias (an alias is RO or RW) */
-    }
+  for (uint32_t next = edt->dep_acq[owner].next_alias; next != 0u;
+       next = edt->dep_acq[next - 1u].next_alias) {
+    const uint32_t i = next - 1u;
     /* buffer ref + descriptor pin only */
     arts_shared_ptr_t pin = db_dep_release(edt, depv, i, gpu, false);
     arts_shared_release(&pin);
@@ -2688,7 +2786,6 @@ void arts_db_downgrade_release(arts_guid_t guid) {
 
   struct arts_edt_s *edt = h.edt;
   arts_edt_dep_t *depv = h.depv;
-  uint32_t depc = edt->depc;
   uint32_t owner = h.owner;
   if (depv[owner].mode != DB_MODE_RW) {
     return;
@@ -2704,10 +2801,10 @@ void arts_db_downgrade_release(arts_guid_t guid) {
       arts_db_release_rw(&db->cache, edt->dep_acq[owner].ptr);
     }
   }
-  for (uint32_t i = 0; i < depc; i++) {
-    if (edt->dep_acq[i].start == h.start && depv[i].mode == DB_MODE_RW) {
-      depv[i].mode = DB_MODE_RO;
-    }
+  depv[owner].mode = DB_MODE_RO;
+  for (uint32_t next = edt->dep_acq[owner].next_alias; next != 0u;
+       next = edt->dep_acq[next - 1u].next_alias) {
+    depv[next - 1u].mode = DB_MODE_RO;
   }
 }
 

@@ -59,7 +59,8 @@ extern "C" {
   X(TIME_EDT_SIGNAL)                                                           \
   /* Time: a thread's walk that makes EDTs runnable (the outermost one on the  \
    * thread; a walk beneath it, and a walk it resumes, are inside it), and the \
-   * part of it that orders an EDT's slots */                                  \
+   * part of it that finds the slots of one block and orders the serialized    \
+   * acquisitions */                                                           \
   X(TIME_EDT_READY)                                                            \
   X(TIME_EDT_SORT)                                                             \
   /* Num: EDT lifecycle */                                                     \

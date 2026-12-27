@@ -838,6 +838,20 @@ register_single_node_test(scheduler_acquire_bias TIMEOUT 120)
 set_tests_properties(scheduler_acquire_bias PROPERTIES PASS_REGULAR_EXPRESSION "scheduler_acquire_bias: .* — PASS")
 endif()
 
+# dep_alias_classify: pure_unit — the acquire engine's owner/alias rule and its
+# walk's order are pure functions of a dependence vector, so they are driven on
+# the test's arrays out of the per-config static libarts and compared with the
+# test's own reference; the runtime is never started.  The validity decides
+# which acquisitions are on the walk, so one tree of each answer runs it: VAL's
+# and INV's, EXCL's and FLUSH's.
+if(ARTS_TEST_REFERENCE_TREE OR ARTS_VALIDITY STREQUAL "FLUSH" OR
+   (ARTS_VALIDITY STREQUAL "EXCL" AND ARTS_RETENTION STREQUAL "PURGE" AND
+    NOT ARTS_CXL_TREE_RESIDENCY))
+    add_arts_test(dep_alias_classify)
+    register_pure_unit_test(dep_alias_classify TIMEOUT 30)
+    set_tests_properties(dep_alias_classify PROPERTIES PASS_REGULAR_EXPRESSION "PASS dep_alias_classify")
+endif()
+
 if(ARTS_TEST_REFERENCE_TREE)
 add_arts_test(scheduler_loop_variants)
 register_single_node_test(scheduler_loop_variants TIMEOUT 60)
@@ -1189,14 +1203,6 @@ set_tests_properties(config_scheduler_range PROPERTIES PASS_REGULAR_EXPRESSION
 add_arts_test(config_provider_regpool_parse)
 register_pure_unit_test(config_provider_regpool_parse TIMEOUT 30)
 set_tests_properties(config_provider_regpool_parse PROPERTIES PASS_REGULAR_EXPRESSION "PASS config_provider_regpool_parse")
-
-# dep_alias_classify: pure_unit — the acquire engine's owner/alias rule is a
-# pure function of a dependence vector, so it is driven on stack arrays out of
-# the per-config static libarts; the runtime is never started and the answers
-# are configuration-independent.
-add_arts_test(dep_alias_classify)
-register_pure_unit_test(dep_alias_classify TIMEOUT 30)
-set_tests_properties(dep_alias_classify PROPERTIES PASS_REGULAR_EXPRESSION "PASS dep_alias_classify")
 
 # A rank ended before its node is ready writes its record without marks: rank
 # 1 stalls before its runtime's threads exist and the others wait for it, for

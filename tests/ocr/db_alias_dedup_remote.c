@@ -65,12 +65,23 @@
 /// read own it instead and the EDT's stores go out through a read release:
 /// nothing is exclusive, and on an arm whose release is what carries the bytes
 /// home they are dropped outright.  The EDTs state it: two write slots,
-/// read-then-write, read-write-read, a mid-body release of a block named in
-/// two write slots (it releases the owner and retires the alias with it, so
-/// the epilogue finds nothing left and the hold falls exactly once), and a
-/// mid-body release that must release the WRITE acquisition and not the read
-/// slot that names the same block.  Every phase after the first is a write
-/// turn, so each one also shows the previous phase left the block grantable.
+/// read-then-write, read-write-read, two read slots, a mid-body release of a
+/// block named in a read slot between two write slots (it releases the owner
+/// and retires every alias with it, so the slots hold nothing any more, the
+/// epilogue finds nothing left and the hold falls exactly once), the same of a
+/// block of size zero, whose every slot has no pointer, and a mid-body release
+/// that must release the WRITE acquisition and not the read slot that names the
+/// same block.  Every phase but the two reads' is a write turn, so each one
+/// also shows the previous phase left the block grantable.
+///
+/// Two more EDTs, one of few slots and one of many, name each of several
+/// blocks in three slots far apart, by three of its words and in the modes
+/// RO+RW+RO, RO+RW+RW and RO+RO+RO, one more block once, and hold between them
+/// value slots whose values are the blocks' own words.  The blocks' homes
+/// alternate, so an EDT has blocks of its own rank's among the others.  Their
+/// write slots come in the reverse of the blocks' creation, so where a protocol
+/// takes writes in the order of the names, and names ascend as blocks are made,
+/// that order is not the slots'.
 ///
 /// The phases are event-ordered rather than left to the runtime, so the test
 /// states the same thing under every memory model.
@@ -78,6 +89,7 @@
 #include "arts.h"
 #include "../test_failure_status.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define MAGIC 0xA11A5u
@@ -197,18 +209,74 @@ void triple_alias_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/// Two write slots on one block, released once in the middle of the body.
+/// Two read slots on one block: one acquisition, and the bytes the last write
+/// turn left.
+void read_pair_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                   arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  if (depc < 2 || depv[0].ptr == NULL || depv[0].ptr != depv[1].ptr) {
+    arts_printf("FAIL: db_alias_dedup_remote two read slots are not one "
+                "payload on rank %u\n",
+                arts_get_current_rank());
+    arts_test_fail();
+    return;
+  }
+  if (((unsigned int *)depv[1].ptr)[0] != MAGIC3) {
+    arts_printf("FAIL: db_alias_dedup_remote a read pair saw 0x%x\n",
+                ((unsigned int *)depv[1].ptr)[0]);
+    arts_test_fail();
+  }
+}
+
+/// The slots of an EDT that name one block, released once in the middle of the
+/// body.
+#define RELEASED 3u
+
+/// Releases the block; the slots then hold nothing.
+static void release_all_slots(arts_edt_dep_t depv[]) {
+  arts_db_release(depv[0].guid);
+  for (uint32_t s = 0; s < RELEASED; s++) {
+    if (depv[s].guid != NULL_GUID || depv[s].ptr != NULL ||
+        depv[s].mode != DB_MODE_NULL) {
+      arts_printf("FAIL: db_alias_dedup_remote slot %u of a released block "
+                  "holds %lx ptr %p mode %u\n",
+                  s, (unsigned long)depv[s].guid, depv[s].ptr,
+                  (unsigned int)depv[s].mode);
+      arts_test_fail();
+    }
+  }
+}
+
+/// A write, a read and a write slot on one block.
 void alias_release_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)paramv;
-  if (depc < 2 || depv[0].ptr == NULL) {
+  if (depc < RELEASED || depv[0].ptr == NULL) {
     arts_printf("FAIL: db_alias_dedup_remote alias release bad deps\n");
     arts_test_fail();
     return;
   }
   ((unsigned int *)depv[0].ptr)[0] = MAGIC5;
-  arts_db_release(depv[0].guid);
+  release_all_slots(depv);
+}
+
+/// The same slots on a block of size zero: each is satisfied, and none has a
+/// pointer.
+static void zero_size_edt(uint32_t paramc, const uint64_t *paramv,
+                          uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  for (uint32_t s = 0; s < RELEASED; s++) {
+    if (depv[s].guid != (arts_guid_t)paramv[0] || depv[s].ptr != NULL) {
+      arts_printf("FAIL: db_alias_dedup_remote slot %u of a block of size zero "
+                  "holds %lx ptr %p\n",
+                  s, (unsigned long)depv[s].guid, depv[s].ptr);
+      arts_test_fail();
+    }
+  }
+  release_all_slots(depv);
 }
 
 /// Releases the block in the middle of its body and then satisfies an event a
@@ -263,7 +331,7 @@ void home_checker_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 /* The aliasing phases, run in this order, each followed by a home-side check
  * of its value. */
-#define PHASES 4u
+#define PHASES 5u
 static const struct {
   arts_edt_t body;
   unsigned int slots;
@@ -275,11 +343,135 @@ static const struct {
      * acquisition. */
     {mixed_alias_edt, 2, {DB_MODE_RO, DB_MODE_RW}, MAGIC2},
     {triple_alias_edt, 3, {DB_MODE_RO, DB_MODE_RW, DB_MODE_RO}, MAGIC3},
-    {alias_release_edt, 2, {DB_MODE_RW, DB_MODE_RW}, MAGIC5},
+    {read_pair_edt, 2, {DB_MODE_RO, DB_MODE_RO}, MAGIC3},
+    {alias_release_edt, RELEASED, {DB_MODE_RW, DB_MODE_RO, DB_MODE_RW}, MAGIC5},
 };
 
+/* The EDTs of many blocks: n blocks of WORDS words named by three slots each,
+ * block n by one, and n values, in 4n + 1 slots. */
+#define WORDS 8u
+#define MIXES 2u
+static const uint32_t mix_blocks[MIXES] = {4u, 40u};
+#define MIX_MAX 40u
+
+typedef struct {
+  uint32_t block;
+  uint32_t word; /* the slot's word names the block's word of this index */
+  arts_db_access_mode_t mode;
+} mix_slot_t;
+
+/* What slot s of such an EDT names: the blocks forwards; the values; the blocks
+ * backwards, the one named once first; the blocks in strides. */
+static mix_slot_t mix_slot(uint32_t n, uint32_t s) {
+  if (s < n) {
+    return (mix_slot_t){s, 3u, DB_MODE_RO};
+  }
+  if (s < 2u * n) {
+    return (mix_slot_t){s - n, 0u, DB_MODE_SCALAR};
+  }
+  if (s <= 3u * n) {
+    const uint32_t b = 3u * n - s;
+    return (mix_slot_t){b, 0u,
+                        b == n || b % 3u == 2u ? DB_MODE_RO : DB_MODE_RW};
+  }
+  const uint32_t b = (s - 3u * n - 1u) * 7u % n;
+  return (mix_slot_t){b, 5u, b % 3u == 1u ? DB_MODE_RW : DB_MODE_RO};
+}
+static uint64_t mix_initial(uint32_t block, uint32_t word) {
+  return 0x1000u + (uint64_t)block * WORDS + word;
+}
+static uint64_t mix_written(uint32_t block, uint32_t word) {
+  return 0xA11A000000u + (uint64_t)block * WORDS + word;
+}
+
+/* paramv: the number of blocks n, then the n + 1 blocks. */
+static void mix_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                    arts_edt_dep_t depv[]) {
+  (void)paramc;
+  const uint32_t n = (uint32_t)paramv[0];
+  uint64_t *base[MIX_MAX + 1u] = {NULL};
+  for (uint32_t s = 0; s < depc; s++) {
+    const mix_slot_t w = mix_slot(n, s);
+    const arts_guid_t word =
+        (arts_guid_t)(paramv[1u + w.block] + w.word * sizeof(uint64_t));
+    const bool value = w.mode == DB_MODE_SCALAR;
+    uint64_t *at =
+        value || depv[s].ptr == NULL ? NULL : (uint64_t *)depv[s].ptr - w.word;
+    if (depv[s].guid != word || depv[s].mode != w.mode ||
+        (at == NULL) != value || (value && depv[s].ptr != NULL)) {
+      arts_printf("FAIL: db_alias_dedup_remote slot %u of %u holds %lx ptr %p "
+                  "mode %u, want %lx mode %u\n",
+                  s, depc, (unsigned long)depv[s].guid, depv[s].ptr,
+                  (unsigned int)depv[s].mode, (unsigned long)word,
+                  (unsigned int)w.mode);
+      arts_test_fail();
+      return;
+    }
+    if (value) {
+      continue;
+    }
+    if (base[w.block] != NULL && base[w.block] != at) {
+      arts_printf("FAIL: db_alias_dedup_remote slot %u of %u: block %u is at "
+                  "%p and at %p in one EDT\n",
+                  s, depc, w.block, (void *)base[w.block], (void *)at);
+      arts_test_fail();
+      return;
+    }
+    base[w.block] = at;
+  }
+  for (uint32_t s = 0; s < depc; s++) {
+    const mix_slot_t w = mix_slot(n, s);
+    if (w.mode == DB_MODE_RW) {
+      *(uint64_t *)depv[s].ptr = mix_written(w.block, w.word);
+    }
+  }
+  /* Every write through a write slot is readable through the read ones. */
+  for (uint32_t s = 0; s < depc; s++) {
+    const mix_slot_t w = mix_slot(n, s);
+    if (w.mode != DB_MODE_RO) {
+      continue;
+    }
+    const uint64_t *d = (const uint64_t *)depv[s].ptr - w.word;
+    const uint64_t want = w.block == n || w.block % 3u == 2u
+                              ? mix_initial(w.block, 0u)
+                              : mix_written(w.block, 0u);
+    if (d[0] != want) {
+      arts_printf("FAIL: db_alias_dedup_remote read slot %u of %u: block %u "
+                  "holds 0x%llx, want 0x%llx\n",
+                  s, depc, w.block, (unsigned long long)d[0],
+                  (unsigned long long)want);
+      arts_test_fail();
+    }
+  }
+}
+
+/* Reads every block once, after the EDT above.  paramv: as there. */
+static void mix_check_edt(uint32_t paramc, const uint64_t *paramv,
+                          uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)depc;
+  const uint32_t n = (uint32_t)paramv[0];
+  for (uint32_t b = 0; b <= n; b++) {
+    const uint64_t *d = (const uint64_t *)depv[b].ptr;
+    for (uint32_t i = 0; i < WORDS; i++) {
+      const bool written =
+          b < n && ((i == 0u && b % 3u != 2u) || (i == 5u && b % 3u == 1u));
+      const uint64_t want = written ? mix_written(b, i) : mix_initial(b, i);
+      if (d == NULL || d[i] != want) {
+        arts_printf("FAIL: db_alias_dedup_remote block %u of %u, word %u: "
+                    "0x%llx, want 0x%llx\n",
+                    b, n, i, (unsigned long long)(d ? d[i] : 0u),
+                    (unsigned long long)want);
+        arts_test_fail();
+        return;
+      }
+    }
+  }
+}
+
 /* paramv of a step: the step (2p runs phase p's aliasing EDT, 2p+1 its home
- * check), the block, the aliasing EDT's rank. */
+ * check, 2*PHASES + m the EDT of mix_blocks[m] blocks and its check, then two
+ * EDTs of one block of size zero), the block, the aliasing EDT's rank. */
 enum { P_STEP, P_DB, P_WRITER, P_COUNT };
 
 static void step_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -324,12 +516,73 @@ static void mid_release(arts_guid_t db, unsigned int writer_rank) {
   arts_event_satisfy_slot(e_mr, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
+/* The blocks of one such EDT, the EDT, and the check that waits for it. */
+static void mix(uint32_t n, unsigned int writer_rank, arts_guid_t group) {
+  uint64_t v[2u + MIX_MAX] = {n};
+  const unsigned int nranks = arts_get_total_ranks();
+  for (uint32_t b = 0; b <= n; b++) {
+    void *p = NULL;
+    arts_guid_t g =
+        arts_db_create(&p, WORDS * sizeof(uint64_t), ARTS_DB, ARTS_DB_PROP_NONE,
+                       &(arts_db_hint_t){.rank = b % nranks});
+    for (uint32_t i = 0; i < WORDS; i++) {
+      ((uint64_t *)p)[i] = mix_initial(b, i);
+    }
+    arts_db_release(g);
+    v[1u + b] = (uint64_t)g;
+  }
+  arts_event_hint_t dh = ARTS_EVENT_HINT_LATCH(1);
+  dh.auto_destroy = true;
+  arts_guid_t done = arts_event_create(&dh);
+  arts_guid_t r =
+      arts_edt_create(mix_check_edt, n + 2u, v, n + 2u, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = group});
+  for (uint32_t b = 0; b <= n; b++) {
+    arts_add_dependence((arts_guid_t)v[1u + b], r, b, DB_MODE_RO);
+  }
+  arts_add_dependence(done, r, n + 1u, DB_MODE_SCALAR);
+  arts_guid_t w = arts_edt_create(
+      mix_edt, n + 2u, v, 4u * n + 1u, NULL,
+      &(arts_edt_hint_t){.rank = writer_rank, .completion_event = done});
+  for (uint32_t s = 0; s <= 4u * n; s++) {
+    const mix_slot_t m = mix_slot(n, s);
+    arts_edt_satisfy_slot(
+        w, s, (arts_guid_t)(v[1u + m.block] + m.word * sizeof(uint64_t)),
+        m.mode);
+  }
+}
+
+/* Two EDTs, one after the other, that name one block of size zero in slots like
+ * alias_release_edt's: the second runs if the first left the block grantable.
+ */
+static void zero_size(unsigned int writer_rank, arts_guid_t group) {
+  void *p = NULL;
+  uint64_t g = (uint64_t)arts_db_create(&p, 0u, ARTS_DB, ARTS_DB_PROP_NONE,
+                                        &(arts_db_hint_t){.rank = 0});
+  arts_db_release((arts_guid_t)g);
+  arts_event_hint_t dh = ARTS_EVENT_HINT_LATCH(1);
+  dh.auto_destroy = true;
+  arts_guid_t done = arts_event_create(&dh);
+  arts_guid_t second =
+      arts_edt_create(zero_size_edt, 1, &g, RELEASED + 1u, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .group = group});
+  arts_guid_t first = arts_edt_create(
+      zero_size_edt, 1, &g, RELEASED, NULL,
+      &(arts_edt_hint_t){.rank = writer_rank, .completion_event = done});
+  for (uint32_t s = 0; s < RELEASED; s++) {
+    const arts_db_access_mode_t mode = s == 1u ? DB_MODE_RO : DB_MODE_RW;
+    arts_add_dependence((arts_guid_t)g, second, s, mode);
+    arts_add_dependence((arts_guid_t)g, first, s, mode);
+  }
+  arts_add_dependence(done, second, RELEASED, DB_MODE_SCALAR);
+}
+
 /* Each step in a group of its own, the next step gated on it. */
 static void step(const uint64_t *paramv) {
   uint64_t s = paramv[P_STEP];
   arts_guid_t db = (arts_guid_t)paramv[P_DB];
   unsigned int writer_rank = (unsigned int)paramv[P_WRITER];
-  if (s == 2u * PHASES) {
+  if (s == 2u * PHASES + MIXES + 1u) {
     mid_release(db, writer_rank);
     return;
   }
@@ -337,7 +590,11 @@ static void step(const uint64_t *paramv) {
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  if (s % 2u == 0u) {
+  if (s == 2u * PHASES + MIXES) {
+    zero_size(writer_rank, group);
+  } else if (s >= 2u * PHASES) {
+    mix(mix_blocks[s - 2u * PHASES], writer_rank, group);
+  } else if (s % 2u == 0u) {
     /* Runs one aliasing EDT on `writer_rank`. */
     arts_guid_t w = arts_edt_create(
         phases[p].body, 0, NULL, phases[p].slots, NULL,

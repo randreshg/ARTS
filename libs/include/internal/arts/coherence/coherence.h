@@ -412,8 +412,8 @@ void arts_db_acquire_resolved(struct arts_edt_s *edt, unsigned int slot);
  * one resolver, where its pointer becomes final, BEFORE accounting the owner
  * (that account may schedule the EDT, after which nothing may read its acquire
  * state); a NULL payload resolves the aliases to NULL, the value a block with
- * no bytes reads as.  One pass over depv in the calling frame: no dispatch, no
- * recursion.
+ * no bytes reads as.  One pass over the owner's list of aliases in the calling
+ * frame: no dispatch, no recursion.
  *
  * The aliases copy the owner's record pin, which every owner carries
  * whatever its storage kind: an alias must never end with a buffer ref and no

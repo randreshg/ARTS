@@ -657,7 +657,7 @@ void arts_edt_set_result(arts_guid_t result_guid) {
 }
 
 static void arts_edt_free(struct arts_edt_s *edt) {
-  /* The acquire record and the visit order that shares its allocation,
+  /* The acquire record and the walk's order that shares its allocation,
    * allocated once when the acquire phase begins (NULL if the EDT never
    * reached it).  Freeing here — the single canonical struct-free — covers
    * every lifetime end (run completion, cancel, destroy) with no double

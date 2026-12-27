@@ -33,7 +33,7 @@ counters:
   TIME_EDT_SORT:
     group: 'EDT time'
     unit: ns
-    help: 'The part of TIME_EDT_READY that orders an EDT''s slots and finds the slots that name one block, once for each EDT that has slots; it grows with the square of the slot count'
+    help: 'The part of TIME_EDT_READY that finds the slots of an EDT that name one block and orders the acquisitions the protocol takes in the global order, once for each EDT that has slots; the allocation that holds the answer is not in it, nor the pass that sizes it for an EDT of many slots'
 
   NUM_EDT_CREATE:
     group: 'EDT counts'

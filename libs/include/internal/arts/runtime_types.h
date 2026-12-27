@@ -136,28 +136,21 @@ struct arts_edt_s {
    *  ships; read only by the thread that runs the EDT's body, at its own
    *  creations, and copied with the image. */
   uint32_t depth;
-  uint32_t *rw_sorted; /**< Dep visit order: by the block's start, then by
-                            DESCENDING mode strength within one start, ties
-                            keeping slot order.
-                            The first slot of a start's group owns that block's
-                            single acquisition (a write acquisition subsumes a
-                            read one, so the strongest mode owns it) and every
-                            later slot naming it is marked an alias on that
-                            acquisition — the order and the classification are
-                            decided together, ONCE, when the acquire phase
-                            begins (arts_dep_sort_and_classify), before
-                            anything fires.
-                            Which modes are serialized is the protocol's answer
-                            (arts_db_acquire_is_serialized): RW on the arms that
-                            make a write wait, RO only on an arm that says so;
-                            aliases are on no walk at all. Consumed by
-                            rw_fire_from_cursor / arts_db_rw_secure /
-                            arts_db_acquire_resolved (never re-derived per dep).
-                            NULL until the acquire phase begins; it shares the
-                            acquire record's allocation (dep_acq) and goes with
-                            it. Both are pure functions of depv (fixed once
-                            ready), so the single pass is identity-preserving.
-                            */
+  uint32_t *rw_sorted; /**< The serialized walk: the slots that own an
+                            acquisition the protocol serializes
+                            (arts_db_acquire_is_serialized: RW on the arms that
+                            make a write wait, RO only on an arm that says so),
+                            by their blocks' starts, then ARTS_DEP_WALK_END;
+                            empty where the EDT has no such slot, and empty
+                            or NULL where the protocol serializes nothing;
+                            NULL until the acquire phase begins.
+                            Decided ONCE, when the phase begins and before
+                            anything fires (arts_dep_sort_and_classify), a pure
+                            function of depv, which is fixed once the EDT is
+                            ready; consumed by rw_fire_from_cursor /
+                            arts_db_rw_secure / arts_db_acquire_resolved.  It
+                            shares the acquire record's allocation (dep_acq)
+                            and goes with it. */
   /** The acquire phase's per-slot record (struct arts_dep_acq_s, one per
    * dependence slot), allocated zero-filled when the phase begins and freed
    * with the EDT; NULL before. */

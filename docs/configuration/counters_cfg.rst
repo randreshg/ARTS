@@ -149,11 +149,12 @@ EDT Lifecycle — Time
        call returned, and is not in that call's time; a last satisfy or a
        create that arrives in a message is in this counter alone.
    * - ``TIME_EDT_SORT``
-     - The part of ``TIME_EDT_READY`` that orders an EDT's slots and finds
-       the slots that name one block, once for each EDT that has slots.
-       It grows with the square of the slot count.  For an EDT of a few
-       slots the two clock reads cost about what they measure, which is
-       why it is a counter of its own.
+     - The part of ``TIME_EDT_READY`` that finds the slots of an EDT that
+       name one block and orders the acquisitions the protocol takes in the
+       global order, once for each EDT that has slots.  The allocation that
+       holds the answer is not in it, nor the pass that sizes it for an EDT
+       of many slots.  For an EDT of a few slots the two clock reads cost
+       about what they measure, which is why it is a counter of its own.
 
 EDT Lifecycle — Count
 ~~~~~~~~~~~~~~~~~~~~~

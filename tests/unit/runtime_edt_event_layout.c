@@ -252,6 +252,7 @@ static void print_fingerprint(void) {
   MEMBER(dep_acq_t, subtype);
   MEMBER(dep_acq_t, alias);
   MEMBER(dep_acq_t, resolved);
+  MEMBER(dep_acq_t, next_alias);
   MEMBER(dep_acq_t, start);
   MEMBER(edt_t, func_ptr);
   MEMBER(edt_t, paramc);
