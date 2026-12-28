@@ -1,8 +1,8 @@
 /* Oversize (direct-slab) allocations: a request above the arena's largest
  * chunk object takes a dedicated mapping instead of the arena, and its free
  * retires that mapping — the memory stays mapped and registered, owned by no
- * allocation, so the next request of the same length and alignment gets it
- * back while the freed pointer stops resolving.  Exercised here at several
+ * allocation, so a later request it fits gets it back, while the freed pointer
+ * stops resolving.  Exercised here at several
  * sizes with the pool's confinement lookup on every pointer, plus the
  * placement, checked through the policy the pool hands the kernel and through
  * the pool's own report, either of which can drift from the other: an
@@ -184,9 +184,9 @@ int main(void) {
 
   arts_regpool_free(again);
 
-  /* A different length must not be served from the retired mapping, which
-   * stays retired and available for its own shape — the nodes have room
-   * for the new mapping, so nothing is released for it. */
+  /* A longer request is not served from the retired mapping.  The nodes have
+   * room for the new one, so only the bound on the mapped total gives the
+   * retired one back. */
   unsigned char *other =
       (unsigned char *)arts_regpool_alloc_aligned(big + SLAB_BYTES, 64);
   assert(other != NULL);
@@ -194,7 +194,7 @@ int main(void) {
   unsigned live = 0, retired = 0;
   direct_counts(&live, &retired);
   assert(live == 1);
-  assert(retired == 1);
+  assert(retired == 0);
   assert_spread(arts_regpool_lookup(other));
   assert(regpool_sim_all_policies_ok());
   assert(regpool_sim_all_moves_ok());

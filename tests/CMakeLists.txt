@@ -3422,7 +3422,7 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
         set_tests_properties(regpool_spill_target PROPERTIES
             PASS_REGULAR_EXPRESSION "PASS regpool_spill_target")
         # Oversize requests take mappings of their own, retired at free and
-        # handed back to the same shape; where the injected exhaustion is
+        # handed to a later request they fit; where the injected exhaustion is
         # compiled, a full node moves their placement.
         register_pure_unit_test(regpool_direct_oversize TIMEOUT 60)
         set_tests_properties(regpool_direct_oversize PROPERTIES
@@ -3529,10 +3529,13 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     # The arena path's uniform binding and slab-range guard, read against
     # the pool's own state.
     add_regpool_counted_test(regpool_fast_path)
+    # Which retired oversize mapping a request takes and which the pool gives
+    # back, from several threads too.
+    add_regpool_counted_test(regpool_oversize_reuse)
     set(_regpool_numa_tests regpool_basic regpool_fallback_order
         regpool_topology_order regpool_theap_no_room regpool_room_per_thread
         regpool_mapped_bytes regpool_settle
-        regpool_fast_path ${_allocator_error_tests})
+        regpool_fast_path regpool_oversize_reuse ${_allocator_error_tests})
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         list(APPEND _regpool_numa_tests ${ARTS_REGPOOL_REPORT_TESTS})
     endif()

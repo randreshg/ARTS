@@ -616,9 +616,13 @@ on each node (``ARTS_REGPOOL_REPORT``, below).
    * - ``BYTES_POOL_MAPPED``
      - Bytes the pool has mapped: its slabs and the mapping of its own that
        an oversize request takes.  A freed oversize mapping stays mapped for
-       the next request of its shape, and is taken out when the pool unmaps
-       it to make room; a slab is never unmapped.  The thread that maps adds
-       and the one that unmaps takes out, so read it as a node ``SUM``.
+       a later request it covers with at most a quarter to spare, and is
+       taken out when the pool unmaps it: to make room, or so that such
+       mappings never pass the most that live ones and requests waiting for
+       room have held together plus an eighth of it; a slab is never unmapped.  A range whose registration
+       would not close stays mapped and counted, outside that bound.  The
+       thread that maps adds and the one that unmaps takes out, so read it as
+       a node ``SUM``.
    * - ``BYTES_POOL_MAPPED_OUTSIDE``
      - Those of them the pool asked for on a NUMA node outside the rank's own
        set (the nodes of the CPUs its threads are bound to), or left to the

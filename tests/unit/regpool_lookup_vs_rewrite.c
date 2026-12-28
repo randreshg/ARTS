@@ -49,7 +49,7 @@
 #define NODE_FREE ((size_t)4 << 30)
 #define LIVE_DIRECT (36 * MIB)
 #define SHAPE_A (40 * MIB)
-#define SHAPE_B (48 * MIB)
+#define SHAPE_B (56 * MIB) /* neither shape serves the other */
 #define WRITER_CYCLES 120
 #define SWEEP_BLOCKS 16
 #define SWEEP_TURNOVER 4
@@ -129,11 +129,11 @@ int main(void) {
     return 1;
   }
   g_arena_block = (unsigned char *)arts_regpool_alloc_aligned(MIB, 64);
-  /* The entry the writer's cycles rewrite, retired before the live oversize
-   * block takes the entry after it. */
+  /* The entry the writer's cycles rewrite, ahead of the live oversize block's
+   * and retired only once that block is live. */
   void *first = arts_regpool_alloc_aligned(SHAPE_A, 64);
-  arts_regpool_free(first);
   g_direct_block = (unsigned char *)arts_regpool_alloc_aligned(LIVE_DIRECT, 64);
+  arts_regpool_free(first);
   if (g_arena_block == NULL || first == NULL || g_direct_block == NULL) {
     fprintf(stderr, "FAIL regpool_lookup_vs_rewrite: setup allocation\n");
     return 1;

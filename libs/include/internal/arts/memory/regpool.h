@@ -69,8 +69,11 @@ extern "C" {
  * granule (up to a per-slab ceiling), and every slab is resident from
  * creation — so the pool's resident set is its mapped capacity, not its
  * live payload.  An oversize payload gets a dedicated mapping, which a free
- * retires for reuse rather than unmaps; retired mappings are released when
- * memory or a table slot is wanted.
+ * retires for reuse: a later request it covers with at most a quarter to
+ * spare takes it.  Retired mappings are given back, longest retired first,
+ * when memory or a table slot is wanted, and before a new mapping that would
+ * take the oversize mappings, live and retired, past the most the live ones
+ * have held together plus an eighth of it.  A free gives nothing back.
  *
  * Where a block lands: an arena slab is placed on the node whose threads
  * carved it, so a small payload is served by the memory of the node that
@@ -244,8 +247,9 @@ bool arts_regpool_unregister(void);
  * fatal error) from the calling thread's NUMA-local arena, growing the pool
  * on demand.  An oversize request, or one aligned past the 64 KiB an arena
  * honours, takes a dedicated mapping instead (at least 2 MiB, resident like
- * every slab), reusing a retired one of the same length and an alignment at
- * least as strict when there is one.
+ * every slab), reusing, when there is one, the shortest retired one that
+ * covers it with at most a quarter to spare and an alignment at least as
+ * strict.
  * NUMA placement is a preference throughout: a request is never refused for
  * want of memory on one node.  The returned pointer is guaranteed to resolve
  * through arts_regpool_lookup; a pointer that escaped the registered slabs is

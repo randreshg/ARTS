@@ -35,9 +35,8 @@
  * Each waiting request first proves it reached its hand-back: it has a
  * retired mapping of its own to give back (D for the arena request, D2 for
  * the oversize one), and the test sees that mapping's munmap before it
- * starts watching the request.  D2 sits in a lower table slot than D and is
- * retired only after the arena request's pass over the table has gone past
- * it, so it is the oversize request's to give back.
+ * starts watching the request.  D2 is retired only after the arena request
+ * began giving back, so it is the oversize request's to give back.
  *
  * Threads: each declares its own node (thread-local in the sim) and reads the
  * sim through its own streams.  Which thread consults the sim once several
@@ -72,7 +71,7 @@
 #define REQ (16 * MIB)     /* arena path: not above half the slab */
 #define R_BYTES (18 * MIB) /* oversize: above half the slab */
 #define D_BYTES (20 * MIB)
-#define X_BYTES (22 * MIB)
+#define X_BYTES (26 * MIB) /* D2's mapping does not serve it */
 #define D2_BYTES (24 * MIB)
 #define ROOMY ((size_t)64 << 30)
 #define OBSERVE_MS 250 /* how long a waiting request is watched */

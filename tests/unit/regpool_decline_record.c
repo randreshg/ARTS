@@ -49,7 +49,7 @@
 #define BLOCK MIB
 #define D_BYTES (20 * MIB) /* oversize: above half the slab */
 #define D2_BYTES (24 * MIB)
-#define E_BYTES (22 * MIB)
+#define E_BYTES (26 * MIB) /* D2's mapping does not serve it */
 #define ROOMY ((size_t)64 << 30)
 #define NO_ROOM ((size_t)1 << 30) /* under the node headroom */
 #define MAX_BLOCKS 512

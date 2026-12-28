@@ -70,11 +70,10 @@
  * lookup can legitimately still be resolving the address when the free runs.
  * Mapping, placing, populating and registering a range costs orders of
  * magnitude more than reusing one, so the free RETIRES the mapping instead
- * of tearing it down, and the next request of the same length and alignment
- * takes it over.  Retired mappings are released when memory or a table slot
- * is actually wanted, so what they hold is bounded by the workload's own
- * peak concurrent count per block shape, exactly as an arena's free space
- * is.
+ * of tearing it down, and a later request it fits takes it over (see
+ * regpool_claim_retired_locked).  Retired mappings are given back, longest
+ * retired first, when memory or a table slot is wanted and when a new
+ * mapping would pass the bound on the oversize mappings (regpool_alloc_direct).
  *
  * Three states per entry — live (owned by an allocation), retired (mapped,
  * owned by no allocation) and free (torn down, slot open for reuse) — need
@@ -85,8 +84,9 @@
  *   - Only a free slot's fields may be rewritten, and the slot is published
  *     live only once every field is written (release-store of its state
  *     word); a retired slot keeps exactly the fields published when its
- *     mapping was created, so retirement and reuse change nothing but the
- *     state.
+ *     mapping was created, so retirement and reuse change nothing a lock-free
+ *     reader reads but the state.  A reused mapping may be longer than the
+ *     request it now serves: its record names the mapping.
  *   - A lock-free reader takes an entry's state and range in one load: a
  *     single-copy-atomic word (arts/memory/regpool_entry.h) cannot pair one
  *     rewrite's base with another's length, so a range a reader reads always
@@ -311,6 +311,9 @@ typedef struct regpool_slab_s {
                            * placement, or the node it was made for when the
                            * kernel placed it; -1 for a direct slab        */
   size_t align;           /* alignment the mapping was created with           */
+  /* When the entry last turned RETIRED, as a ticket of g_retire_seq: the
+   * longest retired has the least.  Written and read under g_lock. */
+  uint64_t retired_seq;
   /* The registration's close failed, so it may still take a write at its
    * key: the range is never unmapped, evicted or closed again, and the
    * process exit reclaims both.  Written under g_lock (false whenever the
@@ -326,7 +329,8 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
  * a kernel-placed grow while another holds it, or that waits for retired
  * mappings another thread is tearing down; broadcast when a grow opens a
  * round of population, when a grow ends (which is also where the
- * arena-table latch is set) and when the last teardown in flight ends. */
+ * arena-table latch is set), when a teardown ends and, while one is in
+ * flight, when a free retires a mapping. */
 static pthread_cond_t g_grow_cv = PTHREAD_COND_INITIALIZER;
 static bool g_inited;
 /* g_domain, g_ep, g_slab_bytes and g_numa_nodes are read WITHOUT g_lock by
@@ -371,6 +375,17 @@ static uint64_t g_req_nodes;
 static unsigned g_req_node_count;
 
 static regpool_slab_t g_slabs[REGPOOL_MAX_SLABS];
+/* Bytes of the oversize mappings by their own lengths, all guarded by g_lock:
+ * live (counted from before a request's mapping is made), retired and
+ * evictable, being torn down, and the most live at once, requests still
+ * waiting for room included.  A retired mapping
+ * whose registration did not close is in none.  Cleanup leaves the torn-down
+ * sum, which like g_evicting is zero whenever no eviction runs. */
+static size_t g_direct_live;
+static size_t g_direct_retired;
+static size_t g_direct_tearing;
+static size_t g_direct_peak;
+static uint64_t g_retire_seq; /* guarded by g_lock */
 /* Entry i's state and range (arts/memory/regpool_entry.h; REGPOOL_SLOT_* in
  * the state field), dense beside the records so a scan touches one line per
  * eight entries and no line a rewrite writes.  Every write is a store under
@@ -540,9 +555,9 @@ static bool g_unplaced_growing;
 
 /* Retired mappings being torn down outside g_lock (guarded by g_lock).
  * Their memory is not back until the teardown ends, so a request that looks
- * again for it waits for the count to reach zero on g_grow_cv.  Not reset by
- * init or cleanup: each eviction's increment and decrement pair up within
- * one call, so it reads zero whenever no eviction runs. */
+ * again for all of it waits for the count to reach zero on g_grow_cv.  Not
+ * reset by init or cleanup: each eviction's increment and decrement pair up
+ * within one call, so it reads zero whenever no eviction runs. */
 static unsigned g_evicting;
 
 /* One warning per outcome per node exhaustion, not one per refused grow: a
@@ -1585,10 +1600,20 @@ static regpool_slab_t *regpool_publish_direct_locked(void *base, size_t len,
                         align);
 }
 
-/* Claim a retired mapping that satisfies (len, align), preferring one placed
- * on `node`.  Caller holds g_lock.  Reuse changes no field, so a reader that
- * observes the slot live sees exactly what was published when the mapping
- * was created. */
+/* A request of `len` bytes is about to be served by an oversize mapping of
+ * that length, new or reused.  Caller holds g_lock. */
+static void regpool_direct_live_locked(size_t len) {
+  g_direct_live += len;
+  if (g_direct_live > g_direct_peak)
+    g_direct_peak = g_direct_live;
+}
+
+/* Claim the retired mapping that serves (len, align) best: of those at least
+ * `len` long, at most a quarter longer and aligned at least as strictly, the
+ * shortest, and among equal lengths one placed on `node`.  Caller holds
+ * g_lock.  Reuse changes no field a reader reads, so a reader that observes
+ * the slot live sees exactly what was published when the mapping was
+ * created. */
 static regpool_slab_t *regpool_claim_retired_locked(size_t len, size_t align,
                                                     int node) {
   size_t n = atomic_load_explicit(&g_slab_count, memory_order_relaxed);
@@ -1598,14 +1623,18 @@ static regpool_slab_t *regpool_claim_retired_locked(size_t len, size_t align,
     if (arts_regpool_entry_state(atomic_load_explicit(
             &g_slab_word[i], memory_order_relaxed)) != REGPOOL_SLOT_RETIRED)
       continue;
-    if (s->mr.len != len || s->align < align || s->mr_kept)
+    if (s->mr.len < len || s->mr.len - len > len / 4 || s->align < align ||
+        s->mr_kept)
       continue;
-    hit = s;
-    if (s->mr.numa_node == node)
-      break;
+    if (hit == NULL || s->mr.len < hit->mr.len ||
+        (s->mr.len == hit->mr.len && s->mr.numa_node == node &&
+         hit->mr.numa_node != node))
+      hit = s;
   }
   if (hit != NULL) {
     size_t i = (size_t)(hit - g_slabs);
+    g_direct_retired -= hit->mr.len;
+    regpool_direct_live_locked(hit->mr.len);
     atomic_store_explicit(
         &g_slab_word[i],
         arts_regpool_entry_with_state(
@@ -1616,6 +1645,24 @@ static regpool_slab_t *regpool_claim_retired_locked(size_t len, size_t align,
   return hit;
 }
 
+/* The longest retired of the mappings that may be given back and were retired
+ * no later than `upto`, or NULL.  Every eviction takes its victims from
+ * here.  Caller holds g_lock. */
+static regpool_slab_t *regpool_oldest_retired_locked(uint64_t upto) {
+  size_t n = atomic_load_explicit(&g_slab_count, memory_order_relaxed);
+  regpool_slab_t *oldest = NULL;
+  for (size_t i = 0; i < n; i++) {
+    regpool_slab_t *s = &g_slabs[i];
+    if (arts_regpool_entry_state(atomic_load_explicit(
+            &g_slab_word[i], memory_order_relaxed)) != REGPOOL_SLOT_RETIRED ||
+        s->mr_kept || s->retired_seq > upto)
+      continue;
+    if (oldest == NULL || s->retired_seq < oldest->retired_seq)
+      oldest = s;
+  }
+  return oldest;
+}
+
 /* Tear down retired mappings until `need` bytes have been given back
  * (SIZE_MAX releases every one) and return the bytes released.  Caller holds
  * g_lock.  A retired entry's memory is owned by no allocation, so the
@@ -1623,13 +1670,10 @@ static regpool_slab_t *regpool_claim_retired_locked(size_t len, size_t align,
  * and the slot is offered to reuse only afterwards. */
 static size_t regpool_evict_retired_locked(size_t need) {
   size_t freed = 0;
-  size_t n = atomic_load_explicit(&g_slab_count, memory_order_relaxed);
-  for (size_t i = 0; i < n && freed < need; i++) {
-    regpool_slab_t *s = &g_slabs[i];
-    if (arts_regpool_entry_state(atomic_load_explicit(
-            &g_slab_word[i], memory_order_relaxed)) != REGPOOL_SLOT_RETIRED ||
-        s->mr_kept)
-      continue;
+  regpool_slab_t *s;
+  while (freed < need &&
+         (s = regpool_oldest_retired_locked(UINT64_MAX)) != NULL) {
+    g_direct_retired -= s->mr.len;
     /* A registration that does not close keeps its range mapped: the slot is
      * released, the range forgotten and left to the process exit. */
     if (regpool_mr_close(s->mr.mr)) {
@@ -1637,53 +1681,57 @@ static size_t regpool_evict_retired_locked(size_t need) {
       regpool_count_unmapped(s->mr.len, s->outside);
       freed += s->mr.len;
     }
-    atomic_store_explicit(&g_slab_word[i], 0, memory_order_release);
+    atomic_store_explicit(&g_slab_word[s - g_slabs], 0, memory_order_release);
   }
   if (freed != 0)
     regpool_declines_clear_locked();
   return freed;
 }
 
-/* The same, one mapping at a time with g_lock held only to take it out of
- * the table: the slot reads FREE before the lock is dropped (readers skip
- * it, a publish may rewrite it), and the range is unregistered and unmapped
- * after, so nothing queues on g_lock behind the teardown.  The
- * range stays mapped until its own munmap, so nothing mapped meanwhile can
- * overlap it.  One pass over the table as it stood at the call; before
- * returning it waits for every teardown another request has in flight, so
- * a caller that looks again afterwards sees the memory given back, whoever
- * gave it. */
+/* Give one retired mapping back with g_lock held only to take it out of the
+ * table: the slot reads FREE before the lock is dropped (readers skip it, a
+ * publish may rewrite it), and the range is unregistered and unmapped after,
+ * so nothing queues on g_lock behind the teardown.  The range stays mapped
+ * until its own munmap, so nothing mapped meanwhile can overlap it.  Returns
+ * the bytes given back.  Called and returns with g_lock held. */
+static size_t regpool_evict_one_locked(regpool_slab_t *s) {
+  void *base = s->mr.base;
+  size_t len = s->mr.len;
+  struct fid_mr *mr = s->mr.mr;
+  bool outside = s->outside;
+  atomic_store_explicit(&g_slab_word[s - g_slabs], 0, memory_order_release);
+  g_direct_retired -= len;
+  g_direct_tearing += len;
+  g_evicting++;
+  pthread_mutex_unlock(&g_lock);
+  /* As in the locked form: a range whose registration does not close stays
+   * mapped, forgotten by the table. */
+  bool gave = regpool_mr_close(mr);
+  if (gave) {
+    munmap(base, len);
+    regpool_count_unmapped(len, outside);
+  }
+  pthread_mutex_lock(&g_lock);
+  g_direct_tearing -= len;
+  if (gave)
+    regpool_declines_clear_locked();
+  g_evicting--;
+  pthread_cond_broadcast(&g_grow_cv);
+  return gave ? len : 0;
+}
+
+/* The same as regpool_evict_retired_locked, one mapping at a time outside
+ * g_lock (regpool_evict_one_locked), of those retired when the call began;
+ * before returning it waits for every teardown another request has in
+ * flight, so a caller that looks again afterwards sees the memory given
+ * back, whoever gave it. */
 static size_t regpool_evict_retired(size_t need) {
   size_t freed = 0;
   pthread_mutex_lock(&g_lock);
-  size_t n = atomic_load_explicit(&g_slab_count, memory_order_relaxed);
-  for (size_t i = 0; i < n && freed < need; i++) {
-    regpool_slab_t *s = &g_slabs[i];
-    if (arts_regpool_entry_state(atomic_load_explicit(
-            &g_slab_word[i], memory_order_relaxed)) != REGPOOL_SLOT_RETIRED ||
-        s->mr_kept)
-      continue;
-    void *base = s->mr.base;
-    size_t len = s->mr.len;
-    struct fid_mr *mr = s->mr.mr;
-    bool outside = s->outside;
-    atomic_store_explicit(&g_slab_word[i], 0, memory_order_release);
-    g_evicting++;
-    pthread_mutex_unlock(&g_lock);
-    /* As in the locked form: a range whose registration does not close stays
-     * mapped, forgotten by the table. */
-    bool gave = regpool_mr_close(mr);
-    if (gave) {
-      munmap(base, len);
-      regpool_count_unmapped(len, outside);
-      freed += len;
-    }
-    pthread_mutex_lock(&g_lock);
-    if (gave)
-      regpool_declines_clear_locked();
-    if (--g_evicting == 0)
-      pthread_cond_broadcast(&g_grow_cv);
-  }
+  uint64_t upto = g_retire_seq;
+  regpool_slab_t *s;
+  while (freed < need && (s = regpool_oldest_retired_locked(upto)) != NULL)
+    freed += regpool_evict_one_locked(s);
   while (g_evicting != 0)
     pthread_cond_wait(&g_grow_cv, &g_lock);
   pthread_mutex_unlock(&g_lock);
@@ -2556,8 +2604,7 @@ static bool regpool_map_placed(size_t len, size_t a, int node, int *out_node,
  * slab — while an exactly sized mapping wastes nothing either way.
  *
  * A mapping outlives the allocation it backs (it is retired, not unmapped),
- * so the syscalls are paid once per distinct block shape rather than once
- * per allocation.
+ * so the syscalls are not paid again while a later request fits it.
  *
  * Placement differs from an arena slab's on purpose: an object this big is
  * one object many threads sweep, so it has no owning node and is
@@ -2580,7 +2627,23 @@ static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
   uint64_t rkey = 0;
 
   pthread_mutex_lock(&g_lock);
-  regpool_slab_t *reused = regpool_claim_retired_locked(len, a, node);
+  regpool_slab_t *reused;
+  /* Make room before mapping.  A range being torn down is mapped until its
+   * teardown ends but already on its way out: retired ones are given back
+   * only while live and retired alone pass the bound.  Either step drops
+   * g_lock, so the request looks for a fit again. */
+  while ((reused = regpool_claim_retired_locked(len, a, node)) == NULL) {
+    regpool_direct_live_locked(len);
+    size_t cap = g_direct_peak + g_direct_peak / 8;
+    if (g_direct_live + g_direct_retired + g_direct_tearing <= cap)
+      break;
+    /* The live ones never pass the cap, so over it something is retired. */
+    if (g_direct_live + g_direct_retired > cap)
+      (void)regpool_evict_one_locked(regpool_oldest_retired_locked(UINT64_MAX));
+    else
+      pthread_cond_wait(&g_grow_cv, &g_lock);
+    g_direct_live -= len;
+  }
   pthread_mutex_unlock(&g_lock);
   if (reused != NULL) {
     return reused->mr.base;
@@ -2602,8 +2665,12 @@ static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
     used_node = -1;
     mapped = regpool_map_slab(-1, /*set=*/0, len, a, &base, &mr, &rkey);
   }
-  if (!mapped)
+  if (!mapped) {
+    pthread_mutex_lock(&g_lock);
+    g_direct_live -= len;
+    pthread_mutex_unlock(&g_lock);
     return NULL;
+  }
   /* An interleaved mapping belongs to no single node: the flag is its
    * placement and numa_node carries the value that says "not one node". */
   if (interleaved)
@@ -2621,6 +2688,8 @@ static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
   }
   if (s != NULL)
     regpool_count_mapped(s, interleaved);
+  else
+    g_direct_live -= len;
   pthread_mutex_unlock(&g_lock);
   if (s == NULL) {
     if (regpool_mr_close(mr)) {
@@ -3439,6 +3508,9 @@ void arts_regpool_cleanup(void) {
     atomic_store_explicit(&g_slab_word[i], 0, memory_order_release);
   }
   atomic_store_explicit(&g_slab_count, 0, memory_order_release);
+  g_direct_live = 0;
+  g_direct_retired = 0;
+  g_direct_peak = 0;
   for (unsigned i = 0; i < REGPOOL_MAX_NODES; i++) {
     atomic_store_explicit(&g_node_arena[i], NULL, memory_order_release);
     atomic_store_explicit(&g_node_state[i], REGPOOL_NODE_UNTRIED,
@@ -3535,6 +3607,9 @@ bool arts_regpool_unregister(void) {
       /* Kept with its handle and key: it is still registered. */
       s->mr_kept = true;
       all_closed = false;
+      if (arts_regpool_entry_state(atomic_load_explicit(
+              &g_slab_word[i], memory_order_relaxed)) == REGPOOL_SLOT_RETIRED)
+        g_direct_retired -= s->mr.len;
     }
   }
   /* Detach from the fabric: a slab mapped after this point registers
@@ -3627,8 +3702,8 @@ void arts_regpool_free(void *p) {
    * this free leaves the mapping owned by nobody (the same
    * uses-complete-and-transport-quiesced precondition an arena free already
    * relies on).  Retire it rather than unmap it: it stays mapped, placed,
-   * populated and registered for the next request of the same shape, and
-   * the freed pointer stops resolving because the slot is no longer live.
+   * populated and registered for a later request it fits, and the freed
+   * pointer stops resolving because the slot is no longer live.
    * The slot is judged again under the lock: another free of the same block
    * may have retired it since the lookup, and only a live slot whose mapping
    * starts at p is this block. */
@@ -3638,6 +3713,14 @@ void arts_regpool_free(void *p) {
   bool mine =
       arts_regpool_entry_state(w) == REGPOOL_SLOT_LIVE && s->mr.base == p;
   if (mine) {
+    s->retired_seq = ++g_retire_seq;
+    g_direct_live -= s->mr.len;
+    if (!s->mr_kept) {
+      g_direct_retired += s->mr.len;
+      /* A request waiting out a teardown may be served by this mapping. */
+      if (g_direct_tearing != 0)
+        pthread_cond_broadcast(&g_grow_cv);
+    }
     atomic_store_explicit(
         &g_slab_word[i], arts_regpool_entry_with_state(w, REGPOOL_SLOT_RETIRED),
         memory_order_release);

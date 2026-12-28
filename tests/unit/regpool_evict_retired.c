@@ -29,6 +29,8 @@
 #define SLAB_BYTES ((size_t)64 * 1024 * 1024)
 #define FIRST_SIZE ((size_t)40 * 1024 * 1024)
 #define SECOND_SIZE ((size_t)48 * 1024 * 1024)
+#define HELD_SIZE ((size_t)128 * 1024 * 1024)
+#define LARGE_SIZE ((size_t)256 * 1024 * 1024)
 #define NODE_FREE ((size_t)4 << 30)
 
 /* The direct-mapping line of the pool's own report. */
@@ -83,22 +85,13 @@ static void scenario(int nodes) {
 
   unsigned live = 0, retired = 0, slots = 0;
 
-  /* One retired mapping to evict later. */
-  unsigned char *first =
-      (unsigned char *)arts_regpool_alloc_aligned(FIRST_SIZE, 64);
-  assert(first != NULL);
-  memset(first, 0x5A, FIRST_SIZE);
-  arts_regpool_free(first);
-  direct_counts(&live, &retired, &slots);
-  assert(live == 0 && retired == 1);
-
-  /* Reuse still works, so a later eviction can only be the screen's doing. */
-  unsigned char *again =
-      (unsigned char *)arts_regpool_alloc_aligned(FIRST_SIZE, 64);
-  assert(again == first);
-  arts_regpool_free(again);
-  direct_counts(&live, &retired, &slots);
-  assert(live == 0 && retired == 1);
+  /* A large mapping, retired: the arena path gives it back below, and what
+   * it leaves of the most the live mappings have held is what lets a later
+   * request be mapped beside a retired one within the bound. */
+  unsigned char *large =
+      (unsigned char *)arts_regpool_alloc_aligned(LARGE_SIZE, 64);
+  assert(large != NULL);
+  arts_regpool_free(large);
 
   /* Every node full: no placement can succeed, and what is mapped from here
    * on carries no placement policy at all. */
@@ -106,29 +99,10 @@ static void scenario(int nodes) {
   unsigned policies =
       atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed);
 
-  unsigned char *unplaced =
-      (unsigned char *)arts_regpool_alloc_aligned(SECOND_SIZE, 64);
-  assert(unplaced != NULL);
-  const arts_regpool_mr_t *m = arts_regpool_lookup(unplaced);
-  assert(m != NULL);
-  assert(m->numa_node == -1 &&
-         "a request no node can place must be served unplaced, not refused");
-  unplaced[0] = 0x5A;
-  unplaced[SECOND_SIZE - 1] = 0x5A;
-
-  /* The retired mapping was released for it, and its slot carried the new
-   * one — so nothing is retired and no slot is left over. */
-  direct_counts(&live, &retired, &slots);
-  assert(live == 1);
-  assert(retired == 0);
-  assert(slots == 0);
-
-  arts_regpool_free(unplaced);
-
-  /* The arena path under the same condition: exhausting the node's base
-   * slab makes it grow, no node has room for the next slab, and the kernel
-   * must place it rather than the grow be refused — every block still
-   * resolves, and the pool's report shows the unplaced capacity. */
+  /* The arena path: exhausting the node's base slab makes it grow, no node
+   * has room for the next slab, and the kernel must place it rather than the
+   * grow be refused — every block still resolves, and the pool's report shows
+   * the unplaced capacity. */
   enum { ARENA_BLOCKS = 72 };
   static void *blocks[ARENA_BLOCKS];
   for (int i = 0; i < ARENA_BLOCKS; i++) {
@@ -147,9 +121,54 @@ static void scenario(int nodes) {
   assert(atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed) ==
              policies &&
          "a mapping no node can place is left to the kernel, unbound");
+
+  /* One retired mapping to evict, beside a live one at least as long. */
+  arts_regpool_set_forced_full(0);
+  unsigned char *held =
+      (unsigned char *)arts_regpool_alloc_aligned(HELD_SIZE, 64);
+  unsigned char *first =
+      (unsigned char *)arts_regpool_alloc_aligned(FIRST_SIZE, 64);
+  assert(held != NULL && first != NULL);
+  memset(first, 0x5A, FIRST_SIZE);
+  arts_regpool_free(first);
+  direct_counts(&live, &retired, &slots);
+  assert(live == 1 && retired == 1);
+
+  /* Reuse still works, so a later eviction can only be the screen's doing. */
+  unsigned char *again =
+      (unsigned char *)arts_regpool_alloc_aligned(FIRST_SIZE, 64);
+  assert(again == first);
+  arts_regpool_free(again);
+  direct_counts(&live, &retired, &slots);
+  assert(live == 1 && retired == 1);
+
+  arts_regpool_set_forced_full(all);
+  policies =
+      atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed);
+  unsigned char *unplaced =
+      (unsigned char *)arts_regpool_alloc_aligned(SECOND_SIZE, 64);
+  assert(unplaced != NULL);
+  const arts_regpool_mr_t *m = arts_regpool_lookup(unplaced);
+  assert(m != NULL);
+  assert(m->numa_node == -1 &&
+         "a request no node can place must be served unplaced, not refused");
+  unplaced[0] = 0x5A;
+  unplaced[SECOND_SIZE - 1] = 0x5A;
+
+  /* The retired mapping was released for it, and its slot carried the new
+   * one — so nothing is retired and no slot is left over. */
+  direct_counts(&live, &retired, &slots);
+  assert(live == 2);
+  assert(retired == 0);
+  assert(slots == 0);
+  assert(atomic_load_explicit(&regpool_sim_mbind_calls, memory_order_relaxed) ==
+         policies);
   assert(regpool_sim_all_policies_ok());
   assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
+
+  arts_regpool_free(unplaced);
+  arts_regpool_free(held);
   for (int i = 0; i < ARENA_BLOCKS; i++)
     arts_regpool_free(blocks[i]);
 
