@@ -142,6 +142,10 @@ struct arts_runtime_shared_s {
    * below it.  Written at node init, before any runtime thread exists;
    * read-only afterwards. */
   unsigned int nohint_edt_spread_depth;
+  /* Whether ready EDTs may move between ranks: the key edt_steal, on more than
+   * one rank.  Written at node init, before any runtime thread exists;
+   * read-only afterwards. */
+  bool edt_steal;
   uint64_t gpu_max_memory;
   bool free_db_after_gpu_run;
   bool run_gpu_gc_idle;

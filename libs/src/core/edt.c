@@ -137,6 +137,10 @@ void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
   memcpy(args, &a, sizeof(a));
   memcpy(args + sizeof(a), packet, sizeof(*packet));
   memcpy(args + sizeof(a) + sizeof(*packet), edt, edt_size);
+  if (ARTS_UNLIKELY(arts_node_info.edt_steal)) {
+    args[sizeof(a) + sizeof(*packet) + offsetof(struct arts_edt_s, move)] |=
+        ARTS_EDT_MOVE_FROM_AWAY;
+  }
   arts_ooo_dispatch_or_defer_guid(packet->guid, OOO_EDT_CREATE, args,
                                   args_size);
   if (args != inline_args) {
@@ -334,6 +338,23 @@ static ARTS_ATTRIBUTE(__noinline__) struct edt_flagged_s
   return f;
 }
 
+/* The move byte of an EDT as its creation builds it: one that names a worker,
+ * one under a GUID the caller named, a GPU EDT and one created outside any EDT
+ * (main_edt) never leave their rank. */
+static ARTS_ATTRIBUTE(__noinline__) uint8_t
+    edt_move_at_create(const struct arts_edt_s *edt,
+                       const struct arts_edt_s *creator, bool minted) {
+  unsigned int move = 0u;
+  if (edt->worker != 0u || !minted || edt->edt_type != ARTS_EDT_CPU ||
+      creator == NULL) {
+    move |= ARTS_EDT_MOVE_PINNED;
+  }
+  if (creator == NULL) {
+    move |= ARTS_EDT_MOVE_MAIN;
+  }
+  return (uint8_t)move;
+}
+
 /*
  * arts_edt_create_core — build an EDT (header + paramv + depv), assign its
  * GUID, copy its parameters and join its group, then hand it to its
@@ -402,6 +423,9 @@ bool arts_edt_create_core(struct arts_edt_s *edt, arts_guid_kind_t guid_kind,
 
   edt->depth = f.depth;
   edt->worker = f.worker;
+  if (ARTS_UNLIKELY(arts_node_info.edt_steal)) {
+    edt->move = edt_move_at_create(edt, creator, minted);
+  }
   edt->func_ptr = func_ptr;
   edt->depc = depc;
   edt->paramc = paramc;

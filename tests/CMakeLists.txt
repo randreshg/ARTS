@@ -1408,6 +1408,41 @@ if(ARTS_TEST_REFERENCE_TREE)
     unset(_runs)
 endif()
 
+# edt_move_flags: the byte an EDT's create sets (tests/unit/edt_move_flags.c),
+# with the key edt_steal set and unset on two ranks, and set on one.  The
+# hintless child must stay on its creator's rank.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(edt_move_flags)
+    foreach(_m on off)
+        set(_name edt_move_flags_${_m}_2n_9w_1p)
+        arts_test_cfg(_cfg 2n_9w_1p)
+        arts_add_multinode_test(${_name} COMMAND edt_move_flags ${_m} 2)
+        arts_test_properties(${_name} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=0"
+            PASS_REGULAR_EXPRESSION "PASS: edt_move_flags ${_m} 2"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+        if(_m STREQUAL "on")
+            arts_test_properties(${_name} APPEND PROPERTIES
+                ENVIRONMENT "edt_steal=1")
+        else()
+            arts_test_properties(${_name} PROPERTIES
+                ENVIRONMENT_MODIFICATION "edt_steal=unset:")
+        endif()
+    endforeach()
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(edt_move_flags_on_1n_20w COMMAND edt_move_flags on 1)
+    arts_test_properties(edt_move_flags_on_1n_20w PROPERTIES
+        LABELS "single_node"
+        TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=0;edt_steal=1"
+        PASS_REGULAR_EXPRESSION "PASS: edt_move_flags on 1"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endif()
+
 # db_held_bytes: what a rank holds of 1 MiB blocks as the held-bytes counters
 # report it (tests/ocr/db_held_bytes.c), read as each rank's SUM at the run's
 # end.  A buffer is drawn where its cell's protocol needs one, so the values

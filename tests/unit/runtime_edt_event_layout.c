@@ -83,10 +83,13 @@ static_assert(alignof(struct arts_edt_s) == ARTS_CACHE_LINE_SIZE,
               "an EDT starts on a cache line");
 static_assert(sizeof(struct arts_edt_s) == 2 * ARTS_CACHE_LINE_SIZE,
               "an EDT's fixed prefix is two cache lines");
+static_assert(offsetof(struct arts_edt_s, move) ==
+                  offsetof(struct arts_edt_s, worker) + sizeof(uint32_t),
+              "move follows worker");
 #if ARTS_IDLE_CAUSED
 /* The byte only some counter sets have is last, so it moves no other member. */
 static_assert(offsetof(struct arts_edt_s, idle_cause) ==
-                  offsetof(struct arts_edt_s, worker) + sizeof(uint32_t),
+                  offsetof(struct arts_edt_s, move) + 1,
               "idle_cause follows every member");
 #endif
 
@@ -274,6 +277,7 @@ static void print_fingerprint(void) {
   MEMBER(edt_t, self_cb);
   MEMBER(edt_t, worker_link);
   MEMBER(edt_t, worker);
+  MEMBER(edt_t, move);
 #if ARTS_IDLE_CAUSED
   MEMBER(edt_t, idle_cause);
 #endif
@@ -331,6 +335,7 @@ static void print_fingerprint(void) {
   MEMBER(runtime_shared_t, db_rr_route);
   MEMBER(runtime_shared_t, edt_rr_route);
   MEMBER(runtime_shared_t, nohint_edt_spread_depth);
+  MEMBER(runtime_shared_t, edt_steal);
   MEMBER(runtime_shared_t, keys);
   MEMBER(runtime_shared_t, counter_seen);
   MEMBER(runtime_shared_t, counter_capture_interval);

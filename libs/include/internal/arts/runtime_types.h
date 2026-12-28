@@ -76,6 +76,15 @@ extern "C" {
 
 struct arts_edt_queue_s; /* arts/edt_queue.h */
 
+/** The bits of an EDT's @c move byte. */
+enum {
+  ARTS_EDT_MOVE_PINNED = 0x1,   /**< Never leaves its rank. */
+  ARTS_EDT_MOVE_GIVEN = 0x2,    /**< Was given away once; moves no more. */
+  ARTS_EDT_MOVE_MAIN = 0x4,     /**< main_edt: its body counts in no sum. */
+  ARTS_EDT_MOVE_FROM_AWAY = 0x8 /**< Created for a rank other than its
+                                     creator's. */
+};
+
 /** Internal EDT descriptor. */
 struct arts_edt_s {
   arts_edt_t func_ptr; /**< User function to execute. */
@@ -194,8 +203,8 @@ struct arts_edt_s {
    * is freed, so the pointer is valid while any count is held, and copies
    * are only ever taken under another count. */
   arts_shared_ptr_t self_cb;
-  /* From here on the members fill the prefix's padding: 8 bytes, 4, and the
-   * one that only some counter sets have. */
+  /* From here on the members fill the prefix's padding: 8 bytes, 4, 1, and
+   * the one that only some counter sets have. */
   /* The EDT's place in its worker's queue (arts_worker_queue_t) while it is
    * runnable and named a worker; unused in any other EDT and at any other
    * time.  An EDT becomes runnable once, so it is linked at most once.  The
@@ -208,6 +217,10 @@ struct arts_edt_s {
    * remote creation ships; constant from then on, and read by the thread that
    * makes the EDT runnable. */
   uint32_t worker;
+  /* ARTS_EDT_MOVE_* bits, all clear where the run moves no EDT between ranks
+   * (arts_node_info.edt_steal).  Set by the creation, FROM_AWAY by the home
+   * when the image arrives; constant from the install on. */
+  uint8_t move;
 #if ARTS_IDLE_CAUSED
   /* What the EDT waited for last (arts/idle_cause.h): written once, by the
    * thread that makes it runnable, before the push that publishes it to the
