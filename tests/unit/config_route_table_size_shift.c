@@ -29,6 +29,8 @@ static void minimal(struct arts_config_s *c, unsigned int size,
   c->worker_counts.runs = &four;
   c->worker_counts.n_runs = 1;
   c->deque_size = 4096;
+  c->edt_steal_wait_factor = 2;
+  c->edt_steal_patience = 3;
   c->route_table_size = size;
   c->gpu_route_table_size = gpu_size;
 }

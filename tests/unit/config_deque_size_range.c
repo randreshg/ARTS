@@ -25,6 +25,8 @@ static int refused(unsigned int deque_size) {
   c.route_table_size = 16;
   c.gpu_route_table_size = 12;
   c.deque_size = deque_size;
+  c.edt_steal_wait_factor = 2;
+  c.edt_steal_patience = 3;
   g_abort_armed = 1;
   if (setjmp(g_abort_jmp) == 0) {
     config_compute_derived(&c);

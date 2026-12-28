@@ -166,6 +166,10 @@ int main(void) {
     refuses("pin", bad_numbers[i]);
   }
 
+  accepts("edt_steal", "1", 1);
+  refuses("edt_steal", "2");
+  refuses("edt_steal_patience", "1.5");
+
   /* node_count */
   unsigned int n = 0;
   CHECK(node_count_refused("4", &n) == 0 && n == 4, "node_count=4");

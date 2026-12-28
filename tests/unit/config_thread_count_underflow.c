@@ -43,6 +43,8 @@ static void config_for(struct arts_config_s *c, unsigned int nodes,
   c->route_table_size = 16;
   c->gpu_route_table_size = 12;
   c->deque_size = 4096;
+  c->edt_steal_wait_factor = 2;
+  c->edt_steal_patience = 3;
   c->thread_count = threads; /* 0 = not given by the launcher */
   char text[16];
   (void)snprintf(text, sizeof(text), "%u", workers);
