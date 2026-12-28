@@ -19,7 +19,9 @@ static int refused(unsigned int deque_size) {
   static struct arts_config_s c;
   memset(&c, 0, sizeof(c));
   c.table_length = 1;
-  c.worker_thread_count = 4;
+  static struct arts_config_count_run_s four = {4, 1};
+  c.worker_counts.runs = &four;
+  c.worker_counts.n_runs = 1;
   c.route_table_size = 16;
   c.gpu_route_table_size = 12;
   c.deque_size = deque_size;

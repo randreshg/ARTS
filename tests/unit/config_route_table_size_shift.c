@@ -25,7 +25,9 @@ static void minimal(struct arts_config_s *c, unsigned int size,
                     unsigned int gpu_size) {
   memset(c, 0, sizeof(*c));
   c->table_length = 1;
-  c->worker_thread_count = 4;
+  static struct arts_config_count_run_s four = {4, 1};
+  c->worker_counts.runs = &four;
+  c->worker_counts.n_runs = 1;
   c->deque_size = 4096;
   c->route_table_size = size;
   c->gpu_route_table_size = gpu_size;

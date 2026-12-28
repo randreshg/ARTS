@@ -121,15 +121,17 @@ int arts_rt(int argc, char **argv) {
   arts_startup_check_run(&config);
   const bool local = strcmp(config.launcher, "local") == 0;
   if (local && config.table_length > 1) {
-    /* How many threads a rank runs is its own configuration's to say; the
-     * least is known here, a worker and a progress thread each. */
-    const int cpus = arts_rt_cpu_count();
-    if (2u * config.table_length > (unsigned int)cpus) {
-      ARTS_ERROR("launcher=local: %u ranks need at least %u CPUs, for a worker "
-                 "and a progress thread each, and this process may run on %d: "
-                 "lower node_count",
-                 config.table_length, 2u * config.table_length, cpus);
+    /* Every rank reads this configuration, so the sum is known before any
+     * starts. */
+    uint64_t threads = 0;
+    for (unsigned int r = 0; r < config.table_length; r++) {
+      unsigned int workers = 0;
+      unsigned int progress = 0;
+      arts_config_rank_counts(&config, r, &workers, &progress);
+      threads += (uint64_t)workers + progress;
     }
+    arts_rank_threads_check_sum(config.table_length, threads,
+                                (unsigned int)arts_rt_cpu_count());
   }
   /* Under a launcher of this runtime's own, the process no launcher gave a
    * rank starts every rank of a run of several and is none of them. */
@@ -171,13 +173,13 @@ int arts_rt(int argc, char **argv) {
     arts_startup_step(ARTS_MESH_PHASE_FABRIC);
   }
 
-  const unsigned int own_workers = config.worker_thread_count;
-  const unsigned int own_threads = config.thread_count;
   /* The ranks of a local run divide the CPUs the process that started them may
    * run on; the placement of any other can use every CPU of its cpuset. */
   arts_rank_threads_init(&config, local ? (unsigned int)arts_rt_cpu_count()
                                         : arts_topology_pu_count());
 
+  const unsigned int own_workers = config.worker_thread_count;
+  const unsigned int own_threads = config.thread_count;
   arts_thread_init(&config);
   assert(arts_node_info.worker_thread_count == own_workers &&
          arts_node_info.total_thread_count == own_threads &&

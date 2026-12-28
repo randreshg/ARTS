@@ -7,12 +7,10 @@
  *
  * Usage: rank_threads <counts>
  *        rank_threads above
- *        rank_threads refused_<how>
+ *        rank_threads refused
  *
- * <counts> names each rank's workers and progress threads, "9+1,3+1,1+2": a
- * rank sets its own two in its environment before the runtime reads them.  A
- * run of one rank takes its configuration as it is, and <counts> says what it
- * must come to.  In each run
+ * <counts> says what the run's configuration must come to, each rank's workers
+ * and progress threads, "9+1,3+1,1+2".  In each run
  *
  *   counts    every rank gives the same answers, those of <counts>:
  *             arts_get_first_worker for each rank and for the number of ranks,
@@ -29,10 +27,7 @@
  *
  * `above` asks for a rank above the number of ranks, which ends the run.
  *
- * refused_<how>: a run of two ranks whose threads do not fit the C CPUs this
- * process may run on, so no main_edt runs.  `alike`: C / 2 + 1 threads each;
- * `sum`: two threads and C - 1, so that the lower rank would fit whatever the
- * other runs; `own`: one rank would fit, and the other alone runs C + 1.
+ * `refused`: a run whose threads do not fit the CPUs, so no main_edt runs.
  */
 
 #ifndef _GNU_SOURCE
@@ -331,52 +326,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* The counts of refused_<how>, with one progress thread a rank. */
-static bool refused_counts(const char *how) {
-  cpu_set_t set;
-  CPU_ZERO(&set);
-  if (sched_getaffinity(0, sizeof(set), &set) != 0) {
-    return false;
-  }
-  const unsigned int cpus = (unsigned int)CPU_COUNT(&set);
-  g_refused = true;
-  g_ranks = 2u;
-  g_progress[0] = g_progress[1] = 1u;
-  if (strcmp(how, "alike") == 0) {
-    g_workers[0] = g_workers[1] = cpus / 2u;
-  } else if (strcmp(how, "sum") == 0) {
-    g_workers[0] = 1u;
-    g_workers[1] = cpus - 2u;
-  } else if (strcmp(how, "own") == 0) {
-    g_workers[0] = 1u;
-    g_workers[1] = cpus;
-  } else {
-    return false;
-  }
-  return cpus >= 4u;
-}
-
 static bool read_argument(const char *arg) {
-  static const char refused[] = "refused_";
-  if (strncmp(arg, refused, sizeof(refused) - 1u) == 0) {
-    return refused_counts(arg + sizeof(refused) - 1u);
-  }
-  return strcmp(arg, "above") == 0 || read_counts(arg);
+  g_refused = strcmp(arg, "refused") == 0;
+  return g_refused || strcmp(arg, "above") == 0 || read_counts(arg);
 }
 
 int main(int argc, char **argv) {
   if (argc != 2 || !read_argument(argv[1])) {
     (void)fprintf(stderr, "FAIL: rank_threads <workers>+<progress>,...\n");
     return 1;
-  }
-  const char *rank = getenv("ARTS_RANK");
-  const unsigned long me = rank != NULL ? strtoul(rank, NULL, 10) : MAX_RANKS;
-  if (me < g_ranks) {
-    char text[16];
-    (void)snprintf(text, sizeof(text), "%u", g_workers[me]);
-    (void)setenv("worker_threads", text, 1);
-    (void)snprintf(text, sizeof(text), "%u", g_progress[me]);
-    (void)setenv("progress_threads", text, 1);
   }
   return arts_rt(argc, argv);
 }

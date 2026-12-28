@@ -1982,23 +1982,24 @@ foreach(_v 2n_9w_1p 4n_4w_1p)
 endforeach()
 endif()
 
-# rank_threads: ranks that run different numbers of threads
-# (tests/unit/rank_threads.c).  Each rank sets its own counts, and the process
-# that starts the run reads the configuration's.  CPUs counted from a rank's own
-# threads times the ranks below it would be another's too in `falling`, and past
-# the last in `last_large`, where the configuration's threads times the ranks
-# would not fit either, though the run does.  No cell compiles any of it
+# rank_threads: ranks that run different numbers of threads, by the lists of
+# worker_threads and progress_threads (tests/unit/rank_threads.c).  CPUs counted
+# from a rank's own threads times the ranks below it would be another's too in
+# `falling`, and past the last in `last_large`.  No cell compiles any of it
 # differently.
 if(ARTS_TEST_REFERENCE_TREE)
-foreach(_case "even;4n_4w_1p;4;4+1,4+1,4+1,4+1"
-              "falling;4n_4w_1p;3;9+1,3+1,1+1"
-              "last_large;1n_20w;3;1+1,1+1,15+1"
-              "progress;4n_4w_1p;3;7+2,4+1,1+2"
-              "scaled;2n_9w_1p;2;4+1,8+1")
+foreach(_case "even|4n_4w_1p|4|4+1,4+1,4+1,4+1|4(x4)|1"
+              "falling|4n_4w_1p|3|9+1,3+1,1+1|9,3,1|1(x3)"
+              "last_large|1n_20w|3|1+1,1+1,15+1|1(x2),15|1"
+              "progress|4n_4w_1p|3|7+2,4+1,1+2|7,4,1|2,0,2(x1)"
+              "scaled|2n_9w_1p|2|4+1,8+1|4,8|1,1")
+    string(REPLACE "|" ";" _case "${_case}")
     list(GET _case 0 _name)
     list(GET _case 1 _cfg)
     list(GET _case 2 _ranks)
     list(GET _case 3 _counts)
+    list(GET _case 4 _workers)
+    list(GET _case 5 _progress)
     arts_test_cfg(_cfg ${_cfg})
     arts_add_multinode_test(rank_threads_${_name}_${_ranks}n
                             COMMAND rank_threads ${_counts})
@@ -2006,19 +2007,30 @@ foreach(_case "even;4n_4w_1p;4;4+1,4+1,4+1,4+1"
         LABELS "multinode"
         TIMEOUT 60
         RESOURCE_LOCK "arts_runtime"
-        ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=${_ranks}"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=${_ranks};worker_threads=${_workers};progress_threads=${_progress}"
         ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
         PASS_REGULAR_EXPRESSION "PASS: rank_threads: ${_ranks} ranks"
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
-# One rank turns its progress threads into workers.
+# One rank turns its progress threads into workers; its lists name one rank.
 arts_test_cfg(_cfg 1n_20w)
 arts_add_test(rank_threads_1n COMMAND rank_threads 20+0)
 arts_test_properties(rank_threads_1n PROPERTIES
     LABELS "single_node"
     TIMEOUT 30
     RESOURCE_LOCK "arts_runtime"
-    ENVIRONMENT "ARTS_CONFIG=${_cfg};worker_threads=18;progress_threads=2"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg};worker_threads=18(x1);progress_threads=2(x1)"
+    ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
+    PASS_REGULAR_EXPRESSION "PASS: rank_threads: 1 ranks, 20 workers"
+    FAIL_REGULAR_EXPRESSION "FAIL:")
+# The same under Slurm's environment, where the rank's thread count is the
+# variable's and the worker list has no effect.
+arts_add_test(rank_threads_slurm_1n COMMAND rank_threads 20+0)
+arts_test_properties(rank_threads_slurm_1n PROPERTIES
+    LABELS "single_node"
+    TIMEOUT 30
+    RESOURCE_LOCK "arts_runtime"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg};SLURM_NNODES=1;SLURM_PROCID=0;SLURM_STEP_NODELIST=localhost;SLURM_CPUS_PER_TASK=20;worker_threads=3(x1);progress_threads=1(x1)"
     ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
     PASS_REGULAR_EXPRESSION "PASS: rank_threads: 1 ranks, 20 workers"
     FAIL_REGULAR_EXPRESSION "FAIL:")
@@ -2047,43 +2059,37 @@ foreach(_v 1n_20w 2n_9w_1p)
 endforeach()
 unset(_above)
 unset(_ranks)
-# Threads that do not fit the CPUs.  Where only the ranks' sum says so, each rank
-# ends with 1 and the error that says what to lower, whether it would fit alone
-# or not, and none reports another's end instead.
+# A run the process that starts the ranks refuses, before any rank starts:
+# threads that do not fit the CPUs it may run on (`alike`: half of them and one
+# more each; `sum`: one rank alone would fit beside anything; `own`: one rank
+# alone does not), and lists of another length than the run.
 arts_test_cfg(_cfg 2n_9w_1p)
-foreach(_how alike sum)
+set(_sum "\\[ERROR\\] launcher=local: .* the run's 2 ranks, [0-9]+ together, exceed the [0-9]+ CPUs .*: lower worker_threads, progress_threads or node_count")
+foreach(_case "alike|\$((c / 2))|${_sum}"
+              "sum|1,\$((c - 2))|${_sum}"
+              "own|1,\$c|${_sum}"
+              "length|4(x3)|\\[ERROR\\] worker_threads='4\\(x3\\)' lists 3 rank\\(s\\), but the run has 2")
+    string(REPLACE "|" ";" _case "${_case}")
+    list(GET _case 0 _how)
+    list(GET _case 1 _workers)
+    list(GET _case 2 _line)
     arts_add_multinode_test(rank_threads_refused_${_how}_2n
         COMMAND ${ARTS_SPAWNER_DRIVER} --want 1 --bound-ms 16000
                 --bound-from launch
-                --lines "\\[ERROR\\] launcher=local: .* the run's 2 ranks, [0-9]+ together, exceed the [0-9]+ CPUs .*: lower worker_threads, progress_threads or node_count" 2 2
-                --lines "spawner: rank [01] \\(pid [0-9]+\\) ended with status 1$" 2 2
+                --lines "${_line}" 1 1
+                --lines "spawner: rank" 0 0
                 --lines "ARTS_MESH_FAILED" 0 0
-                -- $<TARGET_FILE:rank_threads> refused_${_how})
+                -- bash -c "c=$(nproc) && worker_threads=\"${_workers}\" exec $<TARGET_FILE:rank_threads> refused")
     arts_test_properties(rank_threads_refused_${_how}_2n PROPERTIES
         LABELS "multinode"
         TIMEOUT 30
         RESOURCE_LOCK "arts_runtime"
         ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_STARTUP_TIMEOUT_S=20"
-        ARTS_RANK_STATUSES 1
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
 unset(_how)
-# A rank whose own threads are too many ends with 1 and its error before it
-# tells anyone, and the other rank with the line that names it.
-arts_add_multinode_test(rank_threads_refused_own_2n
-    COMMAND ${ARTS_SPAWNER_DRIVER} --want 75 --bound-ms 16000
-            --bound-from launch
-            --lines "\\[1:0\\] \\[ERROR\\] Rank 1: PU range .0\\.\\.[0-9]+\\) exceeds available PUs \\([0-9]+\\): lower worker_threads or progress_threads" 1 1
-            --lines "\\[ERROR\\]" 1 1
-            --lines "ARTS_MESH_FAILED rank=0 host=[^ ]+ phase=hangup missing=1 " 1 1
-            -- $<TARGET_FILE:rank_threads> refused_own)
-arts_test_properties(rank_threads_refused_own_2n PROPERTIES
-    LABELS "multinode"
-    TIMEOUT 30
-    RESOURCE_LOCK "arts_runtime"
-    ENVIRONMENT "ARTS_CONFIG=${_cfg};ARTS_STARTUP_TIMEOUT_S=20"
-    ARTS_RANK_STATUSES "1;75"
-    FAIL_REGULAR_EXPRESSION "FAIL:")
+unset(_sum)
+# A rank whose own threads are too many ends with 1 and its error.
 arts_test_cfg(_cfg 1n_20w)
 arts_add_test(rank_threads_refused_1n STATUS 1 COMMAND rank_threads above)
 arts_test_properties(rank_threads_refused_1n PROPERTIES

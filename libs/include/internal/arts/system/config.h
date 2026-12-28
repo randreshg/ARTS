@@ -81,6 +81,20 @@ struct arts_config_variable_s {
   char value[];
 };
 
+struct arts_config_count_run_s {
+  unsigned int count;
+  unsigned int repeat;
+};
+
+/* A thread count key: one count for every rank, or a list of counts in rank
+ * order, held as its runs.  Unset, every rank's count is 0. */
+struct arts_config_counts_s {
+  char *text; /* the value as written */
+  struct arts_config_count_run_s *runs;
+  unsigned int n_runs;
+  bool list; /* a list names each of the run's ranks */
+};
+
 struct arts_config_s {
   unsigned int my_rank;
   char *master_node;
@@ -97,6 +111,11 @@ struct arts_config_s {
                           domain_attr->name, e.g. an HCA like "mlx5_0");
                           NULL/empty = provider's first domain. */
   unsigned int regpool_slab_mb; /* registered-memory slab pool size, MB */
+  struct arts_config_counts_s worker_counts;
+  struct arts_config_counts_s progress_counts;
+  /* This rank's own, set by arts_rank_threads_init.  Until then thread_count
+     is the number the launcher gave this rank (0: none) and the other two are
+     0. */
   unsigned int worker_thread_count;
   unsigned int progress_thread_count;
   unsigned int thread_count;
@@ -144,6 +163,14 @@ struct arts_config_s {
 
 void arts_config_load(struct arts_config_s *config);
 void arts_config_destroy(struct arts_config_s *config);
+
+/* The workers and progress threads `rank` of this run runs, by the loaded
+ * configuration: its item of each key, under a launcher that gives a rank a
+ * thread count the workers being what the progress threads leave of it.  A
+ * rank left without a worker ends the process. */
+void arts_config_rank_counts(const struct arts_config_s *config,
+                             unsigned int rank, unsigned int *workers,
+                             unsigned int *progress);
 
 /* Every key a configuration can set, `count` of them; an environment variable
  * of the same name overrides each. */

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * config_compute_derived's worker count.  With a pre-set thread_count (the
+ * A rank's worker count, as the load judges it (config_compute_derived) and as
+ * arts_config_rank_counts gives it.  With a pre-set thread_count (the
  * thread count SLURM_CPUS_PER_TASK gives a rank) the worker count is
  *     worker = thread_count - progress_thread_count,
  * an unsigned subtraction that must never wrap, and a rank needs at least
@@ -43,8 +44,11 @@ static void config_for(struct arts_config_s *c, unsigned int nodes,
   c->gpu_route_table_size = 12;
   c->deque_size = 4096;
   c->thread_count = threads; /* 0 = not given by the launcher */
-  c->worker_thread_count = workers;
-  c->progress_thread_count = progress;
+  char text[16];
+  (void)snprintf(text, sizeof(text), "%u", workers);
+  (void)config_parse_counts(text, &c->worker_counts);
+  (void)snprintf(text, sizeof(text), "%u", progress);
+  (void)config_parse_counts(text, &c->progress_counts);
 }
 
 /* Derives the counts in a forked child.  Answers 1 when the child ended with
@@ -73,9 +77,13 @@ static int refused(const char *name, unsigned int nodes, unsigned int threads,
     /* arts_abort(code) lands here as code + 1; ARTS_ERROR passes 1. */
     g_abort_armed = 1;
     switch (setjmp(g_abort_jmp)) {
-    case 0:
+    case 0: {
+      unsigned int w = 0;
+      unsigned int p = 0;
       config_compute_derived(&c);
+      arts_config_rank_counts(&c, 0, &w, &p);
       _exit(0);
+    }
     case 2:
       _exit(1);
     default:
@@ -120,14 +128,15 @@ static int accepted(const char *name, unsigned int nodes, unsigned int threads,
   struct arts_config_s c;
   config_for(&c, nodes, threads, workers, progress);
   config_compute_derived(&c);
-  int ok =
-      c.worker_thread_count == want_workers && c.thread_count == want_threads;
+  unsigned int w = 0;
+  unsigned int p = 0;
+  arts_config_rank_counts(&c, 0, &w, &p);
+  int ok = w == want_workers && w + p == want_threads;
   if (!ok) {
     fprintf(stderr,
             "FAIL config_thread_count_underflow: %s gave worker=%u "
             "thread_count=%u, want %u and %u\n",
-            name, c.worker_thread_count, c.thread_count, want_workers,
-            want_threads);
+            name, w, w + p, want_workers, want_threads);
   }
   arts_config_destroy(&c);
   return ok;
@@ -136,20 +145,19 @@ static int accepted(const char *name, unsigned int nodes, unsigned int threads,
 int main(void) {
   if (!accepted("thread=3 progress=2", 2, 3, 0, 2, 1, 3) ||
       !refused("thread=2 progress=2", 2, 2, 0, 2,
-               "progress_threads=2 takes every one of the 2 thread(s) this "
-               "rank was given (SLURM_CPUS_PER_TASK)",
+               "progress_threads=2 takes every one of the 2 thread(s) rank 0 "
+               "was given (SLURM_CPUS_PER_TASK)",
                NULL) ||
       !refused("thread=2 progress=4", 2, 2, 0, 4,
-               "progress_threads=4 exceeds the 2 thread(s) this rank was "
-               "given",
+               "progress_threads=4 exceeds the 2 thread(s) rank 0 was given",
                NULL) ||
       !refused("worker_threads=0 on one node", 1, 0, 0, 0,
-               "worker_threads=0 leaves this rank no worker thread",
+               "worker_threads=0 leaves rank 0 no worker thread",
                "SLURM_CPUS_PER_TASK") ||
       !accepted("worker_threads=0 progress_threads=2 on one node", 1, 0, 0, 2,
                 2, 2) ||
       !refused("worker_threads=0 on two nodes", 2, 0, 0, 0,
-               "worker_threads=0 leaves this rank no worker thread",
+               "worker_threads=0 leaves rank 0 no worker thread",
                "SLURM_CPUS_PER_TASK")) {
     return 1;
   }

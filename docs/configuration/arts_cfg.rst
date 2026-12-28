@@ -26,21 +26,51 @@ Threading
    * - ``worker_threads``
      - 4
      - Worker threads per node: the threads that run EDTs; a rank needs at
-       least one.  The progress thread(s) that drive the network are
+       least one.  One count for every rank, or a list in rank order
+       (`Counts per Rank`_).  The progress thread(s) that drive the network are
        separate — see ``progress_threads`` below.  Under ``launcher=slurm``
        with ``SLURM_CPUS_PER_TASK`` set, that variable is the rank's thread
        count and the workers are what ``progress_threads`` leaves of it, so
        this key has no effect.  A rank left with no worker is refused at
        load: ``worker_threads=0`` (unless a single-node run reclaims progress
        threads as workers), or ``progress_threads`` taking every thread
-       ``SLURM_CPUS_PER_TASK`` gives.  Each rank reads its own configuration,
-       so the ranks of a run may have different counts: every rank learns every
-       other's before any EDT runs (``arts_get_first_worker``), and the EDTs
-       with no placement preference are dealt in proportion to them (see
-       ``nohint_edt_spread_depth``).
+       ``SLURM_CPUS_PER_TASK`` gives.  The ranks of a run may have different
+       counts, from a list or from configurations that differ between hosts:
+       every rank learns every other's before any EDT runs
+       (``arts_get_first_worker``), and the EDTs with no placement preference
+       are dealt in proportion to them (see ``nohint_edt_spread_depth``).
    * - ``stack_size``
      - 0
      - Thread stack size in bytes (0 = OS default).
+
+Counts per Rank
+~~~~~~~~~~~~~~~
+
+``worker_threads`` and ``progress_threads`` take one count, which is every
+rank's, or a list in rank order, written as Slurm writes the CPUs of its nodes:
+items separated by commas, each ``<count>`` or ``<count>(x<repeat>)``.
+
+.. code-block:: ini
+
+   # ranks 0-7 run 64 workers, ranks 8-11 run 32
+   worker_threads=64(x8),32(x4)
+   # rank 0 runs 2 progress threads, the others 1
+   progress_threads=2,1(x11)
+
+A value with no comma and no repeat is one count; ``64(x8)`` is a list of
+eight.  A list names exactly the ranks of the run, one rank included: a list of
+any other length is refused at load, under every launcher, with an error that
+gives the key and both numbers, and no count is filled in or dropped.  Counts
+and repeats are decimal digits within an unsigned int, a repeat at least 1; any
+other item is refused at load, naming the key and the value.  A worker count of
+0 and a progress count of 0 mean for their rank what they mean as one count.
+A rank whose two counts together pass an unsigned int is refused.
+
+Rank *i* is the rank the run uses: the *i*-th host of ``nodes`` under
+``launcher=ssh``, the launcher's own rank number elsewhere.  The file and the
+environment variable of the same name take the same form, and ``launcher=ssh``
+hands the variable to every rank (quoted, so a shell that sets it writes
+``worker_threads='64(x8),32(x4)'``).
 
 Hardware Pinning
 ----------------
@@ -196,7 +226,9 @@ Networking
      - 1
      - Number of progress threads per node, draining the fabric completion
        queue (a single-node run has none: its count goes to the workers).
-       The transport injects sends directly from workers.
+       One count for every rank, or a list in rank order (`Counts per Rank`_);
+       on a run of several ranks a 0 means the default.  The transport injects
+       sends directly from workers.
    * - ``provider``
      - auto
      - libfabric provider name passed to ``fi_getinfo``'s ``prov_name`` hint
@@ -328,22 +360,22 @@ The ranks of such a run share the machine's CPUs too, one thread a CPU.  Rank
 *i*'s threads, its workers and its progress threads, are placed on the CPUs
 after those of the ranks below it, however many threads each of these runs.
 The threads of all the ranks together must fit the CPUs the process you start
-may run on.  Only a rank's own configuration says how many threads it runs, so
-every rank checks the sum once the ranks have told each other, and where it does
-not fit all of them end with status 1 and an error.  A rank whose own threads
-are already too many ends so before it tells the others, under this launcher as
-under any other, and the others end with a ``hangup`` line naming it (below).  A
-run of more ranks than the CPUs can hold at two threads each, a worker and a
-progress thread, is refused before any rank starts.
+may run on.  That process reads the configuration every rank reads, so it knows
+every rank's counts and refuses a run whose sum does not fit before any rank
+starts, with status 1 and an error naming the sum and the CPUs.  Every rank
+checks the sum again once the ranks have told each other their counts.
 
 At startup every rank of a run of several opens the bootstrap socket mesh,
 one connection for each pair of ranks: the higher rank connects to the lower
 one's port and names itself first, and the lower one accepts.  Over these
 connections the ranks tell each other how many worker and progress threads they
 run, place their threads and bring the fabric up, and then exchange their fabric
-addresses.  The connections afterwards stay open, carrying nothing, so that a
-peer's end closes them (see `Ending a Run`_).  A connection to the port that
-does not name a rank of the run is closed and ignored.
+addresses.  A rank whose own threads are too many for the CPUs it can be given
+ends before it tells the others, with status 1 and an error, and the others end
+with a ``hangup`` line naming it (below).  The connections afterwards stay open,
+carrying nothing, so that a peer's end closes them (see `Ending a Run`_).  A
+connection to the port that does not name a rank of the run is closed and
+ignored.
 
 Each rank has one **startup budget**, counted from the start of ``arts_rt``
 to the moment its mesh and both exchanges are complete.  Within it a
@@ -457,18 +489,19 @@ environment with neither, or with a list naming fewer hosts than
 ``SLURM_CPUS_PER_TASK``, ``FLUX_JOB_NNODES``, ``FLUX_JOB_SIZE``) must be a
 positive decimal integer, digits only; any other value is refused.
 
-A numeric key (``worker_threads``, ``stack_size``, ``route_table_size``,
-``node_count`` where the launcher reads it, and the rest outside the CXL
-Store section) is read as decimal digits only.  An empty value, a sign, a
-space, trailing text (``3x``), another base (``0x10``) or a value past the
-key's type (an unsigned int; 64 bits for ``stack_size`` and
-``gpu_max_memory``) is refused at load, naming the key and the value, and is
-never read as some other number.  A boolean key (``pin``, ``core_dump``,
-``gpu_p2p``, ``gpu_buff_on``, ``free_db_after_gpu_run``,
-``run_gpu_gc_idle``, ``run_gpu_gc_pre_edt`` and ``delete_zeros_gpu_gc``) is
-exactly ``0`` or ``1``.  The bounds of a host range (``node[01-10]``) follow
-the same rule as an unsigned int.  A key's value comes from the file or from
-an environment variable of the same name, and both are held to these rules.
+A numeric key (``stack_size``, ``route_table_size``, ``node_count`` where the
+launcher reads it, and the rest outside the CXL Store section), and every
+count and repeat of ``worker_threads`` and ``progress_threads`` (`Counts per
+Rank`_), is read as decimal digits only.  An empty value, a sign, a space,
+trailing text (``3x``), another base (``0x10``) or a value past the key's type
+(an unsigned int; 64 bits for ``stack_size`` and ``gpu_max_memory``) is
+refused at load, naming the key and the value, and is never read as some other
+number.  A boolean key (``pin``, ``core_dump``, ``gpu_p2p``, ``gpu_buff_on``,
+``free_db_after_gpu_run``, ``run_gpu_gc_idle``, ``run_gpu_gc_pre_edt`` and
+``delete_zeros_gpu_gc``) is exactly ``0`` or ``1``.  The bounds of a host
+range (``node[01-10]``) follow the same rule as an unsigned int.  A key's
+value comes from the file or from an environment variable of the same name,
+and both are held to these rules.
 
 Launcher selection is environment-driven for the schedulers that publish
 their layout in the environment: under Slurm or LSF the runtime detects the

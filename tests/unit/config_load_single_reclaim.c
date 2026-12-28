@@ -10,13 +10,11 @@
  *     worker += progress;  progress = 0;
  *     thread_count = worker + progress;
  *
- * With a cfg of worker=2 / progress=4 on 1 node we therefore expect
- *     worker_thread_count   == 6
- *     progress_thread_count == 0
- *     thread_count          == 6
+ * With a cfg of worker=2 / progress=4 on 1 node we therefore expect rank 0 to
+ * run 6 workers and no progress thread.
  *
  * This is a config-parser test: it calls arts_config_load() directly against a
- * crafted temp cfg (via ARTS_CONFIG) and inspects the resolved struct.  It does
+ * crafted temp cfg (via ARTS_CONFIG) and asks for the rank's counts.  It does
  * NOT start the runtime (no arts_rt), so it binds no ports and spawns no
  * threads.  It overrides ARTS_CONFIG (and clears the harness `ports`
  * override) so it is self-contained regardless of the registered config.
@@ -65,25 +63,23 @@ int main(void) {
   struct arts_config_s config;
   arts_config_load(&config);
 
+  unsigned int workers = 0;
+  unsigned int progress = 0;
+  arts_config_rank_counts(&config, 0, &workers, &progress);
+
   int ok = 1;
   if (config.table_length > 1) {
     printf("FAIL config_load_single_reclaim: table_length=%u expected 1\n",
            config.table_length);
     ok = 0;
   }
-  if (config.worker_thread_count != 6) {
-    printf("FAIL config_load_single_reclaim: worker=%u expected 6\n",
-           config.worker_thread_count);
+  if (workers != 6) {
+    printf("FAIL config_load_single_reclaim: worker=%u expected 6\n", workers);
     ok = 0;
   }
-  if (config.progress_thread_count != 0) {
+  if (progress != 0) {
     printf("FAIL config_load_single_reclaim: progress=%u expected 0\n",
-           config.progress_thread_count);
-    ok = 0;
-  }
-  if (config.thread_count != 6) {
-    printf("FAIL config_load_single_reclaim: thread_count=%u expected 6\n",
-           config.thread_count);
+           progress);
     ok = 0;
   }
 
@@ -91,8 +87,7 @@ int main(void) {
   (void)remove(cfg_path);
 
   if (ok) {
-    printf("PASS config_load_single_reclaim worker=6 progress=0 "
-           "thread_count=6\n");
+    printf("PASS config_load_single_reclaim worker=6 progress=0\n");
     return 0;
   }
   return 1;

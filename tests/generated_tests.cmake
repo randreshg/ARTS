@@ -248,6 +248,11 @@ add_pure_unit_src(config_thread_count_underflow PASS_REGEX "PASS config_thread_c
 add_pure_unit_src(config_launcher_env_precedence PASS_REGEX "PASS config_launcher_env_precedence" TIMEOUT 60)
 add_pure_unit_src(config_slurm_setup PASS_REGEX "PASS config_slurm_setup" TIMEOUT 60)
 add_pure_unit_src(config_destroy_leak PASS_REGEX "PASS config_destroy_leak" TIMEOUT 60)
+# worker_threads and progress_threads: one count or a list in rank order.
+add_pure_unit_src(config_thread_lists DEFINES ARTS_CFG_DOC="${CMAKE_SOURCE_DIR}/docs/configuration/arts_cfg.rst" PASS_REGEX "PASS config_thread_lists" TIMEOUT 60)
+# A rank judges its own threads before it tells them, and the sum of the ranks
+# that share the CPUs.
+add_pure_unit_src(rank_threads_sum SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/system/rotation.c PASS_REGEX "PASS rank_threads_sum" TIMEOUT 60)
 add_pure_unit_src(runtime_edt_event_layout PASS_REGEX "PASS runtime_edt_event_layout" TIMEOUT 60)
 # topology.c #includes <hwloc.h> and calls hwloc_* — the vendored hwloc
 # target carries the headers and the archive together; a host hwloc must
@@ -920,8 +925,8 @@ arts_test_properties(shutdown_startup_storm PROPERTIES
     LABELS "multinode" TIMEOUT 1200 RESOURCE_LOCK "arts_runtime"
     ENVIRONMENT "ARTS_CONFIG=${_cfg}")
 
-# A local run of more ranks than the CPUs the process may run on can hold,
-# with a worker and a progress thread each, is refused before any rank starts.
+# A local run whose ranks' threads together are more than the CPUs the process
+# may run on is refused before any rank starts.
 arts_test_cfg(_cfg 1n_20w)
 arts_add_test(spawner_oversubscription_refused STATUS 1
               COMMAND spawner_rank_probe)
@@ -929,7 +934,7 @@ set_tests_properties(spawner_oversubscription_refused PROPERTIES
     LABELS "single_node" TIMEOUT 5 RESOURCE_LOCK "arts_runtime"
     ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=512;SPAWNER_PROBE_NO_RANK=1"
     PASS_REGULAR_EXPRESSION
-    "launcher=local: 512 ranks need at least 1024 CPUs, .* may run on [0-9]+: lower node_count"
+    "launcher=local: the worker and progress threads of the run's 512 ranks, [0-9]+ together, exceed the [0-9]+ CPUs"
     FAIL_REGULAR_EXPRESSION "SPAWNER_PROBE_RANK_STARTED")
 
 # An end grace that is not a whole number of seconds in 1-86400, or that is

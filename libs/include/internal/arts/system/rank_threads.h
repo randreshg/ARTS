@@ -17,14 +17,20 @@ struct arts_rank_threads_s {
   uint32_t threads;
 };
 
+/* Ends the process where the threads of a run whose ranks share the CPUs are
+ * more than `cpus`. */
+void arts_rank_threads_check_sum(unsigned int ranks, uint64_t threads,
+                                 unsigned int cpus);
+
 /*
  * arts_rank_threads_init — every rank learns how many threads every rank runs.
  *
  * Main thread, once, on every rank: after the mesh of a run of several is
- * formed and before any thread is placed.  Each rank reads its own
- * configuration, so the counts may differ from rank to rank.  `config` holds
- * the two this rank's threads are created by; nothing may change them after
- * this call.  It writes, the same on every rank,
+ * formed and before any thread is placed.  A list gives each rank its counts,
+ * and each rank reads its own configuration, so they may differ from rank to
+ * rank.  The call takes this rank's from `config` into the fields its threads
+ * are created by, which nothing may change afterwards, and writes, the same on
+ * every rank,
  *   arts_node_info.first_worker               the workers below each rank,
  *   arts_node_info.edt_round, edt_round_len   the rotation over the ranks,
  * and, where the ranks share this machine's PUs, config->pu_offset, the

@@ -322,6 +322,89 @@ static bool config_parse_decimal(const char *text, uint64_t max,
   return true;
 }
 
+/* The decimal digits at `*text`, at least one, whose value is within an
+ * unsigned int; `*text` is left after them. */
+static bool config_take_uint(const char **text, unsigned int *out) {
+  const char *p = *text;
+  uint64_t value = 0;
+  while (*p >= '0' && *p <= '9') {
+    value = (value * 10u) + (uint64_t)(*p - '0');
+    if (value > UINT_MAX) {
+      return false;
+    }
+    p++;
+  }
+  if (p == *text) {
+    return false;
+  }
+  *out = (unsigned int)value;
+  *text = p;
+  return true;
+}
+
+/* One `<count>`, or items `<count>` and `<count>(x<repeat>)` separated by
+ * commas.  `out` is unchanged when the value is refused. */
+static bool config_parse_counts(const char *text,
+                                struct arts_config_counts_s *out) {
+  size_t items = 1;
+  for (const char *p = text; *p != '\0'; p++) {
+    items += *p == ',' ? 1u : 0u;
+  }
+  struct arts_config_count_run_s *runs =
+      (struct arts_config_count_run_s *)arts_malloc(items * sizeof(*runs));
+  unsigned int n = 0;
+  bool list = items > 1;
+  const char *p = text;
+  for (;;) {
+    bool ok = config_take_uint(&p, &runs[n].count);
+    runs[n].repeat = 1;
+    if (ok && p[0] == '(') {
+      list = true;
+      ok = p[1] == 'x';
+      p += ok ? 2 : 0;
+      ok = ok && config_take_uint(&p, &runs[n].repeat) && runs[n].repeat > 0 &&
+           *p++ == ')';
+    }
+    n++;
+    if (!ok || (*p != ',' && *p != '\0')) {
+      arts_free(runs);
+      return false;
+    }
+    if (*p == '\0') {
+      break;
+    }
+    p++;
+  }
+  out->text = arts_config_make_new_var(text);
+  out->runs = runs;
+  out->n_runs = n;
+  out->list = list;
+  return true;
+}
+
+/* The ranks a list names. */
+static uint64_t config_counts_length(const struct arts_config_counts_s *c) {
+  uint64_t length = 0;
+  for (unsigned int i = 0; i < c->n_runs; i++) {
+    length += c->runs[i].repeat;
+  }
+  return length;
+}
+
+static unsigned int config_counts_item(const struct arts_config_counts_s *c,
+                                       unsigned int rank) {
+  if (!c->list) {
+    return c->n_runs > 0 ? c->runs[0].count : 0;
+  }
+  unsigned int i = 0;
+  while (i < c->n_runs && rank >= c->runs[i].repeat) {
+    rank -= c->runs[i].repeat;
+    i++;
+  }
+  assert(i < c->n_runs && "a list is as long as the run's ranks");
+  return c->runs[i].count;
+}
+
 /* A bound of a host range: decimal digits within an unsigned int. */
 static unsigned int config_range_bound(const char *text) {
   uint64_t value = 0;
@@ -655,6 +738,7 @@ enum arts_config_type {
   CONFIG_UINT64, /* uint64_t — decimal digits within its range */
   CONFIG_BOOL,   /* bool — exactly 0 or 1 */
   CONFIG_STRING, /* char* — arts_config_make_new_var(value) */
+  CONFIG_COUNTS, /* struct arts_config_counts_s — config_parse_counts */
   CONFIG_CUSTOM  /* custom handler function */
 };
 
@@ -695,6 +779,17 @@ static void config_auto_parse(struct arts_config_s *config,
   char *base = (char *)config;
   uint64_t number = 0;
   switch (entry->type) {
+  case CONFIG_COUNTS: {
+    struct arts_config_counts_s *counts =
+        (struct arts_config_counts_s *)(base + entry->offset);
+    if (!config_parse_counts(value, counts)) {
+      ARTS_ERROR("%s='%s' is neither a count nor a list of them — items "
+                 "<count> or <count>(x<repeat>) separated by commas, digits "
+                 "only, each within an unsigned int, a repeat of at least 1",
+                 entry->key, value);
+    }
+    break;
+  }
   case CONFIG_UINT:
     if (!config_parse_decimal(value, UINT_MAX, &number)) {
       ARTS_ERROR("%s='%s' is not an unsigned decimal integer — digits only, "
@@ -844,7 +939,7 @@ handle_cxl_db_allocation_strategy(struct arts_config_s *config,
 
 static const struct arts_config_entry_s config_entries[] = {
     /* --- Threading --- */
-    {"worker_threads", CONFIG_UINT, OFF(worker_thread_count), "4", NULL},
+    {"worker_threads", CONFIG_COUNTS, OFF(worker_counts), "4", NULL},
     {"stack_size", CONFIG_UINT64, OFF(stack_size), "0", NULL},
     /* --- Pinning --- */
     {"pin", CONFIG_BOOL, OFF(pin_threads), "1", NULL},
@@ -872,7 +967,7 @@ static const struct arts_config_entry_s config_entries[] = {
     {"gpu_buff_on", CONFIG_BOOL, OFF(gpu_buff_on), "0", NULL},
     /* --- Networking (conditional defaults applied in config_compute_derived)
        --- */
-    {"progress_threads", CONFIG_UINT, OFF(progress_thread_count), NULL, NULL},
+    {"progress_threads", CONFIG_COUNTS, OFF(progress_counts), NULL, NULL},
     {"master_node", CONFIG_STRING, OFF(master_node), NULL, NULL},
     {"provider", CONFIG_STRING, OFF(provider), NULL, NULL},
     {"fabric_domain", CONFIG_STRING, OFF(fabric_domain), NULL, NULL},
@@ -1286,6 +1381,63 @@ static void config_set_pre_defaults(struct arts_config_s *config) {
   config->gpu_max_memory = (uint64_t)-1;
 }
 
+static void config_check_list_length(const char *key,
+                                     const struct arts_config_counts_s *c,
+                                     unsigned int ranks) {
+  if (c->list && config_counts_length(c) != ranks) {
+    ARTS_ERROR("%s='%s' lists %llu rank(s), but the run has %u: a list names "
+               "every rank",
+               key, c->text, (unsigned long long)config_counts_length(c),
+               ranks);
+  }
+}
+
+void arts_config_rank_counts(const struct arts_config_s *config,
+                             unsigned int rank, unsigned int *workers,
+                             unsigned int *progress) {
+  uint64_t w = config_counts_item(&config->worker_counts, rank);
+  unsigned int p = config_counts_item(&config->progress_counts, rank);
+  if (config->table_length <= 1) {
+    /* Single-node: the progress thread is a worker (no peer to poll the
+     * fabric for). */
+    if (p) {
+      ARTS_INFO("Single-node: reclaiming progress_threads=%u as workers", p);
+      w += p;
+      p = 0;
+    }
+  } else if (!p) {
+    p = 1;
+    ARTS_INFO("Multi-node: rank %u defaults progress_threads to 1", rank);
+  }
+
+  const unsigned int given = config->thread_count;
+  if (given > 0) {
+    if (p > given) {
+      ARTS_ERROR("progress_threads=%u exceeds the %u thread(s) rank %u was "
+                 "given - the worker count would wrap",
+                 p, given, rank);
+    }
+    w = given - p;
+    if (w == 0) {
+      ARTS_ERROR("progress_threads=%u takes every one of the %u thread(s) "
+                 "rank %u was given (SLURM_CPUS_PER_TASK): a rank needs a "
+                 "worker thread to run EDTs",
+                 p, given, rank);
+    }
+  }
+  if (w == 0) {
+    ARTS_ERROR("worker_threads=0 leaves rank %u no worker thread to run EDTs",
+               rank);
+  }
+  if (w + p > UINT_MAX) {
+    ARTS_ERROR("rank %u: worker_threads and progress_threads together are more "
+               "than an unsigned int counts",
+               rank);
+  }
+  *workers = (unsigned int)w;
+  *progress = p;
+}
+
 static void config_compute_derived(struct arts_config_s *config) {
   /* A table hashes with shift log2(entries), which must be at least 1, and
    * counts its entries in an unsigned int; a GPU table counts its
@@ -1304,14 +1456,27 @@ static void config_compute_derived(struct arts_config_s *config) {
   config->route_table_entries = 1U << config->route_table_size;
   config->gpu_route_table_entries = 1U << config->gpu_route_table_size;
 
-  /* Single-node: reclaim the progress thread as a worker (no peer to poll
-   * the fabric for). */
-  if (config->table_length <= 1) {
-    if (config->progress_thread_count) {
-      ARTS_INFO("Single-node: reclaiming progress_threads=%u as workers",
-                config->progress_thread_count);
-      config->worker_thread_count += config->progress_thread_count;
-      config->progress_thread_count = 0;
+  /* What no rank's place can cure is refused here, by every process of the
+     run, the one that starts the ranks included. */
+  config_check_list_length("worker_threads", &config->worker_counts,
+                           config->table_length);
+  config_check_list_length("progress_threads", &config->progress_counts,
+                           config->table_length);
+  /* Where the launcher gives a rank its thread count, worker_threads has no
+     effect. */
+  if (config->thread_count == 0) {
+    unsigned int workers = 0;
+    unsigned int progress = 0;
+    if (config->table_length <= 1) {
+      arts_config_rank_counts(config, 0, &workers, &progress);
+    } else {
+      unsigned int rank = 0;
+      for (unsigned int i = 0; i < config->worker_counts.n_runs; i++) {
+        if (config->worker_counts.runs[i].count == 0) {
+          arts_config_rank_counts(config, rank, &workers, &progress);
+        }
+        rank += config->worker_counts.runs[i].repeat;
+      }
     }
   }
 
@@ -1380,31 +1545,6 @@ static void config_compute_derived(struct arts_config_s *config) {
       ARTS_INFO("Local multi-node: rank i listens on port %u + i",
                 config->port);
     }
-  }
-
-  /* Compute total thread count.
-     If thread_count was set directly (SLURM/env), derive worker count from it.
-     Otherwise compute total from worker + progress. */
-  if (config->thread_count > 0) {
-    if (config->progress_thread_count > config->thread_count) {
-      ARTS_ERROR("progress_threads=%u exceeds the %u thread(s) this rank was "
-                 "given - the worker count would wrap",
-                 config->progress_thread_count, config->thread_count);
-    }
-    config->worker_thread_count =
-        config->thread_count - config->progress_thread_count;
-    if (config->worker_thread_count == 0) {
-      ARTS_ERROR("progress_threads=%u takes every one of the %u thread(s) "
-                 "this rank was given (SLURM_CPUS_PER_TASK): a rank needs a "
-                 "worker thread to run EDTs",
-                 config->progress_thread_count, config->thread_count);
-    }
-  }
-  config->thread_count =
-      config->worker_thread_count + config->progress_thread_count;
-  if (config->worker_thread_count == 0) {
-    ARTS_ERROR("worker_threads=0 leaves this rank no worker thread to run "
-               "EDTs");
   }
 
   /* A deque indexes its ring modulo its size. */
@@ -1508,4 +1648,8 @@ void arts_config_destroy(struct arts_config_s *config) {
   if (config->counter_folder) {
     arts_free(config->counter_folder);
   }
+  arts_free(config->worker_counts.text);
+  arts_free(config->worker_counts.runs);
+  arts_free(config->progress_counts.text);
+  arts_free(config->progress_counts.runs);
 }

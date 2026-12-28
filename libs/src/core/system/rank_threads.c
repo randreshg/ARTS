@@ -12,9 +12,25 @@
 #include "arts/utils/malloc.h"
 #include "arts/utils/stdatomic_compat.h"
 
+void arts_rank_threads_check_sum(unsigned int ranks, uint64_t threads,
+                                 unsigned int cpus) {
+  if (threads > cpus) {
+    ARTS_ERROR("launcher=local: the worker and progress threads of the run's "
+               "%u ranks, %llu together, exceed the %u CPUs this process may "
+               "run on: lower worker_threads, progress_threads or node_count",
+               ranks, (unsigned long long)threads, cpus);
+  }
+}
+
 void arts_rank_threads_init(struct arts_config_s *config, unsigned int cpus) {
   const unsigned int n = arts_global_rank_count;
   const unsigned int me = arts_global_rank_id;
+  unsigned int workers_here = 0;
+  unsigned int progress_here = 0;
+  arts_config_rank_counts(config, me, &workers_here, &progress_here);
+  config->worker_thread_count = workers_here;
+  config->progress_thread_count = progress_here;
+  config->thread_count = workers_here + progress_here;
   /* What no other rank's count can cure ends this rank before it tells its
    * own, so a mistyped count reaches no peer. */
   if (config->thread_count > cpus) {
@@ -56,11 +72,8 @@ void arts_rank_threads_init(struct arts_config_s *config, unsigned int cpus) {
 
   /* Every rank of a run that shares its CPUs holds the same counts, so every
    * one comes to this verdict. */
-  if (config->shared_pu_pool && threads > cpus) {
-    ARTS_ERROR("launcher=local: the worker and progress threads of the run's "
-               "%u ranks, %llu together, exceed the %u CPUs this process may "
-               "run on: lower worker_threads, progress_threads or node_count",
-               n, (unsigned long long)threads, cpus);
+  if (config->shared_pu_pool) {
+    arts_rank_threads_check_sum(n, threads, cpus);
   }
   arts_node_info.edt_round_len =
       arts_rotation_round(first, n, &arts_node_info.edt_round);

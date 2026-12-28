@@ -30,7 +30,8 @@ int main(void) {
                                  "net_interface=eth0\n"
                                  "counter_folder=./artscnt\n"
                                  "master_node=n01\n"
-                                 "worker_threads=4\n";
+                                 "worker_threads=4(x2),5\n"
+                                 "progress_threads=1,2(x2)\n";
   char path[] = "config_destroy_leak.XXXXXX";
   int fd = mkstemp(path);
   if (fd < 0) {

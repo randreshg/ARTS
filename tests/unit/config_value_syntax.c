@@ -128,7 +128,7 @@ int main(void) {
   const size_t nbad = sizeof(bad_numbers) / sizeof(bad_numbers[0]);
 
   /* unsigned int */
-  accepts("worker_threads", "3", 3);
+  accepts("counter_capture_interval", "3", 3);
   accepts("counter_capture_interval", "0", 0);
   accepts("counter_capture_interval", "007", 7);
   accepts("counter_capture_interval", "0000000000000000000000000012", 12);
@@ -137,7 +137,6 @@ int main(void) {
   refuses("route_table_size", "18446744073709551616");
   refuses("route_table_size", "99999999999999999999999999");
   for (size_t i = 0; i < nbad; i++) {
-    refuses("worker_threads", bad_numbers[i]);
     refuses("route_table_size", bad_numbers[i]);
   }
 

@@ -198,9 +198,12 @@ int main(void) {
     fails++;
   }
   /* The cfg's thread counts govern: no scheduler-env override exists. */
-  if (config.worker_thread_count != 3 || config.progress_thread_count != 1) {
+  unsigned int workers = 0;
+  unsigned int progress = 0;
+  arts_config_rank_counts(&config, 1, &workers, &progress);
+  if (workers != 3 || progress != 1) {
     printf("FAIL config_flux_setup: threads %u+%u, want 3+1 from the cfg\n",
-           config.worker_thread_count, config.progress_thread_count);
+           workers, progress);
     fails++;
   }
   arts_config_destroy(&config);

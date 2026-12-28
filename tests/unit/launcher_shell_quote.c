@@ -105,7 +105,8 @@ void arts_fake_cxl_fini_replay(void) {}
 void arts_exit_mark_spawner(void) {}
 void arts_exit_watchdog_arm(int rc) { (void)rc; }
 const char *const *arts_config_key_names(size_t *count) {
-  static const char *const keys[] = {"provider", "worker_threads"};
+  static const char *const keys[] = {"provider", "worker_threads",
+                                     "progress_threads"};
   *count = sizeof(keys) / sizeof(keys[0]);
   return keys;
 }
@@ -480,12 +481,15 @@ int main(void) {
     setenv("LD_LIBRARY_PATH", library_path, 1);
     setenv("ARTS_PROBE_VALUE", probe, 1);
     setenv("provider", provider, 1);
+    setenv("worker_threads", "64(x8),32(x4)", 1);
+    setenv("progress_threads", "2,1(x11)", 1);
     setenv("LSQ_UNLISTED", "1", 1);
     setenv("ARTS_bad-name", "1", 1);
     char *argv[] = {"rank",
                     "-c",
                     "printf '[%s]\\n' \"$(pwd -P)\" \"$ARTS_CONFIG\" "
                     "\"$LD_LIBRARY_PATH\" \"$ARTS_PROBE_VALUE\" \"$provider\" "
+                    "\"$worker_threads\" \"$progress_threads\" "
                     "\"${LSQ_UNLISTED-unset}\" \"$ARTS_RANK\" \"$0\" \"$1\" "
                     "\"$2\"",
                     "a0 it's $(x)",
@@ -501,7 +505,8 @@ int main(void) {
     char out[sizeof(want)];
     int got = run_as_remote_shell(command, 'N', out, sizeof(out));
     (void)snprintf(want, sizeof(want),
-                   "[%s]\n[%s/%s]\n[%s]\n[%s]\n[%s]\n[unset]\n[7]\n"
+                   "[%s]\n[%s/%s]\n[%s]\n[%s]\n[%s]\n[64(x8),32(x4)]\n"
+                   "[2,1(x11)]\n[unset]\n[7]\n"
                    "[a0 it's $(x)]\n[a1 'q' `z` $HOME]\n[--size=100]\n",
                    dir, dir, config, library_path, probe, provider);
     CHECK(got == 0, "round-trip run: status %d (command <%s>)", got, command);
