@@ -52,7 +52,8 @@
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* arts_set/unset_thread_local_edt_info */
 #include "arts/edt_queue.h"   /* the end's operations and END claim */
-#include "arts/event.h"       /* arts_event_fanout_deliver */
+#include "arts/edt_steal.h"
+#include "arts/event.h" /* arts_event_fanout_deliver */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
 #include "arts/idle_cause.h"
@@ -113,6 +114,9 @@ static ARTS_ATTRIBUTE(__noinline__) void sched_queue_named(
  * every thread that dispatches a message owns one.  A worker's queue takes a
  * push from any thread. */
 void arts_schedule_ready_edt(struct arts_edt_s *edt) {
+  /* After the push the EDT may have run. */
+  const uint8_t move = edt->move;
+  const uint32_t worker = edt->worker;
   INCREMENT_NUM_EDT_ACQUIRE_BY(1);
 #if ARTS_IDLE_CAUSED
   edt->idle_cause = arts_idle_cause;
@@ -132,7 +136,7 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
   /* Only a GPU build has a creation that makes one of the GPU type. */
   assert(edt->edt_type == ARTS_EDT_CPU);
 #endif
-      if (ARTS_UNLIKELY(edt->worker != 0u)) {
+      if (ARTS_UNLIKELY(worker != 0u)) {
     sched_queue_named(edt);
   } else {
     struct arts_deque_s *q = arts_thread_info.my_deque;
@@ -141,6 +145,7 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
     arts_net_held_edt_runnable();
     arts_deque_push_front(q, edt, 0);
   }
+  arts_steal_queued(move, worker);
 }
 
 #if ENABLE_TIME_EDT_READY
@@ -281,6 +286,15 @@ static ARTS_ATTRIBUTE(__noinline__) void edt_retire_queued(
 }
 
 void arts_run_edt(struct arts_edt_s *edt) {
+  /* Before the body's arguments are loaded: what makes a call here has nothing
+   * to keep across it but the EDT. */
+#if ARTS_IDLE_CAUSED
+  arts_sched_idle_end(edt->idle_cause);
+#else
+  arts_sched_idle_end(ARTS_IDLE_NONE);
+#endif
+  arts_steal_busy(edt->move);
+
   uint32_t depc = edt->depc;
   arts_edt_dep_t *depv =
       (arts_edt_dep_t *)(((uint64_t *)(edt + 1)) + edt->paramc);
@@ -291,11 +305,6 @@ void arts_run_edt(struct arts_edt_s *edt) {
 
   ARTS_INFO("Running EDT[Guid:%lu, Deps: %u, Params: %u, DepvPtr: %p]",
             edt->guid, depc, paramc, depv);
-#if ARTS_IDLE_CAUSED
-  arts_sched_idle_end(edt->idle_cause);
-#else
-  arts_sched_idle_end(ARTS_IDLE_NONE);
-#endif
   arts_prep_dbs(edt, false);
 
   arts_set_thread_local_edt_info(edt);
@@ -357,6 +366,7 @@ void arts_run_edt(struct arts_edt_s *edt) {
   }
 
   arts_unset_thread_local_edt_info(true);
+  arts_steal_body_ended(edt->move);
 
 #if ARTS_LOG_LEVEL >= 2
   ARTS_INFO("EDT[Guid:%lu] finished (exec_ns=%lu)", edt->guid,
@@ -437,6 +447,7 @@ static bool sched_help_fanout(void) {
                                 ? ARTS_IDLE_SIGNAL_LOCAL
                                 : ARTS_IDLE_SIGNAL_REMOTE;
       arts_sched_idle_end(fired);
+      arts_steal_busy_no_body();
       INCREMENT_NUM_EDT_FANOUT_HELPED_BY(1);
       const uint8_t cause = arts_idle_cause_enter(fired);
       arts_event_fanout_deliver(n);

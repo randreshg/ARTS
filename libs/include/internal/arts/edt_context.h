@@ -42,7 +42,9 @@
 extern "C" {
 #endif
 
+#include "arts.h"               /* ARTS_EVENT_LATCH_DECR_SLOT */
 #include "arts/defs.h"          /* ARTS_THREAD_LOCAL */
+#include "arts/event.h"         /* arts_event_satisfy_slot_on, _queued */
 #include "arts/runtime_types.h" /* arts_guid_t, struct arts_edt_s */
 #include "arts/utils/vector.h"  /* arts_vector_t (created-DB list) */
 
@@ -72,8 +74,34 @@ static inline struct arts_edt_queue_s *arts_current_edt_queue(void) {
 /* Run-start / run-end context management (called from the EDT run path). */
 void arts_set_thread_local_edt_info(struct arts_edt_s *edt);
 /* `decr_group`: emit the EDT's own group DECR here; false when the
- * caller emits it later, after the EDT's GUID is retired. */
-void arts_unset_thread_local_edt_info(bool decr_group);
+ * caller emits it later, after the EDT's GUID is retired.  Inline by
+ * definition, since every EDT's end runs it. */
+static ARTS_ALWAYS_INLINE void
+arts_unset_thread_local_edt_info(bool decr_group) {
+  /* group tracking: emit DECR on completion of the current EDT.
+   * - Joined/inherited group: balances the INCR emitted at create time.
+   * - Cross-node proxy group: counter==0 fires the latch, propagating
+   *   DECR to the parent's group via the dep registered at allocation.
+   * The DECR is a synchronizing operation of the EDT, its last: at the call
+   * when its queue admits it, else at its turn after every earlier one.  It
+   * runs through the EDT's group reference (by GUID when it holds none),
+   * borrowed under the EDT's runnable-phase reference, which the run path or
+   * the queue keeps until the DECR has run; the EDT's free releases it.  A
+   * DECR that fires the group, and the auto-destroy retire that follows, run
+   * on an event the reference keeps.  `arts_current_edt` is still valid here
+   * (cleared below). */
+  struct arts_edt_s *self = arts_current_edt;
+  if (decr_group && self && self->group != NULL_GUID) {
+    if (self->q != NULL) {
+      arts_event_satisfy_slot_queued(self->q, self->group_ref, self->group,
+                                     NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
+    } else {
+      arts_event_satisfy_slot_on(self->group_ref, self->group, NULL_GUID,
+                                 ARTS_EVENT_LATCH_DECR_SLOT);
+    }
+  }
+  arts_current_edt = NULL;
+}
 void arts_cleanup_edt_tls(void);
 
 /* Created-DB tracking on the current worker (auto-acquire / release path).

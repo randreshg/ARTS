@@ -1443,6 +1443,43 @@ if(ARTS_TEST_REFERENCE_TREE)
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endif()
 
+# edt_steal_rows: what each thread writes about itself with the key edt_steal
+# set, the HARMs seen where an EDT is queued, and that no thread has a row with
+# the key unset (tests/unit/edt_steal_rows.c).  Rank 1 has the two workers the
+# cases need, which the row's hook holds.  Every pair of a row has one side that
+# only reads, so ThreadSanitizer needs the deeper history.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
+    add_arts_test(edt_steal_rows)
+    foreach(_t edt_steal_rows_2n_9w_1p edt_steal_rows_2n_8w_2p
+               edt_steal_rows_off_2n_9w_1p)
+        string(REGEX MATCH "2n_[0-9]w_[0-9]p" _v ${_t})
+        arts_test_cfg(_cfg ${_v})
+        if(_t MATCHES "_off_")
+            set(_m off)
+            set(_env "ARTS_CONFIG=${_cfg}")
+        else()
+            set(_m on)
+            set(_env "ARTS_CONFIG=${_cfg};edt_steal=1;worker_threads=1,2")
+        endif()
+        arts_add_multinode_test(${_t} COMMAND edt_steal_rows ${_m})
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "PASS: edt_steal_rows ${_m}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+        if(_m STREQUAL "off")
+            arts_test_properties(${_t} PROPERTIES
+                ENVIRONMENT_MODIFICATION "edt_steal=unset:")
+        endif()
+        if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+            arts_test_properties(${_t} APPEND PROPERTIES ENVIRONMENT_MODIFICATION
+                "TSAN_OPTIONS=path_list_append:history_size=64")
+        endif()
+    endforeach()
+endif()
+
 # db_held_bytes: what a rank holds of 1 MiB blocks as the held-bytes counters
 # report it (tests/ocr/db_held_bytes.c), read as each rank's SUM at the run's
 # end.  A buffer is drawn where its cell's protocol needs one, so the values
@@ -7544,6 +7581,14 @@ if(ARTS_TEST_REFERENCE_TREE)
         set_property(TEST names_lease_units APPEND PROPERTY ENVIRONMENT_MODIFICATION
                      "TSAN_OPTIONS=path_list_append:history_size=64")
     endif()
+endif()
+
+# edt_steal_rules: the arithmetic of EDT stealing: the busy word, the mean and
+# the long body, the wait and the cost.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_pure_unit_src(edt_steal_rules
+        SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/edt_steal_rules.c
+        PASS_REGEX "PASS edt_steal_rules" TIMEOUT 60)
 endif()
 
 # inv_round_snapshot: the pure per-word decision of an invalidation round's

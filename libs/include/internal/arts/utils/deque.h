@@ -43,6 +43,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Opaque Chase-Lev work-stealing deque: one owner pushes and pops at the
  * front; any thread pops at the back.  An element popped on another thread
@@ -55,6 +56,12 @@ bool arts_deque_push_front(struct arts_deque_s *deque, void *item,
                            unsigned int priority);
 void *arts_deque_pop_front(struct arts_deque_s *deque);
 void *arts_deque_pop_back(struct arts_deque_s *deque);
+/* How many elements the deque holds: a snapshot, by any thread.  It counts
+ * every element whose push happens before the call and that no pop has begun to
+ * take before its end; it may count more than the deque held at any one time,
+ * and says neither that a pop will find an element nor that it will not.  What
+ * the caller loads after the call it loads after the length. */
+uint64_t arts_deque_length(struct arts_deque_s *deque);
 
 #ifdef __cplusplus
 }

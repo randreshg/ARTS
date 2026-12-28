@@ -36,6 +36,7 @@
  */
 
 #include "arts/db.h"
+#include "arts/edt_steal.h"
 #include "arts/event.h"
 #include "arts/gas/route_table.h"
 #include "arts/rank_bitset.h"
@@ -112,6 +113,16 @@ static_assert(sizeof(struct arts_runtime_shared_s) ==
                   offsetof(struct arts_runtime_shared_s, db_rr_route) +
                       ARTS_CACHE_LINE_SIZE,
               "db_rr_route has a cache line of its own");
+
+/* A row of EDT stealing: what is read often on one line, the count of bodies in
+ * another 128-byte pair of lines, and no two rows in one pair. */
+static_assert(offsetof(struct arts_steal_row_s, harms) + sizeof(uint64_t) <=
+                  ARTS_CACHE_LINE_SIZE,
+              "a row's marks and HARMs share its first line");
+static_assert(offsetof(struct arts_steal_row_s, bodies) == 128 &&
+                  sizeof(struct arts_steal_row_s) == 256 &&
+                  alignof(struct arts_steal_row_s) == 128,
+              "a row's bodies lie in a pair of lines of their own");
 
 static void check_event_layout(void) {
   /* Structural facts that pin the layout regardless of host: the whole
@@ -216,6 +227,7 @@ typedef struct arts_rank_bitset_s rank_bitset_t;
 typedef struct arts_route_table_s route_table_t;
 typedef struct arts_runtime_shared_s runtime_shared_t;
 typedef struct arts_runtime_private_s runtime_private_t;
+typedef struct arts_steal_row_s steal_row_t;
 typedef struct arts_thread_stop_s thread_stop_t;
 
 static void print_fingerprint(void) {
@@ -320,6 +332,7 @@ static void print_fingerprint(void) {
   TYPE(runtime_shared_t);
   MEMBER(runtime_shared_t, scheduler);
   MEMBER(runtime_shared_t, worker_queue);
+  MEMBER(runtime_shared_t, steal_rows);
   MEMBER(runtime_shared_t, offer);
   MEMBER(runtime_shared_t, route_table);
   MEMBER(runtime_shared_t, local_spin);
@@ -344,8 +357,16 @@ static void print_fingerprint(void) {
   MEMBER(runtime_private_t, my_deque);
   MEMBER(runtime_private_t, my_worker_queue);
   MEMBER(runtime_private_t, my_offer);
+  MEMBER(runtime_private_t, steal_row);
   MEMBER(runtime_private_t, alive);
   MEMBER(runtime_private_t, rng_key);
+  TYPE(steal_row_t);
+  MEMBER(steal_row_t, idle_since);
+  MEMBER(steal_row_t, busy);
+  MEMBER(steal_row_t, gifts_begun);
+  MEMBER(steal_row_t, last_gift);
+  MEMBER(steal_row_t, harms);
+  MEMBER(steal_row_t, bodies);
   TYPE(thread_stop_t);
   MEMBER(thread_stop_t, state);
   MEMBER(thread_stop_t, caller_edt);

@@ -240,3 +240,12 @@ void *arts_deque_pop_back(struct arts_deque_s *deque) {
   }
   return NULL;
 }
+
+uint64_t arts_deque_length(struct arts_deque_s *deque) {
+  /* top first, so that what is taken and pushed in between adds to the length
+   * and never hides an element.  No element is read through either word: the
+   * acquires only keep the caller's later loads behind these. */
+  const uint64_t t = atomic_load_explicit(&deque->top, memory_order_acquire);
+  const uint64_t b = atomic_load_explicit(&deque->bottom, memory_order_acquire);
+  return b > t ? b - t : 0u;
+}

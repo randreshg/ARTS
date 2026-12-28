@@ -73,6 +73,10 @@ struct arts_runtime_shared_s {
   /* [worker] -> its queue; worker_thread_count of them, numbered as
    * arts_get_current_worker numbers a rank's workers. */
   arts_worker_queue_t *worker_queue;
+  /* [thread_id], the workers first -> what that thread writes about itself for
+   * EDT stealing (arts/edt_steal.h); NULL where the run moves no EDT between
+   * ranks.  Written before any runtime thread exists. */
+  struct arts_steal_row_s *steal_rows;
   /* [thread_id] -> the deliveries to EDTs of the fires that thread has in
    * progress (struct arts_event_dep_s nodes); empty outside a fire. */
   arts_gated_mpsc_t *offer;
@@ -187,6 +191,9 @@ struct arts_runtime_private_s {
   arts_worker_queue_t *my_worker_queue;
   arts_gated_mpsc_t *my_offer;
   struct arts_deque_s *my_gpu_deque;
+  /* This thread's row in arts_node_info.steal_rows; NULL where there are
+   * none. */
+  struct arts_steal_row_s *steal_row;
   unsigned int pu_id;
   unsigned int thread_id;
   unsigned int group_pos;

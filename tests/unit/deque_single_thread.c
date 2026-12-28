@@ -21,6 +21,8 @@
  *      the array — the ordinary ring that keeps one slot free.  Its first
  *      push and pop work across that grow.  It is the smallest deque config
  *      load accepts: worker_init_deque_size=0 is refused.
+ *   6. arts_deque_length: what the pushes and the pops at both ends leave,
+ *      0 on an empty deque, across a grow too.
  */
 
 #include "arts/utils/deque.h"
@@ -167,7 +169,27 @@ int main(void) {
     arts_deque_delete(d);
   }
 
-  printf("PASS deque_single_thread: LIFO/FIFO/grow/wrap/size==1 boundary OK\n");
+  /* ---- 6. The length, in a segment and across grows. ---- */
+  for (unsigned int size = 2; size <= 8; size *= 4) {
+    struct arts_deque_s *d = arts_deque_new(size);
+    if (arts_deque_length(d) != 0)
+      return fail("length: a new deque");
+    if (arts_deque_pop_front(d) != NULL || arts_deque_length(d) != 0)
+      return fail("length: after a pop that found nothing");
+    for (uint64_t i = 0; i < 3; i++)
+      arts_deque_push_front(d, enc(i), 0);
+    if (arts_deque_length(d) != 3)
+      return fail("length: three pushes");
+    arts_deque_push_front(d, enc(3), 0);
+    if (arts_deque_pop_front(d) == NULL || arts_deque_pop_back(d) == NULL)
+      return fail("length: premature empty");
+    if (arts_deque_length(d) != 2)
+      return fail("length: four pushes and a pop at each end");
+    arts_deque_delete(d);
+  }
+
+  printf("PASS deque_single_thread: LIFO/FIFO/grow/wrap/size==1 "
+         "boundary/length OK\n");
   return 0;
 }
 

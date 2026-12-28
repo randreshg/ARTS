@@ -60,6 +60,7 @@
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* ctx tls */
 #include "arts/edt_queue.h"   /* the teardown's sweep of open records */
+#include "arts/edt_steal.h"
 #include "arts/event.h"       /* the teardown's channel view */
 #include "arts/gas/db_lease.h"
 #include "arts/gas/db_names.h"
@@ -272,6 +273,7 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   arts_node_info.total_thread_count = tc;
   arts_node_info.nohint_edt_spread_depth = config->nohint_edt_spread_depth;
   arts_node_info.edt_steal = config->edt_steal && arts_global_rank_count > 1;
+  arts_steal_node_init(config);
 
   /* Synchronization barriers.  No runtime thread exists yet. */
   atomic_init(&arts_node_info.ready_to_push, tc);
@@ -789,6 +791,7 @@ void arts_runtime_private_init(struct thread_mask_s *thread,
   arts_thread_info.group_pos = thread->group_pos;
   arts_thread_info.numa_domain_id = thread->numa_domain_id;
   arts_thread_info.role = thread->role;
+  arts_steal_thread_init(thread->id);
 
   // Register thread-local counter storage with nodeInfo
   arts_node_info.live_counters[thread->id] = arts_thread_local_counters;
@@ -870,10 +873,10 @@ arts_runtime_stop_threads(const struct arts_thread_stop_s *self) {
   }
 }
 
-/* Frees every thread's deques and every worker's queue, only after a stop that
- * left no thread running or stopped unsafe: no thief, owner or producer can
- * reach one any more.  Returns how many EDTs they still held, which the
- * shutdown abandoned. */
+/* Frees every thread's deques and rows and every worker's queue, only after a
+ * stop that left no thread running or stopped unsafe: no thief, owner or
+ * producer can reach one any more.  Returns how many EDTs they still held,
+ * which the shutdown abandoned. */
 static unsigned int arts_runtime_delete_deques(void) {
   unsigned int abandoned = 0;
   /* An EDT still in a deque stays installed, so the deque holds no reference
@@ -901,6 +904,7 @@ static unsigned int arts_runtime_delete_deques(void) {
   }
   arts_free(arts_node_info.worker_queue);
   arts_node_info.worker_queue = NULL;
+  arts_steal_node_free();
   arts_free(arts_node_info.offer);
   arts_node_info.offer = NULL;
   arts_thread_info.my_worker_queue = NULL;
@@ -1085,6 +1089,7 @@ int arts_runtime_loop() {
         arts_sched_idle_end(ARTS_IDLE_NONE);
       } else {
         arts_sched_idle_begin();
+        arts_steal_idle();
       }
     }
     break;
