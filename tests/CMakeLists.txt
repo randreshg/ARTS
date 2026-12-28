@@ -3150,8 +3150,12 @@ endif()
 # the holder's list with the holder, one rank word per 64 ranks, merged at
 # the new owner, which keeps what it held and clears its own bit; a release
 # that meets an armed round waits for it, the finisher takes every entry's
-# unit, and an owed ack goes to the round's rank; a returned read or a
-# redirect that finds no block is answered GONE (in forked children), and a
+# unit, and an owed ack goes to the round's rank; an INVALIDATE handled
+# between a reply's packet and its payload's arrival marks the fetch, whose
+# ack leaves only once the payload served its reader and the copy is dropped,
+# and one handled after both drops the copy and is answered at once; a
+# returned read or a redirect that finds no block is answered GONE (in forked
+# children), and a
 # destroy's answer waits for a read request that is out as a returned read;
 # a block with no bytes, a block whose create took no hold and a run of one
 # rank; where the teardown's walk is compiled, its rows for the round on a

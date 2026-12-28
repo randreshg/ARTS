@@ -40,7 +40,8 @@
  * says, to the transport's dispatcher as the destination rank, from a copy
  * that is filled and freed once the dispatch returns, so nothing a handler
  * keeps may point into its packet.  A one-sided payload is copied into its
- * landing at the send and its pairing fires after the packet's dispatch.  The
+ * landing at the send and its pairing fires after the packet's dispatch, or
+ * later or inside it where a scenario orders the two arrivals.  The
  * buffers, the per-EDT queue and the cut records are the runtime's own.  A
  * handler's inside is reached through the list's steps, which the unit routes
  * to itself in every tree, and, for the home's returned-read frame between
@@ -602,8 +603,13 @@ static struct {
   unsigned int rank;
 } g_expect[MAXEXPECT];
 static int g_nexpect;
-/* A scenario that fires its pairings itself. */
+/* A scenario that fires its pairings itself: the payload's arrival is seen
+ * after the packet that names it, and after whatever the scenario puts
+ * between them. */
 static bool g_hold_pairings;
+/* The payloads' arrivals were seen before the packets that name them: a
+ * pairing fires inside its packet's handler. */
+static bool g_payload_first;
 
 bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
                          uint64_t *k) {
@@ -630,6 +636,11 @@ void arts_net_rdzv_expect(uint64_t txid, uint64_t len, void (*on_data)(void *),
   (void)on_discard;
   if (txid == 0u || g_nexpect == MAXEXPECT) {
     fail("a pairing for no payload, or too many");
+  }
+  if (g_payload_first) {
+    g_clock++;
+    on_data(arg);
+    return;
   }
   g_expect[g_nexpect].on_data = on_data;
   g_expect[g_nexpect].arg = arg;
@@ -1256,6 +1267,14 @@ static bool same_bytes(unsigned int rank, const void *ptr) {
   return same;
 }
 
+/* Whether a rank's cache holds a buffer at all. */
+static bool holds_buffer(unsigned int rank) {
+  arts_shared_ptr_t h = arts_shared_slot_load(&the(rank)->db->cache.buffer);
+  bool holds = arts_shared_get(h) != NULL;
+  arts_shared_release(&h);
+  return holds;
+}
+
 #define RESP(i) ((const struct arts_msg_grant_response_packet_s *)g_msg[i].buf)
 #define REDIR(i) ((const struct arts_msg_inv_redirect_packet_s *)g_msg[i].buf)
 #define REQ(i) ((const struct arts_msg_inv_request_packet_s *)g_msg[i].buf)
@@ -1398,6 +1417,7 @@ static void begin(const char *name, unsigned int nranks, arts_guid_t guid,
   g_nmsg = 0;
   g_nexpect = 0;
   g_hold_pairings = false;
+  g_payload_first = false;
   g_names_given = 0;
   g_value = 0u;
   g_closed = 0u;
@@ -1874,6 +1894,132 @@ static void kill_marked_owed_ack(void) {
   must(g_hold->closed_at != 0u, "the owed ack did not finish the round");
   done(t);
   finish();
+}
+
+/* A read reply is two arrivals, the packet and the payload's completion, in
+ * either order, and the reader acts on it at the second.  The next two
+ * scenarios put them in each order around the INVALIDATE of a round: X, the
+ * holder, answers T's read with the bytes of its first release, and a second
+ * writer of X then writes and releases. */
+struct reply_case {
+  struct fedt *t; /* T's reader */
+  struct fedt *w; /* X's second writer */
+  int dl;         /* the reply's packet */
+};
+static struct reply_case reply_in_flight(unsigned int X, unsigned int T) {
+  struct reply_case c;
+  block(X);
+  creator_releases();
+  deliver(redirected(&c.t, T, X));
+  c.dl = need(MSG_DB_INV_DELIVER, (int)X, (int)T);
+  c.w = writer(X);
+  return c;
+}
+
+/* The ack of X's round, captured and not yet delivered: the only one, for X,
+ * with the round's token, and the round and its release wait for it alone.
+ * With it both end, and T, which keeps no copy, asks again and is served what
+ * the release wrote. */
+static void ack_ends_round(struct reply_case *c, unsigned int X,
+                           unsigned int T) {
+  int ak = find(MSG_DB_INV_INVALIDATE_ACK, (int)T, (int)X);
+  must(ak >= 0 && count_all(MSG_DB_INV_INVALIDATE_ACK) == 1,
+       "not exactly one ack left for the rank that runs the round");
+  must(((const struct arts_msg_inv_invalidate_ack_packet_s *)g_msg[ak].buf)
+               ->round_token == (uint64_t)(uintptr_t)the(X)->db,
+       "the ack does not echo the round's token");
+  must(acks_out(X) == 1u && round_word(X) != 0u && c->w->closed_at == 0u,
+       "the round or its release ended before the ack arrived");
+  deliver(ak);
+  must(acks_out(X) == 0u && round_word(X) == 0u && c->w->closed_at != 0u,
+       "the ack did not end the round and close its release");
+  int asked = count_all(MSG_DB_INV_REQUEST);
+  struct fedt *later = reader(T);
+  must(later->wakes == 0 && count_all(MSG_DB_INV_REQUEST) == asked + 1,
+       "a reader that follows the round was served from the copy the round "
+       "retired");
+  quiesce();
+  must(later->wakes == 1 && read_word(later) == c->w->value,
+       "a reader that follows the round was not served what it released");
+  must(read_word(c->t) == g_hold->value,
+       "the bytes under a running reader changed");
+  done(c->t);
+  done(later);
+  finish();
+}
+
+static struct fedt *g_doomed;
+static void owed_ack_leaves(void) {
+  must(g_doomed->wakes == 1 &&
+           INV_CACHE_RO(reader_word(g_doomed->rank)) == INV_RO_IDLE,
+       "the owed ack left before the reader was served and the copy dropped");
+}
+
+/* The reply's packet is handled, then the INVALIDATE, then the payload's
+ * arrival.  The packet alone changes nothing a reader or a round can see, so
+ * the INVALIDATE finds the fetch out and marks it, and no ack leaves while
+ * bytes the round must retire can still arrive.  Their arrival serves the
+ * reader that waits, once, drops the copy, and only then sends the ack. */
+static void kill_marked_between_halves(void) {
+  const unsigned int X = 1u, T = 2u;
+  begin("kill_marked_between_halves", 3u, GUID_SIZED, SIZE);
+  struct reply_case c = reply_in_flight(X, T);
+  uint64_t asked = reader_word(T);
+  g_hold_pairings = true;
+  deliver(c.dl);
+  must(g_nexpect == 1, "the reply's packet did not wait for its payload");
+  must(INV_CACHE_RO(asked) == INV_RO_REQ && reader_word(T) == asked &&
+           !holds_buffer(T) && c.t->wakes == 0,
+       "a reply's packet whose payload is still out moved the reader's word, "
+       "installed a copy or served a reader");
+  turn(c.w);
+  pass(MSG_DB_INV_INVALIDATE, (int)X, (int)T);
+  must(count_all(MSG_DB_INV_INVALIDATE_ACK) == 0,
+       "an ack left while the payload of the rank's fetch was still out");
+  must(INV_CACHE_RO(reader_word(T)) == INV_RO_REQ_KILL && !holds_buffer(T) &&
+           c.t->wakes == 0,
+       "an INVALIDATE between a reply's packet and its payload did not mark "
+       "the fetch");
+  must(acks_out(X) == 1u && c.w->closed_at == 0u,
+       "a round ended while a copy it retires was still to arrive");
+  g_doomed = c.t;
+  g_on_send_type = MSG_DB_INV_INVALIDATE_ACK;
+  g_on_send = owed_ack_leaves;
+  fire_pairings();
+  g_hold_pairings = false;
+  must(c.t->wakes == 1 && read_word(c.t) == g_hold->value,
+       "the payload's arrival did not serve the waiting reader its bytes, "
+       "once");
+  uint64_t after = reader_word(T);
+  must(INV_CACHE_RO(after) == INV_RO_IDLE && INV_CACHE_INFLIGHT(after) == 0u &&
+           INV_CACHE_HEAD_RO(after) == 0u,
+       "a kill-marked fetch left a valid copy, itself or a parked reader");
+  ack_ends_round(&c, X, T);
+}
+
+/* The payload's arrival is seen first, then the reply's packet, then the
+ * INVALIDATE: the packet completes the reply, the copy is valid until the
+ * INVALIDATE drops it, and the ack leaves at once. */
+static void invalidated_after_halves(void) {
+  const unsigned int X = 1u, T = 2u;
+  begin("invalidated_after_halves", 3u, GUID_SIZED, SIZE);
+  struct reply_case c = reply_in_flight(X, T);
+  g_payload_first = true;
+  deliver(c.dl);
+  g_payload_first = false;
+  uint64_t served = reader_word(T);
+  must(INV_CACHE_RO(served) == INV_RO_VALID &&
+           INV_CACHE_INFLIGHT(served) == 0u && c.t->wakes == 1 &&
+           read_word(c.t) == g_hold->value,
+       "a packet whose payload had arrived did not serve the reader and "
+       "leave a valid copy");
+  turn(c.w);
+  must(count_all(MSG_DB_INV_INVALIDATE_ACK) == 0 && c.w->closed_at == 0u,
+       "a round ended before its INVALIDATE was handled");
+  pass(MSG_DB_INV_INVALIDATE, (int)X, (int)T);
+  must(INV_CACHE_RO(reader_word(T)) == INV_RO_IDLE,
+       "an INVALIDATE did not drop a valid copy");
+  ack_ends_round(&c, X, T);
 }
 
 /* Two reads cross a migration and are held at the home.  The CONFIRM flips
@@ -2869,6 +3015,8 @@ static const struct {
     {"aba_stale_bounce", aba_stale_bounce},
     {"round_queue_armed", round_queue_armed},
     {"kill_marked_owed_ack", kill_marked_owed_ack},
+    {"kill_marked_between_halves", kill_marked_between_halves},
+    {"invalidated_after_halves", invalidated_after_halves},
     {"confirm_drain_order", confirm_drain_order},
     {"confirm_last_access", confirm_last_access},
     {"bounce_meets_confirm", bounce_meets_confirm},
