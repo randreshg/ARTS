@@ -831,7 +831,7 @@ def test_switching_the_launcher_to_flux_shows_its_section():
 
 
 def test_the_provider_offers_only_what_the_transport_builds():
-    # The vendored libfabric enables tcp, verbs and cxi; auto leaves the
+    # The vendored libfabric enables tcp, verbs, cxi and shm; auto leaves the
     # choice to the runtime, which is stored as no provider at all.
     async def check(app, pilot):
         from textual.widgets import Select
@@ -851,7 +851,35 @@ def test_the_provider_offers_only_what_the_transport_builds():
         # the MSG-only verbs core provider offers only through the rxm layer,
         # so a bare "verbs" can never match and is not offered.  cxi is the
         # opposite: native RDM, so the bare core name is the only spelling.
-        assert options == ["auto", "tcp", "verbs;ofi_rxm", "cxi"]
+        # shm reaches the ranks of one machine, so only a local run has it.
+        assert options == ["auto", "tcp", "verbs;ofi_rxm", "cxi", "shm"]
+
+
+def test_shared_memory_is_offered_to_a_local_run_alone():
+    async def check(app, pilot):
+        from textual.widgets import Select
+
+        panel = app.query_one("#profile", ProfilePanel)
+        launcher = panel.query_one("#f-launcher", Select)
+        provider = panel.query_one("#f-provider", Select)
+        provider.value = "shm"
+        await pilot.pause()
+        local = panel.edited_profile("scratch").provider
+        launcher.value = "ssh"
+        await pilot.pause()
+        remote = str(provider.value)
+        try:
+            provider.value = "shm"
+            refused = False
+        except Exception:
+            refused = True
+        launcher.value = "local"
+        await pilot.pause()
+        provider.value = "shm"
+        await pilot.pause()
+        return local, remote, refused, str(provider.value)
+
+    assert drive(check) == ("shm", "auto", True, "shm")
 
 
 def test_optional_fields_show_an_example_without_setting_it():

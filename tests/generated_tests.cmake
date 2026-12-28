@@ -915,6 +915,129 @@ arts_test_properties(launcher_master_killed PROPERTIES
     LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
     ENVIRONMENT "ARTS_CONFIG=${_cfg}")
 
+# provider=shm reaches the ranks of one machine alone, and 256 of them at most:
+# any other run of several ranks that names it, by the key or by FI_PROVIDER, is
+# refused before a rank starts.  WRAP is the command the program runs under.
+function(_shm_refused _name _line)
+    cmake_parse_arguments(ARG "" "" "WRAP" ${ARGN})
+    arts_test_cfg(_cfg 2n_9w_1p)
+    if(ARG_WRAP)
+        arts_add_multinode_test(shm_refused_${_name} STATUS 1
+            COMMAND ${ARG_WRAP} $<TARGET_FILE:spawner_rank_probe>)
+    else()
+        arts_add_multinode_test(shm_refused_${_name} STATUS 1
+                                COMMAND spawner_rank_probe)
+    endif()
+    arts_test_properties(shm_refused_${_name} PROPERTIES
+        LABELS "multinode" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};SPAWNER_PROBE_NO_RANK=1;${ARG_UNPARSED_ARGUMENTS}"
+        PASS_REGULAR_EXPRESSION "${_line}"
+        FAIL_REGULAR_EXPRESSION "SPAWNER_PROBE_RANK_STARTED|ALL_RANKS_READY")
+endfunction()
+if(ARTS_TEST_REFERENCE_TREE)
+    set(_lsf launcher=lsf "LSB_HOSTS=batch 127.0.0.1 localhost" ports=25000)
+    _shm_refused(launcher "provider=shm cannot be used with launcher=lsf"
+                 provider=shm ${_lsf})
+    _shm_refused(launcher_env "provider=shm cannot be used with launcher=lsf"
+                 provider= FI_PROVIDER=shm ${_lsf})
+    _shm_refused(ranks "provider=shm holds 256 ranks at most, and this run has 257"
+                 provider=shm node_count=257)
+    unset(_lsf)
+
+    # So is a run whose /dev/shm is missing, takes no file or has no room for
+    # the ranks' files: a mount of the test's own shows the program each, where
+    # the host lets a user make one.
+    execute_process(COMMAND unshare -rm mount -t tmpfs tmpfs /dev/shm
+                    RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+    if(_rc EQUAL 0)
+        set(_file "provider=shm cannot make its file /dev/shm/arts\\.[0-9a-f]+\\.[0-9]+\\.000: ")
+        foreach(_case "missing|tmpfs /dev|${_file}No such file or directory"
+                      "read_only|-o ro tmpfs /dev/shm|${_file}Read-only file system"
+                      "no_room|-o size=16m tmpfs /dev/shm|provider=shm has no room for its files .*it needs [0-9]+ bytes free in /dev/shm, 13452704 for each of this machine's [0-9]+ CPUs, and finds 16777216")
+            string(REPLACE "|" ";" _case "${_case}")
+            list(GET _case 0 _name)
+            list(GET _case 1 _mount)
+            list(GET _case 2 _line)
+            _shm_refused(${_name} "${_line}" provider=shm
+                WRAP unshare -rm ${CMAKE_CURRENT_SOURCE_DIR}/tools/under_mount.sh
+                     "${_mount}")
+        endforeach()
+    else()
+        message(STATUS "shm_refused_{missing,read_only,no_room}: not "
+                       "registered, a user cannot make a mount here")
+    endif()
+    unset(_rc)
+endif()
+
+# Under provider=shm each rank has a file in /dev/shm.  However the ranks end,
+# the spawner leaves none, and the run's status is what it is under any
+# provider: a clean end, an abort, a signal to the run, a crash, and the kill
+# of one rank or of all.  The fabric's line, which a Debug tree prints, says
+# that the ranks did use the provider.  The ranks of a Debug tree close their
+# endpoints at a clean end, which removes their files; those of a Release tree
+# leave them to the spawner, so there the clean end is checked too.
+function(_shm_files_removed _name _status)
+    cmake_parse_arguments(ARG "" "" "ACTION;ARGS" ${ARGN})
+    if(ARG_ACTION)
+        list(PREPEND ARG_ACTION --on line:ALL_RANKS_READY --signal)
+        list(APPEND ARG_ARGS 30000)
+    endif()
+    set(_up "")
+    if(ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        set(_up --lines "fabric up provider=shm" 2 2)
+    endif()
+    arts_test_cfg(_cfg 2n_9w_1p)
+    arts_add_multinode_test(shm_files_removed_${_name}
+        COMMAND ${ARTS_SPAWNER_DRIVER} --want ${_status} ${ARG_ACTION}
+                --absent "/dev/shm/arts.*.{spawner}.*" ${_up}
+                -- $<TARGET_FILE:spawner_rank_probe> ${ARG_ARGS})
+    arts_test_properties(shm_files_removed_${_name} PROPERTIES
+        LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};provider=shm")
+    if(NOT _status EQUAL 0)
+        arts_test_properties(shm_files_removed_${_name} PROPERTIES
+            ARTS_RANK_STATUSES ${_status})
+    endif()
+endfunction()
+if(ARTS_TEST_REFERENCE_TREE)
+    _shm_files_removed(clean 0)
+endif()
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+    _shm_files_removed(abort 3 ARGS 30000 1:3)
+    _shm_files_removed(term 143 ACTION TERM --target spawner)
+    _shm_files_removed(kill_one 137 ACTION KILL --target rank:1)
+    _shm_files_removed(kill_all 137 ACTION KILL --target rank:0
+                                          --then KILL:rank:1:0)
+    # A sanitizer reports a crash itself.
+    if(ARTS_DEBUG_SANITIZER STREQUAL "OFF")
+        _shm_files_removed(segv 139 ACTION SEGV --target rank:1)
+    endif()
+
+    # A signal while the run comes up, from the spawner's own handling of the
+    # files on.
+    arts_test_cfg(_cfg 2n_9w_1p)
+    arts_add_multinode_test(shm_files_removed_launch
+        COMMAND ${ARTS_SPAWNER_DRIVER} --want 143,75 --repeat 20 --on launch
+                --signal TERM --target spawner
+                --absent "/dev/shm/arts.*.{spawner}.*"
+                -- $<TARGET_FILE:spawner_rank_probe> 30000)
+    arts_test_properties(shm_files_removed_launch PROPERTIES
+        LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};provider=shm"
+        ARTS_RANK_STATUSES "143;75")
+
+    # FI_PROVIDER as a list is the set libfabric may choose from, so shm as one
+    # element of it is not a request for shm.
+    arts_test_cfg(_cfg 2n_9w_1p)
+    arts_add_multinode_test(shm_not_requested_by_list
+        COMMAND ${ARTS_SPAWNER_DRIVER} --want 0
+                --lines "fabric up provider=tcp" 2 2
+                -- $<TARGET_FILE:spawner_rank_probe>)
+    arts_test_properties(shm_not_requested_by_list PROPERTIES
+        LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};provider=;FI_PROVIDER=tcp,shm")
+endif()
+
 # A hundred four-rank startups in a row, each ending with status 0.
 arts_test_cfg(_cfg 4n_4w_1p)
 arts_product_bound(_bound --bound-ms 10000 --bound-from launch)

@@ -44,6 +44,7 @@
 #include "arts/utils/stdatomic_compat.h"
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,7 @@
 #include "arts/transport/dispatcher.h" /* arts_transport_dispatch_packet */
 #include "arts/transport/netif.h"      /* arts_netif_ipv4_addr */
 #include "arts/transport/protocol.h"   /* arts_msg_header_s, MSG_* */
+#include "arts/transport/shm.h"        /* the shared-memory provider's names */
 #include "arts/transport/socket.h"     /* the post's and spin's mesh checks */
 #include "arts/utils/malloc.h"
 
@@ -215,11 +217,12 @@ static struct {
    * every send reads. */
   _Atomic(bool) quiescing;
   /* Quiesce could not shut inbound writes out: the endpoint's close failed,
-   * or a registration bound to it did not close.  The provider may then still
-   * place bytes in memory this rank advertised, so reclaim keeps every landing
-   * and recv buffer instead of returning it (quiesce's result tells the
-   * runtime to keep the rest).  Written and read only by the thread that runs
-   * the teardown. */
+   * a registration bound to it did not close, or the provider is the
+   * shared-memory one, whose senders write into this rank's memory themselves.
+   * Bytes may then still be placed in memory this rank advertised, so reclaim
+   * keeps every landing and recv buffer instead of returning it (quiesce's
+   * result tells the runtime to keep the rest).  Written and read only by the
+   * thread that runs the teardown. */
   bool writes_may_land;
   /* First completion error seen while no shutdown was recognized here, as a
    * monotonic stamp (0 = none) and the provider's text.  A lost transfer is
@@ -2477,6 +2480,312 @@ void arts_net_av_insert_table(const void *addrs, unsigned addrlen,
 struct fid_domain *arts_net_domain(void) { return g_net.domain; }
 
 /* ------------------------------------------------------------------------- */
+/* The shared-memory provider */
+/* ------------------------------------------------------------------------- */
+
+/* The provider moves a write's bytes in one of two ways.  The target copies
+ * them inside its own poll; but a poll takes in every operation queued for the
+ * rank, those queued while it copies included, so nothing its peers do bounds
+ * how long the rank neither sends nor reaps.  Or, for a write that carries no
+ * immediate, the sender copies them into the target's memory inside the call.
+ * The second is the one taken, a bounded piece at a time.
+ *
+ * A payload waits in a list, and each poll of the CQ gives the first of the
+ * list one turn: a piece of at most ARTS_NET_SHM_PIECE bytes and, once no more
+ * than ARTS_NET_SHM_LAST bytes are left, those with the immediate.  Where the
+ * kernel does not let one process write another's memory, the provider moves
+ * a piece through a shared file and refuses every operation to that peer until
+ * the target has taken the piece out, so here too the immediate follows the
+ * bytes, and the messages refused meanwhile leave between two turns.
+ *
+ * The endpoint and the CQ are opened for serialized use and a ticket lock
+ * serializes them.  The lock is fair because the thread it must yield to a
+ * sender polls without a pause: under an unfair one the poll takes the lock
+ * again before a waiting sender runs, for as long as there are pieces.
+ *
+ * All of it lives in wrappers installed in the operation tables of the endpoint
+ * and the CQ when the fabric comes up, so that no path of another provider
+ * tests for it. */
+#define ARTS_NET_SHM_PIECE ((size_t)128 * 1024)
+#define ARTS_NET_SHM_LAST ((size_t)64)
+
+/* What is left of a payload to write.  Under the lock once it is listed. */
+struct net_shm_write_s {
+  struct net_shm_write_s *next;
+  void *context; /* the caller's, of the write that carries the immediate */
+  const char *buf;
+  size_t left;
+  void *desc;
+  uint64_t data;
+  fi_addr_t dest;
+  uint64_t addr;
+  uint64_t key;
+};
+
+static struct {
+  /* The ticket lock: a relaxed draw of `ticket` waits for `serving`, whose
+   * release store ends the turn before and whose acquire load begins this
+   * one. */
+  _Alignas(ARTS_CACHE_LINE_SIZE) _Atomic(uint32_t) ticket;
+  _Alignas(ARTS_CACHE_LINE_SIZE) _Atomic(uint32_t) serving;
+  /* The payloads waiting for a turn, and whether a copy into a peer's memory
+   * has failed.  Under the lock, and off the line its waiters spin on. */
+  _Alignas(ARTS_CACHE_LINE_SIZE) struct net_shm_write_s *head;
+  struct net_shm_write_s **tail;
+  bool peer_lost;
+  /* The provider's tables and the ones that replace them, set once. */
+  const struct fi_ops_msg *msg;
+  const struct fi_ops_rma *rma;
+  const struct fi_ops_cq *cq;
+  struct fi_ops_msg wrapped_msg;
+  struct fi_ops_rma wrapped_rma;
+  struct fi_ops_cq wrapped_cq;
+} g_shm;
+
+/* The context of a piece, whose completion nobody waits for. */
+static char g_shm_piece_context;
+#define NET_SHM_PIECE_CONTEXT ((void *)&g_shm_piece_context)
+
+static void net_shm_lock(void) {
+  uint32_t turn =
+      atomic_fetch_add_explicit(&g_shm.ticket, 1, memory_order_relaxed);
+  while (atomic_load_explicit(&g_shm.serving, memory_order_acquire) != turn) {
+    arts_runtime_idle_pause();
+  }
+}
+
+static void net_shm_unlock(void) {
+  atomic_store_explicit(
+      &g_shm.serving,
+      atomic_load_explicit(&g_shm.serving, memory_order_relaxed) + 1,
+      memory_order_release);
+}
+
+static void net_shm_list(struct net_shm_write_s *w) {
+  w->next = NULL;
+  *g_shm.tail = w;
+  g_shm.tail = &w->next;
+}
+
+static struct net_shm_write_s *net_shm_unlist(void) {
+  struct net_shm_write_s *w = g_shm.head;
+  if (w != NULL) {
+    g_shm.head = w->next;
+    if (g_shm.head == NULL) {
+      g_shm.tail = &g_shm.head;
+    }
+  }
+  return w;
+}
+
+/* One turn of the first payload of the list, which goes to the list's end
+ * unless its immediate left.  0, or what the provider answered other than that
+ * it takes no operation now. */
+static ssize_t net_shm_turn(void) {
+  struct net_shm_write_s *w = net_shm_unlist();
+  if (w == NULL) {
+    return 0;
+  }
+  ssize_t rc = 0;
+  if (w->left > ARTS_NET_SHM_LAST) {
+    size_t len = w->left - ARTS_NET_SHM_LAST;
+    if (len > ARTS_NET_SHM_PIECE) {
+      len = ARTS_NET_SHM_PIECE;
+    }
+    rc = g_shm.rma->write(g_net.ep, w->buf, len, w->desc, w->dest, w->addr,
+                          w->key, NET_SHM_PIECE_CONTEXT);
+    if (rc == 0) {
+      w->buf += len;
+      w->addr += len;
+      w->left -= len;
+    }
+  }
+  if (rc == 0 && w->left <= ARTS_NET_SHM_LAST) {
+    rc = g_shm.rma->writedata(g_net.ep, w->buf, w->left, w->desc, w->data,
+                              w->dest, w->addr, w->key, w->context);
+    if (rc == 0) {
+      arts_free(w);
+      return 0;
+    }
+  }
+  net_shm_list(w);
+  return rc == -FI_EAGAIN ? 0 : rc;
+}
+
+static ssize_t net_shm_writedata(struct fid_ep *ep, const void *buf, size_t len,
+                                 void *desc, uint64_t data, fi_addr_t dest,
+                                 uint64_t addr, uint64_t key, void *context) {
+  if (len <= g_net.inject_size) {
+    net_shm_lock();
+    ssize_t rc = g_shm.rma->writedata(ep, buf, len, desc, data, dest, addr, key,
+                                      context);
+    net_shm_unlock();
+    return rc;
+  }
+  struct net_shm_write_s *w =
+      (struct net_shm_write_s *)arts_malloc(sizeof(struct net_shm_write_s));
+  *w = (struct net_shm_write_s){.context = context,
+                                .buf = (const char *)buf,
+                                .left = len,
+                                .desc = desc,
+                                .data = data,
+                                .dest = dest,
+                                .addr = addr,
+                                .key = key};
+  net_shm_lock();
+  net_shm_list(w);
+  net_shm_unlock();
+  return 0;
+}
+
+static ssize_t net_shm_write(struct fid_ep *ep, const void *buf, size_t len,
+                             void *desc, fi_addr_t dest, uint64_t addr,
+                             uint64_t key, void *context) {
+  net_shm_lock();
+  ssize_t rc = g_shm.rma->write(ep, buf, len, desc, dest, addr, key, context);
+  net_shm_unlock();
+  return rc;
+}
+
+static ssize_t net_shm_send(struct fid_ep *ep, const void *buf, size_t len,
+                            void *desc, fi_addr_t dest, void *context) {
+  net_shm_lock();
+  ssize_t rc = g_shm.msg->send(ep, buf, len, desc, dest, context);
+  net_shm_unlock();
+  return rc;
+}
+
+static ssize_t net_shm_inject(struct fid_ep *ep, const void *buf, size_t len,
+                              fi_addr_t dest) {
+  net_shm_lock();
+  ssize_t rc = g_shm.msg->inject(ep, buf, len, dest);
+  net_shm_unlock();
+  return rc;
+}
+
+static ssize_t net_shm_recvmsg(struct fid_ep *ep, const struct fi_msg *msg,
+                               uint64_t flags) {
+  net_shm_lock();
+  ssize_t rc = g_shm.msg->recvmsg(ep, msg, flags);
+  net_shm_unlock();
+  return rc;
+}
+
+/* A payload still listed when this rank's end began, or when a peer was lost,
+ * is let go: it completes here with the rest of it unwritten. */
+static ssize_t net_shm_cq_read(struct fid_cq *cq, void *buf, size_t count) {
+  struct fi_cq_data_entry *entry = (struct fi_cq_data_entry *)buf;
+  size_t kept = 0;
+  ssize_t failed = 0;
+  net_shm_lock();
+  if (g_shm.peer_lost ||
+      atomic_load_explicit(&g_net.quiescing, memory_order_relaxed)) {
+    while (kept < count && g_shm.head != NULL) {
+      struct net_shm_write_s *w = net_shm_unlist();
+      entry[kept++] = (struct fi_cq_data_entry){.op_context = w->context,
+                                                .flags = FI_RMA | FI_WRITE};
+      arts_free(w);
+    }
+  } else {
+    failed = net_shm_turn();
+  }
+  ssize_t n = kept != 0 ? 0 : g_shm.cq->read(cq, buf, count);
+  for (ssize_t i = 0; i < n; i++) {
+    if (entry[i].op_context != NET_SHM_PIECE_CONTEXT) {
+      entry[kept++] = entry[i];
+    }
+  }
+  net_shm_unlock();
+  if (failed != 0) {
+    ARTS_ERROR("arts_net: a payload's write failed: %s",
+               fi_strerror((int)-failed));
+  }
+  if (kept != 0) {
+    return (ssize_t)kept;
+  }
+  return n < 0 ? n : -FI_EAGAIN;
+}
+
+/* The provider reports a failed copy into a peer's memory as an error of no
+ * operation and would answer each later attempt alike.  Such a copy mostly
+ * means that the peer is gone, but does not prove it, so on a live run the
+ * error reported here is what ends the run (net_live_cq_err_check). */
+static ssize_t net_shm_cq_readerr(struct fid_cq *cq,
+                                  struct fi_cq_err_entry *entry,
+                                  uint64_t flags) {
+  net_shm_lock();
+  ssize_t rc = g_shm.cq->readerr(cq, entry, flags);
+  if (rc == 1 && (entry->op_context == NULL ||
+                  entry->op_context == NET_SHM_PIECE_CONTEXT)) {
+    entry->op_context = NULL;
+    g_shm.peer_lost = true;
+  }
+  net_shm_unlock();
+  return rc;
+}
+
+/* What the provider is asked for beside the common hints; fi_freeinfo frees the
+ * strings.  The common hints ask for no order between writes and must not: only
+ * where none is asked for does the sender copy. */
+static void net_shm_hints(struct fi_info *hints) {
+  char name[ARTS_SHM_NAME_MAX];
+  arts_shm_region_name(name, arts_shm_name_space(), getppid(),
+                       arts_global_rank_id);
+  hints->fabric_attr->prov_name = strdup("shm");
+  hints->addr_format = FI_ADDR_STR;
+  hints->src_addr = strdup(name);
+  hints->src_addrlen = strlen(name) + 1;
+  hints->domain_attr->threading = FI_THREAD_COMPLETION;
+}
+
+/* The provider's first endpoint installs handlers of its own for these
+ * signals.  How a rank ends is the runtime's, so the dispositions it replaced
+ * are put back. */
+static int net_shm_endpoint(struct fi_info *use) {
+  static const int taken[] = {SIGBUS, SIGSEGV, SIGTERM, SIGINT};
+  enum { TAKEN = sizeof(taken) / sizeof(taken[0]) };
+  struct sigaction own[TAKEN];
+  for (int i = 0; i < TAKEN; i++) {
+    (void)sigaction(taken[i], NULL, &own[i]);
+  }
+  int rc = fi_endpoint(g_net.domain, use, &g_net.ep, NULL);
+  for (int i = 0; i < TAKEN; i++) {
+    (void)sigaction(taken[i], &own[i], NULL);
+  }
+#ifndef NDEBUG
+  for (int i = 0; i < TAKEN; i++) {
+    struct sigaction now;
+    (void)sigaction(taken[i], NULL, &now);
+    assert(now.sa_sigaction == own[i].sa_sigaction &&
+           "the provider's signal handler stayed installed");
+  }
+#endif
+  return rc;
+}
+
+/* Install the wrappers on the enabled endpoint and its CQ, before any other
+ * thread uses them. */
+static void net_shm_wrap(void) {
+  g_shm.tail = &g_shm.head;
+  g_shm.msg = g_net.ep->msg;
+  g_shm.wrapped_msg = *g_shm.msg;
+  g_shm.wrapped_msg.send = net_shm_send;
+  g_shm.wrapped_msg.inject = net_shm_inject;
+  g_shm.wrapped_msg.recvmsg = net_shm_recvmsg;
+  g_net.ep->msg = &g_shm.wrapped_msg;
+  g_shm.rma = g_net.ep->rma;
+  g_shm.wrapped_rma = *g_shm.rma;
+  g_shm.wrapped_rma.write = net_shm_write;
+  g_shm.wrapped_rma.writedata = net_shm_writedata;
+  g_net.ep->rma = &g_shm.wrapped_rma;
+  g_shm.cq = g_net.cq->ops;
+  g_shm.wrapped_cq = *g_shm.cq;
+  g_shm.wrapped_cq.read = net_shm_cq_read;
+  g_shm.wrapped_cq.readerr = net_shm_cq_readerr;
+  g_net.cq->ops = &g_shm.wrapped_cq;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Init / teardown                                                             */
 /* ------------------------------------------------------------------------- */
 
@@ -2519,6 +2828,7 @@ void arts_net_init(const char *provider, const char *fabric_domain,
   const char *effective_provider =
       provider_pinned ? provider : (env_pinned ? env_provider : NULL);
   bool cxi_effective = net_provider_names_cxi(effective_provider);
+  bool shm_effective = arts_shm_requested(provider);
   if (cxi_effective) {
     /* The data plane is one-sided fi_writedata; the cxi provider compiles
      * that op out of its RMA ops unless this variable is set when the
@@ -2556,7 +2866,9 @@ void arts_net_init(const char *provider, const char *fabric_domain,
   hints->domain_attr->mr_mode =
       FI_MR_LOCAL | FI_MR_ALLOCATED | FI_MR_PROV_KEY | FI_MR_VIRT_ADDR |
       (cxi_effective ? FI_MR_ENDPOINT : 0);
-  if (provider_pinned) {
+  if (shm_effective) {
+    net_shm_hints(hints);
+  } else if (provider_pinned) {
     /* fi_freeinfo() below frees fabric_attr->prov_name itself, so it must be
      * a heap string fi_getinfo/fi_freeinfo owns from here on, not the cfg's
      * storage. */
@@ -2688,6 +3000,16 @@ void arts_net_init(const char *provider, const char *fabric_domain,
    * take the first FI_MR_PROV_KEY instance rather than trusting the head's
    * ordering. */
   struct fi_info *use = g_net.info;
+  /* The shared-memory provider reaches this host alone, so it is used only
+   * when it is what the request names. */
+  while (!shm_effective && use != NULL &&
+         strcmp(use->fabric_attr->prov_name, "shm") == 0) {
+    use = use->next;
+  }
+  if (use == NULL) {
+    ARTS_ERROR("arts_net: only the shm provider matched, which must be named "
+               "(provider=shm)");
+  }
   if (cxi_effective) {
     while (use != NULL &&
            !(use->domain_attr->mr_mode & FI_MR_PROV_KEY)) {
@@ -2746,9 +3068,13 @@ void arts_net_init(const char *provider, const char *fabric_domain,
 #endif
   g_net.tx_order = use->tx_attr->msg_order;
   g_net.max_order_waw = use->ep_attr->max_order_waw_size;
+  /* The shared-memory provider grants no such order and keeps it: whichever
+   * way it moves a write, the bytes are in place before the target takes in a
+   * later operation of the same sender. */
   g_net.waw_ordered =
-      (g_net.tx_order & (FI_ORDER_WAW | FI_ORDER_RMA_WAW)) != 0 &&
-      g_net.max_order_waw >= g_net.max_msg;
+      shm_effective ||
+      ((g_net.tx_order & (FI_ORDER_WAW | FI_ORDER_RMA_WAW)) != 0 &&
+       g_net.max_order_waw >= g_net.max_msg);
 
   /* The rendezvous txid is receiver-allocated and 32-bit by design, sized to
    * the narrowest immediate a real fabric grants (InfiniBand write-with-imm
@@ -2786,7 +3112,8 @@ void arts_net_init(const char *provider, const char *fabric_domain,
     ARTS_ERROR("arts_net: fi_cq_open failed: %s", fi_strerror(-rc));
   }
 
-  rc = fi_endpoint(g_net.domain, use, &g_net.ep, NULL);
+  rc = shm_effective ? net_shm_endpoint(use)
+                     : fi_endpoint(g_net.domain, use, &g_net.ep, NULL);
   if (rc != 0) {
     ARTS_ERROR("arts_net: fi_endpoint failed: %s", fi_strerror(-rc));
   }
@@ -2815,6 +3142,9 @@ void arts_net_init(const char *provider, const char *fabric_domain,
   rc = fi_enable(g_net.ep);
   if (rc != 0) {
     ARTS_ERROR("arts_net: fi_enable failed: %s", fi_strerror(-rc));
+  }
+  if (shm_effective) {
+    net_shm_wrap();
   }
   /* Read the threshold back from the enabled endpoint, which answers for its
    * receive side.  The control-message ceiling holds only if the threshold
@@ -2994,19 +3324,23 @@ bool arts_net_quiesce(void) {
     }
     g_net.av = NULL;
   }
-  return true;
+  /* Under the shared-memory provider a sender writes into this rank's memory
+   * itself, at any landing or credit it was once told of, and no close stops
+   * it. */
+  g_net.writes_may_land = g_shm.rma != NULL;
+  return !g_net.writes_may_land;
 }
 
 size_t arts_net_reclaim(void) {
   /* Phase 2 of teardown, run after quiesce closed the endpoint and before
    * arts_regpool_cleanup.  With the endpoint closed no write lands in what is
    * returned here; when quiesce could not shut writes out (a failed endpoint
-   * or registration close) that no longer holds, so the levels, their
-   * contexts and the recv buffers are kept for the process exit. */
+   * or registration close, or senders that write here themselves) that no
+   * longer holds, so the levels, their contexts and the recv buffers are kept
+   * for the process exit. */
   if (g_net.writes_may_land) {
-    ARTS_WARN("arts_net: the endpoint or a registration bound to it did not "
-              "close, so its landings and recv buffers are kept: a write may "
-              "still land in them");
+    ARTS_INFO("arts_net: a peer's write may still reach this rank, so its "
+              "landings and recv buffers are kept");
     return 0;
   }
 

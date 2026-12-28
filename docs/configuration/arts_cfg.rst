@@ -232,15 +232,35 @@ Networking
    * - ``provider``
      - auto
      - libfabric provider name passed to ``fi_getinfo``'s ``prov_name`` hint
-       (``tcp``, ``verbs;ofi_rxm``, ``cxi``). Unset/empty auto-selects.
+       (``tcp``, ``verbs;ofi_rxm``, ``cxi``, ``shm``). Unset/empty
+       auto-selects.
        InfiniBand must be spelled as the layered set ``verbs;ofi_rxm`` (the
        verbs core is MSG-only, so a bare ``verbs`` can never match the
        runtime's RDM request); ``cxi`` (HPE Slingshot) is native RDM and is
        named bare — naming it is also what commits the runtime's cxi
-       adaptations before matching, so auto-selection never reaches it. When
-       set, this overrides the ambient ``FI_PROVIDER`` environment variable
-       for the process — the config is the deliberate, versioned artifact;
-       the environment variable is ambient and host-specific.
+       adaptations before matching, so auto-selection never reaches it.
+       ``shm`` is shared memory between the ranks of one machine: a run of
+       several ranks may name it, here or as the whole value of
+       ``FI_PROVIDER``, only under ``launcher=local`` and with at most 256
+       ranks, and auto-selection never reaches it either. Each rank has a
+       file of 13.5 MB, ``/dev/shm/arts.*``, and the run is refused before
+       a rank starts when ``/dev/shm`` is missing, not writable or without
+       that much room for every CPU of the machine. The process that starts
+       the ranks removes the files at the end of the run, however the ranks
+       end; only a run in which that process itself is killed leaves them.
+       Payloads are copied from process to process where the kernel permits
+       it (``kernel.yama.ptrace_scope`` is 0), else through the files, more
+       slowly. Messages that reach a rank faster than it dispatches them
+       wait in memory without bound under ``shm`` as under ``tcp``, and such
+       a run can end in the kernel's out-of-memory kill. Under ``shm`` they
+       wait at the receiving rank, about 40 KB for each message above about
+       200 bytes, and that rank runs next to nothing it is sent until the
+       senders stop; under ``tcp`` they wait at the sending rank, about
+       16 KB each. Name ``shm`` for rehearsals on one machine. When set,
+       this overrides
+       the ambient ``FI_PROVIDER`` environment variable for the process — the
+       config is the deliberate, versioned artifact; the environment variable
+       is ambient and host-specific.
    * - ``net_interface``
      - unset
      - Interface whose first IPv4 address the endpoint's source address is

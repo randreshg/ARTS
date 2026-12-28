@@ -4972,6 +4972,32 @@ foreach(_v 2n_9w_1p 4n_4w_1p 2n_8w_2p)
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endforeach()
 
+# The same ladder over shared memory, where a payload arrives in the pieces the
+# transport cuts for that provider: copied by the kernel from rank to rank, and,
+# with those copies turned off (FI_SHM_DISABLE_CMA), through the ranks' shared
+# files.  On a host whose kernel refuses one rank the other's memory (yama's
+# ptrace_scope above 0) the first form takes the path of the second, so there
+# the direct copy goes unchecked.
+if(ARTS_TEST_REFERENCE_TREE)
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        foreach(_how "direct;FI_SHM_DISABLE_CMA=0"
+                     "segments;FI_SHM_DISABLE_CMA=1")
+            list(GET _how 0 _name)
+            list(GET _how 1 _more)
+            set(_t coherence_payload_shm_${_name}_${_v})
+            arts_add_multinode_test(${_t} COMMAND coherence_payload_large)
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode;coherence_stress"
+                TIMEOUT 120
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};provider=shm;${_more}"
+                PASS_REGULAR_EXPRESSION "PASS: 4 DBs"
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endforeach()
+    endforeach()
+endif()
+
 # The same ladder with the provider's one-sided ceiling lowered to 3 MiB by
 # the injected override (ARTS_NET_MAX_MSG), so the 8 MiB rung can only arrive
 # as several transfers (3 + 3 + 2 MiB) paired on the last one's immediate.
@@ -5055,11 +5081,12 @@ endif()
 # A rank whose endpoint does not close keeps the registered pool, the domain
 # and the fabric (ARTS_NET_REFUSE_EP_CLOSE refuses the named rank's close):
 # cleaned under the open endpoint, the domain's close would be refused, which
-# the fail list catches.  The run itself succeeds; the verdict is in WARN
-# lines.  rdzv_cut_kept adds two unpaired expectations on that rank: reclaim
-# keeps them and their landings, which its DEBUG-level TEARDOWN-INFO reports.
+# the fail list catches.  The run itself succeeds; the verdict is in WARN and
+# INFO lines.  rdzv_cut_kept adds two unpaired expectations on that rank:
+# reclaim keeps them and their landings, which its DEBUG-level TEARDOWN-INFO
+# reports.
 if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_TEARDOWN AND ARTS_DEBUG_INJECTION AND
-   ARTS_MALLOC STREQUAL "mimalloc" AND ARTS_LOG_LEVEL GREATER_EQUAL 1)
+   ARTS_MALLOC STREQUAL "mimalloc" AND ARTS_LOG_LEVEL GREATER_EQUAL 2)
     arts_test_cfg(_cfg 2n_9w_1p)
     set(_kept "registered pool, domain and fabric left unfreed: ")
     string(APPEND _kept "the fabric may still write")
@@ -5079,6 +5106,18 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_TEARDOWN AND ARTS_DEBUG_INJECTION AND
             FAIL_REGULAR_EXPRESSION
             "FAIL:;fi_close\\((domain|fabric)\\) failed;\\[${_o}:[0-9]+\\] [^\n]*left unfreed")
     endforeach()
+    # Under provider=shm a sender writes into a rank's memory itself, which no
+    # close stops: every rank keeps the three at every end, a clean one too.
+    set(_k0 "\\[0:[0-9]+\\] [^\n]*${_kept}")
+    set(_k1 "\\[1:[0-9]+\\] [^\n]*${_kept}")
+    arts_add_multinode_test(teardown_shm_kept COMMAND multinode_edt)
+    arts_test_properties(teardown_shm_kept PROPERTIES
+        LABELS "multinode"
+        TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};provider=shm"
+        PASS_REGULAR_EXPRESSION "${_k0}.*${_k1}|${_k1}.*${_k0}"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:;fi_close\\(")
     if(ARTS_DEBUG_DB_QUARANTINE AND ARTS_DEBUG_LANDING_BALANCE AND
        ARTS_LOG_LEVEL GREATER_EQUAL 3)
         arts_add_multinode_test(rdzv_cut_kept
@@ -7004,6 +7043,17 @@ set(_writer_ro_cases
     coherence_writer_ro_overlap_2n_9w_1p
     coherence_writer_ro_overlap_4n_4w_1p
     coherence_writer_ro_overlap_2n_8w_2p)
+# Over shared memory, with two progress threads a rank.  A THREAD tree's
+# suppressions for this program name tcp's copy routines, so none runs it.
+if(ARTS_TEST_REFERENCE_TREE AND NOT ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+    arts_test_cfg(_cfg 2n_8w_2p)
+    arts_add_multinode_test(coherence_writer_ro_overlap_shm_2n_8w_2p
+                            COMMAND coherence_writer_ro_overlap)
+    arts_test_properties(coherence_writer_ro_overlap_shm_2n_8w_2p PROPERTIES
+        LABELS "multinode" TIMEOUT 180 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg};provider=shm")
+    list(APPEND _writer_ro_cases coherence_writer_ro_overlap_shm_2n_8w_2p)
+endif()
 foreach(_t IN LISTS _writer_ro_cases)
     arts_test_properties(${_t} APPEND PROPERTIES LABELS "coherence_stress")
     # A protocol that ends the run early (spurious shutdown) would exit 0 with

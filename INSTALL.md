@@ -98,7 +98,8 @@ autotools, no system RDMA packages.
 RDMA support is always compiled in: the bundled rdma-core backs libfabric's
 verbs provider on every build, and a node without RDMA devices simply runs
 on the tcp provider. Set `provider=` in `arts.cfg` to pin the choice
-explicitly (e.g. `provider=verbs` on an InfiniBand cluster).
+explicitly (e.g. `provider=verbs;ofi_rxm` on an InfiniBand cluster; a bare
+`verbs` matches nothing and is refused).
 
 Building
 --------

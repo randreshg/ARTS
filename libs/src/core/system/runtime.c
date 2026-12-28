@@ -514,9 +514,10 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * runtime thread has stored its stop, so none touches the fabric again.
    * Quiesce discards or reaps in-flight txns (their bounces return to the
    * still-live pool) and closes the endpoint and the registrations bound to
-   * it; nothing this thread runs from then on sends.  Once the close
-   * succeeds, no peer's one-sided write, a cut one included, lands in what
-   * the sweep and the frees below return. */
+   * it; nothing this thread runs from then on sends.  Once it answers that
+   * writes are shut out, no peer's one-sided write, a cut one included, lands
+   * in what the sweep and the frees below return; when it does not, no sweep
+   * runs and the pool is kept. */
   bool writes_shut_out = true;
   if (arts_global_rank_count > 1) {
     writes_shut_out = arts_net_quiesce();
@@ -527,23 +528,26 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * released wholesale below (pool unmap / process exit) — on programs that
    * never destroy their objects the per-item sweep costs wall-clock time
    * proportional to the leftover population for no observable effect.  Keep
-   * the full sweep only under a sanitizer: once it has run, an object kept
-   * alive by a reference nobody will drop is reachable from nothing, which a
-   * leak checker reports.  An EDT the shutdown abandoned (admitted, never
-   * finished) is the one object the sweep leaves installed: it keeps the
-   * blocks it acquired, and that residue is the process exit's to reclaim, so
-   * when one stays, every route table is kept and the residue stays reachable
-   * through them; the open records of its queue release their counts first
-   * (runtime_sweep_keeps).  Before a coherent descriptor's install count goes,
-   * the sweep hands it to its arm's rows (arts_db_sweep_open_items).  A home
-   * whose destroy round has begun is left in its slot, untouched: the
-   * retired-home walk below owns it whole, its slot's count included
-   * (arts_db_sweep_leaves). */
+   * the full sweep only under a sanitizer, and only once writes are shut out,
+   * since a payload the sweep returns may still be written: once it has run,
+   * an object kept alive by a reference nobody will drop is reachable from
+   * nothing, which a leak checker reports.  An EDT the shutdown abandoned
+   * (admitted, never finished) is the one object the sweep leaves installed:
+   * it keeps the blocks it acquired, and that residue is the process exit's to
+   * reclaim, so when one stays, every route table is kept and the residue
+   * stays reachable through them; the open records of its queue release their
+   * counts first (runtime_sweep_keeps).  Before a coherent descriptor's
+   * install count goes, the sweep hands it to its arm's rows
+   * (arts_db_sweep_open_items).  A home whose destroy round has begun is left
+   * in its slot, untouched: the retired-home walk below owns it whole, its
+   * slot's count included (arts_db_sweep_leaves). */
   uint64_t abandoned_edts = 0;
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) ||           \
     __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-  abandoned_edts = arts_route_table_node_sweep(
-      arts_db_sweep_leaves, runtime_sweep_keeps, arts_db_sweep_detach);
+  if (writes_shut_out) {
+    abandoned_edts = arts_route_table_node_sweep(
+        arts_db_sweep_leaves, runtime_sweep_keeps, arts_db_sweep_detach);
+  }
 #endif
 #ifdef ARTS_RETIRED_HOME_REGISTRY
   /* The homes retired with a destroy round or a home round still open, in
@@ -607,7 +611,7 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
   }
 #endif
 
-  if (abandoned_edts == 0) {
+  if (writes_shut_out && abandoned_edts == 0) {
     arts_route_table_node_cleanup();
   }
 
@@ -658,12 +662,11 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
   arts_db_descriptor_quarantine_drain();
 #endif
 
-  /* Registered-slab pool and the domain: torn down last, once the endpoint
-   * has closed.  With the endpoint or a registration bound to it still open,
-   * a peer's write may still land in a slab, so both are left to the process
-   * exit. */
+  /* Registered-slab pool and the domain: torn down last, once writes are shut
+   * out.  Until then a peer's write may still land in a slab, so both are left
+   * to the process exit; what failed, if anything did, quiesce warned of. */
   if (!writes_shut_out) {
-    ARTS_WARN("registered pool, domain and fabric left unfreed: the fabric "
+    ARTS_INFO("registered pool, domain and fabric left unfreed: the fabric "
               "may still write");
     return;
   }

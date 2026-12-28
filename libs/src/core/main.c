@@ -50,6 +50,7 @@
 #include "arts/system/signals.h"
 #include "arts/system/threads.h"
 #include "arts/system/topology.h"
+#include "arts/transport/shm.h"
 #include "arts/transport/socket.h"
 #include "arts/transport/spawner.h"
 
@@ -120,6 +121,18 @@ int arts_rt(int argc, char **argv) {
   (void)arts_end_grace_s();
   arts_startup_check_run(&config);
   const bool local = strcmp(config.launcher, "local") == 0;
+  if (config.table_length > 1 && arts_shm_requested(config.provider)) {
+    if (!local) {
+      ARTS_ERROR("provider=shm cannot be used with launcher=%s: it reaches the "
+                 "ranks of one machine alone.  Use launcher=local, or name "
+                 "another provider (the provider key, else FI_PROVIDER)",
+                 config.launcher);
+    }
+    if (config.table_length > ARTS_SHM_MAX_RANKS) {
+      ARTS_ERROR("provider=shm holds %u ranks at most, and this run has %u",
+                 ARTS_SHM_MAX_RANKS, config.table_length);
+    }
+  }
   if (local && config.table_length > 1) {
     /* Every rank reads this configuration, so the sum is known before any
      * starts. */

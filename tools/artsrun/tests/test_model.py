@@ -377,6 +377,13 @@ def test_local_profile_rejects_ports():
         Profile.model_validate(_local(ports=25000))
 
 
+def test_shared_memory_needs_a_local_launcher():
+    assert Profile.model_validate(_local(provider="shm")).provider == "shm"
+    with pytest.raises(ValidationError, match="needs launcher=local"):
+        Profile.model_validate(_local(provider="shm", launcher="flux",
+                                      ports=25000, flux={}))
+
+
 def test_the_local_cxl_smoke_profile_loads_and_fits_the_host(monkeypatch,
                                                               tmp_path):
     from artsrun import store

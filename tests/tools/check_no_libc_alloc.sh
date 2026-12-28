@@ -28,6 +28,8 @@ allow_lines=(
   # fi_info hints: fi_freeinfo releases them with free.
   'libs/src/core/transport/net.c|hints->fabric_attr->prov_name = strdup(provider);'
   'libs/src/core/transport/net.c|hints->fabric_attr->prov_name = strdup("tcp");'
+  'libs/src/core/transport/net.c|hints->fabric_attr->prov_name = strdup("shm");'
+  'libs/src/core/transport/net.c|hints->src_addr = strdup(name);'
   'libs/src/core/transport/net.c|hints->domain_attr->name = strdup(fabric_domain);'
   'libs/src/core/transport/net.c|(struct sockaddr_in *)calloc(1, sizeof(struct sockaddr_in));'
   'libs/src/core/transport/net.c|free(hints->fabric_attr->prov_name);'

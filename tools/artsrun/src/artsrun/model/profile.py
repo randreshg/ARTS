@@ -320,6 +320,11 @@ class Profile(BaseModel):
                 "provider=verbs can never match: name the layered stack "
                 "explicitly — provider=verbs;ofi_rxm"
             )
+        if self.provider == "shm" and self.launcher is not Launcher.LOCAL:
+            raise ValueError(
+                "provider=shm reaches the ranks of one machine alone: it "
+                "needs launcher=local"
+            )
         if any(n < 1 for n in self.nodes):
             raise ValueError("node counts must be >= 1")
         self._check_cxl_statement()

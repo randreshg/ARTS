@@ -22,10 +22,17 @@ class FieldSpec:
     section: str = "run"
     example: str = ""              # shown in the empty box
     none_choice: str = ""          # the choice that means "leave it unset"
+    local_choices: tuple[str, ...] = ()  # offered too under launcher=local
 
     @property
     def path(self) -> list[str]:
         return self.key.split(".")
+
+    def choices_under(self, launcher: str) -> tuple[str, ...]:
+        """What the field offers while this launcher is selected."""
+        if launcher == "local":
+            return self.choices + self.local_choices
+        return self.choices
 
 
 PROFILE_FIELDS: list[FieldSpec] = [
@@ -68,8 +75,11 @@ PROFILE_FIELDS: list[FieldSpec] = [
               "only through the rxm layer, so bare verbs never matches), "
               "cxi on HPE Slingshot (native RDM, named bare — the runtime "
               "commits its cxi adaptations only when asked, so auto never "
-              "picks it). auto lets the runtime pick, which prefers tcp",
+              "picks it), shm between the ranks of a local run (shared "
+              "memory, no cluster's figures). auto lets the runtime pick, "
+              "which prefers tcp",
               choices=("auto", "tcp", "verbs;ofi_rxm", "cxi"),
+              local_choices=("shm",),
               none_choice="auto",
               optional=True, section="transport"),
     FieldSpec("net_interface", "interface", "text",

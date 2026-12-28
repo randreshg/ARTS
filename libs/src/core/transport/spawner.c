@@ -43,6 +43,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -51,6 +52,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -60,6 +62,7 @@
 #include "arts/system/config.h"
 #include "arts/system/print.h"
 #include "arts/system/shutdown.h"
+#include "arts/transport/shm.h"
 #include "arts/transport/socket.h"
 #include "arts/utils/malloc.h"
 
@@ -355,6 +358,40 @@ static void arts_spawner_restore_flags(const int given[2]) {
   }
 }
 
+/* Refuses a run whose ranks could not make their regions in /dev/shm: the
+ * provider goes on without a region it could not make and dereferences it.
+ * Each name is made and removed again, which also removes what a killed spawner
+ * that had this process's id left under it.  Called with the spawner's signals
+ * blocked, so that none ends it while a file exists.  The provider weighs the
+ * room itself, but answers a lack of it as it answers an unknown provider. */
+static void arts_spawner_check_shm(unsigned int ranks) {
+  const unsigned long long name_space = arts_shm_name_space();
+  char name[ARTS_SHM_NAME_MAX];
+  for (unsigned int i = 0; i < ranks; i++) {
+    arts_shm_region_name(name, name_space, getpid(), i);
+    int fd = shm_open(name, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR);
+    if (fd < 0 || shm_unlink(name) != 0) {
+      ARTS_ERROR("provider=shm cannot make its file /dev/shm/%s: %s", name,
+                 strerror(errno));
+    }
+    (void)close(fd);
+  }
+  struct statvfs fs;
+  const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+  if (getenv("FI_SHM_TX_SIZE") != NULL || getenv("FI_SHM_RX_SIZE") != NULL ||
+      cpus <= 0 || statvfs("/dev/shm", &fs) != 0) {
+    return;
+  }
+  const uint64_t needed = (uint64_t)cpus * ARTS_SHM_REGION_BYTES;
+  const uint64_t room = (uint64_t)fs.f_bsize * fs.f_bavail;
+  if (room < needed) {
+    ARTS_ERROR("provider=shm has no room for its files (/dev/shm/%s, one a "
+               "rank): it needs %" PRIu64 " bytes free in /dev/shm, %llu for "
+               "each of this machine's %ld CPUs, and finds %" PRIu64,
+               name, needed, ARTS_SHM_REGION_BYTES, cpus, room);
+  }
+}
+
 _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
   arts_exit_mark_spawner();
   const bool ssh = strcmp(config->launcher, "ssh") == 0;
@@ -468,6 +505,10 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
   const int given_flags[2] = {fcntl(STDOUT_FILENO, F_GETFL),
                               fcntl(STDERR_FILENO, F_GETFL)};
   const pid_t spawner = getpid();
+  const bool shm = !ssh && arts_shm_requested(config->provider);
+  if (shm) {
+    arts_spawner_check_shm(ranks);
+  }
   for (unsigned int i = 0; i < ranks; i++) {
     (void)snprintf(rank_var, sizeof(rank_var), "ARTS_RANK=%u", i);
     if (listeners != NULL) {
@@ -654,6 +695,9 @@ _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv) {
     }
   }
 
+  if (shm) {
+    arts_shm_remove_regions(spawner, ranks);
+  }
   arts_exit_watchdog_arm(worst);
   arts_spawner_restore_flags(given_flags);
   (void)fflush(NULL);

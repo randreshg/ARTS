@@ -26,7 +26,9 @@ given, and every requested check holds:
   --dead-after-ms <n>      n ms after the action, no rank pid is alive;
   --line-window <regex> <lo> <hi>
                            a line matches, lo..hi ms after the first rank end;
-  --absent <path>          once the run ended, path does not exist;
+  --absent <path>          once the run ended, no file matches path, which may
+                           hold shell wildcards and {spawner}, the spawner's
+                           pid;
   --bound-ms <n>           the time from --bound-from (launch, the driver's
                            start of the program; signal:<NAME>, the driver's
                            sending of that signal; first-end, the first rank
@@ -49,6 +51,7 @@ test.  Exit status 0 when every run passed, 1 otherwise.
 
 import argparse
 import atexit
+import glob
 import os
 import queue
 import re
@@ -343,8 +346,10 @@ def one_run(args, run):
             say("--lines %s matched %d lines, want %d..%d" % (regex, n, lo, hi))
             failures.append("the line check of %s failed" % regex)
 
-    if args.absent and os.path.exists(args.absent):
-        failures.append("%s exists after the run" % args.absent)
+    if args.absent:
+        left = glob.glob(args.absent.replace("{spawner}", str(proc.pid)))
+        if left:
+            failures.append("after the run: %s" % " ".join(left))
 
     stray = leftovers()
     if stray:

@@ -237,7 +237,8 @@ class ProfilePanel(VerticalScroll):
                 for spec in specs:
                     with Horizontal(classes="form-row"):
                         yield Label(spec.label, classes="form-label")
-                        yield self._widget(spec, values[spec.key])
+                        yield self._widget(spec, values[spec.key],
+                                           str(values["launcher"]))
                         yield Label(spec.help, classes="form-help")
                 if section == "run":
                     yield from self._node_editor()
@@ -274,14 +275,15 @@ class ProfilePanel(VerticalScroll):
         return sorted(int(t.ident)
                       for t in self.query(".node-toggle").results(Toggle))
 
-    def _widget(self, spec: form.FieldSpec, value):
+    def _widget(self, spec: form.FieldSpec, value, launcher: str):
         wid = f"f-{spec.key.replace('.', '-')}"
         if spec.kind == "bool":
             return Switch(value=bool(value), id=wid, classes="form-switch")
         if spec.kind == "choice":
             chosen = str(value) or spec.none_choice or spec.choices[0]
-            return Select([(c, c) for c in spec.choices], value=chosen,
-                          id=wid, allow_blank=False, classes="form-select")
+            return Select([(c, c) for c in spec.choices_under(launcher)],
+                          value=chosen, id=wid, allow_blank=False,
+                          classes="form-select")
         # The example is a placeholder rather than a default: an empty optional
         # field means "unset", and prefilling it would silently set it.
         return Input(value=str(value), placeholder=spec.example, id=wid,
@@ -302,6 +304,7 @@ class ProfilePanel(VerticalScroll):
         return out
 
     def _fill(self, values: dict) -> None:
+        self._offer_choices(str(values["launcher"]))
         for spec in form.PROFILE_FIELDS:
             widget = self.query_one(f"#f-{spec.key.replace('.', '-')}")
             widget.value = values[spec.key] if spec.kind == "bool" else str(
@@ -322,6 +325,18 @@ class ProfilePanel(VerticalScroll):
         self.apply_launcher()
         self.post_message(LauncherChanged())
 
+    def _offer_choices(self, launcher: str) -> None:
+        """Offer what this launcher allows; a choice it does not allow falls
+        back to the unset one."""
+        for spec in form.PROFILE_FIELDS:
+            if not spec.local_choices:
+                continue
+            select = self.query_one(f"#f-{spec.key.replace('.', '-')}", Select)
+            offered = spec.choices_under(launcher)
+            chosen = str(select.value)
+            select.set_options([(c, c) for c in offered])
+            select.value = chosen if chosen in offered else spec.none_choice
+
     def apply_launcher(self) -> None:
         """Show only what the selected launcher decides.
 
@@ -330,6 +345,7 @@ class ProfilePanel(VerticalScroll):
         block and naming one here is a configuration error.
         """
         launcher = str(self.query_one("#f-launcher", Select).value)
+        self._offer_choices(launcher)
         for section, owner in form.LAUNCHER_SECTIONS.items():
             block = self.query_one(f"#section-{section}", Vertical)
             block.display = launcher == owner

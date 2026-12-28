@@ -298,9 +298,10 @@ static inline bool arts_net_addr_frame_ok(uint32_t rank, uint32_t len,
 struct fid_domain;
 struct fid_ep;
 
-/* Bring up the fabric: fi_getinfo(FI_EP_RDM, FI_MSG|FI_RMA, FI_THREAD_SAFE),
- * one fabric/domain/av (FI_AV_TABLE)/cq (FI_CQ_FORMAT_DATA)/ep per rank.  Stores
- * the negotiated provider name, mr_mode, and inject size.  RX is armed
+/* Bring up the fabric: fi_getinfo(FI_EP_RDM, FI_MSG|FI_RMA, FI_THREAD_SAFE, or
+ * FI_THREAD_COMPLETION under a lock of the transport's own for shm),
+ * one fabric/domain/av (FI_AV_TABLE)/cq (FI_CQ_FORMAT_DATA)/ep per rank.
+ * Stores the negotiated provider name, mr_mode, and inject size.  RX is armed
  * separately (arts_net_rx_arm) once the registered pool exists.  Every failure
  * is fatal in place with the fi_strerror text, so there is no error return.
  *
@@ -309,6 +310,10 @@ struct fid_ep;
  * non-empty value pins fi_getinfo's prov_name hint AND overwrites FI_PROVIDER
  * for this process, so an explicit config choice always wins over whatever
  * was ambient in the environment.
+ *
+ * The shm provider is used only when the config value or, with none,
+ * FI_PROVIDER is "shm" and nothing else, by a rank its spawner started on this
+ * host (transport/shm.h).
  *
  * `fabric_domain`: NULL/empty selects the provider's first domain.  A
  * non-empty value pins fi_getinfo's domain_attr->name hint — the way to pick
@@ -390,8 +395,10 @@ bool arts_net_progress(void);
  * its CQ and AV, so none of the three is closed or forgotten, a peer's write
  * may still land anywhere this rank registered, and the caller leaves the
  * pool, the domain and the fabric to the process exit (no pool cleanup, no
- * phase 3).  The calling thread, the owner of the rank's end, sends nothing:
- * it passed its post before (arts_net_owner_posted). */
+ * phase 3).  Under the shared-memory provider the answer is always no, though
+ * all three are closed: a sender writes into this rank's memory itself, which
+ * no close stops.  The calling thread, the owner of the rank's end, sends
+ * nothing: it passed its post before (arts_net_owner_posted). */
 bool arts_net_quiesce(void);
 
 /* Teardown phase 2, run after phase 1 and BEFORE arts_regpool_cleanup: run the

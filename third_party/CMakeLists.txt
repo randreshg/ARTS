@@ -1152,7 +1152,9 @@ ExternalProject_Add(libfabric_ep
       # the verbs;ofi_rxm stack, so rxm must stay enabled or every
       # InfiniBand host silently downgrades to tcp.  cxi is built strictly
       # from the vendored Cassini/libcxi/curl/json-c/libnl stack above.
-      --enable-only --enable-tcp --enable-rxm
+      # shm serves the ranks of one machine.  Its configure probes the host
+      # for one optional accelerator (DSA), pinned off.
+      --enable-only --enable-tcp --enable-rxm --enable-shm --without-dsa
       --enable-verbs=${RDMA_CORE_INSTALL_DIR}
       ${OFI_CXI_CONFIGURE_ARGS}
       # --enable-only governs providers (FI_PROVIDER_SETUP entries) only.

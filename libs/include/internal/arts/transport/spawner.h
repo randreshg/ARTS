@@ -61,12 +61,14 @@ unsigned int arts_end_grace_s(void);
  * clients ignore SIGHUP, SIGINT, SIGQUIT, SIGTERM and SIGALRM, so a signal
  * sent to the process group reaches an ssh rank only through this process),
  * reaps every rank (the ssh client under ssh), kills those still running the
- * end grace after the first one ended, puts back the status flags of its
- * stdout and stderr, and ends the process with the highest status a rank
+ * end grace after the first one ended, removes the files the ranks of a local
+ * run left in /dev/shm under the shm provider, puts back the status flags of
+ * its stdout and stderr, and ends the process with the highest status a rank
  * ended with (128 + the signal for a rank a signal ended; 127 for a rank
  * whose exec failed), or 75 when a fork, or under ssh a rank's pipe, failed.
- * Called before any thread of the process exists, and only by the process
- * that no launcher gave a rank. */
+ * A run under the shm provider whose files /dev/shm cannot take is refused
+ * (ARTS_ERROR) before any rank starts.  Called before any thread of the process
+ * exists, and only by the process that no launcher gave a rank. */
 _Noreturn void arts_spawn(struct arts_config_s *config, int argc, char **argv);
 
 #ifdef __cplusplus

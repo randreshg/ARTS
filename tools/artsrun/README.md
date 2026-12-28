@@ -285,7 +285,10 @@ refuses to run against an instrumented tree. Under `launcher=local` every
 reference cell — HPX, xsocr and OCR-vx — carries `UCX_TLS=tcp,self` and
 `UCX_NET_DEVICES=lo`: a local run simulates a multi-node job, so every
 runtime's ranks reach each other through the network stack's loopback, as
-ARTS's socket provider already does, and never through shared memory.
+ARTS's socket provider already does, and never through shared memory. A
+profile that names `provider: shm` (`launcher: local` alone) moves ARTS's
+ranks, and only ARTS's, to shared memory: do not set such a run's ARTS cells
+beside a reference's.
 Remote launchers keep the site's MPI defaults.
 
 On the screens: `1`–`3` switch surfaces (Experiments, Profile, Counters),
