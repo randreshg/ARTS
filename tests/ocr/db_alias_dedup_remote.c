@@ -569,12 +569,14 @@ static void zero_size(unsigned int writer_rank, arts_guid_t group) {
   arts_guid_t first = arts_edt_create(
       zero_size_edt, 1, &g, RELEASED, NULL,
       &(arts_edt_hint_t){.rank = writer_rank, .completion_event = done});
+  /* `done` is reclaimed at its fire: its dependent is registered before
+   * `first` can run. */
+  arts_add_dependence(done, second, RELEASED, DB_MODE_SCALAR);
   for (uint32_t s = 0; s < RELEASED; s++) {
     const arts_db_access_mode_t mode = s == 1u ? DB_MODE_RO : DB_MODE_RW;
     arts_add_dependence((arts_guid_t)g, second, s, mode);
     arts_add_dependence((arts_guid_t)g, first, s, mode);
   }
-  arts_add_dependence(done, second, RELEASED, DB_MODE_SCALAR);
 }
 
 /* Each step in a group of its own, the next step gated on it. */
