@@ -219,9 +219,9 @@
  *   write half (INV, OWNER read source: no flight; the rank that holds the
  *               write grant runs the round): a publish and a release of a
  *               holder that served no rank each bump the version, send
- *               nothing and close their record in the EDT's queue on their
- *               own call, the release dropping its hold with it and the
- *               round left idle; a release of a holder that served a rank
+ *               nothing and leave no record in the EDT's queue, the release
+ *               dropping its hold in its call and the round left idle; a
+ *               release of a holder that served a rank
  *               sends that rank an INVALIDATE with the holder's token and
  *               nothing to the home, its record open with the pin held and
  *               the hold still counted, so that a revocation meanwhile ships
@@ -3697,8 +3697,8 @@ static void grant_lands(void) {
  * round kill-marks the covered fetch and holds that holder's ship until the
  * fetch's reply acked it -- except, under the HOME read source, for a block
  * with no bytes, whose releases start no round.  Under the OWNER read source
- * every release of a run of several ranks joins its rank's round, and the
- * next holder's list names this rank from the grant's trailer, so no second
+ * the next holder's list names this rank from the grant's trailer, so that
+ * holder's first release finds a copy to retire and runs a round, and no second
  * permission meets the covered fetch still out: only the reply serves the
  * reader that joined.  With nobody parked a second permission writes
  * nothing. */
@@ -5022,9 +5022,9 @@ static void qedt_end(void) {
  * A release, or a publish, of a write hold bumps the version and leaves a
  * record in its EDT's queue: the record pins the descriptor, carries the
  * release's count-dropping edge, and is charged with one unit for the round
- * of this rank that covers it.  Nothing goes to the home.  A round that finds
- * no copy in the rank's list of the ranks it served finishes where it ran,
- * and the record closes on the write half's own call.  A round that finds
+ * of this rank that covers it.  Nothing goes to the home.  A write half that
+ * finds no copy in the rank's list of the ranks it served, no round under way
+ * and nothing of its EDT open leaves no record.  A round that finds
  * copies sends each an INVALIDATE with this rank's token, takes one count on
  * the descriptor, and its last ack finishes it: the record closes there, its
  * continuation running the edge and dropping the pin, and the round's count
@@ -5084,12 +5084,12 @@ static unsigned int holds(void) {
 }
 
 /* The home rank, the block's creator, holds the write grant and its create's
- * hold, and has served no rank.  Its publish and then its release each run a
- * round that finds no copy: nothing is sent, each record closes on its call,
- * the publish keeps the hold and the release drops it, and the round is left
- * idle with no count on the descriptor. */
+ * hold, and has served no rank.  Its publish and then its release find
+ * nothing to retire: nothing is sent, no record is made, the publish keeps
+ * the hold and the release drops it, and the round is left idle with no count
+ * on the descriptor. */
 static void write_half_no_copy(void) {
-  begin_as("a write half whose rank served no copy closes on its call and "
+  begin_as("a write half whose rank served no copy leaves no record and "
            "sends nothing",
            GUID_SIZED, true, HOME, SIZE);
   home_buffer(1u);
@@ -5103,20 +5103,19 @@ static void write_half_no_copy(void) {
     fail("a publish with no copy out sent a message");
   }
   if (atomic_load_explicit(&b->version, memory_order_relaxed) != 2u ||
-      !half_closed(GUID_SIZED, 0) || holds() != ARTS_GRANT_SEED_HOLDING ||
+      g_qedt->q != NULL || holds() != ARTS_GRANT_SEED_HOLDING ||
       !round_idle()) {
-    fail("the publish did not bump the version, close its record on its "
-         "call, keep the hold and leave the round idle");
+    fail("the publish did not bump the version, leave no record, keep the "
+         "hold and leave the round idle");
   }
   write_half(true);
   if (g_nsent != 0) {
     fail("a release with no copy out sent a message");
   }
   if (atomic_load_explicit(&b->version, memory_order_relaxed) != 3u ||
-      !half_closed(GUID_SIZED, 1) || holds() != ARTS_GRANT_SEED_IDLE ||
-      !round_idle()) {
-    fail("the release did not bump the version, close its record on its "
-         "call, drop the hold with it and leave the round idle");
+      g_qedt->q != NULL || holds() != ARTS_GRANT_SEED_IDLE || !round_idle()) {
+    fail("the release did not bump the version, leave no record, drop the "
+         "hold in its call and leave the round idle");
   }
   qedt_end();
   end(0);

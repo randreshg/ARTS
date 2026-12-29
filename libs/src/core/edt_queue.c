@@ -299,6 +299,14 @@ struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
   return arts_edt_queue_open_cut(&edt->q, edt->self_cb, NULL, obj, site);
 }
 
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+bool arts_edt_queue_frame_alone(void) {
+  struct arts_edt_s *edt = arts_current_edt;
+  return tl_turn == NULL && edt != NULL && edt->edt_type != ARTS_EDT_GPU &&
+         (edt->q == NULL || !queue_live(edt->q));
+}
+#endif
+
 bool arts_edt_queue_unit(struct arts_cut_s *cut) {
   /* This unit, not yet taken, keeps due above zero, so the record is open. */
   ARTS_EDT_QUEUE_STEP(entry_of(cut)->q, ARTS_EDT_QUEUE_STEP_C1_UNIT);

@@ -332,8 +332,8 @@ void arts_run_edt(struct arts_edt_s *edt) {
    * release and the completion signal is relied on: each arm's release
    * completes only once a later acquirer is bound to see the writes — an arm
    * that publishes at release waits for the home's acknowledgement (under
-   * INV, sent once the home's round ended), and INV under OWNER waits for the
-   * round of its own rank; where the bytes stay at this rank (OWNER, a
+   * INV, sent once the home's round ended), and INV under OWNER waits for its
+   * own rank's round, if it ran one; where the bytes stay here (OWNER, a
    * retained right) the home sends that acquirer here; under exclusion the
    * home grants nobody else until it has paired the release with its payload;
    * and where the payload rests in CXL memory the release is sent only after

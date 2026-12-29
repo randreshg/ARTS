@@ -18,7 +18,9 @@
  * release completes only once the round that covers it has an ack from
  * every copy it retired: the call returns, and its EDT's later synchronizing
  * operations and its later operations on the block wait behind its record
- * in the EDT's queue until then.
+ * in the EDT's queue until then.  Under OWNER one that finds no copy left to
+ * retire, with nothing of its EDT open, completes at its call: no round, no
+ * record.
  *
  * The read source decides where the canonical bytes live, and with them
  * where the round runs.  Under HOME a release's publish carries its payload
@@ -263,6 +265,9 @@ struct arts_db_inv_round_s {
    * one (CAS h -> e|OPEN, release: the entry); the holder ends the round (CAS
    * OPEN -> 0, release: what it wrote under the hold, to the next claim) or
    * takes what arrived (exchange -> OPEN, acquire: every entry pushed since).
+   * Under OWNER a write half that read the whole list empty loads the word
+   * with acquire: 0 means that every round whose exchange emptied the list has
+   * ended.
    * Of a push and an end, the later reads the other, so no release is left
    * behind and no store->load pair exists. */
   _Atomic(uintptr_t) round_queue;
@@ -403,13 +408,15 @@ struct arts_db_cache_s {
    * fetch_or (inv_holder_serve in inv/owner.c, reached by the redirect's
    * handler and, when the holder word names the home, by the home's request
    * handler and the drains of the held reads), a round's exchange of each word
-   * (writing 0), the ship's exchange of each word into the trailer, and an
+   * (writing 0), the ship's exchange of each word into the trailer, a write
+   * half's CAS of 0 with 0 on each word (inv_nothing_to_retire), and an
    * install's fetch_or of the trailer and fetch_and of its own bit are every
    * write after init, each acq_rel, and every exchange takes every word, none
    * skipped on a zero load: of a serve's fetch_or and a round's or the
-   * ship's exchange of its word, the later reads the other, so either that
-   * round or the trailer names the reader, or the serve's following load of
-   * writer_count is ordered after the exchange.  No rank's bit is set in its
+   * ship's exchange, or that CAS, of its word, the later reads the other, so
+   * either that round or the trailer names the reader, or the CAS fails, or
+   * the serve's following loads are ordered after the exchange or the CAS.
+   * Bits leave the list only by the exchanges.  No rank's bit is set in its
    * own list but between an install's merge and its clear, when no round of
    * that rank runs. */
   struct arts_rank_bitset_s served;

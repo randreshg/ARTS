@@ -183,6 +183,9 @@ UNREACHED(void arts_db_acquire_resolved(struct arts_edt_s *edt,
                                         unsigned int slot))
 UNREACHED(struct arts_cut_s *arts_edt_queue_open_frame_cut(
     arts_guid_t obj, enum arts_cut_site_e site))
+#ifdef ARTS_READ_SOURCE_OWNER
+UNREACHED(bool arts_edt_queue_frame_alone(void))
+#endif
 UNREACHED(bool arts_edt_queue_unit(struct arts_cut_s *cut))
 UNREACHED(void arts_edt_queue_continue(struct arts_cut_s *cut,
                                        arts_edt_queue_cont_t cont))

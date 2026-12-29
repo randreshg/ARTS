@@ -55,6 +55,11 @@ arts_tsan_residue(coherence_writer_ro_overlap
     CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
     SHAPES R1 R2 R3)
 
+# Readers on the other ranks, each served by the rank whose two chains of
+# writers go on writing the block, the later steps not ordered with it.
+arts_tsan_residue(db_unshared_release_soak
+    CELLS INV/RETAIN/OWNER SHAPES R1)
+
 # Two blocks homed on rank 0, each written by several unordered writers on
 # both ranks and read on each rank by readers unordered with those writers.
 arts_tsan_residue(db_two_block_readers

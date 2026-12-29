@@ -113,7 +113,8 @@ satisfies therefore never exposes bytes whose release has not completed
 (rule (3)); under ``INV`` a release completes only once its round has retired
 every copy the release made stale, which under ``HOME`` the home acknowledges
 and under ``OWNER`` the rank that holds the write grant sees for itself, the
-home being told nothing.  An EDT that took part in what another announced
+home being told nothing, with no round where that rank finds no such copy.
+An EDT that took part in what another announced
 through a word of a block holds back every later destroy too, whatever it
 destroys, until what was announced has completed
 (:ref:`announcing-through-a-word`).
@@ -727,8 +728,11 @@ round* covering it has closed: the rank that runs the rounds snapshots its
 list of the nodes that may hold a copy (one bit per node, set before a copy is
 served, so it safely over-approximates who might hold one), multicasts an
 invalidation, and collects an acknowledgment from every target; concurrent
-releases may be covered by one round. On a run
-of one rank no other node can hold a copy, so neither runs a round. Write
+releases may be covered by one round. Two cases need no round. On a run
+of one rank no other node can hold a copy. On a run of several ranks under
+``OWNER``, one that finds no copy on any other node and no round of the block
+under way has nothing to retire, and is complete when its call returns, unless
+it had to wait for an earlier operation of its EDT (below). Write
 ownership is the same migrating grant VAL uses, and the sharer plane is
 deliberately **version-free** — a versioned sharer plane would already be
 halfway to VAL. Under ``HOME`` the home keeps that list, its sharer roster, and
@@ -768,12 +772,16 @@ invalidation to each node on it and collects their acknowledgments, and the
 home is told nothing: the call returns, and the releasing EDT's later
 synchronizing operations and its later operations on the block (those listed
 in :ref:`the FLUSH section <flush_protocol>`) take effect only after the round
-covering the release has retired every copy the list named.  The hand-on of
-the write right that a revocation asks of a release follows the round too, so
-the right never leaves ahead of it.  A target acknowledges to the owner when
-it has retired its copy (or holds none) or, when its own read of the block is
-still on its way, after that read's answer has served the readers parked on
-it.  A round that finds no copy on the list is finished by the thread that ran
+covering the release has retired every copy the list named.  A release or a
+publish that finds the list empty, no round of the block under way and none of
+its EDT's earlier operations still waiting has nothing to retire: it is
+complete when the call returns, with no round.  One that had to wait behind
+such an operation joins a round all the same.  The hand-on of the write right
+that a revocation asks of a release follows the round too, so the right never
+leaves ahead of it.  A target acknowledges to the owner when it has retired
+its copy (or holds none) or, when its own read of the block is still on its
+way, after that read's answer has served the readers parked on it.
+A round that finds no copy on the list is finished by the thread that ran
 it; any other is finished by the progress thread that handles its last
 acknowledgment, and the thread that finishes a round runs the operations held
 behind each release the round covers, those of other EDTs on the rank

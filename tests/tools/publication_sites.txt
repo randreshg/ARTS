@@ -814,6 +814,36 @@ INV.*.*,VAL.*.HOME  mark_close  rmw  wait_head  1/1  acq_rel
 INV.*.*,VAL.*.HOME  mark_is_ended  load  wait_head  1/1  acquire
 INV.*.*,VAL.*.HOME  sync_make  init  wait_head  -/1  -
 
+# ---- The reader list and the round word of INV under OWNER --------------
+#
+# The holder's list `words` (arts_rank_bitset_s; the destroy roster is the same
+# type) is written by read-modify-writes alone, each acq_rel, so that of two of
+# them the later acquires the earlier: a serve's set against a round's exchange,
+# the ship's exchange and a write half's compare-and-swap of 0 with 0, and an
+# install's merge against all of them.  A write half that read every word 0
+# then loads `round_queue` with acquire: the exchange that emptied a word
+# released its round's claim to it, and a 0 there is that round's end, a
+# release.  A push releases its entry and the holder takes it with acquire.  The
+# claim's acquire is the other arm of the push's conditional, which no anchor
+# tells apart, so its row is missing.
+INV.RETAIN.OWNER  inv_nothing_to_retire        rmw    words        1/1  acq_rel
+INV.RETAIN.OWNER  inv_nothing_to_retire        load   round_queue  1/1  acquire
+INV.RETAIN.OWNER  arts_rank_bitset_set         rmw    words        1/1  acq_rel
+INV.RETAIN.OWNER  inv_round_run                rmw    words        1/1  acq_rel
+INV.RETAIN.OWNER  arts_db_send_grant_response  rmw    words        1/1  acq_rel
+INV.RETAIN.OWNER  owner_response_commit        rmw    words        1/2  acq_rel
+INV.RETAIN.OWNER  owner_response_commit        rmw    words        2/2  acq_rel
+INV.RETAIN.OWNER  inv_round_submit             rmw    round_queue  2/2  release  ": atomic_compare"
+INV.RETAIN.OWNER  inv_round_finish             rmw    round_queue  1/2  release  "&want"
+INV.RETAIN.OWNER  inv_round_finish             rmw    round_queue  2/2  acquire  "batch ="
+INV.RETAIN.OWNER  inv_round_submit             load   round_queue  -/1  -
+INV.RETAIN.OWNER  inv_round_free               rmw    round_queue  -/1  -
+INV.RETAIN.OWNER  arts_db_cache_init           store  round_queue  -/1  -
+INV.RETAIN.OWNER  arts_db_debug_quiescence_check  load  round_queue  -/1  -
+INV.RETAIN.OWNER  arts_rank_bitset_note        load   words        -/1  -
+INV.RETAIN.OWNER  arts_rank_bitset_note        rmw    words        -/1  -
+INV.RETAIN.OWNER  arts_rank_bitset_next        load   words        -/1  -
+
 # ---- The counters' readers' words (libs/src/core/counter/counter.c) -------
 #
 # The largest value a reading returned: only its own value, which rises.

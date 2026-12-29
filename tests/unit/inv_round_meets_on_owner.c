@@ -3,7 +3,8 @@
  * Two writers of one block meet on the rank that holds its write grant under
  * INV with the OWNER read source, where each write half joins that rank's
  * invalidation round (whitebox, through the block's reader-list steps).  A
- * round that finds no copy to retire finishes on the worker that ran it, and
+ * round that finds no copy to retire (a write half with an earlier record of
+ * its EDT open runs one) finishes on the worker that ran it, and
  * its finish takes the unit of every entry the round took, one entry at a
  * time, including an entry another EDT's write half pushed on the held round:
  * a unit that closes that EDT's record runs the record's continuation and,
@@ -13,12 +14,13 @@
  * X is homed on rank 0.  Each round, on a fresh X, a writer on rank 1 takes
  * X's grant and releases it, so its round retires rank 0's copy and empties
  * rank 1's list; once that round's hold is released, E and F on rank 1 hold
- * X for writing in one turn, each
- * writes words of its own (writers sharing a turn are not ordered with each
- * other), releases X and satisfies its successor.  E's release claims rank
- * 1's round and is held there (ROUND_CLAIMED, on E's worker) until F's
- * release has pushed its entry on the held round (ROUND_PUSHED), F's call has
- * returned and F's EDT has ended, F's satisfy parked behind F's record; F
+ * X for writing in one turn, each writes words of its own (writers sharing a
+ * turn are not ordered with each other), releases X and satisfies its
+ * successor.  E opens a record of its own on another object before its release
+ * and closes it after the checks, so its release claims rank 1's round, though
+ * the list is empty, and is held there (ROUND_CLAIMED, on E's worker) until
+ * F's release has pushed its entry on the held round (ROUND_PUSHED), F's call
+ * has returned and F's EDT has ended, F's satisfy parked behind F's record; F
  * releases only once E's claim fired.  E's round has no target; its finish
  * takes F's unit on E's worker, which closes F's record and runs F's parked
  * satisfy and F's end there, inside E's release.
@@ -320,6 +322,12 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       (void)atomic_fetch_add_explicit(&g_missed, 1u, memory_order_acq_rel);
     }
   }
+  struct arts_cut_s *open = NULL;
+  if (k == 0u) {
+    struct arts_edt_s *me = arts_current_edt;
+    open = arts_edt_queue_open_cut(&me->q, me->self_cb, NULL, succ,
+                                   ARTS_CUT_SYNC_MARK);
+  }
   arts_db_release(x);
   if (k == 0u) {
     /* E's round ran inside this call: F's record must have closed here, its
@@ -339,6 +347,9 @@ static void writer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     atomic_store_explicit(&g_f_returned, 1, memory_order_release);
   }
   arts_edt_satisfy_slot(succ, 1, NULL_GUID, DB_MODE_SCALAR);
+  if (open != NULL && arts_cut_frame_drop(open)) {
+    arts_edt_queue_continue(open, NULL);
+  }
 }
 
 /* The warm-up writer on rank 1: takes X's grant, so its release's round

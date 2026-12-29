@@ -446,11 +446,13 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
  * the release's invalidation round: under HOME the publish asks the home for
  * it, carrying the payload from a rank other than the home, and under OWNER
  * the rank that holds the write grant runs it on its own cache, its finish
- * taking the record's unit.  Then the retention's count-dropping edge: the last
- * writer of a revoked grant ships it to the target the round named, and a
- * voluntarily returned grant goes back to the home, riding the publish where
- * there is one.  arts_db_publish_rw and arts_db_publish_created run the write
- * half alone, so the write right stays on the rank. */
+ * taking the record's unit, unless the write half finds no copy left to retire
+ * and nothing of its EDT open: then it is complete, with no round and no
+ * record.  Then the retention's count-dropping edge: the last writer of a
+ * revoked grant ships it to the target the round named, and a voluntarily
+ * returned grant goes back to the home, riding the publish where there is one.
+ * arts_db_publish_rw and arts_db_publish_created run the write half alone, so
+ * the write right stays on the rank. */
 
 /* Release a RW acquire taken as a DEPENDENCE.  payload is the releasing EDT's
  * pointer into its hold; arms whose release does not move the EDT's own bytes

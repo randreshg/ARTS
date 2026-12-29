@@ -24,8 +24,10 @@
  *     round, which retires every copy the list names; a release that finds
  *     the round held waits for a round that includes it, even when the list
  *     is empty, and the thread that finishes a round takes the unit of every
- *     entry of its batch.  An ack owed by a kill-marked fetch goes to the rank
- *     that sent the INVALIDATE.
+ *     entry of its batch.  A write half that finds every word of the list
+ *     empty, then no round held, with no record of its EDT open, is complete
+ *     at its call: no record, no entry, no round.  An ack owed by a
+ *     kill-marked fetch goes to the rank that sent the INVALIDATE.
  *   - A redirect that finds no block at a rank that is not the block's home
  *     is answered GONE to the reader; a returned read that reaches the home
  *     after the block's destroy retired it, while the destroy's round is
@@ -324,7 +326,15 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
 }
 
 #ifdef ARTS_DEBUG_INJECTION
-void arts_sched_fuzz_point(void) {}
+/* A window at the next schedule-fuzz point: it runs once. */
+static void (*g_fuzz_seam)(void);
+void arts_sched_fuzz_point(void) {
+  void (*seam)(void) = g_fuzz_seam;
+  if (seam != NULL) {
+    g_fuzz_seam = NULL;
+    seam();
+  }
+}
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;
@@ -2431,7 +2441,22 @@ static void second_release(void) {
        "a release that met the held round did not push its entry and wait");
 }
 
-/* Two releases of the holder's rank, no copy anywhere: the second pushes its
+/* A record of `f`'s EDT on another object, open until close_other: a write
+ * half it issues meanwhile joins the round whatever the list names. */
+#define GUID_OTHER ((arts_guid_t)0xabcdu)
+static struct arts_cut_s *open_other(struct fedt *f) {
+  return arts_edt_queue_open_cut(&f->edt.q, f->edt.self_cb, NULL, GUID_OTHER,
+                                 ARTS_CUT_SYNC_MARK);
+}
+static void close_other(struct fedt *f, struct arts_cut_s *cut) {
+  struct ctx c = enter(f->rank, NULL);
+  must(arts_cut_frame_drop(cut), "a record charged with no answer kept a unit");
+  arts_edt_queue_continue(cut, NULL);
+  leave(c);
+}
+
+/* Two releases of the holder's rank, no copy anywhere, the first behind an
+ * open record of its EDT, so that it runs a round: the second pushes its
  * entry on the round the first holds, and the first's finish takes both
  * units, so the second's record closes inside the first's release. */
 static void two_releases(const char *name) {
@@ -2447,12 +2472,15 @@ static void round_meets_on_owner(void) {
   const unsigned int X = 1u;
   two_releases("round_meets_on_owner");
   struct fedt *e = g_hold;
+  struct arts_cut_s *other = open_other(e);
   g_step_hook[IOL_ROUND_CLAIMED] = second_release;
   turn(e);
+  must(e->closed_at == 0u, "an operation ran ahead of an open record");
   must(g_second->closed_at != 0u,
        "the finisher left the unit of an entry pushed on the round it held");
+  close_other(e, other);
   must(e->closed_at > g_second->closed_at,
-       "the holder's own record closed before the entry its finish took");
+       "the holder's own record did not close with its round");
   must(round_word(X) == 0u && count_of(X) == 1u && g_nmsg == 0,
        "the round's hold was not released, an edge is missing, or a round "
        "with no copy to retire sent a message");
@@ -2464,10 +2492,12 @@ static void round_meets_on_owner(void) {
  * longer the finisher's to read behind. */
 static void round_entry_order(void) {
   two_releases("round_entry_order");
+  struct arts_cut_s *other = open_other(g_hold);
   g_track_entries = true;
   g_step_hook[IOL_ROUND_CLAIMED] = second_release;
   turn(g_hold);
   g_track_entries = false;
+  close_other(g_hold, other);
   must(g_nentries == 2, "each write half did not allocate one entry");
   for (int i = 0; i < g_nentries; i++) {
     must(g_entry[i].freed_at != 0u && g_entry[i].unit_at != 0u,
@@ -2477,6 +2507,238 @@ static void round_entry_order(void) {
   }
   finish();
 }
+
+/* ===== a write half with nothing to retire ============================= */
+
+/* A publish of `f`'s hold as its EDT issues it: at the call, or parked behind
+ * a live entry that names the block; `release` is the write release instead,
+ * with what the EDT issues after it. */
+struct half_args {
+  struct fedt *f;
+  bool release;
+};
+static void half_run(struct arts_edt_queue_entry_s *turn, void *args) {
+  (void)turn;
+  struct half_args a;
+  memcpy(&a, args, sizeof(a));
+  struct arts_db_cache_s *cache = &the(a.f->rank)->db->cache;
+  if (a.release) {
+    arts_db_release_rw(cache, NULL);
+  } else {
+    arts_db_publish_rw(cache, NULL);
+  }
+}
+static void issue_half(struct fedt *f, bool release) {
+  struct half_args a = {f, release};
+  struct ctx c = enter(f->rank, &f->edt);
+  if (f->edt.q == NULL) {
+    half_run(NULL, &a);
+  } else {
+    arts_edt_queue_issue(f->edt.q, ARTS_EDT_QUEUE_DATA_OP, g_guid, half_run, &a,
+                         sizeof(a));
+  }
+  leave(c);
+}
+static uint64_t appended(const struct fedt *f) {
+  return f->edt.q == NULL ? 0u : f->edt.q->appended;
+}
+static bool queue_idle(const struct fedt *f) {
+  return f->edt.q == NULL ||
+         atomic_load_explicit(&f->edt.q->retired, memory_order_relaxed) ==
+             f->edt.q->appended;
+}
+
+/* On a run of `nranks` ranks: a write half that finds every word of the list
+ * empty and no round held makes no record and no entry and claims no round,
+ * for a publish and a release, with no queue and with a queue whose entries
+ * all retired; with the last rank in the list, whose word is the last one,
+ * both are made and the copy is retired. */
+static void nothing_to_retire_at(unsigned int nranks) {
+  const unsigned int X = 1u, R = nranks - 1u;
+  begin("nothing_to_retire", nranks, GUID_SIZED, SIZE);
+  block(X);
+  struct fedt *w = g_hold;
+  uint64_t v0 = version_of(X);
+  long allocs = g_live_allocs;
+  wrote(w);
+  issue_half(w, false);
+  must(w->edt.q == NULL && g_live_allocs == allocs &&
+           g_steps[IOL_ROUND_CLAIMED] == 0 && round_word(X) == 0u &&
+           count_of(X) == 2u && version_of(X) == v0 + 1u && g_nmsg == 0,
+       "a publish with nothing to retire opened a record, made an entry, "
+       "claimed the round, or did not bump the version");
+  struct fedt *r = reader(R);
+  quiesce();
+  must(r->wakes == 1 && read_word(r) == w->value && served_has(X, R),
+       "the holder did not serve and record a reader after the publish");
+  w->value = ++g_value;
+  memcpy(w->acq[0].ptr, &w->value, sizeof(w->value));
+  issue_half(w, false);
+  must(appended(w) == 1u && !queue_idle(w) && g_steps[IOL_ROUND_CLAIMED] == 1 &&
+           acks_out(X) == 1u &&
+           find(MSG_DB_INV_INVALIDATE, (int)X, (int)R) >= 0,
+       "a publish with a copy in the list did not open a record and arm its "
+       "round");
+  quiesce();
+  must(queue_idle(w) && round_word(X) == 0u, "the publish never completed");
+  no_stale_copy(w);
+  allocs = g_live_allocs;
+  w->value = ++g_value;
+  memcpy(w->acq[0].ptr, &w->value, sizeof(w->value));
+  issue_half(w, false);
+  must(appended(w) == 1u && queue_idle(w) && g_live_allocs == allocs &&
+           g_steps[IOL_ROUND_CLAIMED] == 1,
+       "a publish with nothing to retire, its EDT's earlier record retired, "
+       "opened a record");
+  done(w);
+  must(w->closed_at != 0u && count_of(X) == 1u &&
+           g_steps[IOL_ROUND_CLAIMED] == 1 && g_steps[IOL_ROUND_PUSHED] == 0,
+       "a release with nothing to retire opened a record, or its edge did "
+       "not run in the call");
+  done(r);
+  settle();
+}
+static void nothing_to_retire(void) {
+  nothing_to_retire_at(3u);
+  nothing_to_retire_at(64u);
+  nothing_to_retire_at(65u);
+  nothing_to_retire_at(130u);
+  printf("ok   %s\n", g_scenario);
+}
+
+/* With a record of the EDT open, a publish whose list is empty leaves one of
+ * its own, which names the block: the release after it waits for the open
+ * record, and with it the ship a revocation asks for. */
+static void publish_behind_open_record(void) {
+  const unsigned int X = 1u, N = 2u;
+  begin("publish_behind_open_record", 3u, GUID_SIZED, SIZE);
+  block(X);
+  struct fedt *w = g_hold;
+  struct arts_cut_s *other = open_other(w);
+  struct fedt *n = asks(N);
+  pass(MSG_DB_GRANT_INVALIDATE, HOME, (int)X);
+  wrote(w);
+  issue_half(w, false);
+  must(appended(w) == 2u && !queue_idle(w) &&
+           !arts_edt_queue_admits(w->edt.q, ARTS_EDT_QUEUE_DATA_OP, g_guid),
+       "a publish behind an open record left no entry naming the block");
+  issue_half(w, true);
+  must(appended(w) == 3u && count_of(X) == 1u && g_steps[IOL_SHIPPED] == 0,
+       "a release after a publish behind an open record did not wait for "
+       "that record");
+  struct ctx c = enter(X, &w->edt);
+  struct closed_args a = {w};
+  arts_edt_queue_issue(w->edt.q, ARTS_EDT_QUEUE_SYNC_OP, NULL_GUID, op_closed,
+                       &a, sizeof(a));
+  must(!arts_edt_queue_end(w->edt.q) && w->closed_at == 0u,
+       "an operation ran ahead of an open record");
+  leave(c);
+  close_other(w, other);
+  must(w->closed_at != 0u && g_steps[IOL_SHIPPED] == 1,
+       "the release did not run, or did not ship, once the record closed");
+  must(g_steps[IOL_ROUND_CLAIMED] == 2,
+       "a write half behind an open record, or one at its turn, ran no round");
+  w->released = true;
+  drop_slot(w);
+  arts_shared_ptr_t h = w->edt.self_cb;
+  arts_shared_release(&h);
+  migrate(X, N, TO_ACK);
+  turn(n);
+  quiesce();
+  must(n->closed_at != 0u, "the new owner's release never closed");
+  finish();
+}
+
+#ifdef ARTS_DEBUG_INJECTION
+/* Between the read of the list and the read of the round word: the list was
+ * empty since an armed round took its bits, and that round ends here, its
+ * copy retired.  The word then reads 0, and the write half is complete. */
+static void round_ends(void) {
+  const unsigned int X = 1u, R = 2u;
+  must(served_word(X, 0u) == 0u && acks_out(X) == 1u && round_word(X) != 0u,
+       "the window opened elsewhere than after the read of an empty list "
+       "under an armed round");
+  pass(MSG_DB_INV_INVALIDATE, (int)X, (int)R);
+  pass(MSG_DB_INV_INVALIDATE_ACK, (int)R, (int)X);
+}
+static void round_ends_in_the_decision(void) {
+  const unsigned int X = 1u, R = 2u;
+  begin("round_ends_in_the_decision", 3u, GUID_SIZED, SIZE);
+  block(X);
+  struct fedt *f = writer(X);
+  struct fedt *r = reader(R);
+  quiesce();
+  turn(g_hold);
+  must(acks_out(X) == 1u && g_hold->closed_at == 0u,
+       "the first release did not leave its round armed");
+  g_fuzz_seam = round_ends;
+  turn(f);
+  must(g_fuzz_seam == NULL && g_hold->closed_at != 0u && f->edt.q == NULL &&
+           f->closed_at != 0u && count_of(X) == 1u,
+       "a release that saw the round end after the empty list was not "
+       "complete at its call");
+  done(r);
+  finish();
+}
+
+/* In the same window a read the home redirected is served: it is recorded
+ * after the write half's own operation on its word, so it is handed the
+ * write half's bytes, and its bit stays for the next one. */
+static int g_redirect;
+static void read_served(void) { deliver(g_redirect); }
+static void read_served_in_the_decision(void) {
+  const unsigned int X = 1u, R = 2u;
+  begin("read_served_in_the_decision", 3u, GUID_SIZED, SIZE);
+  block(X);
+  struct fedt *f = writer(X);
+  struct fedt *r;
+  g_redirect = redirected(&r, R, X);
+  wrote(g_hold);
+  g_fuzz_seam = read_served;
+  done(g_hold);
+  must(g_fuzz_seam == NULL && g_hold->closed_at != 0u &&
+           g_hold->edt.q == NULL && served_has(X, R),
+       "a read served after the list was read changed the write half's "
+       "answer, or was not recorded");
+  quiesce();
+  must(r->wakes == 1 && read_word(r) == g_hold->value,
+       "a reader recorded after the write half read the list was handed "
+       "older bytes");
+  turn(f);
+  must(f->closed_at == 0u && acks_out(X) == 1u,
+       "the next release did not retire the copy served in the window");
+  quiesce();
+  must(f->closed_at != 0u, "the next release never closed");
+  done(r);
+  finish();
+}
+
+/* The first release takes the list and arms its round at the second one's
+ * first window.  The second read the list first, so it saw the copy and joins
+ * the round (its window is the submit's).  Had it read the round word first,
+ * the word would have been 0, the list, emptied since, 0 too, and the copy
+ * would still stand when it completes. */
+static void first_release(void) { turn(g_hold); }
+static void list_before_round(void) {
+  const unsigned int X = 1u, R = 2u;
+  begin("list_before_round", 3u, GUID_SIZED, SIZE);
+  block(X);
+  struct fedt *f = writer(X);
+  struct fedt *r = reader(R);
+  quiesce();
+  must(served_has(X, R), "the holder did not record the reader");
+  g_fuzz_seam = first_release;
+  turn(f);
+  must(g_fuzz_seam == NULL && g_hold->released && f->closed_at == 0u,
+       "a release that met a round armed in its window completed at its "
+       "call");
+  quiesce();
+  must(f->closed_at != 0u && g_hold->closed_at != 0u && round_word(X) == 0u,
+       "a release never closed");
+  done(r);
+  finish();
+}
+#endif /* ARTS_DEBUG_INJECTION */
 
 /* ===== the home as requester, as holder and as new owner =============== */
 
@@ -3033,6 +3295,13 @@ static const struct {
     {"hop_miss", hop_miss},
     {"round_meets_on_owner", round_meets_on_owner},
     {"round_entry_order", round_entry_order},
+    {"nothing_to_retire", nothing_to_retire},
+    {"publish_behind_open_record", publish_behind_open_record},
+#ifdef ARTS_DEBUG_INJECTION
+    {"round_ends_in_the_decision", round_ends_in_the_decision},
+    {"read_served_in_the_decision", read_served_in_the_decision},
+    {"list_before_round", list_before_round},
+#endif
     {"home_own_read", home_own_read},
     {"serve_at_holder_then_round", serve_at_holder_then_round},
     {"first_image_at_serve", first_image_at_serve},

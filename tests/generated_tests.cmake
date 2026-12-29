@@ -2426,19 +2426,20 @@ if(_c)
 
     # The invalidation rounds each rank ran, under INV·RETAIN·OWNER: a release
     # of a write hold publishes nothing to the home, and its round runs on the
-    # releasing rank, which holds the write grant.  Every write hold of these
-    # programs is released while no other release of its block is under way,
-    # so each is a round of its own.  two: rank 0 releases the holds of its
-    # two creates, rank 1 its writer's.  home: rank 0 releases its create's
-    # hold and, by the destroy in its writer's body, that writer's; rank 1 its
-    # writer's.  recall: rank 0's create and its writer's destroy.  join: rank
-    # 0's create.
+    # releasing rank, which holds the write grant, when that rank's list names
+    # a copy elsewhere.  Every write hold of these programs is released while
+    # no other release of its block is under way, so each such release is a
+    # round of its own, and a release with no copy to retire runs none: a
+    # create's, before any other rank had the block.  two: rank 1's writer,
+    # whose grant came from rank 0.  home: rank 1's writer, and rank 0's, whose
+    # grant came back from rank 1, by the destroy in its body.  recall: rank
+    # 0's writer, by its destroy, after rank 1's read.  join: none.
     arts_counters_captured(_c NUM_INVALIDATE_ROUND)
     if(_c AND _cell STREQUAL "INV_RETAIN_OWNER")
-        list(APPEND _two 0:NUM_INVALIDATE_ROUND=2 1:NUM_INVALIDATE_ROUND=1)
-        list(APPEND _home 0:NUM_INVALIDATE_ROUND=2 1:NUM_INVALIDATE_ROUND=1)
-        list(APPEND _recall 0:NUM_INVALIDATE_ROUND=2 1:NUM_INVALIDATE_ROUND=0)
-        list(APPEND _join 0:NUM_INVALIDATE_ROUND=1 1:NUM_INVALIDATE_ROUND=0)
+        list(APPEND _two 0:NUM_INVALIDATE_ROUND=0 1:NUM_INVALIDATE_ROUND=1)
+        list(APPEND _home 0:NUM_INVALIDATE_ROUND=1 1:NUM_INVALIDATE_ROUND=1)
+        list(APPEND _recall 0:NUM_INVALIDATE_ROUND=1 1:NUM_INVALIDATE_ROUND=0)
+        list(APPEND _join 0:NUM_INVALIDATE_ROUND=0 1:NUM_INVALIDATE_ROUND=0)
     endif()
 
     # join holds every read request until the EDT bodies runnable at its

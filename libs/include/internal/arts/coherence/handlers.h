@@ -737,7 +737,8 @@ void arts_send_db_inv_request_for(arts_guid_t db_guid, unsigned int requester,
                                   const struct arts_rdzv_landing_s *rdzv,
                                   uint64_t token, unsigned int number);
 /* The write half of a release (`edge`: its count-dropping edge follows the
- * round) or of a publish on the rank that holds the write grant: a record in
+ * round) or of a publish on the rank that holds the write grant, one that
+ * did not find itself with nothing to retire (inv/owner.c): a record in
  * the calling EDT's queue, pinned on the block's descriptor, whose entry
  * joins this rank's round; the round's finish takes the record's unit, and
  * the thread whose unit closes it runs the edge and the operations parked

@@ -916,6 +916,10 @@ it starts (the home under ``HOME``, the rank that holds the write grant under
 ``OWNER``), and retires them with one multicast; each completes once its
 round's acks are in, and no call waits for that: the EDT's later synchronizing
 operations and its later operations on the block take effect only after it.
+Under ``OWNER`` a release or publish that finds no copy on another rank to
+retire, no round of the block under way and none of its EDT's earlier
+operations still waiting completes at its call and belongs to no round; one
+that had to wait behind such an operation joins a round all the same.
 
 .. list-table::
    :header-rows: 1

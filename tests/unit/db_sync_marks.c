@@ -52,6 +52,7 @@
 #define arts_edt_queue_live_names_from ds_live_names_from
 #define arts_edt_queue_open_cut ds_open_cut
 #define arts_edt_queue_open_frame_cut ds_open_frame_cut
+#define arts_edt_queue_frame_alone ds_frame_alone
 #define arts_edt_queue_entries_live ds_entries_live
 #define arts_edt_queue_unit ds_unit
 #define arts_edt_queue_cts_unit ds_cts_unit

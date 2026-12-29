@@ -8,7 +8,8 @@
  * home is redirected to the current grant holder, which serves the requester
  * directly, and the invalidation round runs at that holder, over the list of
  * the ranks it served (served), which travels with the grant.  A release
- * sends the home nothing: its write half joins its own rank's round.
+ * sends the home nothing: its write half joins its own rank's round, unless
+ * it finds that no copy is left to retire.
  *
  * Everything else — the reader plane, the round's run and finish, the cache
  * lifecycle, the senders — is in engine.c; the home request FIFO and
@@ -35,9 +36,11 @@
 #include "arts/coherence/handlers.h"
 #include "arts/db.h"
 #include "arts/edt.h"
+#include "arts/edt_queue.h"
 #include "arts/runtime_state.h"
 #include "arts/system/identity.h"
 #include "arts/system/print.h"
+#include "arts/system/schedfuzz.h"
 #include "arts/transport/net.h"
 #include "arts/transport/protocol.h"
 #include "arts/utils/malloc.h"
@@ -183,11 +186,45 @@ void arts_handler_db_acquire(void *item, void *args) {
   }
 }
 
+/* Whether a write half, its version bumped, leaves no older copy on any rank
+ * and nothing its EDT issued earlier open, asked under the EDT's write hold,
+ * which keeps the grant and its list on this rank.  The order is part of it:
+ * the list, every word, then the round.
+ *   The list: same-word pairing with a serve's fetch_or (inv_holder_serve):
+ *     each word is decided by an RMW, so a serve after it reads it and sends
+ *     the bumped bytes or newer, and one before it left its bit here or to a
+ *     round.  The RMW writes back the 0 it read: a bit taken outside a round
+ *     would leave its copy standing with the list and the round both clear.
+ *     One that finds a bit is a failed CAS, a read that decides nothing.
+ *   The round: a word is 0 also when a round took its bits.  The RMW then
+ *     reads that round's exchange (inv_round_run), which its claim precedes,
+ *     so this load reads the claim or later, and 0 is its end: every copy it
+ *     took is retired.  A round whose exchange follows the RMW takes only
+ *     readers of the bumped bytes, and either value will do. */
+static bool inv_nothing_to_retire(struct arts_db_cache_s *cache) {
+  if (!arts_edt_queue_frame_alone()) {
+    return false;
+  }
+  struct arts_rank_bitset_s *bs = &cache->served;
+  for (unsigned int wi = 0; wi < bs->nwords; wi++) {
+    uint64_t none = 0u;
+    if (!atomic_compare_exchange_strong_explicit(&bs->words[wi], &none, 0u,
+                                                 memory_order_acq_rel,
+                                                 memory_order_relaxed)) {
+      return false;
+    }
+  }
+  arts_sched_fuzz_point(); /* widen the list<->round window */
+  return atomic_load_explicit(&cache->round.round_queue,
+                              memory_order_acquire) == 0u;
+}
+
 /* ===== release_rw (OWNER read source) =====================================
  * Bump the version, run the round, then the count-dropping edge, which on the
  * 0-edge ships the grant onward with this rank's list.  Only the rank that
  * holds the write grant writes, so the round is its own: on a run of several
- * ranks the write half's entry joins this rank's round with a record in the
+ * ranks a write half that finds nothing to retire (inv_nothing_to_retire) is
+ * complete, and any other's entry joins this rank's round with a record in the
  * calling EDT's queue (arts_db_inv_round_write_half), and the call returns;
  * the EDT's later synchronizing operations and its later operations on the
  * block take effect only once the round that covers the entry retired every
@@ -211,6 +248,9 @@ static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
   if (buf != NULL) {
     (void)atomic_fetch_add_explicit(&buf->version, 1u, memory_order_acq_rel);
     arts_db_buf_release(&buf_h);
+  }
+  if (inv_nothing_to_retire(cache)) {
+    return false;
   }
   arts_db_inv_round_write_half(cache, releasing);
   return true;

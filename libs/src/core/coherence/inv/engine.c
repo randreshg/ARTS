@@ -11,7 +11,8 @@
  *   - an RO acquire: served locally (HOME, at the home rank) or redirected to
  *     the current grant holder (OWNER);
  *   - a release: publishes the payload to the home, whose round it asks for
- *     (HOME), or joins the round of its own rank, the grant's holder (OWNER);
+ *     (HOME), or joins the round of its own rank, the grant's holder, unless
+ *     it finds no copy left to retire (OWNER);
  *   - a read request at the home: answered from the home's buffer (HOME) or
  *     forwarded to the holder (OWNER), which records the reader in its list.
  *
@@ -604,8 +605,9 @@ static void inv_round_finish(struct arts_db_inv_round_s *round,
 }
 
 /* Every release's entry point (HOME: the publish handler, the commit leg's
- * pairing continuation; OWNER: the write half): claim an idle round and run
- * it, or queue behind the held one for its holder to take. */
+ * pairing continuation; OWNER: a write half that did not find itself with
+ * nothing to retire): claim an idle round and run it, or queue behind the held
+ * one for its holder to take. */
 static void inv_round_submit(struct arts_db_inv_round_s *round,
                              struct arts_db_s *runner,
                              struct arts_db_inv_entry_s *e) {

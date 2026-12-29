@@ -3254,7 +3254,10 @@ endif()
 # home, and a frame whose push follows that drain drains the list itself;
 # what the home would send its own rank runs inline; the ship's trailer is
 # the holder's list with the holder, one rank word per 64 ranks, merged at
-# the new owner, which keeps what it held and clears its own bit; a release
+# the new owner, which keeps what it held and clears its own bit; a write half
+# that finds every word of the list empty, then no round held, with no record
+# of its EDT open makes no record, no entry and no round, and with any of the
+# three otherwise it joins the round; a release
 # that meets an armed round waits for it, the finisher takes every entry's
 # unit, and an owed ack goes to the round's rank; an INVALIDATE handled
 # between a reply's packet and its payload's arrival marks the fetch, whose
@@ -4463,8 +4466,8 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
                 FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
         endforeach()
     endforeach()
-    # Two writers of one block on the rank that holds its grant: one release
-    # claims the rank's round and is held there (ROUND_CLAIMED) until the
+    # Two writers of one block on the rank that holds its grant: one release,
+    # behind an open record of its EDT, claims the rank's round and is held there (ROUND_CLAIMED) until the
     # other's release pushed its entry on the held round and its EDT ended;
     # the round has no target, so its finish runs on the claimer's worker and
     # takes the pushed entry's unit there, running that EDT's parked satisfy
@@ -4490,6 +4493,35 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
     arts_test_properties(db_local_successor_after_release_2n_8w_2p PROPERTIES
         PASS_REGULAR_EXPRESSION "PASS: db_local_successor_after_release:"
         FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    # A write half whose rank's list is empty is complete at its call only when
+    # no round of the block is under way and no record of its EDT is open.
+    # armed_*: the list is empty because another writer's round took the
+    # reader's bit, its INVALIDATE held at the reader's rank
+    # (arts_db_inv_invalidate_hook); a release, a publish or a downgrade meets
+    # it.  record: a publish of a second block behind a publish whose
+    # INVALIDATE is held, then that block's release, which another rank's writer
+    # waits for.  Each hold ends on what the writer's rank reports, and a hold
+    # that ends by its bound fails.
+    add_arts_test(inv_empty_list_write_half)
+    foreach(_shape armed_release armed_publish armed_downgrade record)
+        foreach(_fz "" "_fuzz")
+            set(_name inv_empty_list_write_half_${_shape}${_fz}_2n_8w_2p)
+            set(_env "ARTS_CONFIG=${_ol_cfg}")
+            if(_fz STREQUAL "_fuzz")
+                list(APPEND _env "ARTS_SCHED_FUZZ=25")
+            endif()
+            arts_add_multinode_test(${_name}
+                COMMAND inv_empty_list_write_half ${_shape} ${_ol_hold_ms})
+            arts_test_properties(${_name} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT ${_ol_timeout}
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "${_env}"
+                PASS_REGULAR_EXPRESSION
+                    "PASS: inv_empty_list_write_half ${_shape}"
+                FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+        endforeach()
+    endforeach()
     unset(_ol_hold_ms)
     unset(_ol_timeout)
     unset(_ol_cfg)
@@ -4602,6 +4634,19 @@ if(ARTS_VALIDITY STREQUAL "INV" AND ARTS_READ_SOURCE STREQUAL "OWNER")
     foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
         arts_test_properties(db_read_then_write_owner_${_v} PROPERTIES
             PASS_REGULAR_EXPRESSION "PASS: db_read_then_write_owner 48 rounds"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    # Two chains of writers on the rank that holds a block's grant release,
+    # publish and downgrade it, most of them with no copy elsewhere, while
+    # readers on the other ranks, each ordered after one step, are served: a
+    # read may reach the holder at any point of a write half's look at its list.
+    # A reader finds no byte older than its step.
+    add_arts_test(db_unshared_release_soak)
+    register_multinode_test(db_unshared_release_soak TIMEOUT 120 ARGS 12)
+    foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
+        arts_test_properties(db_unshared_release_soak_${_v} PROPERTIES
+            LABELS "multinode;coherence_stress"
+            PASS_REGULAR_EXPRESSION "PASS: db_unshared_release_soak 12 rounds"
             FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
     endforeach()
 endif()

@@ -301,6 +301,15 @@ struct arts_cut_s *arts_edt_queue_open_cut(struct arts_edt_queue_s **qp,
 struct arts_cut_s *arts_edt_queue_open_frame_cut(arts_guid_t obj,
                                                  enum arts_cut_site_e site);
 
+#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
+/* Asked by a data operation's frame before it would open a cut: true when it
+ * runs at the call of a CPU EDT none of whose entries is live, so nothing the
+ * EDT issued before the operation is still waited for.  A frame at its turn
+ * answers false, its own entry being live.  The answer holds until the
+ * calling thread appends: no other thread does, and entries only retire. */
+bool arts_edt_queue_frame_alone(void);
+#endif
+
 /* An answer's unit on a queued record, after the answer wrote what it brings
  * into it.  True when it took due to zero: the caller runs
  * arts_edt_queue_continue, at once or after its own state transition.
