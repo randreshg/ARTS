@@ -182,10 +182,14 @@ void arts_handler_db_acquire(void *item, void *args) {
  * still held.  A publish is everything before the edge with no hand-back
  * claim: the bump and its record.  The write half returns whether it
  * published: a release's edge then belongs to the record, and otherwise to
- * the caller.
+ * the caller.  On a run of one rank it does nothing: the roster can name only
+ * this rank, which a round never targets, and nothing reads the version.
  */
 static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
                                                   bool releasing) {
+  if (arts_global_rank_count == 1) {
+    return false;
+  }
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
@@ -195,12 +199,10 @@ static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
         atomic_fetch_add_explicit(&buf->version, 1u, memory_order_acq_rel) + 1u;
   }
   /* A home owner's buffer IS the home buffer, so no bytes move — but the round
-   * still runs: it is what retires the remote copies.  A run of one rank has
-   * none: its roster can name only this rank, the releaser of every round
-   * there, and a round never targets its releasers.  Derived ONCE: the
+   * still runs: it is what retires the remote copies.  Derived ONCE: the
    * hand-back follows this decision, and deriving it twice is how the two
    * drift apart. */
-  bool will_publish = (buf != NULL && arts_global_rank_count > 1);
+  bool will_publish = (buf != NULL);
   /* Where the write right goes back unasked it can travel with this round
    * instead of behind it — and the round is also what orders it, since the
    * home may not hand the block on until every stale copy is retired.  A won

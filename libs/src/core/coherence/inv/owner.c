@@ -195,21 +195,22 @@ void arts_handler_db_acquire(void *item, void *args) {
  * edge as its continuation, so any ownership transfer is ordered behind its
  * round; a round with no copy to retire finishes on the thread that ran it,
  * whose own record then reads its last unit at its frame's drop.  A run of
- * one rank has no other copy and no transfer.  A publish is everything
- * before the edge.  The write half returns whether it opened a record: a
+ * one rank has no other copy and no transfer, and nothing there reads the
+ * version, so its write half does nothing.  A publish is everything before
+ * the edge.  The write half returns whether it opened a record: a
  * release's edge then belongs to the record, and otherwise to the caller.
  */
 static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
                                                   bool releasing) {
+  if (arts_global_rank_count == 1) {
+    return false;
+  }
   arts_shared_ptr_t buf_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(buf_h);
   if (buf != NULL) {
     (void)atomic_fetch_add_explicit(&buf->version, 1u, memory_order_acq_rel);
     arts_db_buf_release(&buf_h);
-  }
-  if (arts_global_rank_count == 1) {
-    return false;
   }
   arts_db_inv_round_write_half(cache, releasing);
   return true;

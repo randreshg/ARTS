@@ -628,7 +628,7 @@ writer finishes, and the home serves the queued request from the payload that
 hand-back left there (the permission alone when the requester's copy is
 current). This serializes inter-node writes — the OCR non-overlapping rule
 holds because intra-node concurrent writes are hardware-coherent and
-inter-node ones never overlap in time. A
+inter-node ones never overlap in time. On a run of several ranks a
 release bumps the version of the buffer its node's writers wrote and, under
 ``HOME``, sends the payload to the home from any other node.
 ``arts_db_publish`` does exactly that and keeps the hold, so a reader's next
@@ -761,22 +761,23 @@ with a number that each migration of the grant advances, redirects reads to
 it and holds the ones an owner returns, and it keeps no list of copies (it
 notes the nodes that ask for the block only so that a destroy reaches every
 cache).  The owner records every node it serves a copy to before it serves it,
-so its list over-approximates who may hold one.  A release or a publish bumps
-the version of the owner's buffer and joins the round of the owner's own rank,
-which snapshots that list, sends an invalidation to each node on it and
-collects their acknowledgments, and the home is told nothing: the call
-returns, and the releasing EDT's later synchronizing operations and its later
-operations on the block (those listed in :ref:`the FLUSH section
-<flush_protocol>`) take effect only after the round covering the release has
-retired every copy the list named.  The hand-on of the write right that a
-revocation asks of a release follows the round too, so the right never leaves
-ahead of it.  A target acknowledges to the owner when it has retired its copy
-(or holds none) or, when its own read of the block is still on its way, after
-that read's answer has served the readers parked on it.  A round that finds no copy on the list
-is finished by the thread that ran it; any other is finished by the progress
-thread that handles its last acknowledgment, and the thread that finishes a
-round runs the operations held behind each release the round covers, those of
-other EDTs on the rank included.
+so its list over-approximates who may hold one.  On a run of several ranks a
+release or a publish bumps the version of the owner's buffer and joins the
+round of the owner's own rank, which snapshots that list, sends an
+invalidation to each node on it and collects their acknowledgments, and the
+home is told nothing: the call returns, and the releasing EDT's later
+synchronizing operations and its later operations on the block (those listed
+in :ref:`the FLUSH section <flush_protocol>`) take effect only after the round
+covering the release has retired every copy the list named.  The hand-on of
+the write right that a revocation asks of a release follows the round too, so
+the right never leaves ahead of it.  A target acknowledges to the owner when
+it has retired its copy (or holds none) or, when its own read of the block is
+still on its way, after that read's answer has served the readers parked on
+it.  A round that finds no copy on the list is finished by the thread that ran
+it; any other is finished by the progress thread that handles its last
+acknowledgment, and the thread that finishes a round runs the operations held
+behind each release the round covers, those of other EDTs on the rank
+included.
 
 A migration of the write right takes it from the owner to the node that asked,
 owner to owner without passing through the home, with the payload unless the

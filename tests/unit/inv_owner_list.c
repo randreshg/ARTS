@@ -2701,7 +2701,7 @@ static void zero_size_migration(void) {
   finish();
 }
 
-/* A run of one rank has no other copy and no transfer: a write half bumps
+/* A run of one rank has no other copy and no transfer: a write half leaves
  * the version, opens no record, claims no round and sends nothing, and a
  * release's count-dropping edge runs inside the call. */
 static void one_rank(void) {
@@ -2712,15 +2712,15 @@ static void one_rank(void) {
   struct ctx c = enter(HOME, &g_hold->edt);
   arts_db_publish_created(&h->db->cache);
   leave(c);
-  must(version_of(HOME) == v0 + 1u && g_hold->edt.q == NULL &&
+  must(version_of(HOME) == v0 && g_hold->edt.q == NULL &&
            count_of(HOME) == 2u,
-       "a publish on a run of one rank did more than bump the version");
+       "a publish on a run of one rank changed the block's state");
   wrote(g_hold);
   done(g_hold);
   must(g_hold->closed_at != 0u && g_hold->edt.q == NULL &&
-           count_of(HOME) == 1u && version_of(HOME) == v0 + 2u,
-       "a release on a run of one rank opened a record, or its edge did not "
-       "run in the call");
+           count_of(HOME) == 1u && version_of(HOME) == v0,
+       "a release on a run of one rank opened a record or bumped the version, "
+       "or its edge did not run in the call");
   struct fedt *w = writer(HOME);
   struct fedt *r = reader(HOME);
   must(w->wakes == 1 && r->wakes == 1 && count_of(HOME) == 2u,

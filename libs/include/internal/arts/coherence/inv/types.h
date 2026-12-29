@@ -295,7 +295,7 @@ struct arts_db_inv_round_s {
  * convenience.
  *
  * The version axis is the buffer's own version field, bumped by each write
- * half: a release's or a publish's.
+ * half, a release's or a publish's, of a run of several ranks.
  * A second, publication-numbering counter would be redundant: no home-issued
  * grant sequence exists for a local install count to race against. */
 struct arts_db_cache_s {

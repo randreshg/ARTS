@@ -115,7 +115,8 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
  * before the publish, so that a won claim's hand-back can ride the flight the
  * publish claims; a won claim implies a publish.  Returns whether it
  * published: a release's edge then belongs to the record, and otherwise to
- * the caller. */
+ * the caller.  On a run of one rank it does nothing: that rank is every
+ * block's home, and nothing reads the version. */
 static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
                                                   void *payload,
                                                   bool releasing) {
@@ -131,6 +132,9 @@ static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
     }
   }
 #endif
+  if (arts_global_rank_count == 1) {
+    return false;
+  }
   /* The buffer for the version bump: while this rank holds a write turn the
    * installed buffer is the one the turn's payload names, and the EDT's ref
    * keeps it alive across the release (release_one_dep drops it after).  Only

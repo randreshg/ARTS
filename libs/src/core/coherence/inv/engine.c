@@ -1176,9 +1176,9 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
   if (requester_rank == arts_global_rank_id) {
     /* Self-serve: the requester's cache IS this cache, so no payload moves and
      * the reply is dispatched inline.  Reachable whenever the server and the
-     * reader are the same rank (a single-rank run, a home that also holds the
-     * grant, or under OWNER the holder the home names for a read request of
-     * that holder's own).  With a buffer present the bytes are already where
+     * reader are the same rank (a home that also holds the grant, or under
+     * OWNER the holder the home names for a read request of that holder's
+     * own).  With a buffer present the bytes are already where
      * they need to be and the landing goes back to the pool; with none, the
      * reply is about to mark this rank's copy VALID for a sized block, so the
      * landing becomes that copy's storage instead. */

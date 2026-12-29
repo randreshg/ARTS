@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * val_release_buffer_check — a VAL write release bumps the version of the
- * buffer its write turn's payload names, not of a fresh load of the cache's
- * slot: while a rank holds a write turn the installed buffer is that one.  A
- * Debug build checks it at every release that names a payload, and a release
- * that names another buffer ends the process with the named fatal error
- * (ARTS_ERROR: exit status 1).
+ * val_release_buffer_check — a VAL write release names, on a run of several
+ * ranks, the buffer whose version it bumps by its write turn's payload, not by
+ * a fresh load of the cache's slot: while a rank holds a write turn the
+ * installed buffer is that one.  A Debug build checks it at every release that
+ * names a payload, on one rank too, and a release that names another buffer
+ * ends the process with the named fatal error (ARTS_ERROR: exit status 1).
  *
  * One EDT holds the write turns of two blocks and releases the first with the
  * second's payload; the run must end in the error, never reach the PASS-less

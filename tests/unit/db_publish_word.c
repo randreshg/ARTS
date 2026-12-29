@@ -6,11 +6,12 @@
  * dependence's read hold.  The EDT stores range A, publishes, and checks:
  *
  *   VAL, INV: once the grant word holds possession and exactly the EDT's own
- *     hold (an install's drain guard leaves by itself), the publish bumps the
- *     installed buffer's version by one and leaves the word as it was, so
- *     under PURGE the right is not handed back; the installed buffer is the
- *     one the EDT's pointer names.  On a read hold the version of the EDT's
- *     buffer and the word do not change.
+ *     hold (an install's drain guard leaves by itself), the publish leaves
+ *     the word as it was, so under PURGE the right is not handed back, and
+ *     bumps the installed buffer's version by one on a run of several ranks
+ *     and by nothing on one rank; the installed buffer is the one the EDT's
+ *     pointer names.  On a read hold the version of the EDT's buffer and the
+ *     word do not change.
  *   EXCL (the CXL stores included): the cache word does not change.
  *   FLUSH, off the home: the publish's write-back takes the rank's PUT
  *     credit by exchange before the call returns, so the credit after it is
@@ -27,6 +28,9 @@
  * Its own bytes do not change.  A write hold then stores range B and ends;
  * a reader ordered after the EDT, on another rank when there is one, checks
  * both ranges, so the hold survived the publish to publish B at its release.
+ * On one rank, under VAL and INV, the reader also finds the grant word holding
+ * possession and no hold: each release, the publisher's included, ended its
+ * hold though it bumped nothing.
  *
  * A wait that runs out fails the run and stops the later shapes' waits: the
  * publisher raises its rank's flag and hands a non-null result to its
@@ -216,11 +220,14 @@ static void after_publish(struct arts_db_s *db, const void *p, bool write,
   }
   if (write) {
     uint64_t v = 0;
+    uint64_t want = s->version + (arts_get_total_ranks() > 1u ? 1u : 0u);
     if (!installed_is(db, p, &v)) {
       fail(shape, "after the publish the installed buffer is not the hold's");
-    } else if (v != s->version + 1u) {
-      printf("FAIL: " NAME " %s: the version went from %llu to %llu\n", shape,
-             (unsigned long long)s->version, (unsigned long long)v);
+    } else if (v != want) {
+      printf("FAIL: " NAME " %s: the version went from %llu to %llu, not to "
+             "%llu\n",
+             shape, (unsigned long long)s->version, (unsigned long long)v,
+             (unsigned long long)want);
       arts_test_fail();
     }
   } else {
@@ -463,6 +470,20 @@ static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (depv[1].guid != NULL_GUID) {
     atomic_store_explicit(&g_wait_ran_out, 1u, memory_order_release);
   }
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+  if (arts_get_total_ranks() == 1u) {
+    arts_shared_ptr_t h = NULL;
+    struct arts_db_s *db = local_db(depv[0].guid, &h);
+    unsigned int w = db != NULL ? grant_word(db) : 0u;
+    if (!ARTS_GRANT_OWN_OF(w) || ARTS_GRANT_COUNT_OF(w) != 0u) {
+      printf("FAIL: " NAME " the reader: after the publisher ended the grant "
+             "word is 0x%x, not possession with no hold\n",
+             w);
+      arts_test_fail();
+    }
+    arts_shared_release(&h);
+  }
+#endif
   const uint64_t *p = (const uint64_t *)depv[0].ptr;
   bool ok = paramv[0] ? holds(p, BASE_A, 0, WA) && holds(p, BASE_B, WA, WORDS)
                       : holds(p, BASE_FRESH, 0, WORDS);

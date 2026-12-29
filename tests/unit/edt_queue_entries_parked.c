@@ -31,12 +31,13 @@
  *     operations that must wait (each entry's stage and the object it names, a
  *     data operation naming its block's start whichever word it was given),
  *     none retired; an operation that must run at its call is not in it;
- *   - a write frame (a publish, the write half of a downgrade, a write
- *     release): by the buffer's version and the cache's writer count, which
- *     those operations change in the reference cell: every queued block is as
- *     E found it while the cuts are open, every twin has moved by what the
- *     operations change at the call, and every queued block has moved by the
- *     same once the cuts closed;
+ *   - a write release (a downgrade's included): by the cache's writer count,
+ *     which it changes in the reference cell: every queued block is as E found
+ *     it while the cuts are open, every twin has moved by what the operations
+ *     change at the call, and every queued block has moved by the same once
+ *     the cuts closed.  The buffer's version stays throughout: a publish
+ *     changes nothing on one rank, so here its entry is judged and not its
+ *     run, which the shape "publish" judges on two;
  *   - every frame's reference drops, a read hold's release included: by the
  *     debug reference counts of the block's descriptor and of its current
  *     buffer after the close, equal to its twin's, which dropped what the
@@ -63,9 +64,15 @@
  * carried out by exit status.  The hold state is the reference cell's (one
  * rank, INV·RETAIN·OWNER): the unit is built for that tree and its twins only.
  *
- * The frames' remote branches are not this unit's: it runs one rank.
+ * The frames' remote branches are not this unit's: it runs one rank, but for
+ * the shape "publish", whose blocks no other rank caches.
  *
  * Shapes, by argument (none: the one above):
+ *   publish   on two ranks, where a write half bumps the buffer's version: E
+ *             parks two publishes behind a cut on a block it holds through a
+ *             dependence and two behind one on a block it created.  The
+ *             version stays while the cut is open and has moved by two once E
+ *             closed it, the hold kept.
  *   shutdown  E parks a satisfy behind its cut and ends the run: the shutdown
  *             runs at the call, so the run ends with the cut open and the
  *             satisfy still parked, the rank's only live queue entries.
@@ -151,8 +158,8 @@ struct want_entry {
   const char *what;
 };
 
-/* A block's hold state: the buffer's version (the write half and the release
- * bump it) and the cache's writer count (a write release drops it). */
+/* A block's hold state: the buffer's version (one rank's write halves leave
+ * it) and the cache's writer count (a write release drops it). */
 struct hold {
   uint64_t version;
   unsigned int writers;
@@ -181,16 +188,15 @@ static const char *const g_destroyed_name[NDESTROYED] = {"K", "Y4", "Y6"};
 #endif
 static arts_guid_t g_zblock[NCREATEDBLOCKS];
 static const char *const g_pair_name[NPAIRS] = {"P", "F", "Y", "Y2"};
-/* What the operations on each pair change, in the reference cell: a publish
- * and the write half of a downgrade or release each bump the buffer's version
- * once, and a write release drops the writer count once; a release of a read
- * hold changes neither.  So P and Y (a publish and a downgrade) move by two
- * versions, F and Y2 (one release) by one. */
+/* What the operations on each pair change, on the reference cell's one rank: a
+ * write release, a downgrade's included, drops the writer count once; a
+ * publish and a release of a read hold change nothing; none bumps the
+ * buffer's version. */
 static const struct hold g_moves[NPAIRS] = {
-    {.version = 2, .writers = (unsigned int)-1},
-    {.version = 1, .writers = (unsigned int)-1},
-    {.version = 2, .writers = (unsigned int)-1},
-    {.version = 1, .writers = (unsigned int)-1}};
+    {.version = 0, .writers = (unsigned int)-1},
+    {.version = 0, .writers = (unsigned int)-1},
+    {.version = 0, .writers = (unsigned int)-1},
+    {.version = 0, .writers = (unsigned int)-1}};
 /* Written by E before g_issued, as the list below. */
 static arts_guid_t g_queued[NPAIRS], g_twin[NPAIRS];
 static struct hold g_queued_base[NPAIRS], g_twin_base[NPAIRS];
@@ -896,6 +902,70 @@ static void shutdown_e_body(uint32_t paramc, const uint64_t *paramv,
   arts_shutdown();
 }
 
+/* Two publishes of `block`, held by the running EDT, parked behind a cut on it
+ * and run at its close. */
+static void publish_parked(struct arts_edt_s *self, unsigned int i,
+                           arts_guid_t block, const char *what) {
+  struct hold base, now;
+  if (!hold_sample(block, &base)) {
+    FAILF("%s has no descriptor", what);
+    return;
+  }
+  open_cut(self, i, block);
+  struct arts_edt_queue_s *q = self->q;
+  uint64_t before = q->appended;
+  arts_db_publish(block);
+  arts_db_publish(block);
+  if (q->appended != before + 2u) {
+    FAILF("%s: %lu of two publishes were parked", what,
+          (unsigned long)(q->appended - before));
+  }
+  (void)hold_sample(block, &now);
+  if (now.version != base.version || now.writers != base.writers) {
+    FAILF("%s changed while its cut is open", what);
+  }
+  struct arts_cut_s *cut =
+      atomic_load_explicit(&g_cut[i], memory_order_relaxed);
+  if (arts_edt_queue_unit(cut)) {
+    arts_edt_queue_continue(cut, NULL);
+  }
+  (void)hold_sample(block, &now);
+  if (atomic_load_explicit(&q->retired, memory_order_acquire) != q->appended) {
+    FAILF("%s: a parked publish is still live after the close", what);
+  }
+  if (now.version != base.version + 2u || now.writers != base.writers) {
+    FAILF("%s moved by (version %lu, writers %d) once its cut closed, not by "
+          "(2, 0) as two publishes leave it",
+          what, (unsigned long)(now.version - base.version),
+          (int)(now.writers - base.writers));
+  }
+}
+
+static void publish_e_body(uint32_t paramc, const uint64_t *paramv,
+                           uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  struct arts_edt_s *self = arts_current_edt;
+  publish_parked(self, CUT_P, depv[0].guid, "the block of the dependence");
+  void *p = NULL;
+  arts_guid_t y = arts_db_create(&p, BLOCK_BYTES, ARTS_DB, ARTS_DB_PROP_NONE,
+                                 &(arts_db_hint_t){.rank = 0});
+  publish_parked(self, CUT_Y, y, "the created block");
+}
+
+static void publish_fin_body(uint32_t paramc, const uint64_t *paramv,
+                             uint32_t depc, arts_edt_dep_t depv[]) {
+  (void)paramc;
+  (void)paramv;
+  (void)depc;
+  (void)depv;
+  if (arts_test_status() == 0) {
+    arts_printf("PASS: edt_queue_entries_parked publish\n");
+  }
+  arts_shutdown();
+}
+
 static arts_guid_t make_block(void) {
   void *p = NULL;
   arts_guid_t b =
@@ -927,6 +997,31 @@ static void main_shutdown(void) {
   arts_add_dependence(block, e, 0u, DB_MODE_RW);
 }
 
+static void main_publish(void) {
+  if (arts_get_total_ranks() < 2u) {
+    fail("the shape \"publish\" needs two ranks: one rank's publish leaves no "
+         "trace");
+    arts_shutdown();
+    return;
+  }
+  arts_event_hint_t latch1 = ARTS_EVENT_HINT_LATCH(1);
+  arts_guid_t done = arts_event_create(&latch1);
+  arts_guid_t fin = arts_edt_create(
+      publish_fin_body, 0, NULL, 1u, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_add_dependence(done, fin, 0u, DB_MODE_SCALAR);
+  void *p = NULL;
+  arts_guid_t block =
+      arts_db_create(&p, BLOCK_BYTES, ARTS_DB, ARTS_DB_PROP_NONE,
+                     &(arts_db_hint_t){.rank = 0});
+  arts_db_release(block);
+  arts_guid_t e = arts_edt_create(
+      publish_e_body, 0, NULL, 1u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .completion_event = done, .worker = ARTS_HINT_ANY_WORKER});
+  arts_add_dependence(block, e, 0u, DB_MODE_RW);
+}
+
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -935,6 +1030,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const char *const *argv = (const char *const *)(uintptr_t)paramv[1];
   if (paramv[0] > 1u && strcmp(argv[1], "shutdown") == 0) {
     main_shutdown();
+    return;
+  }
+  if (paramv[0] > 1u && strcmp(argv[1], "publish") == 0) {
+    main_publish();
     return;
   }
   for (unsigned int b = 0; b < NBLOCKS; b++) {

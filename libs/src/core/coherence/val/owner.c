@@ -100,7 +100,8 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
  * rank's writers wrote, under the releaser's own hold, and the count's edge
  * (arts_db_grant_release_commit) ships the grant on when a revocation named
  * a target.  A publish is the bump alone.  The reference the bump takes is
- * scoped to the bump. */
+ * scoped to the bump.  A run of one rank bumps nothing: no other rank asks
+ * for a version. */
 static ARTS_ALWAYS_INLINE void release_write_half(struct arts_db_cache_s *cache,
                                                   void *payload) {
 #ifndef NDEBUG
@@ -115,6 +116,9 @@ static ARTS_ALWAYS_INLINE void release_write_half(struct arts_db_cache_s *cache,
     }
   }
 #endif
+  if (arts_global_rank_count == 1) {
+    return;
+  }
   /* Version bump on the turn's buffer: while this rank holds a write turn the
    * installed buffer is the one the turn's payload names, and the EDT's ref
    * keeps it alive.  Only a creator's hold (or a block with no bytes) loads

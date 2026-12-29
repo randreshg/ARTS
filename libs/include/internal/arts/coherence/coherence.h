@@ -438,15 +438,15 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode);
 /*--- Release path --------------------------------------------------------
  *
  * Each arm defines its own RW release.  Under VAL and INV it is two steps in
- * sequence.  The write half bumps the buffer's version and, where the arm has
- * an answer to await, opens a record in the releasing EDT's queue, whose
- * answer's unit runs what follows — VAL·HOME publishes the payload to the
- * home from any other rank; INV, on a run of several ranks, runs the
- * release's invalidation round: under HOME the publish asks the home for it,
- * carrying the payload from a rank other than the home, and under OWNER the
- * rank that holds the write grant runs it on its own cache, its finish
- * taking the record's unit (on a run of one rank no round has a target, so
- * none is run).  Then the retention's count-dropping edge: the last
+ * sequence.  The write half, which on a run of one rank does nothing (no
+ * other rank asks for a version there and no round has a target), bumps the
+ * buffer's version and, where the arm has an answer to await, opens a record
+ * in the releasing EDT's queue, whose answer's unit runs what follows —
+ * VAL·HOME publishes the payload to the home from any other rank; INV runs
+ * the release's invalidation round: under HOME the publish asks the home for
+ * it, carrying the payload from a rank other than the home, and under OWNER
+ * the rank that holds the write grant runs it on its own cache, its finish
+ * taking the record's unit.  Then the retention's count-dropping edge: the last
  * writer of a revoked grant ships it to the target the round named, and a
  * voluntarily returned grant goes back to the home, riding the publish where
  * there is one.  arts_db_publish_rw and arts_db_publish_created run the write

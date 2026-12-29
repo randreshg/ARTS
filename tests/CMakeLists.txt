@@ -5691,13 +5691,18 @@ endforeach()
 # a cut is open and an operation is parked: those two entries are the rank's
 # only live ones when its end begins, so where the teardown's walk runs (the
 # teardown at log level 3) its verdict is the walk's count line with exactly
-# them as the work the end left undone, and nothing else undone.  The unit
-# reads the debug reference counts only where the runtime library has them.
+# them as the work the end left undone, and nothing else undone.  The third
+# runs on two ranks, where a publish bumps the buffer's version (on one it
+# leaves no trace): publishes parked behind a cut have run once it closed.
+# The unit reads the debug reference counts only where the runtime library has
+# them.
 add_arts_test(edt_queue_entries_parked)
 add_arts_test(edt_queue_entries_parked_shutdown SOURCE edt_queue_entries_parked)
+add_arts_test(edt_queue_entries_parked_publish SOURCE edt_queue_entries_parked)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _parked_bt)
 if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_parked_bt}}" MATCHES "-DNDEBUG")
-    foreach(_t edt_queue_entries_parked edt_queue_entries_parked_shutdown)
+    foreach(_t edt_queue_entries_parked edt_queue_entries_parked_shutdown
+               edt_queue_entries_parked_publish)
         target_compile_definitions(${_t} PRIVATE
             ARTS_TEST_RUNTIME_NDEBUG_UNSET=1)
     endforeach()
@@ -5706,6 +5711,11 @@ unset(_parked_bt)
 register_single_node_test(edt_queue_entries_parked TIMEOUT 60)
 register_single_node_test(edt_queue_entries_parked_shutdown TIMEOUT 30
                           ARGS shutdown)
+register_multinode_test(edt_queue_entries_parked_publish TIMEOUT 60
+                        ARGS publish VARIANTS 2n_9w_1p)
+arts_test_properties(edt_queue_entries_parked_publish_2n_9w_1p PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS: edt_queue_entries_parked publish"
+    FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
 arts_test_properties(edt_queue_entries_parked PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS: edt_queue_entries_parked"
     FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
