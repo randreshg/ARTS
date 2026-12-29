@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define READERS 6
 #define CHURN_ITERS 500000
@@ -112,5 +113,12 @@ int main(void) {
   return 0;
 }
 
-void *arts_calloc(size_t nmemb, size_t size) { return calloc(nmemb, size); }
+void *arts_calloc_aligned(size_t nmemb, size_t size, size_t align) {
+  void *p = NULL;
+  if (posix_memalign(&p, align, nmemb * size) != 0) {
+    abort();
+  }
+  memset(p, 0, nmemb * size);
+  return p;
+}
 void arts_free(void *ptr) { free(ptr); }

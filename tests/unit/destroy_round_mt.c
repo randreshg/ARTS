@@ -169,6 +169,15 @@ void *arts_calloc(size_t n, size_t s) {
   (void)atomic_fetch_add_explicit(&g_live_allocs, 1, memory_order_relaxed);
   return calloc(n, s);
 }
+void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
+  void *p = NULL;
+  if (posix_memalign(&p, a, n * s) != 0) {
+    abort();
+  }
+  memset(p, 0, n * s);
+  (void)atomic_fetch_add_explicit(&g_live_allocs, 1, memory_order_relaxed);
+  return p;
+}
 void arts_free(void *p) {
   if (p != NULL) {
     (void)atomic_fetch_sub_explicit(&g_live_allocs, 1, memory_order_relaxed);

@@ -141,7 +141,14 @@ static void after_park_hook(arts_route_item_t *slot);
 
 /* libc-backed allocator shims (ooo.c payloads + shared.c cb pool). */
 void *arts_malloc(size_t size) { return malloc(size); }
-void *arts_calloc(size_t n, size_t s) { return calloc(n, s); }
+void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
+  void *p = NULL;
+  if (posix_memalign(&p, a, n * s) != 0) {
+    abort();
+  }
+  memset(p, 0, n * s);
+  return p;
+}
 void arts_free(void *p) { free(p); }
 
 /* Pull in the engine under test (compiles g_ooo_table + the bodies). */

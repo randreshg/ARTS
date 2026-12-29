@@ -476,6 +476,14 @@ void *arts_calloc(size_t n, size_t s) { return calloc(n, s); }
 void *arts_malloc_aligned(size_t n, size_t a) {
   return aligned_alloc(a, (n + a - 1u) / a * a);
 }
+void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
+  void *p = arts_malloc_aligned(n * s, a);
+  if (p == NULL) {
+    abort();
+  }
+  memset(p, 0, n * s);
+  return p;
+}
 void arts_free(void *p) { free(p); }
 
 unsigned int arts_guid_get_rank(arts_guid_t g) {

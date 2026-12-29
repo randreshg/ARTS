@@ -136,6 +136,15 @@ void *arts_calloc(size_t n, size_t s) {
   g_live_allocs++;
   return calloc(n, s);
 }
+void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
+  void *p = NULL;
+  if (posix_memalign(&p, a, n * s) != 0) {
+    abort();
+  }
+  memset(p, 0, n * s);
+  g_live_allocs++;
+  return p;
+}
 void arts_free(void *p) {
   g_live_allocs -= (p != NULL);
   free(p);

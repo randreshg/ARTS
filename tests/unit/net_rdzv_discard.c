@@ -65,7 +65,7 @@ void *arts_calloc(size_t n, size_t size) { return calloc(n, size); }
 void *arts_calloc_aligned(size_t n, size_t size, size_t align) {
   void *p = NULL;
   if (posix_memalign(&p, align, n * size) != 0) {
-    return NULL;
+    abort();
   }
   memset(p, 0, n * size);
   return p;

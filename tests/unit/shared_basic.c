@@ -2,8 +2,8 @@
  *
  * Single-thread invariants for arts_shared_ptr_t: make / copy / release /
  * get and the atomic slot API.  Standalone — compiled against shared.c
- * directly with libc-backed arts_calloc/arts_free shims (see the bottom of
- * this file), so it needs no ARTS runtime.
+ * directly with libc-backed arts_calloc_aligned/arts_free shims (see the
+ * bottom of this file), so it needs no ARTS runtime.
  */
 
 #include "arts/utils/shared.h"
@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static _Atomic(int) g_deleted; /* total deleter invocations */
 static void *g_last_deleted;   /* object pointer of the most recent delete */
@@ -107,5 +108,12 @@ int main(void) {
 }
 
 /* ── libc-backed shims so the test links without the ARTS runtime ──────── */
-void *arts_calloc(size_t nmemb, size_t size) { return calloc(nmemb, size); }
+void *arts_calloc_aligned(size_t nmemb, size_t size, size_t align) {
+  void *p = NULL;
+  if (posix_memalign(&p, align, nmemb * size) != 0) {
+    abort();
+  }
+  memset(p, 0, nmemb * size);
+  return p;
+}
 void arts_free(void *ptr) { free(ptr); }

@@ -3894,7 +3894,7 @@ register_pure_unit_test(net_addr_frame_bound)
 # --- Foundation concurrency primitives (standalone — no ARTS runtime) ---
 # Exercise arts_shared_ptr_t (shared.c) in isolation.  These deliberately do
 # NOT link the ARTS library: they provide their own libc-backed
-# arts_calloc/arts_free shims, so the foundation is validated regardless of
+# arts_calloc_aligned/arts_free shims, so the foundation is validated regardless of
 # the runtime's build state.  libatomic + -mcx16 come from the global
 # top-level setup.
 set(SYNC_SHARED_TESTS shared_basic shared_aba)

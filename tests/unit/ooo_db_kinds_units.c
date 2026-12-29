@@ -186,7 +186,7 @@ void *arts_calloc(size_t n, size_t s) {
 void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
   void *p = NULL;
   if (posix_memalign(&p, a < sizeof(void *) ? sizeof(void *) : a, n * s)) {
-    return NULL;
+    abort();
   }
   memset(p, 0, n * s);
   (void)atomic_fetch_add_explicit(&g_live_allocs, 1, memory_order_relaxed);

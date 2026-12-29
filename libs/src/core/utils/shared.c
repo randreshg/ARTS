@@ -41,7 +41,8 @@
 
 #include "arts/utils/shared.h"
 
-#include "arts/utils/malloc.h" /* arts_calloc / arts_free */
+#include "arts/defs.h"         /* ARTS_ALIGNED / ARTS_CACHE_LINE_SIZE */
+#include "arts/utils/malloc.h" /* arts_calloc_aligned / arts_free */
 #include "arts/utils/stdatomic_compat.h"
 
 #include <assert.h>
@@ -54,14 +55,20 @@
 #define SHARED_HOLD_BITS 32
 #define SHARED_HOLD ((int64_t)1 << SHARED_HOLD_BITS)
 
+/* Every holder writes count; the words after it a holder only reads, and they
+ * are written only before the cb is published, at its install and at its
+ * retire (in a Debug build debug_slot also as the cb enters or leaves a slot).
+ * The two groups lie on separate lines and a cb is aligned to a line, so no
+ * write of a count, its own or a neighbour's, takes the line of the read
+ * words. */
 struct arts_shared_s {
   /* refs + SHARED_HOLD * holds, less the claims given back before they were
    * moved in; only the exact 0 frees.  Increments are relaxed (the caller
    * already holds or has pinned the cb); a change that can reach zero is
    * acq_rel, so the freer sees every holder's last use.  Moving a ref into
    * a hold, and a bulk move of claims, never reach zero. */
-  _Atomic(int64_t) count;
-  void *object;
+  ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE) _Atomic(int64_t) count;
+  ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE) void *object;
   void (*deleter)(void *);
   _Atomic(uint64_t) tag; /* identity stamp — see shared.h */
   /* The route slot this cb was installed into (shared.h).  NULL from make
@@ -80,6 +87,14 @@ struct arts_shared_s {
   _Atomic(_Atomic(arts_shared_slot_t) *) debug_slot;
 #endif
 };
+
+_Static_assert(offsetof(struct arts_shared_s, count) == 0 &&
+                   offsetof(struct arts_shared_s, object) ==
+                       ARTS_CACHE_LINE_SIZE,
+               "count lies alone on the cb's first line");
+_Static_assert(sizeof(struct arts_shared_s) == 2 * ARTS_CACHE_LINE_SIZE &&
+                   _Alignof(struct arts_shared_s) == ARTS_CACHE_LINE_SIZE,
+               "a cb is two whole lines");
 
 #ifndef NDEBUG
 static void shared_debug_in(struct arts_shared_s *cb,
@@ -136,11 +151,11 @@ static void shared_count_add(struct arts_shared_s *cb, int64_t delta) {
 /* ── Local API (single-owner) ──────────────────────────────────────────── */
 
 arts_shared_ptr_t arts_shared_make(void *object, void (*deleter)(void *)) {
-  /* arts_calloc (not arts_malloc): the standalone shared-ptr unit tests are
-   * library-independent and shim arts_calloc/arts_free; the zero-init is also a
-   * cheap safety net before the fields are set below. */
-  struct arts_shared_s *cb =
-      (struct arts_shared_s *)arts_calloc(1, sizeof(struct arts_shared_s));
+  /* The standalone shared-ptr unit tests are library-independent and shim
+   * arts_calloc_aligned/arts_free; the zero-init is also a cheap safety net
+   * before the fields are set below. */
+  struct arts_shared_s *cb = (struct arts_shared_s *)arts_calloc_aligned(
+      1, sizeof(struct arts_shared_s), ARTS_CACHE_LINE_SIZE);
   atomic_store_explicit(&cb->count, 1, memory_order_relaxed); /* refs=1 */
   atomic_store_explicit(&cb->home, NULL, memory_order_relaxed);
   cb->object = object;

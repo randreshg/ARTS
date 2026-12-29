@@ -68,7 +68,14 @@ void arts_route_table_reserve_or_lookup(arts_guid_t key,
   *out = &g_slot;
 }
 void *arts_malloc(size_t size) { return malloc(size); }
-void *arts_calloc(size_t n, size_t s) { return calloc(n, s); }
+void *arts_calloc_aligned(size_t n, size_t s, size_t a) {
+  void *p = NULL;
+  if (posix_memalign(&p, a, n * s) != 0) {
+    abort();
+  }
+  memset(p, 0, n * s);
+  return p;
+}
 void arts_free(void *p) { free(p); }
 #ifdef ARTS_DEBUG_INJECTION
 void arts_sched_fuzz_point(void) {}
