@@ -74,23 +74,27 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     for (unsigned int h = 0; h < (last == self ? 1u : 2u); h++) {
       arts_guid_t sink =
           arts_edt_create(checker, 1, cv, 1, NULL,
-                          &(arts_edt_hint_t){.rank = homes[h], .group = group});
+                          &(arts_edt_hint_t){.rank = homes[h],
+                                             .group = group,
+                                             .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(value_of(v), sink, 0, DB_MODE_SCALAR);
     }
     arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
     eh.rank = (self + 1u) % ranks;
     arts_guid_t event = arts_event_create(&eh);
-    arts_guid_t reader =
-        arts_edt_create(checker, 1, cv, 1, NULL,
-                        &(arts_edt_hint_t){.rank = last, .group = group});
+    arts_guid_t reader = arts_edt_create(
+        checker, 1, cv, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = last, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(event, reader, 0, DB_MODE_SCALAR);
     arts_add_dependence(value_of(v), event, ARTS_EVENT_LATCH_DECR_SLOT,
                         DB_MODE_NULL);
     events[event_count++] = (uint64_t)event;
   }
 
-  arts_guid_t f = arts_edt_create(finale, event_count, events, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = self});
+  arts_guid_t f = arts_edt_create(
+      finale, event_count, events, 1, NULL,
+      &(arts_edt_hint_t){.rank = self, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

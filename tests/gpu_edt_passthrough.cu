@@ -116,7 +116,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   /* Create final verify EDT with 1 dep */
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
   arts_guid_t verify_guid =
       arts_edt_create(verify_passthrough, 0, NULL, 1, NULL, &hint_0);
 

@@ -473,7 +473,7 @@ u8 ocrEdtCreate(ocrGuid_t *guid, ocrGuid_t templateGuid, u32 paramc,
    * data-block releases.  A finish EDT's outputEvent is satisfied by its
    * group's fire instead, with no value: OCR ignores a finish EDT's return
    * value. */
-  arts_edt_hint_t edtHint = {.rank = edtRank};
+  arts_edt_hint_t edtHint = {.rank = edtRank, .worker = ARTS_HINT_ANY_WORKER};
   /* A labeled EDT is created at its label, whose rank is then its home: the
    * GUID's rank is authoritative over any affinity, as for every create of a
    * reserved GUID.  A create-time block or NULL_GUID is part of the create and
@@ -1382,7 +1382,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     currentOffset += len;
   }
 
-  arts_edt_hint_t h = {.rank = arts_global_rank_id};
+  arts_edt_hint_t h = {.rank = arts_global_rank_id,
+                       .worker = ARTS_HINT_ANY_WORKER};
   arts_guid_t mainEdtGuid =
       arts_edt_create(mainEdtTrampoline, 0, NULL, 1, NULL, &h);
   arts_add_dependence(argsDbGuid, mainEdtGuid, 0, ARTS_MODE_RO);

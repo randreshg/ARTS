@@ -42,7 +42,6 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   const arts_edt_hint_t to_worker = {.rank = ARTS_HINT_CURRENT_RANK,
-                                     .flags = ARTS_EDT_FLAG_WORKER,
                                      .worker = arts_get_current_worker()};
   const unsigned int named =
       strcmp(g_arg, "named") == 0 ? 3u * EDTS_LEFT / 4u : 0u;

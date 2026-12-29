@@ -527,7 +527,7 @@ static void round_create(uint64_t r) {
   atomic_store_explicit(&g_runs[0], 0u, memory_order_relaxed);
   atomic_store_explicit(&g_runs[1], 0u, memory_order_relaxed);
 
-  arts_edt_hint_t on0 = {.rank = 0};
+  arts_edt_hint_t on0 = {.rank = 0, .worker = ARTS_HINT_ANY_WORKER};
   arts_guid_t done[4];
   for (unsigned int i = 0; i < 4u; i++) {
     done[i] = done_event();
@@ -538,15 +538,18 @@ static void round_create(uint64_t r) {
   arts_guid_t wr[2];
   for (unsigned int k = 0; k < 2u; k++) {
     uint64_t sp[2] = {r, k};
-    succ[k] = arts_edt_create(
-        successor, 2, sp, 2u, NULL,
-        &(arts_edt_hint_t){.rank = 0, .completion_event = done[2u + k]});
+    succ[k] =
+        arts_edt_create(successor, 2, sp, 2u, NULL,
+                        &(arts_edt_hint_t){.rank = 0,
+                                           .completion_event = done[2u + k],
+                                           .worker = ARTS_HINT_ANY_WORKER});
   }
   for (unsigned int k = 0; k < 2u; k++) {
     uint64_t wp[3] = {r, k, (uint64_t)succ[k]};
-    wr[k] = arts_edt_create(
-        writer, 3, wp, 1u, NULL,
-        &(arts_edt_hint_t){.rank = 0, .completion_event = done[k]});
+    wr[k] = arts_edt_create(writer, 3, wp, 1u, NULL,
+                            &(arts_edt_hint_t){.rank = 0,
+                                               .completion_event = done[k],
+                                               .worker = ARTS_HINT_ANY_WORKER});
   }
   atomic_store_explicit(&g_e_guid, wr[0], memory_order_relaxed);
   atomic_store_explicit(&g_f_guid, wr[1], memory_order_relaxed);

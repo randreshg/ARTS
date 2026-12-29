@@ -68,7 +68,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const arts_guid_t latch = arts_event_create(&lh);
   const arts_guid_t end =
       arts_edt_create(end_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(latch, end, 0, DB_MODE_SCALAR);
 
   arts_edt_dep_t dep[SLOTS];
@@ -89,7 +90,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const arts_guid_t fired = arts_event_create(NULL);
   arts_event_satisfy(fired, NULL_GUID);
 
-  const arts_edt_hint_t h = {.rank = last, .completion_event = latch};
+  const arts_edt_hint_t h = {
+      .rank = last, .completion_event = latch, .worker = ARTS_HINT_ANY_WORKER};
   arts_counter_mark(1u);
   for (uint32_t e = 0; e < EDTS; e++) {
     (void)arts_edt_create(body, 1, &with_block, SLOTS, dep, &h);

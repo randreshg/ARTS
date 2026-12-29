@@ -119,9 +119,10 @@ static void check_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
 static arts_guid_t spawn_inc(arts_guid_t db, unsigned int rank,
                              arts_guid_t group) {
-  arts_guid_t w =
-      arts_edt_create(inc_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = rank, .group = group});
+  arts_guid_t w = arts_edt_create(
+      inc_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){
+          .rank = rank, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, w, 0, DB_MODE_RW);
   return w;
 }
@@ -167,19 +168,22 @@ static void phase(const uint64_t *paramv) {
     spawn_inc(db, r2, group);
     total += 3;
   } else {
-    arts_guid_t chk =
-        arts_edt_create(check_edt, 1, &total, 1, NULL,
-                        &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t chk = arts_edt_create(
+        check_edt, 1, &total, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, chk, 0, DB_MODE_RO);
-    arts_guid_t f = arts_edt_create(finale, 0, NULL, 1, NULL,
-                                    &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t f = arts_edt_create(
+        finale, 0, NULL, 1, NULL,
+        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
     arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
     return;
   }
   uint64_t next[P_COUNT] = {p + 1u, (uint64_t)db, total};
-  arts_guid_t n = arts_edt_create(phase_edt, P_COUNT, next, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t n = arts_edt_create(
+      phase_edt, P_COUNT, next, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

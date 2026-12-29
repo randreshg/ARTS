@@ -118,9 +118,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   unsigned int ranks = arts_get_total_ranks();
   for (int i = 0; i < N_READERS; i++) {
-    arts_guid_t r = arts_edt_create(
-        reader_edt, 0, NULL, 1, NULL,
-        &(arts_edt_hint_t){.rank = (unsigned int)i % ranks, .group = group});
+    arts_guid_t r =
+        arts_edt_create(reader_edt, 0, NULL, 1, NULL,
+                        &(arts_edt_hint_t){.rank = (unsigned int)i % ranks,
+                                           .group = group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

@@ -100,8 +100,9 @@ static void add_consumer(arts_guid_t ev, int lane, int g,
                          arts_db_access_mode_t mode, arts_guid_t results_db,
                          arts_guid_t group) {
   uint64_t pv[2] = {(uint64_t)lane, (uint64_t)g};
-  arts_guid_t edt = arts_edt_create(counter_edt, 2, pv, 2, NULL,
-                                    &(arts_edt_hint_t){.group = group});
+  arts_guid_t edt = arts_edt_create(
+      counter_edt, 2, pv, 2, NULL,
+      &(arts_edt_hint_t){.group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(ev, edt, 0, mode);
   arts_add_dependence(results_db, edt, 1, DB_MODE_RW);
 }

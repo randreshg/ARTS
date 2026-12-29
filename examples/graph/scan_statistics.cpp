@@ -218,6 +218,7 @@ void visit_source(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     /*Now spawn an edt that will wait to get oneHopneighbors from all the ranks
      * in slots and calculate the grand count */
     arts_edt_hint_t local_hint = {};
+    local_hint.worker = ARTS_HINT_ANY_WORKER;
     local_hint.rank = arts_get_current_rank();
     arts_guid_t find_intersection_guid =
         arts_edt_create(find_intersection, 1, &neighbor_cnt,
@@ -243,6 +244,7 @@ void visit_source(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       }
       /*create the edt to find # one-hop neighbors*/
       arts_edt_hint_t hop_hint = {};
+      hop_hint.worker = ARTS_HINT_ANY_WORKER;
       hop_hint.rank = i;
       arts_guid_t visit_one_hop_neighbor_guid = arts_edt_create(
           visit_one_hop_neighbor_on_rank, 0, NULL, 2, NULL, &hop_hint);
@@ -306,6 +308,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   // Create max reducer EDT
   arts_edt_hint_t reducer_hint = {};
+  reducer_hint.worker = ARTS_HINT_ANY_WORKER;
   reducer_hint.guid = max_reducer_guid;
   arts_edt_create(
       max_reducer, 0, NULL,
@@ -322,6 +325,7 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_partition_t rank = arts_block_dist_get_owner(source, &distribution);
     uint64_t packed_values[1] = {source};
     arts_edt_hint_t rank_hint = {};
+    rank_hint.worker = ARTS_HINT_ANY_WORKER;
     rank_hint.rank = rank;
     arts_guid_t visit_source_guid = arts_edt_create(
         visit_source, 1, (uint64_t *)&packed_values, 2, NULL, &rank_hint);
@@ -367,12 +371,14 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t init_done = arts_event_create(&group_hint);
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
     arts_edt_hint_t node_hint = {};
+    node_hint.worker = ARTS_HINT_ANY_WORKER;
     node_hint.rank = i;
     node_hint.group = init_done;
     arts_edt_create(init_node, (uint32_t)init_paramv.size(), init_paramv.data(),
                     0, NULL, &node_hint);
   }
   arts_edt_hint_t cont_hint = {};
+  cont_hint.worker = ARTS_HINT_ANY_WORKER;
   cont_hint.rank = 0;
   arts_guid_t cont =
       arts_edt_create(main_continue, paramc, paramv, 1, NULL, &cont_hint);

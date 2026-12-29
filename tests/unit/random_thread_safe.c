@@ -235,15 +235,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   for (uint32_t i = 0; i < NUM_SAMPLER_EDTS; i++) {
     uint64_t slot = (uint64_t)i;
-    arts_guid_t s =
-        arts_edt_create(rng_sampler, 1, &slot, 1, NULL,
-                        &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t s = arts_edt_create(
+        rng_sampler, 1, &slot, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, s, 0, DB_MODE_RW);
   }
 
   uint64_t pv[1] = {(uint64_t)db};
-  arts_guid_t then = arts_edt_create(after_samplers, 1, pv, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t then = arts_edt_create(
+      after_samplers, 1, pv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

@@ -75,9 +75,10 @@ static void step(const uint64_t *pv) {
     group = arts_event_create(&gh);
     arts_guid_t source = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
     uint64_t args[] = {(uint64_t)data};
-    arts_guid_t sink =
-        arts_edt_create(check_control, 1, args, 2, NULL,
-                        &(arts_edt_hint_t){.rank = rank, .group = group});
+    arts_guid_t sink = arts_edt_create(
+        check_control, 1, args, 2, NULL,
+        &(arts_edt_hint_t){
+            .rank = rank, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(source, sink, 0, DB_MODE_SCALAR);
     arts_event_satisfy(source, data);
     if (retired)
@@ -103,8 +104,9 @@ static void step(const uint64_t *pv) {
     arts_shutdown();
     return;
   }
-  arts_guid_t then = arts_edt_create(step_edt, P_COUNT, next, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t then = arts_edt_create(
+      step_edt, P_COUNT, next, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

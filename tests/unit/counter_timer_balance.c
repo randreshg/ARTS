@@ -144,9 +144,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   arts_edt_create(leaf_edt, 0, NULL, 0, NULL,
-                  &(arts_edt_hint_t){.rank = 0, .group = group});
-  arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
+                  &(arts_edt_hint_t){.rank = 0,
+                                     .group = group,
+                                     .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t f = arts_edt_create(
+      finale, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

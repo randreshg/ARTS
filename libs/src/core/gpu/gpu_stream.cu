@@ -767,8 +767,9 @@ arts_guid_t internal_edt_create_gpu(arts_edt_t func_ptr, arts_guid_t *guid,
   edt->lib = lib;
 
   edt->wrapper_edt.edt_type = ARTS_EDT_GPU;
-  /* No group, completion event, flag or worker of its own. */
-  const arts_edt_hint_t hint = {};
+  /* No group, completion event, id or worker of its own. */
+  arts_edt_hint_t hint = {};
+  hint.worker = ARTS_HINT_ANY_WORKER;
   // artsIntrospectionEdtCreateBegin();
   (void)arts_edt_create_core((struct arts_edt_s *)edt, ARTS_GUID_EDT, guid,
                              rank, edt_space, func_ptr, paramc, paramv, depc,

@@ -80,7 +80,9 @@ static arts_guid_t make_edt(arts_edt_t fn, uint32_t paramc,
                             const uint64_t *paramv, uint32_t depc,
                             unsigned int rank, arts_guid_t group) {
   return arts_edt_create(fn, paramc, paramv, depc, NULL,
-                         &(arts_edt_hint_t){.rank = rank, .group = group});
+                         &(arts_edt_hint_t){.rank = rank,
+                                            .group = group,
+                                            .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* One answer: paramv = {lane, want guid, want mode}; slot 0 is the answer. */
@@ -287,7 +289,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* The group is named in this body's creates and inherited by the EDTs they
    * create in turn. */
-  arts_edt_hint_t in_group = {.rank = self, .group = group};
+  arts_edt_hint_t in_group = {
+      .rank = self, .group = group, .worker = ARTS_HINT_ANY_WORKER};
 
   /* Lane 1. */
   arts_guid_t c1 = make_channel(self);
@@ -363,7 +366,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Lane 7. */
   (void)arts_edt_create(wire_maker, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.rank = ranks - 1u, .group = group});
+                        &(arts_edt_hint_t){.rank = ranks - 1u,
+                                           .group = group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 
   /* Lane 8. */
   arts_guid_t c8 = make_channel(self);
@@ -379,8 +384,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     start_chain(8, c8, 2, steps, group);
   }
 
-  arts_guid_t f = arts_edt_create(finale, channel_count, channels, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = self});
+  arts_guid_t f = arts_edt_create(
+      finale, channel_count, channels, 1, NULL,
+      &(arts_edt_hint_t){.rank = self, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

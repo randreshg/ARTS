@@ -162,8 +162,10 @@ static void checker_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
     if (i % nrank == me) {
       member_params[0] = i;
-      if (arts_edt_create(member_edt, 3, member_params, nrank, NULL,
-                          &(arts_edt_hint_t){.guid = g}) != g) {
+      if (arts_edt_create(
+              member_edt, 3, member_params, nrank, NULL,
+              &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER}) !=
+          g) {
         arts_printf("  FAIL: rank %u idx %u EDT create returned another "
                     "GUID\n",
                     me, i);
@@ -337,7 +339,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         (uint64_t)members_ran};
   for (unsigned int r = 0; r < nrank; r++) {
     arts_edt_create(checker_edt, 5, params, 0, NULL,
-                    &(arts_edt_hint_t){.rank = r, .group = in_group.group});
+                    &(arts_edt_hint_t){.rank = r,
+                                       .group = in_group.group,
+                                       .worker = ARTS_HINT_ANY_WORKER});
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

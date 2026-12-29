@@ -119,7 +119,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     addr[i] = (unsigned int)-1;
   }
 
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
 
   /*
    * done_guid has 2 deps:

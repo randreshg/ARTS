@@ -135,8 +135,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t all = arts_event_create(&gh);
-  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t done = arts_edt_create(
+      done_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(all, done, 0, DB_MODE_SCALAR);
 
   arts_guid_t writers[K_ITERS];
@@ -165,16 +166,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     writers[iter] = arts_event_create(&gh);
     for (unsigned int i = 0; i < N_WORKERS; i++) {
       unsigned int db_idx = (iter * 7u + i * 13u) % N_DBS;
-      arts_guid_t w = arts_edt_create(
-          rw_worker_edt, 0, NULL, 1, NULL,
-          &(arts_edt_hint_t){.rank = i % nranks, .group = writers[iter]});
+      arts_guid_t w =
+          arts_edt_create(rw_worker_edt, 0, NULL, 1, NULL,
+                          &(arts_edt_hint_t){.rank = i % nranks,
+                                             .group = writers[iter],
+                                             .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(dbs[db_idx], w, 0, DB_MODE_RW);
     }
 
     uint64_t pv[1] = {iter};
-    arts_guid_t v =
-        arts_edt_create(verify_edt, 1, pv, 1u + N_DBS, NULL,
-                        &(arts_edt_hint_t){.rank = 0u, .group = all});
+    arts_guid_t v = arts_edt_create(
+        verify_edt, 1, pv, 1u + N_DBS, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0u, .group = all, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(writers[iter], v, 0, DB_MODE_SCALAR);
     for (unsigned int i = 0; i < N_DBS; i++) {
       arts_add_dependence(dbs[i], v, 1u + i, DB_MODE_RO);

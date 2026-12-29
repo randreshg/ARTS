@@ -51,10 +51,12 @@ static void at_home(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t g = arts_guid_reserve(ARTS_GUID_EDT, arts_get_current_rank());
   arts_edt_destroy(g);
-  (void)arts_edt_create(victim, 0, NULL, 1, NULL,
-                        &(arts_edt_hint_t){.guid = g});
-  (void)arts_edt_create(next_generation, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.guid = g});
+  (void)arts_edt_create(
+      victim, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER});
+  (void)arts_edt_create(
+      next_generation, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -66,10 +68,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int last = arts_get_total_ranks() - 1u;
   arts_guid_t g = arts_guid_reserve(ARTS_GUID_EDT, last);
   arts_edt_destroy(g);
-  (void)arts_edt_create(victim, 0, NULL, 1, NULL,
-                        &(arts_edt_hint_t){.guid = g});
-  (void)arts_edt_create(at_home, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.rank = last});
+  (void)arts_edt_create(
+      victim, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER});
+  (void)arts_edt_create(
+      at_home, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.rank = last, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) {

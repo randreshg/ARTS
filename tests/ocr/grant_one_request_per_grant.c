@@ -80,19 +80,22 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = arts_event_create(&gh);
   if (round + 1u < ROUNDS) {
     uint64_t pv[3] = {(uint64_t)db, round + 1u, (uint64_t)away};
-    arts_guid_t next = arts_edt_create(round_edt, 3, pv, 1, NULL,
-                                       &(arts_edt_hint_t){.rank = away});
+    arts_guid_t next = arts_edt_create(
+        round_edt, 3, pv, 1, NULL,
+        &(arts_edt_hint_t){.rank = away, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(group, next, 0, DB_MODE_SCALAR);
   } else {
-    arts_guid_t ver = arts_edt_create(verify_edt, 0, NULL, 2, NULL,
-                                      &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t ver = arts_edt_create(
+        verify_edt, 0, NULL, 2, NULL,
+        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, ver, 0, DB_MODE_RO);
     arts_add_dependence(group, ver, 1, DB_MODE_SCALAR);
   }
   for (unsigned int k = 0; k < WRITERS; ++k) {
-    arts_guid_t w =
-        arts_edt_create(writer_edt, 0, NULL, 1, NULL,
-                        &(arts_edt_hint_t){.rank = away, .group = group});
+    arts_guid_t w = arts_edt_create(
+        writer_edt, 0, NULL, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = away, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
   }
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -130,7 +133,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t pv[3] = {(uint64_t)db, 0u, (uint64_t)away};
   arts_edt_create(round_edt, 3, pv, 0, NULL,
-                  &(arts_edt_hint_t){.rank = away, .group = all});
+                  &(arts_edt_hint_t){.rank = away,
+                                     .group = all,
+                                     .worker = ARTS_HINT_ANY_WORKER});
   arts_event_satisfy_slot(all, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

@@ -142,7 +142,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t pv[2] = {i, (uint64_t)db};
     arts_guid_t e = arts_event_create(&gh);
     groups[i] = e;
-    arts_edt_hint_t h = {.group = e, .rank = 1};
+    arts_edt_hint_t h = {.group = e, .rank = 1, .worker = ARTS_HINT_ANY_WORKER};
     arts_guid_t r =
         arts_edt_create(reader_edt, 2, pv, prev == NULL_GUID ? 1 : 2, NULL, &h);
     arts_add_dependence(db, r, 0, DB_MODE_RO);
@@ -152,7 +152,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     prev = e;
   }
 
-  arts_edt_hint_t ch = {.rank = 1};
+  arts_edt_hint_t ch = {.rank = 1, .worker = ARTS_HINT_ANY_WORKER};
   uint64_t cpv[1] = {(uint64_t)db};
   arts_guid_t chk = arts_edt_create(check_edt, 1, cpv, 1, NULL, &ch);
   arts_add_dependence(prev, chk, 0, DB_MODE_SCALAR);

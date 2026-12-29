@@ -236,7 +236,6 @@ static arts_guid_t here(arts_edt_t body, unsigned int worker, uint32_t depc,
   h.rank = ARTS_HINT_CURRENT_RANK;
   h.completion_event = completion;
   if (worker != UINT32_MAX) {
-    h.flags = ARTS_EDT_FLAG_WORKER;
     h.worker = worker;
   }
   return arts_edt_create(body, 1, &param, depc, NULL, &h);
@@ -539,7 +538,8 @@ static void end(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 static arts_guid_t end_after(unsigned int count, uint64_t on) {
   const arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH((int32_t)count);
   const arts_guid_t done = arts_event_create(&eh);
-  const arts_edt_hint_t h = {.rank = ARTS_HINT_CURRENT_RANK};
+  const arts_edt_hint_t h = {.rank = ARTS_HINT_CURRENT_RANK,
+                             .worker = ARTS_HINT_ANY_WORKER};
   const arts_guid_t last = arts_edt_create(end, 1, &on, 1, NULL, &h);
   arts_add_dependence(done, last, 0, DB_MODE_SCALAR);
   return done;
@@ -571,7 +571,6 @@ static void main_on(void) {
     h.rank = 1u;
     h.completion_event = done;
     if (i == AWAY_NAMES_GIFT || i == AWAY_NAMES_IDLE) {
-      h.flags = ARTS_EDT_FLAG_WORKER;
       h.worker = i == AWAY_NAMES_GIFT ? 0u : 1u;
     }
     const uint64_t none = 0u;
@@ -582,7 +581,6 @@ static void main_on(void) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = 1u;
   h.completion_event = done;
-  h.flags = ARTS_EDT_FLAG_WORKER;
   h.worker = 0u;
   (void)arts_edt_create(conductor, AWAY_COUNT + 1u, p, 0, NULL, &h);
 }
@@ -600,7 +598,6 @@ static void main_off(void) {
     arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
     h.rank = (unsigned int)rank;
     h.completion_event = done;
-    h.flags = ARTS_EDT_FLAG_WORKER;
     h.worker = i % workers;
     (void)arts_edt_create(rowless, 2, p, 0, NULL, &h);
   }

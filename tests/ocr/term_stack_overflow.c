@@ -53,8 +53,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (origin >= arts_get_total_ranks()) {
     origin = 0;
   }
-  arts_edt_create(overflow_edt, 0, NULL, 0, NULL,
-                  &(arts_edt_hint_t){.rank = origin});
+  arts_edt_create(
+      overflow_edt, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.rank = origin, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

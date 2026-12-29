@@ -56,12 +56,15 @@ static void producer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 static void start_generation(arts_guid_t label, arts_guid_t group, uint64_t k) {
   unsigned int last = arts_get_total_ranks() - 1u;
   uint64_t pv[P_COUNT] = {(uint64_t)label, (uint64_t)group, k};
-  arts_guid_t c =
-      arts_edt_create(consumer, P_COUNT, pv, 1, NULL,
-                      &(arts_edt_hint_t){.rank = 0u, .group = group});
+  arts_guid_t c = arts_edt_create(
+      consumer, P_COUNT, pv, 1, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(label, c, 0, DB_MODE_SCALAR);
   (void)arts_edt_create(producer, P_COUNT, pv, 0, NULL,
-                        &(arts_edt_hint_t){.rank = last, .group = group});
+                        &(arts_edt_hint_t){.rank = last,
+                                           .group = group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void consumer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -106,8 +109,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   start_generation(label, group, 0u);
-  arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t f = arts_edt_create(
+      finale, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

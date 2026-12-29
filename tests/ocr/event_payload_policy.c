@@ -67,9 +67,10 @@ static arts_guid_t value_case(unsigned int rank, uint64_t payload,
   arts_event_hint_t hint = ARTS_EVENT_HINT_DEFAULTS;
   hint.rank = rank;
   arts_guid_t source = arts_event_create(&hint);
-  arts_guid_t sink =
-      arts_edt_create(check, 1, &payload, 2, NULL,
-                      &(arts_edt_hint_t){.rank = rank, .group = group});
+  arts_guid_t sink = arts_edt_create(
+      check, 1, &payload, 2, NULL,
+      &(arts_edt_hint_t){
+          .rank = rank, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(source, sink, 0, DB_MODE_SCALAR);
   arts_event_satisfy(source, (arts_guid_t)payload);
   arts_edt_satisfy_slot(sink, 1, NULL_GUID, DB_MODE_SCALAR);
@@ -122,8 +123,9 @@ static void step(const uint64_t *pv) {
     return;
   }
   next[P_EVENT] = (uint64_t)event;
-  arts_guid_t then = arts_edt_create(step_edt, P_COUNT, next, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t then = arts_edt_create(
+      step_edt, P_COUNT, next, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, then, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

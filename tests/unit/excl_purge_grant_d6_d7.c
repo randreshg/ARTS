@@ -154,18 +154,21 @@ static void storm_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* A trailing RW writer parked at home (w>0) plus a burst of RO requests: the
    * RO phase must extend (D7) and serve all readers, then the writer runs. */
-  arts_guid_t tw = arts_edt_create(trail_writer_edt, 1, d7_pv, 1, NULL,
-                                   &(arts_edt_hint_t){.rank = home});
+  arts_guid_t tw = arts_edt_create(
+      trail_writer_edt, 1, d7_pv, 1, NULL,
+      &(arts_edt_hint_t){.rank = home, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(d7, tw, 0, DB_MODE_RW);
   for (int i = 0; i < N_EXTEND_READERS; i++) {
     unsigned int r = (nranks > 1) ? (unsigned int)(i % nranks) : 0u;
-    arts_guid_t rd = arts_edt_create(extend_reader_edt, 1, d7_pv, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = r});
+    arts_guid_t rd = arts_edt_create(
+        extend_reader_edt, 1, d7_pv, 1, NULL,
+        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(d7, rd, 0, DB_MODE_RO);
   }
 
-  arts_guid_t shut = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t shut = arts_edt_create(
+      shutdown_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence((arts_guid_t)paramv[1], shut, 0, DB_MODE_SCALAR);
 }
 
@@ -201,12 +204,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t d6_pv[1] = {(uint64_t)d6_latch};
   for (int i = 0; i < N_CHAIN_WRITERS; i++) {
     unsigned int r = (nranks > 1) ? (unsigned int)(i % nranks) : 0u;
-    arts_guid_t w = arts_edt_create(chain_writer_edt, 1, d6_pv, 1, NULL,
-                                    &(arts_edt_hint_t){.rank = r});
+    arts_guid_t w = arts_edt_create(
+        chain_writer_edt, 1, d6_pv, 1, NULL,
+        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(d6, w, 0, DB_MODE_RW);
   }
-  arts_guid_t d6v = arts_edt_create(chain_verify_edt, 1, d7_pv, 2, NULL,
-                                    &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t d6v = arts_edt_create(
+      chain_verify_edt, 1, d7_pv, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(d6_latch, d6v, 0, DB_MODE_SCALAR);
   arts_add_dependence(d6, d6v, 1, DB_MODE_RO);
 
@@ -222,13 +227,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t e_seed = arts_event_create(&gh);
-  arts_guid_t seed =
-      arts_edt_create(seed_writer_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = home, .group = e_seed});
+  arts_guid_t seed = arts_edt_create(
+      seed_writer_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){
+          .rank = home, .group = e_seed, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(d7, seed, 0, DB_MODE_RW);
   uint64_t storm_pv[2] = {(uint64_t)d7, (uint64_t)d7_latch};
-  arts_guid_t storm = arts_edt_create(storm_edt, 2, storm_pv, 1, NULL,
-                                      &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t storm = arts_edt_create(
+      storm_edt, 2, storm_pv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(e_seed, storm, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_seed, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

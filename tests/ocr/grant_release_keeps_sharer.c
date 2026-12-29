@@ -121,9 +121,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t f_read = arts_event_create(&gh);
   {
     uint64_t p[2] = {0u, 0u};
-    arts_guid_t r =
-        arts_edt_create(reader_edt, 2, p, 1, NULL,
-                        &(arts_edt_hint_t){.rank = y, .group = f_read});
+    arts_guid_t r = arts_edt_create(
+        reader_edt, 2, p, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = y, .group = f_read, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(g_db, r, 0, DB_MODE_RO);
   }
 
@@ -133,9 +134,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t f_hold = arts_event_create(&gh);
   {
     uint64_t p[1] = {(uint64_t)ask};
-    arts_guid_t w =
-        arts_edt_create(holder_writer_edt, 1, p, 2, NULL,
-                        &(arts_edt_hint_t){.rank = y, .group = f_hold});
+    arts_guid_t w = arts_edt_create(
+        holder_writer_edt, 1, p, 2, NULL,
+        &(arts_edt_hint_t){
+            .rank = y, .group = f_hold, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(g_db, w, 0, DB_MODE_RW);
     arts_add_dependence(f_read, w, 1, DB_MODE_SCALAR);
   }
@@ -143,9 +145,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Z asks while Y holds, and writes once it has the right. */
   arts_guid_t f_next = arts_event_create(&gh);
   {
-    arts_guid_t w =
-        arts_edt_create(next_writer_edt, 0, NULL, 2, NULL,
-                        &(arts_edt_hint_t){.rank = z, .group = f_next});
+    arts_guid_t w = arts_edt_create(
+        next_writer_edt, 0, NULL, 2, NULL,
+        &(arts_edt_hint_t){
+            .rank = z, .group = f_next, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(g_db, w, 0, DB_MODE_RW);
     arts_add_dependence(ask, w, 1, DB_MODE_SCALAR);
   }
@@ -153,8 +156,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Y reads after both: the ex-holder's copy is one round behind. */
   {
     uint64_t p[2] = {2u, 1u};
-    arts_guid_t r = arts_edt_create(reader_edt, 2, p, 3, NULL,
-                                    &(arts_edt_hint_t){.rank = y});
+    arts_guid_t r = arts_edt_create(
+        reader_edt, 2, p, 3, NULL,
+        &(arts_edt_hint_t){.rank = y, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(g_db, r, 0, DB_MODE_RO);
     arts_add_dependence(f_hold, r, 1, DB_MODE_SCALAR);
     arts_add_dependence(f_next, r, 2, DB_MODE_SCALAR);

@@ -217,7 +217,8 @@ static void run_cell(unsigned int cell_idx, axis_t axis, unsigned int home_idx,
     uint64_t wparam[1] = {cell_idx};
     arts_guid_t writer =
         arts_edt_create(writer_edt, 1, wparam, 1, NULL,
-                        &(arts_edt_hint_t){.completion_event = writer_done});
+                        &(arts_edt_hint_t){.completion_event = writer_done,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     wire_consumers(db, cell_idx, axis, home_idx, create_ok, writer_done);
     arts_add_dependence(db, writer, 0, DB_MODE_RW);
   }
@@ -274,11 +275,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t d0[1] = {0};
   arts_edt_create(driver_edt, 1, d0, 0, NULL,
-                  &(arts_edt_hint_t){.rank = 0, .group = outer});
+                  &(arts_edt_hint_t){.rank = 0,
+                                     .group = outer,
+                                     .worker = ARTS_HINT_ANY_WORKER});
   if (n > 1) {
     uint64_t d1[1] = {1};
     arts_edt_create(driver_edt, 1, d1, 0, NULL,
-                    &(arts_edt_hint_t){.rank = 1, .group = outer});
+                    &(arts_edt_hint_t){.rank = 1,
+                                       .group = outer,
+                                       .worker = ARTS_HINT_ANY_WORKER});
   }
   arts_event_satisfy_slot(outer, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

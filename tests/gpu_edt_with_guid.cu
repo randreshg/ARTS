@@ -110,7 +110,7 @@ void lib_work(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     addr[i] = 0;
   }
 
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
   arts_guid_t verify_guid =
       arts_edt_create(verify_fill, 0, NULL, 1, NULL, &hint_0);
 
@@ -150,7 +150,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Test 2: create a GPU lib EDT with a pre-reserved GUID */
   arts_guid_t lib_guid = arts_guid_reserve(ARTS_GUID_EDT, 0);
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
   arts_guid_t placeholder_guid =
       arts_edt_create(verify_fill, 0, NULL, 1, NULL, &hint_0);
   uint64_t args[] = {(uint64_t)placeholder_guid};

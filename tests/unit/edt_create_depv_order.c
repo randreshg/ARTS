@@ -183,8 +183,9 @@ static arts_guid_t ends_after(int32_t count, unsigned int rank, uint64_t settle,
                               uint64_t rounds) {
   const uint64_t pv[2] = {settle, rounds};
   arts_guid_t l = latch(count);
-  arts_guid_t f =
-      arts_edt_create(finale, 2, pv, 1, NULL, &(arts_edt_hint_t){.rank = rank});
+  arts_guid_t f = arts_edt_create(
+      finale, 2, pv, 1, NULL,
+      &(arts_edt_hint_t){.rank = rank, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(l, f, 0, DB_MODE_SCALAR);
   return l;
 }
@@ -198,7 +199,8 @@ static void creator_after(arts_edt_t fn, uint32_t paramc,
   arts_guid_t e =
       arts_edt_create(fn, paramc, paramv, db != NULL_GUID ? 2u : 1u, dep,
                       &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                                         .completion_event = completion});
+                                         .completion_event = completion,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(after, e, 0, DB_MODE_SCALAR);
 }
 
@@ -244,7 +246,8 @@ static void overwrite_creator(uint32_t paramc, const uint64_t *paramv,
   (void)arts_edt_create(
       overwriter, 0, NULL, SLOTS, entry,
       &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                         .completion_event = (arts_guid_t)paramv[0]});
+                         .completion_event = (arts_guid_t)paramv[0],
+                         .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* ---- parked and thief --------------------------------------------------- */
@@ -266,9 +269,11 @@ static void counted_create(uint64_t round, uint32_t depc, arts_guid_t guid,
       {.mode = DB_MODE_NULL},
       {.guid = (arts_guid_t)8, .mode = DB_MODE_SCALAR},
       {.mode = DB_MODE_NULL}};
-  (void)arts_edt_create(
-      counted, 1, &round, depc, dep,
-      &(arts_edt_hint_t){.rank = home, .guid = guid, .completion_event = done});
+  (void)arts_edt_create(counted, 1, &round, depc, dep,
+                        &(arts_edt_hint_t){.rank = home,
+                                           .guid = guid,
+                                           .completion_event = done,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void run_parked(unsigned int home) {
@@ -353,7 +358,8 @@ static void fired_creator(uint32_t paramc, const uint64_t *paramv,
     arts_guid_t e = arts_edt_create(
         fired_target, 1, &r, 3, dep,
         &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                           .completion_event = (arts_guid_t)paramv[0]});
+                           .completion_event = (arts_guid_t)paramv[0],
+                           .worker = ARTS_HINT_ANY_WORKER});
     arts_event_add_dependence_to_edt(a, e, 1, DB_MODE_SCALAR);
     arts_event_add_dependence_to_edt(b, e, 2, DB_MODE_RO);
   }
@@ -384,7 +390,8 @@ static void run_label(unsigned int home) {
   arts_guid_t done = ends_after(2, self, 0, 0);
   arts_guid_t b = block(BYTE(1));
   const arts_edt_hint_t h = {.guid = arts_guid_reserve(ARTS_GUID_EDT, home),
-                             .completion_event = done};
+                             .completion_event = done,
+                             .worker = ARTS_HINT_ANY_WORKER};
   const arts_edt_dep_t first[2] = {
       {.guid = (arts_guid_t)10, .mode = DB_MODE_SCALAR},
       {.mode = DB_MODE_NULL}};
@@ -445,11 +452,13 @@ static void run_third(unsigned int home) {
                           home, (uint64_t)ends_after(1, home, SETTLE_NS, 1)};
   arts_guid_t parked = latch(1);
   creator_after(third_creator, 3, pv, NULL_GUID, parked, NULL_GUID);
+  (void)arts_edt_create(third_watch, 1, pv, 0, NULL,
+                        &(arts_edt_hint_t){.rank = home,
+                                           .completion_event = parked,
+                                           .worker = ARTS_HINT_ANY_WORKER});
   (void)arts_edt_create(
-      third_watch, 1, pv, 0, NULL,
-      &(arts_edt_hint_t){.rank = home, .completion_event = parked});
-  (void)arts_edt_create(third_satisfier, 1, pv, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 1u});
+      third_satisfier, 1, pv, 0, NULL,
+      &(arts_edt_hint_t){.rank = 1u, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* ---- queued ------------------------------------------------------------- */
@@ -469,8 +478,9 @@ static void stopper_creator(uint32_t paramc, const uint64_t *paramv,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(stopper, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(
+      stopper, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void old_reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -502,8 +512,9 @@ static void queued_creator(uint32_t paramc, const uint64_t *paramv,
   (void)depc;
   const unsigned int last = arts_get_total_ranks() - 1u;
   const arts_guid_t b = depv[1].guid;
-  (void)arts_edt_create(stopper_creator, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.rank = last});
+  (void)arts_edt_create(
+      stopper_creator, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.rank = last, .worker = ARTS_HINT_ANY_WORKER});
   (void)wait_installed();
   memset(depv[1].ptr, BYTE(5), 256u);
   arts_db_release(b);
@@ -512,7 +523,8 @@ static void queued_creator(uint32_t paramc, const uint64_t *paramv,
                            {.guid = (arts_guid_t)12, .mode = DB_MODE_SCALAR},
                            {.mode = DB_MODE_NULL}};
   arts_edt_hint_t h = {.rank = arts_get_current_rank(),
-                       .completion_event = (arts_guid_t)paramv[0]};
+                       .completion_event = (arts_guid_t)paramv[0],
+                       .worker = ARTS_HINT_ANY_WORKER};
   uint64_t own = 1u;
   arts_guid_t here = arts_edt_create(new_reader, 1, &own, 3, dep, &h);
   h.rank = last;
@@ -552,9 +564,10 @@ static void run_queued(void) {
   const arts_edt_dep_t dep = {.guid = block(BYTE(4)), .mode = DB_MODE_RO};
   arts_guid_t read = latch(1);
   creator_after(queued_creator, 1, &done, dep.guid, read, NULL_GUID);
-  (void)arts_edt_create(
-      old_reader, 0, NULL, 1, &dep,
-      &(arts_edt_hint_t){.rank = last, .completion_event = read});
+  (void)arts_edt_create(old_reader, 0, NULL, 1, &dep,
+                        &(arts_edt_hint_t){.rank = last,
+                                           .completion_event = read,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* ---- verdict ------------------------------------------------------------ */
@@ -582,9 +595,10 @@ static void run_verdict(void) {
     const unsigned int rank = i == 0u ? self : last;
     const uint64_t want =
         rank == self ? ARTS_ACQUIRE_LOCAL : ARTS_ACQUIRE_REMOTE;
-    (void)arts_edt_create(
-        verdict_reader, 1, &want, 2, dep,
-        &(arts_edt_hint_t){.rank = rank, .completion_event = done});
+    (void)arts_edt_create(verdict_reader, 1, &want, 2, dep,
+                          &(arts_edt_hint_t){.rank = rank,
+                                             .completion_event = done,
+                                             .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 
@@ -598,8 +612,9 @@ static void with_helper(arts_edt_t helper, unsigned int rank, uint64_t extra,
   const uint64_t pv[2] = {(uint64_t)done, p1};
   creator_after(creator, 2, pv, db, started, NULL_GUID);
   const uint64_t hv[2] = {(uint64_t)started, extra};
-  (void)arts_edt_create(helper, 2, hv, 0, NULL,
-                        &(arts_edt_hint_t){.rank = rank});
+  (void)arts_edt_create(
+      helper, 2, hv, 0, NULL,
+      &(arts_edt_hint_t){.rank = rank, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -636,16 +651,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     for (uint32_t i = 0; i < n; i++) {
       dep[i].mode = DB_MODE_SCALAR;
     }
-    (void)arts_edt_create(stopper, 0, NULL, n, dep,
-                          &(arts_edt_hint_t){.rank = home});
+    (void)arts_edt_create(
+        stopper, 0, NULL, n, dep,
+        &(arts_edt_hint_t){.rank = home, .worker = ARTS_HINT_ANY_WORKER});
     fail("an EDT past the message bound was created");
     free(dep);
     arts_shutdown();
   } else {
     /* 24 bytes a slot: one slot past 2^32 bytes. */
-    (void)arts_edt_create(stopper, 0, NULL,
-                          (uint32_t)(UINT32_MAX / sizeof(arts_edt_dep_t)) + 1u,
-                          NULL, &(arts_edt_hint_t){.rank = self});
+    (void)arts_edt_create(
+        stopper, 0, NULL, (uint32_t)(UINT32_MAX / sizeof(arts_edt_dep_t)) + 1u,
+        NULL, &(arts_edt_hint_t){.rank = self, .worker = ARTS_HINT_ANY_WORKER});
     fail("an EDT past the size bound was created");
     arts_shutdown();
   }

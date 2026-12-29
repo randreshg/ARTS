@@ -41,7 +41,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   for (unsigned int r = 1; r <= 2; r++) {
-    arts_edt_create(initiator, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = r});
+    arts_edt_create(
+        initiator, 0, NULL, 0, NULL,
+        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 

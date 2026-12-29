@@ -100,7 +100,7 @@ Scheduling
      - 0
      - Scheduler loop, by where a worker looks for its next EDT.  Each of
        ``0``-``2`` takes first the EDTs whose hints name this worker
-       (``ARTS_EDT_FLAG_WORKER``).  Then ``0`` takes its own deque, then
+       (``worker``).  Then ``0`` takes its own deque, then
        makes one steal attempt on a random other thread's deque (progress
        threads included), then scans the progress threads' deques; ``1`` its
        own deque, then the progress threads', then one random steal; ``2``
@@ -139,7 +139,7 @@ Scheduling
        stays on its creating rank.  An EDT's depth is its level in the creation
        tree: the main EDT's is 0, and every other EDT's is its creator's plus
        one, or its creator's own when its hint sets
-       ``ARTS_EDT_FLAG_SAME_DEPTH``; the hint's rank never changes it.  ``0``
+       ``same_depth``; the hint's rank never changes it.  ``0``
        keeps every such EDT on its creating rank; the default is above every
        depth, so every such EDT takes the rotation.
        The OCR shim's ``ocrEdtCreate`` with no affinity hint is such a

@@ -39,7 +39,8 @@ enum { S_CHANNEL, S_LEFT, S_COUNT };
 static arts_guid_t take(arts_edt_t fn, uint32_t paramc,
                         const uint64_t *paramv) {
   return arts_edt_create(fn, paramc, paramv, 1, NULL,
-                         &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                         &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                            .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void set_holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -145,7 +146,8 @@ static void final_take(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t pv[1] = {paramv[S_CHANNEL]};
   arts_guid_t last =
       arts_edt_create(last_try, 1, pv, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_event_try_dependence_to_edt(channel, last, 0, DB_MODE_SCALAR);
 }
 
@@ -158,7 +160,8 @@ static void finale(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t channel = (arts_guid_t)paramv[0];
   arts_guid_t f =
       arts_edt_create(final_take, 1, paramv, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(channel, f, 0, DB_MODE_SCALAR);
 }
 
@@ -181,18 +184,21 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t pv[1] = {(uint64_t)channel};
   for (unsigned int i = 0; i < SETTERS; i++) {
-    (void)arts_edt_create(
-        setter, 1, pv, 0, NULL,
-        &(arts_edt_hint_t){.rank = i % ranks, .group = group});
+    (void)arts_edt_create(setter, 1, pv, 0, NULL,
+                          &(arts_edt_hint_t){.rank = i % ranks,
+                                             .group = group,
+                                             .worker = ARTS_HINT_ANY_WORKER});
   }
   for (unsigned int j = 0; j < TESTERS; j++) {
-    (void)arts_edt_create(
-        tester, 1, pv, 0, NULL,
-        &(arts_edt_hint_t){.rank = j % ranks, .group = group});
+    (void)arts_edt_create(tester, 1, pv, 0, NULL,
+                          &(arts_edt_hint_t){.rank = j % ranks,
+                                             .group = group,
+                                             .worker = ARTS_HINT_ANY_WORKER});
   }
 
-  arts_guid_t f =
-      arts_edt_create(finale, 1, pv, 1, NULL, &(arts_edt_hint_t){.rank = self});
+  arts_guid_t f = arts_edt_create(
+      finale, 1, pv, 1, NULL,
+      &(arts_edt_hint_t){.rank = self, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

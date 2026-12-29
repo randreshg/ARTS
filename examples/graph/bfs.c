@@ -136,7 +136,8 @@ void bfs_send(arts_vertex_t u, uint64_t ulevel) {
   send[1] = ulevel;
   arts_guid_t relax_guid = arts_edt_create(
       relax, 2, send, 1, NULL,
-      &(arts_edt_hint_t){.rank = arts_guid_get_rank(neighb_part)});
+      &(arts_edt_hint_t){.rank = arts_guid_get_rank(neighb_part),
+                         .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(neighb_part, relax_guid, 0, DB_MODE_RO);
 }
 
@@ -210,9 +211,9 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
 
-  arts_guid_t exit_guid =
-      arts_edt_create(exit_program, 0, NULL, 1 + distribution.num_blocks, NULL,
-                      &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t exit_guid = arts_edt_create(
+      exit_program, 0, NULL, 1 + distribution.num_blocks, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_hint_t group_hint = ARTS_EVENT_HINT_LATCH(1);
   group_hint.auto_destroy = true;
   arts_guid_t search_done = arts_event_create(&group_hint);
@@ -223,7 +224,9 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         DB_MODE_SCALAR);
   }
   arts_edt_create(kickoff_termination, 1, (uint64_t *)&source, 0, NULL,
-                  &(arts_edt_hint_t){.rank = 0, .group = search_done});
+                  &(arts_edt_hint_t){.rank = 0,
+                                     .group = search_done,
+                                     .worker = ARTS_HINT_ANY_WORKER});
   arts_event_satisfy_slot(search_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
@@ -260,11 +263,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t init_done = arts_event_create(&group_hint);
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
     arts_edt_create(init_node, init_paramc, init_paramv, 0, NULL,
-                    &(arts_edt_hint_t){.rank = i, .group = init_done});
+                    &(arts_edt_hint_t){.rank = i,
+                                       .group = init_done,
+                                       .worker = ARTS_HINT_ANY_WORKER});
   }
   free(init_paramv);
-  arts_guid_t cont = arts_edt_create(main_continue, paramc, paramv, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t cont = arts_edt_create(
+      main_continue, paramc, paramv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

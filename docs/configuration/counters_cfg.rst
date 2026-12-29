@@ -221,7 +221,7 @@ counters sum to ``NUM_EDT_CREATE``.
      - Creations whose EDT's home is another rank, however the rank was
        chosen.
    * - ``NUM_EDT_CREATE_SAME_DEPTH``
-     - Creations whose hint set ``ARTS_EDT_FLAG_SAME_DEPTH``.
+     - Creations whose hint set ``same_depth``.
    * - ``NUM_EDT_DEPTH_0``, ``NUM_EDT_DEPTH_1``, ``NUM_EDT_DEPTH_2``,
        ``NUM_EDT_DEPTH_3``
      - Creations whose EDT's depth is 0, 1, 2 or 3.

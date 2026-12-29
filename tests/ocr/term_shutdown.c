@@ -41,8 +41,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t delay_ms = (argc > 2) ? strtoull(argv[2], NULL, 10) : 0;
-  arts_edt_create(trigger_edt, 1, &delay_ms, 0, NULL,
-                  &(arts_edt_hint_t){.rank = origin});
+  arts_edt_create(
+      trigger_edt, 1, &delay_ms, 0, NULL,
+      &(arts_edt_hint_t){.rank = origin, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

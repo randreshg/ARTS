@@ -53,8 +53,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                  &(arts_db_hint_t){.rank = 0});
   arts_db_release(a);
   arts_db_release(b);
-  arts_guid_t w =
-      arts_edt_create(writer, 0, NULL, 2, NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t w = arts_edt_create(
+      writer, 0, NULL, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(a, w, 0, DB_MODE_RW);
   arts_add_dependence(b, w, 1, DB_MODE_RW);
 }

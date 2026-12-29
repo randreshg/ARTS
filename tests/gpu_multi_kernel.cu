@@ -126,7 +126,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     addr[i] = 0;
   }
 
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
 
   /*
    * done EDT: slot 0 = LC sync result, slots 1..total_gpus = GPU EDT signals

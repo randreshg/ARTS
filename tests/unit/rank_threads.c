@@ -157,8 +157,9 @@ static void step(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   const uint64_t p[3] = {paramv[0], paramv[1], arts_get_current_rank()};
-  (void)arts_edt_create(take_step, 3, p, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(
+      take_step, 3, p, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void check_answers(void) {
@@ -221,8 +222,9 @@ static void on_rank(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       p[1u + i]++;
     }
   }
-  (void)arts_edt_create(take_cpus, 1u + threads, p, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(
+      take_cpus, 1u + threads, p, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
 
   for (uint64_t s = 0; s < 2u * paramv[0]; s++) {
     const uint64_t q[2] = {me, s};
@@ -230,7 +232,8 @@ static void on_rank(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       (void)arts_edt_create(step, 2, q, 0, NULL, NULL);
     } else {
       (void)arts_edt_create(step, 2, q, 0, NULL,
-                            &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK});
+                            &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
+                                               .worker = ARTS_HINT_ANY_WORKER});
     }
   }
 }
@@ -317,12 +320,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       ARTS_EVENT_HINT_LATCH((int32_t)(ranks * (1u + 2u * length)));
   h.rank = 0u;
   g_end = arts_event_create(&h);
-  const arts_guid_t end = arts_edt_create(end_edt, 0, NULL, 1, NULL,
-                                          &(arts_edt_hint_t){.rank = 0u});
+  const arts_guid_t end = arts_edt_create(
+      end_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g_end, end, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < ranks; r++) {
-    (void)arts_edt_create(on_rank, 1, &length, 0, NULL,
-                          &(arts_edt_hint_t){.rank = r});
+    (void)arts_edt_create(
+        on_rank, 1, &length, 0, NULL,
+        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 

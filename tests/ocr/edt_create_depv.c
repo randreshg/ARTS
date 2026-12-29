@@ -229,8 +229,10 @@ static void build(arts_guid_t group, arts_guid_t cmp, unsigned int shape,
   eh.auto_destroy = true;
   arts_guid_t done = arts_event_create(&eh);
   arts_add_dependence(done, cmp, form, DB_MODE_SCALAR);
-  const arts_edt_hint_t hint = {
-      .rank = rank, .group = group, .completion_event = done};
+  const arts_edt_hint_t hint = {.rank = rank,
+                                .group = group,
+                                .completion_event = done,
+                                .worker = ARTS_HINT_ANY_WORKER};
   arts_guid_t edt =
       arts_edt_create(checker, PV_FIXED + PV_SLOT * n, pv, n,
                       form == CREATED && array ? dep : NULL, &hint);
@@ -428,7 +430,7 @@ static void stays_live(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /* A misuse let through reaches the shutdown and ends with status 0. */
 static void misuse(const char *mode, arts_db_access_mode_t number,
                    unsigned int rank) {
-  const arts_edt_hint_t hint = {.rank = rank};
+  const arts_edt_hint_t hint = {.rank = rank, .worker = ARTS_HINT_ANY_WORKER};
   arts_edt_dep_t dep[2] = {{.guid = NULL_GUID, .mode = DB_MODE_SCALAR}};
   if (strcmp(mode, "twice") == 0) {
     arts_guid_t e = arts_edt_create(stays_live, 0, NULL, 2, dep, &hint);
@@ -474,8 +476,9 @@ static void run_again(unsigned int rank) {
       (uint64_t)make_block(arts_get_current_rank(), 9) + (uint64_t)ODD;
   const arts_edt_dep_t dep[3] = {
       {.guid = (arts_guid_t)4, .mode = DB_MODE_SCALAR}};
-  arts_guid_t e = arts_edt_create(again, 1, &word, 3, dep,
-                                  &(arts_edt_hint_t){.rank = rank});
+  arts_guid_t e = arts_edt_create(
+      again, 1, &word, 3, dep,
+      &(arts_edt_hint_t){.rank = rank, .worker = ARTS_HINT_ANY_WORKER});
   arts_edt_satisfy_slot(e, 0, (arts_guid_t)word, DB_MODE_RO);
   arts_edt_satisfy_slot(e, 1, (arts_guid_t)8, DB_MODE_SCALAR);
 }
@@ -494,9 +497,10 @@ static void run_shapes(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int c = 0; c < 6u; c++) {
     for (unsigned int s = 0; s < SHAPES; s++) {
       uint64_t id = (uint64_t)(c * 100u + s);
-      arts_guid_t cmp =
-          arts_edt_create(comparer, 1, &id, FORMS, NULL,
-                          &(arts_edt_hint_t){.rank = self, .group = group});
+      arts_guid_t cmp = arts_edt_create(
+          comparer, 1, &id, FORMS, NULL,
+          &(arts_edt_hint_t){
+              .rank = self, .group = group, .worker = ARTS_HINT_ANY_WORKER});
       for (unsigned int form = 0; form < FORMS; form++) {
         want_t w[MAX_SLOTS];
         bool array;
@@ -533,12 +537,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
-  arts_guid_t f = arts_edt_create(finale, 0, NULL, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = self});
+  arts_guid_t f = arts_edt_create(
+      finale, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = self, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   uint64_t g = (uint64_t)group;
   arts_edt_create(run_shapes, 1, &g, 0, NULL,
-                  &(arts_edt_hint_t){.rank = self, .completion_event = group});
+                  &(arts_edt_hint_t){.rank = self,
+                                     .completion_event = group,
+                                     .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

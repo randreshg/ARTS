@@ -166,7 +166,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
      * and vice-versa (RO must coalesce).  depc=0 → all hit the not-held path
      * concurrently. */
     arts_edt_hint_t eh = {.rank = ARTS_HINT_ANY_RANK,
-                          .completion_event = latch};
+                          .completion_event = latch,
+                          .worker = ARTS_HINT_ANY_WORKER};
     for (int k = 0; k < PER_ITER; k++) {
       if (k % 2 == 0 && (k / 2) < N_RW) {
         arts_guid_t e = arts_edt_create(rw_edt, 0, NULL, 2, NULL, &eh);
@@ -180,8 +181,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
 
-  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t v = arts_edt_create(
+      verify_edt, 0, NULL, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 }

@@ -63,23 +63,23 @@ rotation over the ranks while its creator's depth is below
 the creating rank otherwise; the GUID is auto-allocated, and the EDT
 inherits the creator's current group.  An EDT's depth is its level in the
 creation tree: the main EDT's is 0, and every other EDT's is its creator's
-plus one, or its creator's own when its hint sets
-``ARTS_EDT_FLAG_SAME_DEPTH`` in ``.flags``; the hint's rank never changes
-it.  With the key set, a program whose EDTs form a tree spreads the few
-large subtrees at the top over the ranks and keeps the many small ones
-below with their creators.  A creation without the flag is a level, so a
-chain of such EDTs is as deep as it is long: from the bound on, everything
-it creates with no preference stays on its rank.  A chain whose links are
-one task's successive parts sets the flag at each link and stays at the
-task's level:
+plus one, or its creator's own when its hint sets ``.same_depth``; the
+hint's rank never changes it.  With the key set, a program whose EDTs form
+a tree spreads the few large subtrees at the top over the ranks and keeps
+the many small ones below with their creators.  A creation without
+``.same_depth`` is a level, so a chain of such EDTs is as deep as it is
+long: from the bound on, everything it creates with no preference stays on
+its rank.  A chain whose links are one task's successive parts sets
+``.same_depth`` at each link and stays at the task's level:
 
 .. code-block:: c
 
    arts_edt_hint_t next = {.rank = ARTS_HINT_ANY_RANK,
-                           .flags = ARTS_EDT_FLAG_SAME_DEPTH};
+                           .worker = ARTS_HINT_ANY_WORKER,
+                           .same_depth = true};
    arts_edt_create(rest_of_task, paramc, paramv, depc, NULL, &next);
 
-The flag changes the depth alone: the EDT is placed as without it, by its
+It changes the depth alone: the EDT is placed as without it, by its
 rank or, with no preference, by its creator's depth.  Set ``.rank`` to place
 the EDT on a given node.  The EDT does not run until all its slots are
 satisfied.  A hint can also name the worker of that node that runs the EDT
@@ -183,9 +183,9 @@ Creation Hint Fields
 :c:func:`arts_edt_create` is the single entry point; optional features ride
 in :c:type:`arts_edt_hint_t`:
 
-- ``rank`` — home node (``ARTS_HINT_CURRENT_RANK`` = current node,
-  ``ARTS_HINT_ANY_RANK`` = no preference, placed as a ``NULL`` hint
-  is).
+- ``rank`` — the node the EDT is placed on (see :ref:`edt_rank_and_worker`):
+  a node of the run, ``ARTS_HINT_CURRENT_RANK`` = current node, or
+  ``ARTS_HINT_ANY_RANK`` = no preference, placed as a ``NULL`` hint is.
 - ``guid`` — create at a pre-reserved GUID (``NULL_GUID`` =
   auto-allocate; when set, the GUID's rank overrides ``rank``).  A
   create of a GUID whose EDT is live waits, parked at the home, until
@@ -196,32 +196,61 @@ in :c:type:`arts_edt_hint_t`:
 - ``completion_event`` — an event satisfied once when this EDT completes,
   after its DBs are released, carrying the result set via
   :c:func:`arts_edt_set_result` (see :doc:`task_groups`).
-- ``flags`` — ``ARTS_EDT_FLAG_SAME_DEPTH`` and ``ARTS_EDT_FLAG_WORKER``.
-- ``worker`` — with ``ARTS_EDT_FLAG_WORKER``, the worker that runs the EDT
-  (see :ref:`edt_named_worker`); ignored without it.
+- ``worker`` — the worker that runs the EDT (see :ref:`edt_named_worker`),
+  or ``ARTS_HINT_ANY_WORKER`` for no preference.
+- ``id`` — the EDT's kind, 0 for none.  EDTs given one id are expected to
+  take about the same time, which the runtime may use to predict how long
+  one runs.
+- ``same_depth`` — the EDT's depth is its creator's instead of one more.
+
+A field an initializer leaves out is zero, and a zero hint names rank 0 and
+worker 0: give ``.rank`` and ``.worker``, or start from
+``ARTS_EDT_HINT_DEFAULTS``.
 
 See :doc:`/api/public_api` for the full list.
+
+.. _edt_rank_and_worker:
+
+Rank and Worker
+---------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Hint
+     - What it says of the EDT's place
+   * - no rank (``NULL`` hint or ``ARTS_HINT_ANY_RANK``), no worker
+     - the runtime places it, for any worker
+   * - a rank (``ARTS_HINT_CURRENT_RANK`` or a rank of the run), no worker
+     - it is created and first queued on that rank, for any worker
+   * - a rank and a worker
+     - that worker of that rank alone runs it; it is never stolen
+   * - a worker and no rank
+     - an error at the creation, which ends the run
+
+``ARTS_EDT_HINT_DEFAULTS`` names the current rank and no worker.  A reserved
+``.guid`` names a rank too, its own, whatever ``.rank`` holds.  ``.worker``
+is the one field that fixes where the body runs.
 
 .. _edt_named_worker:
 
 Naming the Worker
 -----------------
 
-An EDT whose hint sets no worker is run by any worker of its rank.  One whose
-hint sets ``ARTS_EDT_FLAG_WORKER`` is run by the worker in ``.worker`` and by no
-other:
+An EDT whose hint names no worker is run by any worker of its rank.  One whose
+hint names a worker in ``.worker`` is run by that worker and by no other:
 
 .. code-block:: c
 
    arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
-   h.flags = ARTS_EDT_FLAG_WORKER;
    h.worker = arts_get_current_worker();
    arts_edt_create(next_part, paramc, paramv, depc, NULL, &h);
 
 ``.worker`` is a worker of the EDT's rank, numbered from 0 as
-:c:func:`arts_get_current_worker` numbers them there.  The rank is chosen as
-without the flag: by ``.rank``, by a reserved GUID or, with no preference, by
-the runtime.  The number is judged against that rank's own count of workers;
+:c:func:`arts_get_current_worker` numbers them there.  The rank is named by
+``.rank`` or by a reserved GUID: a creation that names a worker with
+``ARTS_HINT_ANY_RANK`` and no GUID ends the run with an error.  The number is
+judged against that rank's own count of workers;
 nothing makes every rank have the same.  :c:func:`arts_get_workers_per_rank`
 gives the calling rank's, and :c:func:`arts_get_first_worker` every rank's: rank
 ``r`` has ``arts_get_first_worker(r + 1) - arts_get_first_worker(r)``, and its
@@ -230,11 +259,11 @@ worker ``w`` is number ``arts_get_first_worker(r) + w`` of the run's
 error and ends the run with a fatal error: on the calling rank, before the
 creation makes anything, when the EDT is homed there; otherwise on the EDT's
 rank, when the creation arrives, naming the EDT, the worker, the count and the
-creating rank.
+creating rank.  A number of 65535 or above is refused on the calling rank.
 
-The flag places the body and changes nothing else.  The EDT's DataBlocks are
+Naming a worker places the body and changes nothing else.  The EDT's DataBlocks are
 acquired by whichever thread makes it ready, as for any EDT, and its slots,
-group, completion and depth are as without the flag.
+group, completion and depth are as with no worker named.
 
 A worker takes first the EDTs that named it, in the order they became runnable;
 then it takes work as it does without them: by default from its own deque,
@@ -262,7 +291,7 @@ name one for tasks, whose number and length vary: the runtime's own placement
 keeps an EDT near the thread that made it ready and lets idle workers take what
 is left, and naming workers gives that balance up.
 
-The flag is not read for a GPU EDT, which its device's queue serves.
+``.worker`` is not read for a GPU EDT, which its device's queue serves.
 
 Execution Guarantees
 --------------------
@@ -292,6 +321,6 @@ Execution Guarantees
   scheduler loop. Any other EDT, even one the body creates or makes ready,
   may run on a different worker unless its hint names this one, so a body must
   not expect thread-local state it sets to carry over to another EDT.
-- EDTs are **node-affine**: the function executes on the node specified
-  at creation time.
+- ``.rank`` says where an EDT is created and first queued; ``.worker`` alone
+  fixes where its body runs (:ref:`edt_rank_and_worker`).
 - Static parameters are copied at creation; the runtime owns the copy.

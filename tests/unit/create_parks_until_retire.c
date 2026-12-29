@@ -190,12 +190,16 @@ static void edt_lane(void) {
   uint64_t tag0 = 0u;
   uint64_t tag1 = 1u;
   (void)arts_edt_create(member, 1, &tag0, 1, NULL,
-                        &(arts_edt_hint_t){.guid = g, .group = first_group});
+                        &(arts_edt_hint_t){.guid = g,
+                                           .group = first_group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
   expect(installed_tag(g) == 0u, lane, "the first create installed nothing");
   expect(parked_on(g) == 0u, lane, "the first create parked");
 
   (void)arts_edt_create(member, 1, &tag1, 1, NULL,
-                        &(arts_edt_hint_t){.guid = g, .group = second_group});
+                        &(arts_edt_hint_t){.guid = g,
+                                           .group = second_group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
   expect(parked_on(g) == 1u, lane, "the create of a live GUID did not park");
   expect(installed_tag(g) == 0u, lane,
          "the parked create displaced the occupant");

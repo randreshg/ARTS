@@ -30,7 +30,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  arts_edt_hint_t hint = {.rank = arts_get_total_ranks() - 1u};
+  arts_edt_hint_t hint = {.rank = arts_get_total_ranks() - 1u,
+                          .worker = ARTS_HINT_ANY_WORKER};
   (void)arts_edt_create(fail_edt, 0, NULL, 0, NULL, &hint);
 }
 

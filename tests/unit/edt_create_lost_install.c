@@ -267,8 +267,9 @@ static void run(const char *name, enum window w, enum satisfies how,
   }
   arts_global_rank_id = 0u;
   g_window = w;
-  if (arts_edt_create(body, 0, NULL, DEPC, dep,
-                      &(arts_edt_hint_t){.guid = g}) != g) {
+  if (arts_edt_create(
+          body, 0, NULL, DEPC, dep,
+          &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER}) != g) {
     failf("the create returned another GUID");
   }
   if (home != 0u) {

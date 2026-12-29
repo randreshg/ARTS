@@ -265,9 +265,9 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t apv[2] = {(uint64_t)g, k};
     const arts_db_access_mode_t mode = k != 0u ? DB_MODE_RW : DB_MODE_RO;
     const arts_edt_dep_t dep[2] = {{.guid = g, .mode = mode}};
-    a[k] =
-        arts_edt_create(acquirer, 2, apv, CREATE_ACQUIRES ? 2u : 1u,
-                        g_given ? dep : NULL, &(arts_edt_hint_t){.rank = HOME});
+    a[k] = arts_edt_create(
+        acquirer, 2, apv, CREATE_ACQUIRES ? 2u : 1u, g_given ? dep : NULL,
+        &(arts_edt_hint_t){.rank = HOME, .worker = ARTS_HINT_ANY_WORKER});
     if (!g_given) {
       arts_add_dependence(g, a[k], 0, mode);
     }

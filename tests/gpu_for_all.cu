@@ -158,7 +158,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     addr[i] = dev_ptr_raw[i];
   }
 
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
   arts_guid_t done_guid =
       arts_edt_create(done, 0, NULL, arts_get_gpus_per_rank(), NULL, &hint_0);
 

@@ -98,7 +98,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     printf("FAIL signal_timer_nested: needs two ranks and a round\n");
     arts_abort(1);
   }
-  const arts_edt_hint_t here = {.rank = 0};
+  const arts_edt_hint_t here = {.rank = 0, .worker = ARTS_HINT_ANY_WORKER};
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH((int64_t)(2u * rounds));
   uint64_t latch = (uint64_t)arts_event_create(&lh);
   arts_guid_t end = arts_edt_create(finale, 0, NULL, 1, NULL, &here);
@@ -118,8 +118,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t wp[3] = {(uint64_t)e, (uint64_t)x, (i % 64u) * 4000u};
     arts_guid_t w = arts_edt_create(writer, 3, wp, 2, NULL, &here);
     uint64_t rp[1] = {(uint64_t)w};
-    arts_guid_t r =
-        arts_edt_create(reader, 1, rp, 1, NULL, &(arts_edt_hint_t){.rank = 1});
+    arts_guid_t r = arts_edt_create(
+        reader, 1, rp, 1, NULL,
+        &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(b, r, 0, DB_MODE_RO);
     arts_add_dependence(b, w, 0, DB_MODE_RW);
   }

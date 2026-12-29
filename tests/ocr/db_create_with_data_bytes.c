@@ -83,9 +83,10 @@ void check_bytes(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 static void consume(arts_guid_t g, uint64_t size, unsigned int id,
                     arts_db_access_mode_t mode, arts_guid_t group) {
   uint64_t pv[3] = {(uint64_t)g, size, id};
-  arts_guid_t e =
-      arts_edt_create(check_bytes, 3, pv, 1, NULL,
-                      &(arts_edt_hint_t){.rank = 0, .group = group});
+  arts_guid_t e = arts_edt_create(
+      check_bytes, 3, pv, 1, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, e, 0, mode);
 }
 
@@ -139,8 +140,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(rw);
   consume(rw, RW_BYTES, NUM_RO, DB_MODE_RW, group);
 
-  arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t f = arts_edt_create(
+      finale, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

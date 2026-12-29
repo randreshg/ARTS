@@ -125,8 +125,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     for (int i = 0; i < N_EDTS; i++) {
       int db_idx = i % M_DBS;
       arts_db_access_mode_t mode = ((i / M_DBS) & 1) ? DB_MODE_RW : DB_MODE_RO;
-      arts_guid_t w = arts_edt_create(worker_edt, 0, NULL, 1, NULL,
-                                      &(arts_edt_hint_t){.group = group});
+      arts_guid_t w = arts_edt_create(
+          worker_edt, 0, NULL, 1, NULL,
+          &(arts_edt_hint_t){.group = group, .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(dbs[db_idx], w, 0, mode);
     }
   }

@@ -112,9 +112,9 @@ void fork_nqueens(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   unsigned int num_nodes = arts_get_total_ranks();
   unsigned int current_node = arts_get_current_rank();
-  arts_guid_t join_guid =
-      arts_edt_create(join_nqueens, 2, paramv, count, NULL,
-                      &(arts_edt_hint_t){.rank = current_node});
+  arts_guid_t join_guid = arts_edt_create(
+      join_nqueens, 2, paramv, count, NULL,
+      &(arts_edt_hint_t){.rank = current_node, .worker = ARTS_HINT_ANY_WORKER});
   for (int i = 0; i < count; i++) {
     nqueen_data_t *next_data;
     arts_guid_t db_guid =
@@ -129,9 +129,9 @@ void fork_nqueens(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t new_paramv[2] = {(uint64_t)join_guid, i};
     unsigned int route =
         next_data->row <= 2 ? (current_node + i) % num_nodes : current_node;
-    arts_guid_t fork_guid =
-        arts_edt_create(fork_nqueens, 2, new_paramv, 1, NULL,
-                        &(arts_edt_hint_t){.rank = route});
+    arts_guid_t fork_guid = arts_edt_create(
+        fork_nqueens, 2, new_paramv, 1, NULL,
+        &(arts_edt_hint_t){.rank = route, .worker = ARTS_HINT_ANY_WORKER});
 
     arts_db_release(db_guid);
     arts_add_dependence(db_guid, fork_guid, 0, DB_MODE_RO);
@@ -203,11 +203,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t time_bits;
   memcpy(&time_bits, &start_time, sizeof(double));
   uint64_t final_paramv[2] = {time_bits, (uint64_t)n};
-  arts_guid_t final_guid = arts_edt_create(final_nqueens, 2, final_paramv, 1,
-                                           NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t final_guid = arts_edt_create(
+      final_nqueens, 2, final_paramv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   uint64_t fork_paramv[2] = {final_guid, 0};
-  arts_guid_t fork_guid = arts_edt_create(fork_nqueens, 2, fork_paramv, 1, NULL,
-                                          &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t fork_guid = arts_edt_create(
+      fork_nqueens, 2, fork_paramv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   nqueen_data_t *fork_data;
   arts_guid_t db_guid =
       arts_db_create((void **)&fork_data, sizeof(nqueen_data_t), ARTS_DB,

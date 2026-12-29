@@ -142,7 +142,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t w =
         arts_edt_create(writer_edt, /*paramc=*/0, NULL, /*depc=*/M_DBS, NULL,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
-                                           .completion_event = latch});
+                                           .completion_event = latch,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     for (int j = 0; j < M_DBS; j++) {
       arts_add_dependence(dbs[j], w, /*slot=*/(uint32_t)j, DB_MODE_RW);
     }

@@ -212,16 +212,18 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t next = (i + 1 < CHAIN_LEN) ? link[i + 1] : NULL_GUID;
     uint64_t pv[3] = {(uint64_t)i, (uint64_t)next, (uint64_t)latch};
     /* depc = 3: the two data slots and the predecessor's wake. */
-    arts_edt_create(chain_edt, 3, pv, 3, NULL,
-                    &(arts_edt_hint_t){.guid = link[i]});
+    arts_edt_create(
+        chain_edt, 3, pv, 3, NULL,
+        &(arts_edt_hint_t){.guid = link[i], .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(chain_db, link[i], 0, DB_MODE_RW);
     arts_add_dependence(state_db, link[i], 1, DB_MODE_RW);
   }
   arts_edt_satisfy_slot(link[0], CHAIN_WAKE_SLOT, (arts_guid_t)0,
                         DB_MODE_SCALAR);
 
-  arts_guid_t v = arts_edt_create(verify_edt, 0, NULL, 2, NULL,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t v = arts_edt_create(
+      verify_edt, 0, NULL, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(latch, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(state_db, v, 1, DB_MODE_RO);
 }

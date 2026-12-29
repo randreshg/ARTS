@@ -74,7 +74,8 @@ the EDT, so the block reads the same on every rank.
    uint64_t *words = malloc(n * sizeof(uint64_t));
    arts_argv_to_params(argc, argv, words);
    arts_edt_create(worker, n, words, 0, NULL,
-                   &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1});
+                   &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1,
+                                      .worker = ARTS_HINT_ANY_WORKER});
    free(words);
 
    /* in worker */
@@ -97,10 +98,13 @@ travels as parameters or data blocks.
    arts_guid_t done = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
    for (unsigned int r = 0; r < arts_get_total_ranks(); r++) {
        arts_edt_create(init_rank, n, words, 0, NULL,
-                       &(arts_edt_hint_t){.rank = r, .group = done});
+                       &(arts_edt_hint_t){.rank = r,
+                                          .worker = ARTS_HINT_ANY_WORKER,
+                                          .group = done});
    }
-   arts_guid_t cont = arts_edt_create(after_init, 0, NULL, 1, NULL,
-                                      &(arts_edt_hint_t){.rank = 0});
+   arts_guid_t cont = arts_edt_create(
+       after_init, 0, NULL, 1, NULL,
+       &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
    arts_add_dependence(done, cont, 0, DB_MODE_SCALAR);
    /* the opener's own count of the latch, released last */
    arts_event_satisfy_slot(done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

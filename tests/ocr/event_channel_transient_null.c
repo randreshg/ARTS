@@ -113,7 +113,8 @@ static void depper_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t edt = arts_edt_create(
         counter_edt, 4, cpv, 2, NULL,
         &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
-                           .completion_event = (arts_guid_t)paramv[3]});
+                           .completion_event = (arts_guid_t)paramv[3],
+                           .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(event, edt, 0, DB_MODE_RW);
     arts_add_dependence((arts_guid_t)paramv[2], edt, 1, DB_MODE_RW);
   }

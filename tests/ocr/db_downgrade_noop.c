@@ -206,9 +206,10 @@ static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                             (arts_guid_t)paramv[2], depv[1].guid};
   for (unsigned int b = 0; b < NB; b++) {
     uint64_t base = g_base[b];
-    arts_guid_t w =
-        arts_edt_create(writer_edt, 1, &base, 1, NULL,
-                        &(arts_edt_hint_t){.rank = 0u, .group = group});
+    arts_guid_t w = arts_edt_create(
+        writer_edt, 1, &base, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(blocks[b], w, 0, DB_MODE_RW);
   }
   uint64_t fparam[NB + 2];
@@ -217,8 +218,9 @@ static void stage2_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   fparam[NB] = (uint64_t)depv[2].guid;
   fparam[NB + 1] = paramv[3];
-  arts_guid_t fin = arts_edt_create(finale_edt, NB + 2, fparam, 1, NULL,
-                                    &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t fin = arts_edt_create(
+      finale_edt, NB + 2, fparam, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -253,14 +255,17 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t d_done = (arts_guid_t)paramv[0];
   uint64_t sparam[4] = {(uint64_t)ro, (uint64_t)rw, (uint64_t)cmp,
                         (uint64_t)never};
-  arts_guid_t stage2 = arts_edt_create(stage2_edt, 4, sparam, 3, NULL,
-                                       &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t stage2 = arts_edt_create(
+      stage2_edt, 4, sparam, 3, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(d_done, stage2, 0, DB_MODE_SCALAR);
 
   uint64_t dparam[3] = {(uint64_t)stage2, (uint64_t)never, (uint64_t)event};
-  arts_guid_t d = arts_edt_create(
-      downgrader_edt, 3, dparam, 4, NULL,
-      &(arts_edt_hint_t){.rank = dr, .completion_event = d_done});
+  arts_guid_t d =
+      arts_edt_create(downgrader_edt, 3, dparam, 4, NULL,
+                      &(arts_edt_hint_t){.rank = dr,
+                                         .completion_event = d_done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_edt_satisfy_slot(d, S_NULL, NULL_GUID, DB_MODE_RW);
   arts_add_dependence(ro, d, B_RO, DB_MODE_RO);
   arts_add_dependence(rw, d, B_RW, DB_MODE_RW);
@@ -276,9 +281,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(2);
   arts_guid_t d_done = arts_event_create(&ch);
   uint64_t sp = (uint64_t)d_done;
-  (void)arts_edt_create(
-      setup_edt, 1, &sp, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .completion_event = d_done});
+  (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u,
+                                           .completion_event = d_done,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) {

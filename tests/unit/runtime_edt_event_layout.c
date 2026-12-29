@@ -85,13 +85,18 @@ static_assert(alignof(struct arts_edt_s) == ARTS_CACHE_LINE_SIZE,
 static_assert(sizeof(struct arts_edt_s) == 2 * ARTS_CACHE_LINE_SIZE,
               "an EDT's fixed prefix is two cache lines");
 static_assert(offsetof(struct arts_edt_s, move) ==
-                  offsetof(struct arts_edt_s, worker) + sizeof(uint32_t),
+                  offsetof(struct arts_edt_s, worker) + sizeof(uint16_t),
               "move follows worker");
+/* The last four bytes of the prefix. */
+static_assert(offsetof(struct arts_edt_s, id) ==
+                  2 * ARTS_CACHE_LINE_SIZE - sizeof(uint32_t),
+              "id ends the prefix");
 #if ARTS_IDLE_CAUSED
-/* The byte only some counter sets have is last, so it moves no other member. */
+/* The byte only some counter sets have lies in padding, so it moves no other
+ * member. */
 static_assert(offsetof(struct arts_edt_s, idle_cause) ==
                   offsetof(struct arts_edt_s, move) + 1,
-              "idle_cause follows every member");
+              "idle_cause follows move");
 #endif
 
 /* The words of the shared state that many threads write as they run lie on

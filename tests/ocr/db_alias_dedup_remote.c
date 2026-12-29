@@ -496,20 +496,24 @@ static void mid_release(arts_guid_t db, unsigned int writer_rank) {
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t e_rd = arts_event_create(&gh);
-  arts_guid_t r = arts_edt_create(home_checker_edt, 2, want_v, 2, NULL,
-                                  &(arts_edt_hint_t){.rank = 0, .group = e_rd});
+  arts_guid_t r = arts_edt_create(
+      home_checker_edt, 2, want_v, 2, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .group = e_rd, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, r, 0, DB_MODE_RO);
   arts_add_dependence(gate, r, 1, DB_MODE_SCALAR);
 
   uint64_t gate_v[1] = {(uint64_t)gate};
   arts_guid_t e_mr = arts_event_create(&gh);
-  arts_guid_t mr =
-      arts_edt_create(mid_release_edt, 1, gate_v, 2, NULL,
-                      &(arts_edt_hint_t){.rank = writer_rank, .group = e_mr});
+  arts_guid_t mr = arts_edt_create(
+      mid_release_edt, 1, gate_v, 2, NULL,
+      &(arts_edt_hint_t){
+          .rank = writer_rank, .group = e_mr, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, mr, 0, DB_MODE_RO);
   arts_add_dependence(db, mr, 1, DB_MODE_RW);
-  arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 2, NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t f = arts_edt_create(
+      finale, 0, NULL, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(e_mr, f, 0, DB_MODE_SCALAR);
   arts_add_dependence(e_rd, f, 1, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_rd, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -534,16 +538,19 @@ static void mix(uint32_t n, unsigned int writer_rank, arts_guid_t group) {
   arts_event_hint_t dh = ARTS_EVENT_HINT_LATCH(1);
   dh.auto_destroy = true;
   arts_guid_t done = arts_event_create(&dh);
-  arts_guid_t r =
-      arts_edt_create(mix_check_edt, n + 2u, v, n + 2u, NULL,
-                      &(arts_edt_hint_t){.rank = 0, .group = group});
+  arts_guid_t r = arts_edt_create(
+      mix_check_edt, n + 2u, v, n + 2u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   for (uint32_t b = 0; b <= n; b++) {
     arts_add_dependence((arts_guid_t)v[1u + b], r, b, DB_MODE_RO);
   }
   arts_add_dependence(done, r, n + 1u, DB_MODE_SCALAR);
-  arts_guid_t w = arts_edt_create(
-      mix_edt, n + 2u, v, 4u * n + 1u, NULL,
-      &(arts_edt_hint_t){.rank = writer_rank, .completion_event = done});
+  arts_guid_t w =
+      arts_edt_create(mix_edt, n + 2u, v, 4u * n + 1u, NULL,
+                      &(arts_edt_hint_t){.rank = writer_rank,
+                                         .completion_event = done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   for (uint32_t s = 0; s <= 4u * n; s++) {
     const mix_slot_t m = mix_slot(n, s);
     arts_edt_satisfy_slot(
@@ -563,12 +570,15 @@ static void zero_size(unsigned int writer_rank, arts_guid_t group) {
   arts_event_hint_t dh = ARTS_EVENT_HINT_LATCH(1);
   dh.auto_destroy = true;
   arts_guid_t done = arts_event_create(&dh);
-  arts_guid_t second =
-      arts_edt_create(zero_size_edt, 1, &g, RELEASED + 1u, NULL,
-                      &(arts_edt_hint_t){.rank = 0, .group = group});
-  arts_guid_t first = arts_edt_create(
-      zero_size_edt, 1, &g, RELEASED, NULL,
-      &(arts_edt_hint_t){.rank = writer_rank, .completion_event = done});
+  arts_guid_t second = arts_edt_create(
+      zero_size_edt, 1, &g, RELEASED + 1u, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t first =
+      arts_edt_create(zero_size_edt, 1, &g, RELEASED, NULL,
+                      &(arts_edt_hint_t){.rank = writer_rank,
+                                         .completion_event = done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   /* `done` is reclaimed at its fire: its dependent is registered before
    * `first` can run. */
   arts_add_dependence(done, second, RELEASED, DB_MODE_SCALAR);
@@ -598,23 +608,27 @@ static void step(const uint64_t *paramv) {
     mix(mix_blocks[s - 2u * PHASES], writer_rank, group);
   } else if (s % 2u == 0u) {
     /* Runs one aliasing EDT on `writer_rank`. */
-    arts_guid_t w = arts_edt_create(
-        phases[p].body, 0, NULL, phases[p].slots, NULL,
-        &(arts_edt_hint_t){.rank = writer_rank, .group = group});
+    arts_guid_t w =
+        arts_edt_create(phases[p].body, 0, NULL, phases[p].slots, NULL,
+                        &(arts_edt_hint_t){.rank = writer_rank,
+                                           .group = group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     for (unsigned int i = 0; i < phases[p].slots; i++) {
       arts_add_dependence(db, w, i, phases[p].modes[i]);
     }
   } else {
     /* Then a home-side check of its value. */
     uint64_t want_v[2] = {(uint64_t)phases[p].want, 0u};
-    arts_guid_t r =
-        arts_edt_create(home_checker_edt, 2, want_v, 1, NULL,
-                        &(arts_edt_hint_t){.rank = 0, .group = group});
+    arts_guid_t r = arts_edt_create(
+        home_checker_edt, 2, want_v, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
   }
   uint64_t next[P_COUNT] = {s + 1u, paramv[P_DB], paramv[P_WRITER]};
-  arts_guid_t n = arts_edt_create(step_edt, P_COUNT, next, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t n = arts_edt_create(
+      step_edt, P_COUNT, next, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, n, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

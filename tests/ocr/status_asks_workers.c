@@ -70,12 +70,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t h = ARTS_EVENT_HINT_LATCH((int32_t)ranks);
   h.rank = 0u;
   const uint64_t latch = (uint64_t)arts_event_create(&h);
-  const arts_guid_t end = arts_edt_create(end_edt, 0, NULL, 1, NULL,
-                                          &(arts_edt_hint_t){.rank = 0u});
+  const arts_guid_t end = arts_edt_create(
+      end_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < ranks; r++) {
-    (void)arts_edt_create(ask, 1, &latch, 0, NULL,
-                          &(arts_edt_hint_t){.rank = r});
+    (void)arts_edt_create(
+        ask, 1, &latch, 0, NULL,
+        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 

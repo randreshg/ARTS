@@ -127,7 +127,7 @@ void verify_nodep(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     addr[i] = 0;
   }
 
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
   arts_guid_t verify_guid =
       arts_edt_create(verify_dep, 0, NULL, 1, NULL, &hint_0);
 
@@ -164,7 +164,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
 
   unsigned int node_id = arts_get_current_rank();
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
 
   /* Test 2 first: dep-less GPU EDT */
   arts_guid_t verify2_guid =

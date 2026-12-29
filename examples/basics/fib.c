@@ -67,16 +67,19 @@ void fib_fork(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else {
     arts_guid_t join_guid =
         arts_edt_create(fib_join, paramc - 1, paramv, 2, NULL,
-                        &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                           .worker = ARTS_HINT_ANY_WORKER});
 
     uint64_t args[3] = {(uint64_t)join_guid, 0, num - 1};
-    arts_edt_create(fib_fork, 3, args, 0, NULL,
-                    &(arts_edt_hint_t){.rank = next});
+    arts_edt_create(
+        fib_fork, 3, args, 0, NULL,
+        &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
 
     args[1] = 1;
     args[2] = num - 2;
-    arts_edt_create(fib_fork, 3, args, 0, NULL,
-                    &(arts_edt_hint_t){.rank = next});
+    arts_edt_create(
+        fib_fork, 3, args, 0, NULL,
+        &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 
@@ -105,12 +108,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t num = strtol(argv[1], NULL, 10);
-  arts_guid_t done_guid = arts_edt_create(fib_done, 1, &num, 1, NULL,
-                                          &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t done_guid = arts_edt_create(
+      fib_done, 1, &num, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   uint64_t args[3] = {(uint64_t)done_guid, 0, num};
   start = arts_get_time_stamp();
-  arts_guid_t guid = arts_edt_create(fib_fork, 3, args, 0, NULL,
-                                     &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t guid = arts_edt_create(
+      fib_fork, 3, args, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

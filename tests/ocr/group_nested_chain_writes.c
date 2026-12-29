@@ -159,7 +159,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t G = arts_event_create(&og);
   uint64_t sp = (uint64_t)G;
   (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0, .completion_event = G});
+                        &(arts_edt_hint_t){.rank = 0,
+                                           .completion_event = G,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) {

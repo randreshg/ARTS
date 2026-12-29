@@ -245,7 +245,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* The reader reads g_first_ptr directly (this process's own static), so it
    * stays pinned to this rank rather than left to no-hint placement. */
-  arts_edt_hint_t reader_hint = {.rank = 0};
+  arts_edt_hint_t reader_hint = {.rank = 0, .worker = ARTS_HINT_ANY_WORKER};
   arts_guid_t r = arts_edt_create(reader_edt, 0, NULL, 3, NULL, &reader_hint);
 
   /* Create the carrier chain backwards, one stage per rank beyond this one,
@@ -263,7 +263,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int rank = nranks - 1; rank >= 1; rank--) {
     bool is_tail = (rank == nranks - 1u);
     arts_guid_t out_ev = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-    arts_edt_hint_t hh = {.rank = rank, .completion_event = out_ev};
+    arts_edt_hint_t hh = {.rank = rank,
+                          .completion_event = out_ev,
+                          .worker = ARTS_HINT_ANY_WORKER};
     uint64_t hp[2] = {(uint64_t)next_stage, is_tail ? 1u : 0u};
     arts_guid_t hop = arts_edt_create(carrier_edt, 2, hp, 3, NULL, &hh);
     arts_add_dependence(g_db, hop, 0, DB_MODE_RO);
@@ -280,7 +282,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * pointer, exactly like a tail carrier would. */
   bool writer_next_is_reader = (nranks == 1u);
   arts_guid_t w_out = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-  arts_edt_hint_t wh = {.rank = 0, .completion_event = w_out};
+  arts_edt_hint_t wh = {
+      .rank = 0, .completion_event = w_out, .worker = ARTS_HINT_ANY_WORKER};
   uint64_t wp[2] = {(uint64_t)next_stage, writer_next_is_reader ? 1u : 0u};
   arts_guid_t w = arts_edt_create(writer_edt, 2, wp, 1, NULL, &wh);
   arts_add_dependence(g_db, w, 0, DB_MODE_RW);

@@ -84,8 +84,9 @@ static void seeder_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   *(uint64_t *)ptr = paramv[1];
   arts_db_release(g);
   uint64_t pv[P_COUNT] = {paramv[0], (uint64_t)g, paramv[1]};
-  (void)arts_edt_create(wave_edt, P_COUNT, pv, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0});
+  (void)arts_edt_create(
+      wave_edt, P_COUNT, pv, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /// RO reader: must observe the writer's value (the wave races only the stub
@@ -112,8 +113,9 @@ static void start_round(uint64_t rnd) {
       (nranks > 1) ? (1u + ((unsigned int)rnd % (nranks - 1u))) : 0u;
 
   uint64_t seed_pv[2] = {rnd, val};
-  (void)arts_edt_create(seeder_edt, 2, seed_pv, 0, NULL,
-                        &(arts_edt_hint_t){.rank = owner});
+  (void)arts_edt_create(
+      seeder_edt, 2, seed_pv, 0, NULL,
+      &(arts_edt_hint_t){.rank = owner, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /// Gated on the wave's group: every reader has acquired AND released.
@@ -154,14 +156,16 @@ static void wave_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int rank = 0; rank < nranks; rank++) {
     for (unsigned int k = 0; k < ACQUIRERS_PER_RANK; k++) {
       uint64_t rpv[1] = {val};
-      arts_guid_t r =
-          arts_edt_create(reader_edt, 1, rpv, 1, NULL,
-                          &(arts_edt_hint_t){.rank = rank, .group = e_acq});
+      arts_guid_t r = arts_edt_create(
+          reader_edt, 1, rpv, 1, NULL,
+          &(arts_edt_hint_t){
+              .rank = rank, .group = e_acq, .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(g, r, 0, DB_MODE_RO);
     }
   }
-  arts_guid_t e = arts_edt_create(round_end_edt, P_COUNT, paramv, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t e = arts_edt_create(
+      round_end_edt, P_COUNT, paramv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(e_acq, e, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(e_acq, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

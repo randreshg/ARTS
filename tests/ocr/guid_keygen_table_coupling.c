@@ -238,8 +238,9 @@ static void rank_driver_edt(uint32_t paramc, const uint64_t *paramv,
   arts_db_release(coll);
 
   /* Checker runs after all reservers (slot 1 = the inner group). */
-  arts_guid_t checker = arts_edt_create(checker_edt, 1, paramv, 2, NULL,
-                                        &(arts_edt_hint_t){.rank = me});
+  arts_guid_t checker = arts_edt_create(
+      checker_edt, 1, paramv, 2, NULL,
+      &(arts_edt_hint_t){.rank = me, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(coll, checker, 0, DB_MODE_RO);
 
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
@@ -250,9 +251,10 @@ static void rank_driver_edt(uint32_t paramc, const uint64_t *paramv,
   /* Fan out reservers inside the inner group, all on this rank. */
   for (unsigned int k = 0; k < RESERVERS_PER_RANK; k++) {
     uint64_t base = (uint64_t)(k * GUIDS_PER_RESERVER);
-    arts_guid_t r =
-        arts_edt_create(reserver_edt, 1, &base, 1, NULL,
-                        &(arts_edt_hint_t){.rank = me, .group = inner});
+    arts_guid_t r = arts_edt_create(
+        reserver_edt, 1, &base, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = me, .group = inner, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(coll, r, 0, DB_MODE_RW);
   }
   arts_event_satisfy_slot(inner, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -269,12 +271,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_printf("=== guid_keygen_table_coupling (%u ranks) ===\n", nrank);
 
   arts_guid_t final_checker = arts_edt_create(
-      final_checker_edt, 0, NULL, nrank, NULL, &(arts_edt_hint_t){.rank = 0});
+      final_checker_edt, 0, NULL, nrank, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
 
   uint64_t driver_param = (uint64_t)final_checker;
   for (unsigned int r = 0; r < nrank; r++) {
-    arts_edt_create(rank_driver_edt, 1, &driver_param, 0, NULL,
-                    &(arts_edt_hint_t){.rank = r});
+    arts_edt_create(
+        rank_driver_edt, 1, &driver_param, 0, NULL,
+        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 

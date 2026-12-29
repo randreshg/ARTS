@@ -330,7 +330,8 @@ static void excl_cowrite_edt(uint32_t paramc, const uint64_t *paramv,
   atomic_store_explicit(&g_peer_go, 0u, memory_order_relaxed);
   arts_guid_t w2 =
       arts_edt_create(excl_cowriter_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, w2, 0, DB_MODE_RW);
   if (!await_flag(&g_peer_holds, shape, "W2 never ran")) {
     atomic_store_explicit(&g_peer_go, 1u, memory_order_release);
@@ -388,7 +389,8 @@ static void excl_remote_edt(uint32_t paramc, const uint64_t *paramv,
   uint64_t base = 0xD0D0000u;
   arts_guid_t w =
       arts_edt_create(remote_writer_edt, 1, &base, 1, NULL,
-                      &(arts_edt_hint_t){.rank = (unsigned int)paramv[0]});
+                      &(arts_edt_hint_t){.rank = (unsigned int)paramv[0],
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, w, 0, DB_MODE_RW);
   long start = now_ms();
 #ifdef ARTS_RETENTION_PURGE
@@ -451,7 +453,8 @@ static void excl_demote_edt(uint32_t paramc, const uint64_t *paramv,
   arts_db_downgrade_release(g);
   arts_guid_t r =
       arts_edt_create(demote_reader_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = (unsigned int)paramv[0]});
+                      &(arts_edt_hint_t){.rank = (unsigned int)paramv[0],
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, r, 0, DB_MODE_RO);
   long start = now_ms();
   uint64_t w;
@@ -466,7 +469,8 @@ static void excl_demote_edt(uint32_t paramc, const uint64_t *paramv,
   atomic_store_explicit(&g_peer_go, 0u, memory_order_relaxed);
   arts_guid_t w2 =
       arts_edt_create(selfmig_writer_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, w2, 0, DB_MODE_RW);
   start = now_ms();
   while (w = cache_word_of(db),
@@ -617,11 +621,13 @@ static void refresh_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t w =
       arts_edt_create(refresh_writer_edt, 0, NULL, 1, NULL,
                       &(arts_edt_hint_t){.rank = arts_guid_get_rank(g),
-                                         .completion_event = written});
+                                         .completion_event = written,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, w, 0, DB_MODE_RW);
   arts_guid_t r =
       arts_edt_create(refresh_reader_edt, 0, NULL, 2, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, r, 0, DB_MODE_RO);
   arts_add_dependence(written, r, 1, DB_MODE_SCALAR);
   long start = now_ms();
@@ -717,7 +723,7 @@ static bool shape_applies(unsigned int s, unsigned int n) {
 /* Launches shape s inside `group`. */
 static void launch(unsigned int s, unsigned int n, arts_guid_t group) {
   unsigned int other = n > 1u ? 1u : 0u;
-  arts_edt_hint_t hint = {.group = group};
+  arts_edt_hint_t hint = {.group = group, .worker = ARTS_HINT_ANY_WORKER};
   (void)other;
   switch (s) {
   case S_CREF: {
@@ -835,8 +841,9 @@ static void stage_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   printf(NAME ": shape %s\n", shape_name[s]);
   launch(s, n, group);
   uint64_t next[2] = {s + 1u, paramv[1] + 1u};
-  arts_guid_t st = arts_edt_create(stage_edt, 2, next, 1, NULL,
-                                   &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t st = arts_edt_create(
+      stage_edt, 2, next, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, st, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -848,8 +855,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   uint64_t first[2] = {0u, 0u};
-  arts_guid_t st = arts_edt_create(stage_edt, 2, first, 1, NULL,
-                                   &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t st = arts_edt_create(
+      stage_edt, 2, first, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(NULL_GUID, st, 0, DB_MODE_SCALAR);
 }
 

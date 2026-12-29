@@ -122,23 +122,27 @@ static void write_phase_edt(uint32_t paramc, const uint64_t *paramv,
   unsigned int nranks = (unsigned int)paramv[1];
 
   arts_guid_t written = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-  arts_guid_t w = arts_edt_create(
-      writer_edt, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = 1u, .completion_event = written});
+  arts_guid_t w =
+      arts_edt_create(writer_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 1u,
+                                         .completion_event = written,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(g, w, 0, DB_MODE_RW);
 
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   for (unsigned int r = 0; r < nranks; r++) {
-    arts_guid_t v =
-        arts_edt_create(verify_edt, 0, NULL, 2, NULL,
-                        &(arts_edt_hint_t){.rank = r, .group = group});
+    arts_guid_t v = arts_edt_create(
+        verify_edt, 0, NULL, 2, NULL,
+        &(arts_edt_hint_t){
+            .rank = r, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(written, v, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, v, 1, DB_MODE_RO);
   }
-  arts_guid_t d = arts_edt_create(done_edt, 0, NULL, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t d = arts_edt_create(
+      done_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, d, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -177,24 +181,27 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   for (unsigned int r = 0; r < nranks; r++) {
-    arts_guid_t rd =
-        arts_edt_create(first_read_edt, 0, NULL, 2, NULL,
-                        &(arts_edt_hint_t){.rank = r, .group = group});
+    arts_guid_t rd = arts_edt_create(
+        first_read_edt, 0, NULL, 2, NULL,
+        &(arts_edt_hint_t){
+            .rank = r, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(start, rd, 0, DB_MODE_SCALAR);
     arts_add_dependence(g, rd, 1, DB_MODE_RO);
   }
 
   uint64_t cpv[2] = {(uint64_t)g, (uint64_t)nranks};
-  arts_guid_t c = arts_edt_create(write_phase_edt, 2, cpv, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t c = arts_edt_create(
+      write_phase_edt, 2, cpv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, c, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 
   /* Wired last, so the gate cannot fire before every reader is waiting on
    * it. */
-  (void)arts_edt_create(
-      gate_edt, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .completion_event = start});
+  (void)arts_edt_create(gate_edt, 0, NULL, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u,
+                                           .completion_event = start,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) {

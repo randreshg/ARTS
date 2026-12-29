@@ -54,10 +54,13 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = arts_event_create(&gh);
   for (int i = 0; i < N_EDTS; i++) {
     arts_edt_create(worker_edt, 0, NULL, 0, NULL,
-                    &(arts_edt_hint_t){.rank = 0, .group = group});
+                    &(arts_edt_hint_t){.rank = 0,
+                                       .group = group,
+                                       .worker = ARTS_HINT_ANY_WORKER});
   }
-  arts_guid_t done = arts_edt_create(done_edt, 0, NULL, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t done = arts_edt_create(
+      done_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, done, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

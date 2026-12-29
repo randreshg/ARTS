@@ -100,16 +100,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t value = group;
   arts_guid_t ev = arts_event_create(NULL);
   uint64_t pv[2] = {(uint64_t)value, (uint64_t)block};
-  arts_guid_t e = arts_edt_create(
-      body, 2, pv, 3, NULL,
-      &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u, .group = group});
+  arts_guid_t e =
+      arts_edt_create(body, 2, pv, 3, NULL,
+                      &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u,
+                                         .group = group,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(ev, e, 0, DB_MODE_SCALAR);
   arts_add_dependence(block, e, 1, DB_MODE_RO);
   arts_add_dependence(block, e, 2, DB_MODE_RO);
   arts_event_satisfy(ev, value);
   uint64_t fv[2] = {(uint64_t)ev, (uint64_t)block};
-  arts_guid_t f =
-      arts_edt_create(finale, 2, fv, 1, NULL, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t f = arts_edt_create(
+      finale, 2, fv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

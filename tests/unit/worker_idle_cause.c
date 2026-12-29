@@ -323,7 +323,6 @@ static void next_case(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     object = arts_edt_create(probe, 2, pv, 2, given, &h);
   } else if (c == SATISFY || c == SATISFY_FAR || c == NAMED_FAR) {
     if (c == NAMED_FAR) {
-      h.flags = ARTS_EDT_FLAG_WORKER;
       h.worker = NAMED_WORKER;
     }
     object = arts_edt_create(probe, 2, pv, 1, NULL, &h);

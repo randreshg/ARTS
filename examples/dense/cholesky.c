@@ -357,7 +357,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        (uint64_t)EV(k, k, k + 1)};
       arts_guid_t e =
           arts_edt_create(sequential_cholesky_edt, 3, p, 1, NULL,
-                          &(arts_edt_hint_t){.rank = tile_owner(k, k)});
+                          &(arts_edt_hint_t){.rank = tile_owner(k, k),
+                                             .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(EV(k, k, k), e, 0, DB_MODE_RW);
     }
 
@@ -367,7 +368,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        (uint64_t)EV(j, k, k + 1)};
       arts_guid_t e =
           arts_edt_create(trisolve_edt, 4, p, 2, NULL,
-                          &(arts_edt_hint_t){.rank = tile_owner(j, k)});
+                          &(arts_edt_hint_t){.rank = tile_owner(j, k),
+                                             .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(EV(j, k, k), e, 0, DB_MODE_RW);
       arts_add_dependence(EV(k, k, k + 1), e, 1, DB_MODE_RO);
     }
@@ -378,7 +380,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        (uint64_t)EV(j, j, k + 1)};
       arts_guid_t e =
           arts_edt_create(update_diagonal_edt, 4, p, 2, NULL,
-                          &(arts_edt_hint_t){.rank = tile_owner(j, j)});
+                          &(arts_edt_hint_t){.rank = tile_owner(j, j),
+                                             .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(EV(j, j, k), e, 0, DB_MODE_RW);
       arts_add_dependence(EV(j, k, k + 1), e, 1, DB_MODE_RO);
     }
@@ -390,7 +393,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                          (uint64_t)tileSize, (uint64_t)EV(j, i, k + 1)};
         arts_guid_t e =
             arts_edt_create(update_nondiagonal_edt, 5, p, 3, NULL,
-                            &(arts_edt_hint_t){.rank = tile_owner(j, i)});
+                            &(arts_edt_hint_t){.rank = tile_owner(j, i),
+                                               .worker = ARTS_HINT_ANY_WORKER});
         arts_add_dependence(EV(j, i, k), e, 0, DB_MODE_RW);
         arts_add_dependence(EV(j, k, k + 1), e, 1, DB_MODE_RO);
         arts_add_dependence(EV(i, k, k + 1), e, 2, DB_MODE_RO);
@@ -405,8 +409,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     p[1] = (uint64_t)tileSize;
     memcpy(&p[2], &expect_trace, sizeof(double));
     p[3] = (uint64_t)(uintptr_t)lkji;
-    arts_guid_t e = arts_edt_create(wrap_up_edt, 4, p, (uint32_t)lowerN, NULL,
-                                    &(arts_edt_hint_t){.rank = 0});
+    arts_guid_t e = arts_edt_create(
+        wrap_up_edt, 4, p, (uint32_t)lowerN, NULL,
+        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
     int idx = 0;
     for (int i = 0; i < numTiles; ++i) {
       for (int j = 0; j <= i; ++j) {

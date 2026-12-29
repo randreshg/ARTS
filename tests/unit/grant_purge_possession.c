@@ -287,17 +287,20 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint64_t i = 0; i < TURNS; i++) {
     arts_guid_t probe_event = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
     uint64_t probe_args[3] = {(uint64_t)db, token, i};
-    arts_guid_t probe =
-        arts_edt_create(probe_edt, 3, probe_args, 1, NULL,
-                        &(arts_edt_hint_t){.rank = 0u, .group = group});
+    arts_guid_t probe = arts_edt_create(
+        probe_edt, 3, probe_args, 1, NULL,
+        &(arts_edt_hint_t){
+            .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(probe_event, probe, 0, DB_MODE_SCALAR);
 
     arts_guid_t turned = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
     uint64_t turn_args[3] = {(uint64_t)probe_event, token, i};
     arts_guid_t t = arts_edt_create(
         turn_edt, 3, turn_args, (gate == NULL_GUID) ? 1u : 2u, NULL,
-        &(arts_edt_hint_t){
-            .rank = 1u, .group = group, .completion_event = turned});
+        &(arts_edt_hint_t){.rank = 1u,
+                           .group = group,
+                           .completion_event = turned,
+                           .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, t, 0, DB_MODE_RW);
     if (gate != NULL_GUID) {
       arts_add_dependence(gate, t, 1, DB_MODE_SCALAR);
@@ -305,42 +308,52 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
     uint64_t check_args[2] = {(uint64_t)db, i};
     arts_guid_t held = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-    arts_guid_t hc = arts_edt_create(
-        holder_edt, 2, check_args, 1, NULL,
-        &(arts_edt_hint_t){
-            .rank = 1u, .group = group, .completion_event = held});
+    arts_guid_t hc =
+        arts_edt_create(holder_edt, 2, check_args, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 1u,
+                                           .group = group,
+                                           .completion_event = held,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(turned, hc, 0, DB_MODE_SCALAR);
 
     arts_guid_t homed = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-    arts_guid_t mc = arts_edt_create(
-        home_edt, 2, check_args, 1, NULL,
-        &(arts_edt_hint_t){
-            .rank = 0u, .group = group, .completion_event = homed});
+    arts_guid_t mc =
+        arts_edt_create(home_edt, 2, check_args, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0u,
+                                           .group = group,
+                                           .completion_event = homed,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(held, mc, 0, DB_MODE_SCALAR);
     gate = homed;
   }
   arts_guid_t home_turned = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-  arts_guid_t ht = arts_edt_create(
-      home_turn_edt, 0, NULL, 2, NULL,
-      &(arts_edt_hint_t){
-          .rank = 0u, .group = group, .completion_event = home_turned});
+  arts_guid_t ht =
+      arts_edt_create(home_turn_edt, 0, NULL, 2, NULL,
+                      &(arts_edt_hint_t){.rank = 0u,
+                                         .group = group,
+                                         .completion_event = home_turned,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, ht, 0, DB_MODE_RW);
   arts_add_dependence(gate, ht, 1, DB_MODE_SCALAR);
   uint64_t home_args[2] = {(uint64_t)db, (uint64_t)TURNS};
   arts_guid_t homed = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
-  arts_guid_t hm = arts_edt_create(
-      home_edt, 2, home_args, 1, NULL,
-      &(arts_edt_hint_t){
-          .rank = 0u, .group = group, .completion_event = homed});
+  arts_guid_t hm =
+      arts_edt_create(home_edt, 2, home_args, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0u,
+                                         .group = group,
+                                         .completion_event = homed,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(home_turned, hm, 0, DB_MODE_SCALAR);
   gate = homed;
-  arts_guid_t v =
-      arts_edt_create(value_edt, 0, NULL, 2, NULL,
-                      &(arts_edt_hint_t){.rank = 0u, .group = group});
+  arts_guid_t v = arts_edt_create(
+      value_edt, 0, NULL, 2, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(gate, v, 0, DB_MODE_SCALAR);
   arts_add_dependence(db, v, 1, DB_MODE_RO);
-  arts_guid_t end = arts_edt_create(shutdown_edt, 0, NULL, 1, NULL,
-                                    &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t end = arts_edt_create(
+      shutdown_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, end, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

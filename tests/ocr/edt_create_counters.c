@@ -12,7 +12,7 @@
  *   main (depth 0, the runtime's creation, no slot)
  *     end  (1): the current rank, 1 slot, waits for the latch
  *     A    (1): a NULL hint
- *     B    (0): ARTS_HINT_ANY_RANK with ARTS_EDT_FLAG_SAME_DEPTH
+ *     B    (0): ARTS_HINT_ANY_RANK with same_depth
  *     C    (1): the current rank, 2 slots, satisfied with NULL_GUID and
  *               with the value 42
  *       D  (2): a NULL hint; a chain of 15 links on the current rank follows
@@ -55,7 +55,8 @@ static void chain(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (paramv[1] < CHAIN_LAST) {
     uint64_t p[2] = {paramv[0], paramv[1] + 1u};
     (void)arts_edt_create(chain, 2, p, 0, NULL,
-                          &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK});
+                          &(arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK,
+                                             .worker = ARTS_HINT_ANY_WORKER});
   } else {
     decr((arts_guid_t)paramv[0]);
   }
@@ -68,9 +69,9 @@ static void c_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   uint64_t p[2] = {paramv[0], 2u};
   (void)arts_edt_create(chain, 2, p, 0, NULL, NULL);
-  (void)arts_edt_create(
-      leaf, 1, paramv, 0, NULL,
-      &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u});
+  (void)arts_edt_create(leaf, 1, paramv, 0, NULL,
+                        &(arts_edt_hint_t){.rank = arts_get_total_ranks() - 1u,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void end_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -92,14 +93,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t lh = ARTS_EVENT_HINT_LATCH(4);
   uint64_t latch = (uint64_t)arts_event_create(&lh);
 
-  const arts_edt_hint_t here = {.rank = ARTS_HINT_CURRENT_RANK};
+  const arts_edt_hint_t here = {.rank = ARTS_HINT_CURRENT_RANK,
+                                .worker = ARTS_HINT_ANY_WORKER};
   arts_guid_t end = arts_edt_create(end_edt, 0, NULL, 1, NULL, &here);
   arts_add_dependence((arts_guid_t)latch, end, 0, DB_MODE_SCALAR);
 
   (void)arts_edt_create(leaf, 1, &latch, 0, NULL, NULL);
   (void)arts_edt_create(leaf, 1, &latch, 0, NULL,
                         &(arts_edt_hint_t){.rank = ARTS_HINT_ANY_RANK,
-                                           .flags = ARTS_EDT_FLAG_SAME_DEPTH});
+                                           .same_depth = true,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 
   arts_guid_t c = arts_edt_create(c_edt, 1, &latch, 2, NULL, &here);
   arts_edt_satisfy_slot(c, 0, NULL_GUID, DB_MODE_SCALAR);

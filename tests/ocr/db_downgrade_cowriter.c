@@ -146,9 +146,11 @@ static void d_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     atomic_store_explicit(&v[j], a_word(j), memory_order_relaxed);
   }
   unsigned int here = arts_get_current_rank();
-  arts_guid_t w1 = arts_edt_create(
-      w1_edt, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = here, .completion_event = done});
+  arts_guid_t w1 =
+      arts_edt_create(w1_edt, 0, NULL, 1, NULL,
+                      &(arts_edt_hint_t){.rank = here,
+                                         .completion_event = done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, w1, 0, DB_MODE_RW);
   if (!await_flag(&v[F_W1], "D")) {
     atomic_store_explicit(&g_d_flag, 1u, memory_order_release);
@@ -156,8 +158,9 @@ static void d_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_db_downgrade_release(db);
   atomic_store_explicit(&g_d_flag, 1u, memory_order_release);
-  arts_guid_t r = arts_edt_create(handoff_reader_edt, 0, NULL, 1, NULL,
-                                  &(arts_edt_hint_t){.rank = here});
+  arts_guid_t r = arts_edt_create(
+      handoff_reader_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = here, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, r, 0, DB_MODE_RO);
   check_range(v, 0, a_word, "A", "D after its downgrade");
   check_range(v, B1, b1_word, "B1", "D after its downgrade");
@@ -199,22 +202,28 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(db);
 
   uint64_t fparam = (uint64_t)db;
-  arts_guid_t fin = arts_edt_create(finale_edt, 1, &fparam, 1, NULL,
-                                    &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t fin = arts_edt_create(
+      finale_edt, 1, &fparam, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
 
   arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(2);
   arts_guid_t done = arts_event_create(&ch);
-  arts_guid_t last = arts_edt_create(
-      last_reader_edt, 0, NULL, 2, NULL,
-      &(arts_edt_hint_t){.rank = n > 1u ? 0u : dr, .group = group});
+  arts_guid_t last =
+      arts_edt_create(last_reader_edt, 0, NULL, 2, NULL,
+                      &(arts_edt_hint_t){.rank = n > 1u ? 0u : dr,
+                                         .group = group,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, last, 0, DB_MODE_RO);
   arts_add_dependence(done, last, 1, DB_MODE_SCALAR);
 
   uint64_t dparam = (uint64_t)done;
-  arts_guid_t d = arts_edt_create(
-      d_edt, 1, &dparam, 1, NULL,
-      &(arts_edt_hint_t){.rank = dr, .group = group, .completion_event = done});
+  arts_guid_t d =
+      arts_edt_create(d_edt, 1, &dparam, 1, NULL,
+                      &(arts_edt_hint_t){.rank = dr,
+                                         .group = group,
+                                         .completion_event = done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, d, 0, DB_MODE_RW);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

@@ -117,7 +117,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     addr[i] = 0xDEADBEEF;
   }
 
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
 
   /* Create done EDT */
   arts_guid_t done_guid =

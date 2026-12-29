@@ -135,7 +135,9 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = (arts_guid_t)paramv[0];
   unsigned int home = (unsigned int)paramv[1];
   (void)arts_edt_create(victim, 0, NULL, 1, NULL,
-                        &(arts_edt_hint_t){.rank = home, .group = group});
+                        &(arts_edt_hint_t){.rank = home,
+                                           .group = group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* Gated on the group.  paramv[0] = the event the destroyer satisfied. */
@@ -164,15 +166,20 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t running = arts_event_create(NULL);
   uint64_t dp[1] = {(uint64_t)running};
   (void)arts_edt_create(destroyer, 1, dp, 0, NULL,
-                        &(arts_edt_hint_t){.rank = home, .group = group});
+                        &(arts_edt_hint_t){.rank = home,
+                                           .group = group,
+                                           .worker = ARTS_HINT_ANY_WORKER});
   uint64_t cp[2] = {(uint64_t)group, home};
-  arts_guid_t c = arts_edt_create(
-      creator, 2, cp, 1, NULL,
-      &(arts_edt_hint_t){.rank = arts_get_current_rank(), .group = group});
+  arts_guid_t c =
+      arts_edt_create(creator, 2, cp, 1, NULL,
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .group = group,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(running, c, 0, DB_MODE_SCALAR);
   arts_guid_t f =
       arts_edt_create(finale, 1, dp, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank()});
+                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

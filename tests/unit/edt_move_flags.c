@@ -1,20 +1,26 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * The byte of an EDT that says whether it may change its rank, set at its
- * create.
+ * What an EDT's create writes into it from its hint: the byte that says
+ * whether it may change its rank, and the id.
  *
- * Usage: edt_move_flags <on|off> <ranks>
+ * Usage: edt_move_flags <on|off|refuse> <ranks>
  *        (the value of the key edt_steal; the run's ranks, 1 or 2)
  *
  * With the key set, on two ranks:
  *   - main_edt is pinned and marked as the main one;
- *   - an EDT created with no hint on its creator's rank carries nothing;
+ *   - an EDT that names no worker carries nothing on its creator's rank,
+ *     whether it names that rank or none;
  *   - one that names a worker, and one created under a reserved GUID, are
  *     pinned;
  *   - one created for another rank is marked as come from away, and is pinned
  *     as well when it names a worker.
  * With the key unset, or on one rank, every EDT carries nothing; one rank has
- * no creation for another rank.
+ * no creation for another rank.  With the key either way an EDT holds the id
+ * its hint gave, on its creator's rank and on another, and 0 without one.  A
+ * reserved GUID names the rank, so a worker goes with it whatever the hint's
+ * rank holds.
+ *
+ * With `refuse`, a creation that names a worker and no rank ends the run.
  *
  * The run must place no hintless EDT on another rank
  * (nohint_edt_spread_depth=0).
@@ -44,9 +50,20 @@ static void judge(const char *who, uint64_t want) {
 }
 
 static const char *const child_names[] = {
-    "a child with no hint", "a child that names a worker",
-    "a child under a reserved GUID", "a child of another rank",
-    "a child of another rank that names a worker"};
+    "a child with no hint",
+    "a child that names a worker",
+    "a child under a reserved GUID",
+    "a child of another rank",
+    "a child of another rank that names a worker",
+    "a child of the current rank",
+    "a child of its rank by number",
+    "a child of any rank",
+    "a child with a worker under a reserved GUID and no rank"};
+
+/* The id a child of this number is given; the child with no hint has none. */
+static uint32_t id_of(uint64_t which) {
+  return which == 0 ? 0u : UINT32_MAX - (uint32_t)which;
+}
 
 /* paramv: which child, its byte, the latch it counts down */
 static void child(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -55,6 +72,9 @@ static void child(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   judge(child_names[paramv[0]], paramv[1]);
+  if (arts_current_edt->id != id_of(paramv[0])) {
+    fail(child_names[paramv[0]], id_of(paramv[0]), arts_current_edt->id);
+  }
   arts_event_satisfy_slot((arts_guid_t)paramv[2], NULL_GUID,
                           ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -75,6 +95,12 @@ static void end(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 static void create_child(uint64_t which, uint64_t byte, arts_guid_t done,
                          const arts_edt_hint_t *hint) {
   const uint64_t p[3] = {which, byte, (uint64_t)done};
+  arts_edt_hint_t h;
+  if (hint != NULL) {
+    h = *hint;
+    h.id = id_of(which);
+    hint = &h;
+  }
   (void)arts_edt_create(child, 3, p, 0, NULL, hint);
 }
 
@@ -92,13 +118,23 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
+  if (strcmp(argv[1], "refuse") == 0) {
+    arts_edt_hint_t nowhere = ARTS_EDT_HINT_DEFAULTS;
+    nowhere.rank = ARTS_HINT_ANY_RANK;
+    nowhere.worker = 0u;
+    create_child(0, 0u, NULL_GUID, &nowhere);
+    arts_printf("FAIL: edt_move_flags: a worker with no rank was accepted\n");
+    arts_test_fail();
+    arts_shutdown();
+    return;
+  }
   const bool on = strcmp(argv[1], "on") == 0;
   const bool moves = on && ranks > 1;
   const unsigned int pinned = moves ? ARTS_EDT_MOVE_PINNED : 0u;
   const unsigned int away = moves ? ARTS_EDT_MOVE_FROM_AWAY : 0u;
   judge("main_edt", moves ? ARTS_EDT_MOVE_PINNED | ARTS_EDT_MOVE_MAIN : 0u);
 
-  const int32_t children = ranks > 1 ? 5 : 3;
+  const int32_t children = ranks > 1 ? 9 : 7;
   const arts_event_hint_t latch = ARTS_EVENT_HINT_LATCH(children);
   const arts_guid_t done = arts_event_create(&latch);
   const uint64_t said[2] = {on ? 1u : 0u, ranks};
@@ -109,13 +145,22 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   create_child(0, 0u, done, NULL);
 
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
-  h.flags = ARTS_EDT_FLAG_WORKER;
   h.worker = 0u;
   create_child(1, pinned, done, &h);
 
   h = ARTS_EDT_HINT_DEFAULTS;
   h.guid = arts_guid_reserve(ARTS_GUID_EDT, ARTS_HINT_CURRENT_RANK);
   create_child(2, pinned, done, &h);
+
+  h = ARTS_EDT_HINT_DEFAULTS;
+  create_child(5, 0u, done, &h);
+  h.rank = arts_get_current_rank();
+  create_child(6, 0u, done, &h);
+  h.rank = ARTS_HINT_ANY_RANK;
+  create_child(7, 0u, done, &h);
+  h.worker = 0u;
+  h.guid = arts_guid_reserve(ARTS_GUID_EDT, ARTS_HINT_CURRENT_RANK);
+  create_child(8, pinned, done, &h);
 
   if (ranks == 1) {
     return;
@@ -125,7 +170,6 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   h.rank = 1u - arts_get_current_rank();
   create_child(3, away, done, &h);
 
-  h.flags = ARTS_EDT_FLAG_WORKER;
   h.worker = 0u;
   create_child(4, pinned | away, done, &h);
 }

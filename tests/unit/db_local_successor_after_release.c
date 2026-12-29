@@ -184,8 +184,9 @@ static void observer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   bool late = now_ms() > (long)paramv[1];
   if (atomic_load_explicit(&g_step, memory_order_acquire) == 0u && !late) {
-    arts_edt_create(observer, 2, paramv, 0u, NULL,
-                    &(arts_edt_hint_t){.rank = 0});
+    arts_edt_create(
+        observer, 2, paramv, 0u, NULL,
+        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
     return;
   }
   if (late) {
@@ -208,7 +209,9 @@ static void reader(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   atomic_store_explicit(&g_reader_ok, ok, memory_order_release);
   atomic_store_explicit(&g_armed, 1, memory_order_release);
   uint64_t p[2] = {paramv[0], (uint64_t)(now_ms() + 4L * g_hold_ms)};
-  arts_edt_create(observer, 2, p, 0u, NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_create(
+      observer, 2, p, 0u, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* The first writer on rank 1: takes A's grant.  depv[0]: A, written. */
@@ -246,23 +249,30 @@ static void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t group = latch1();
   arts_guid_t w1_done = latch1();
   arts_guid_t rd_done = latch1();
-  arts_edt_hint_t on0 = {.rank = 0, .group = group};
-  arts_edt_hint_t on1 = {.rank = 1, .group = group};
-  arts_guid_t chk =
-      arts_edt_create(check, 0, NULL, 2u, NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_edt_hint_t on0 = {
+      .rank = 0, .group = group, .worker = ARTS_HINT_ANY_WORKER};
+  arts_edt_hint_t on1 = {
+      .rank = 1, .group = group, .worker = ARTS_HINT_ANY_WORKER};
+  arts_guid_t chk = arts_edt_create(
+      check, 0, NULL, 2u, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_guid_t g = arts_edt_create(g_body, 0, NULL, 1u, NULL, &on0);
   uint64_t fp[2] = {(uint64_t)g, (uint64_t)a};
   arts_guid_t f = arts_edt_create(f_body, 2, fp, 2u, NULL, &on1);
   uint64_t ep = (uint64_t)f;
   arts_guid_t e = arts_edt_create(e_body, 1, &ep, 2u, NULL, &on1);
-  arts_guid_t rd = arts_edt_create(
-      reader, 1, &ep, 2u, NULL,
-      &(arts_edt_hint_t){
-          .rank = 0, .group = group, .completion_event = rd_done});
-  arts_guid_t w1 = arts_edt_create(
-      writer1, 0, NULL, 1u, NULL,
-      &(arts_edt_hint_t){
-          .rank = 1, .group = group, .completion_event = w1_done});
+  arts_guid_t rd =
+      arts_edt_create(reader, 1, &ep, 2u, NULL,
+                      &(arts_edt_hint_t){.rank = 0,
+                                         .group = group,
+                                         .completion_event = rd_done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t w1 =
+      arts_edt_create(writer1, 0, NULL, 1u, NULL,
+                      &(arts_edt_hint_t){.rank = 1,
+                                         .group = group,
+                                         .completion_event = w1_done,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, chk, 0, DB_MODE_SCALAR);
   arts_add_dependence((arts_guid_t)paramv[0], chk, 1, DB_MODE_SCALAR);
   arts_add_dependence(a, w1, 0, DB_MODE_RW);
@@ -286,9 +296,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t sd = (uint64_t)latch1();
-  arts_edt_create(
-      setup, 1, &sd, 0u, NULL,
-      &(arts_edt_hint_t){.rank = 0, .completion_event = (arts_guid_t)sd});
+  arts_edt_create(setup, 1, &sd, 0u, NULL,
+                  &(arts_edt_hint_t){.rank = 0,
+                                     .completion_event = (arts_guid_t)sd,
+                                     .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) {

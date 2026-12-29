@@ -175,8 +175,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(finale, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0});
+  (void)arts_edt_create(
+      finale, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* State of a timer, by hand: what `seq`, `start` and `count` hold. */

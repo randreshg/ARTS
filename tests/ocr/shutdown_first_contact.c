@@ -54,12 +54,17 @@ void first(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(2);
   arts_guid_t latch = arts_event_create(&eh);
-  arts_guid_t fin =
-      arts_edt_create(finish, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 1});
+  arts_guid_t fin = arts_edt_create(
+      finish, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(latch, fin, 0, DB_MODE_SCALAR);
   uint64_t p[1] = {(uint64_t)latch};
-  arts_edt_create(answer, 1, p, 0, NULL, &(arts_edt_hint_t){.rank = 0});
-  arts_edt_create(answer, 1, p, 0, NULL, &(arts_edt_hint_t){.rank = 2});
+  arts_edt_create(
+      answer, 1, p, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(
+      answer, 1, p, 0, NULL,
+      &(arts_edt_hint_t){.rank = 2, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -74,7 +79,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
-  arts_edt_create(first, 0, NULL, 0, NULL, &(arts_edt_hint_t){.rank = 1});
+  arts_edt_create(
+      first, 0, NULL, 0, NULL,
+      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

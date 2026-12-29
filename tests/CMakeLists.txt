@@ -1316,7 +1316,8 @@ foreach(_r IN LISTS _runs)
         list(APPEND _env "worker_threads=1")
     endif()
     # The EDT's rank ends the run: the creating one, the last, for an EDT of
-    # its own, before the creation makes it; rank 0 when one arrives there.
+    # its own, before the creation makes it; rank 0 when one arrives there.  A
+    # number no EDT can hold ends it on the creating one.
     set(_status 0)
     set(_pass "PASS: edt_named_worker ${_mode}")
     set(_fail "FAIL:")
@@ -1328,7 +1329,13 @@ foreach(_r IN LISTS _runs)
             set(_last 0)
             set(_workers 20)
         endif()
-        if(_mode STREQUAL "range_here")
+        if(_mode STREQUAL "range_max")
+            # A number no EDT can hold is refused where it is named.
+            string(CONCAT _pass "\\[${_last}:[0-9]+\\] \\[ERROR\\] "
+                   "arts_edt_create: the hint names worker 65535, but no "
+                   "rank has a worker numbered 65535 or above")
+            list(APPEND _fail "\\[0:[0-9]+\\] \\[ERROR\\]")
+        elseif(_mode STREQUAL "range_here")
             string(CONCAT _pass "\\[${_last}:[0-9]+\\] \\[ERROR\\] "
                    "arts_edt_create: the hint names worker ${_workers}, "
                    "but rank ${_last} has ${_workers} worker")
@@ -1337,8 +1344,6 @@ foreach(_r IN LISTS _runs)
             if(_mode STREQUAL "range_uneven")
                 set(_named 8)
                 set(_workers 7)
-            elseif(_mode STREQUAL "range_max")
-                set(_named 4294967295)
             endif()
             string(CONCAT _pass "\\[0:[0-9]+\\] \\[ERROR\\] "
                    "EDT\\[Guid:[0-9]+\\], created by rank ${_last}, names "
@@ -1370,7 +1375,7 @@ unset(_runs)
 # create body of a message by the installed hook.
 if(ARTS_TEST_REFERENCE_TREE)
     add_arts_test(edt_named_worker_paths)
-    set(_runs first:1n_20w flags:1n_20w helper:1n_20w taken:1n_20w)
+    set(_runs first:1n_20w combined:1n_20w helper:1n_20w taken:1n_20w)
     if(ARTS_DEBUG_INJECTION)
         list(APPEND _runs dispatch:2n_9w_1p dispatch:2n_8w_2p)
     endif()
@@ -1409,8 +1414,9 @@ if(ARTS_TEST_REFERENCE_TREE)
 endif()
 
 # edt_move_flags: the byte an EDT's create sets (tests/unit/edt_move_flags.c),
-# with the key edt_steal set and unset on two ranks, and set on one.  The
-# hintless child must stay on its creator's rank.
+# with the key edt_steal set and unset on two ranks, and set on one, and the
+# refusal of a worker with no rank.  The hintless child must stay on its
+# creator's rank.
 if(ARTS_TEST_REFERENCE_TREE)
     add_arts_test(edt_move_flags)
     foreach(_m on off)
@@ -1440,6 +1446,15 @@ if(ARTS_TEST_REFERENCE_TREE)
         RESOURCE_LOCK "arts_runtime"
         ENVIRONMENT "ARTS_CONFIG=${_cfg};nohint_edt_spread_depth=0;edt_steal=1"
         PASS_REGULAR_EXPRESSION "PASS: edt_move_flags on 1"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    arts_add_test(edt_move_flags_refuse_1n_20w STATUS 1
+                  COMMAND edt_move_flags refuse 1)
+    arts_test_properties(edt_move_flags_refuse_1n_20w PROPERTIES
+        LABELS "single_node"
+        TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION "arts_edt_create: the hint names worker 0 but no rank"
         FAIL_REGULAR_EXPRESSION "FAIL:")
 endif()
 
@@ -2009,7 +2024,7 @@ endif()
 
 # The no-hint EDT placement by creation depth: judged creations of N EDTs at
 # every kind of level (a spread one, a CURRENT_RANK chain, an explicit rank, a
-# reserved GUID, a chain and a creation that set ARTS_EDT_FLAG_SAME_DEPTH)
+# reserved GUID, a chain and a creation that set same_depth)
 # under each bound, judged by the set of ranks they ran on.  No
 # cell compiles the create path or the descriptor differently.  A variant sets
 # the key through its environment and passes the same value as the program's

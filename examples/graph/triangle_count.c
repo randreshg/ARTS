@@ -132,8 +132,9 @@ void start_reduce(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramc;
   (void)paramv;
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
-    arts_edt_create(local_reduce, 0, NULL, 0, NULL,
-                    &(arts_edt_hint_t){.rank = i});
+    arts_edt_create(
+        local_reduce, 0, NULL, 0, NULL,
+        &(arts_edt_hint_t){.rank = i, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 
@@ -204,8 +205,9 @@ static inline uint64_t process_vertex(arts_csr_graph_t *graph, arts_vertex_t i,
       args[0] = i;
       args[1] = i;
       args[2] = neighbor_count;
-      arts_guid_t guid = arts_edt_create(visit_vertex, 3, args, 2, NULL,
-                                         &(arts_edt_hint_t){.rank = owner});
+      arts_guid_t guid = arts_edt_create(
+          visit_vertex, 3, args, 2, NULL,
+          &(arts_edt_hint_t){.rank = owner, .worker = ARTS_HINT_ANY_WORKER});
       arts_vertex_t *copy;
       arts_guid_t copy_guid =
           arts_db_create((void **)&copy, sizeof(arts_vertex_t) * neighbor_count,
@@ -322,8 +324,9 @@ void start_work(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (arts_vertex_t i = dist_start; i < dist_end; i += block_size) {
     args[0] = i;
     args[1] = (i + block_size < dist_end) ? i + block_size : dist_end;
-    arts_guid_t guid = arts_edt_create(visit_vertex, 2, args, 1, NULL,
-                                       &(arts_edt_hint_t){.rank = node_id});
+    arts_guid_t guid = arts_edt_create(
+        visit_vertex, 2, args, 1, NULL,
+        &(arts_edt_hint_t){.rank = node_id, .worker = ARTS_HINT_ANY_WORKER});
     arts_event_add_dependence_to_edt(partition, guid, 0, DB_MODE_RO);
   }
 }
@@ -339,10 +342,12 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   // Master creates reduce EDTs
   timer = arts_get_time_stamp();
   arts_edt_create(start_reduce, 0, NULL, 1, NULL,
-                  &(arts_edt_hint_t){.guid = start_reduce_guid});
+                  &(arts_edt_hint_t){.guid = start_reduce_guid,
+                                     .worker = ARTS_HINT_ANY_WORKER});
   arts_edt_create(final_reduce, 0, NULL,
                   arts_get_total_ranks() + distribution.num_blocks, NULL,
-                  &(arts_edt_hint_t){.guid = final_reduce_guid});
+                  &(arts_edt_hint_t){.guid = final_reduce_guid,
+                                     .worker = ARTS_HINT_ANY_WORKER});
   for (arts_partition_t p = 0; p < distribution.num_blocks; ++p) {
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, p), final_reduce_guid,
@@ -355,7 +360,9 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t work_done = arts_event_create(&group_hint);
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
     arts_edt_create(start_work, 0, NULL, 0, NULL,
-                    &(arts_edt_hint_t){.rank = i, .group = work_done});
+                    &(arts_edt_hint_t){.rank = i,
+                                       .group = work_done,
+                                       .worker = ARTS_HINT_ANY_WORKER});
   }
   arts_add_dependence(work_done, start_reduce_guid, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(work_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -404,11 +411,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t init_done = arts_event_create(&group_hint);
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
     arts_edt_create(init_node, init_paramc, init_paramv, 0, NULL,
-                    &(arts_edt_hint_t){.rank = i, .group = init_done});
+                    &(arts_edt_hint_t){.rank = i,
+                                       .group = init_done,
+                                       .worker = ARTS_HINT_ANY_WORKER});
   }
   free(init_paramv);
-  arts_guid_t cont = arts_edt_create(main_continue, paramc, paramv, 1, NULL,
-                                     &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t cont = arts_edt_create(
+      main_continue, paramc, paramv, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

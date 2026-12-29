@@ -7,7 +7,8 @@
  *
  * Usage: edt_named_worker <mode>
  *   ways    every rank creates EDTs that name each worker of each rank: by the
- *           hint's rank, under a reserved GUID and with no rank preference;
+ *           hint's rank, under a reserved GUID and by
+ *           ARTS_HINT_CURRENT_RANK;
  *           and each is made ready in every way there is: at its creation,
  *           with no slot or with every slot given, one of them a block to
  *           acquire; by a later satisfy, of a value or of a block to write; by
@@ -17,8 +18,8 @@
  *   held    on every rank an EDT stays in its body on one worker.  EDTs that
  *           name this worker, made there and by the next rank, do not run
  *           while it stays, though every other worker is idle; EDTs whose
- *           hints do not set the flag, whatever `worker` holds, are all run by
- *           the others.  Then the named ones run there, in the order made.
+ *           hints name no worker are all run by the others.  Then the named
+ *           ones run there, in the order made.
  *   order   one worker: the EDTs that name it come before those of its deque,
  *           oldest first, whenever made; the deque's come newest first.  A
  *           destroy of a named EDT that is ready is ignored.
@@ -34,9 +35,10 @@
  *           that creates, the last one, for an EDT of its own; else on rank 0,
  *           for an EDT the last rank creates there, by the hint's rank
  *           (`rank`), under a reserved GUID (`guid`), where the last rank has
- *           such a worker (`uneven`), by the greatest number (`max`), and
- *           where the creation meets a live EDT of its GUID (`parked`), which
- *           never ends: it is refused as it arrives.
+ *           such a worker (`uneven`), and where the creation meets a live EDT
+ *           of its GUID (`parked`), which never ends: it is refused as it
+ *           arrives.  The smallest number no rank can have (`max`) is refused
+ *           where it is named.
  */
 
 #include <stdbool.h>
@@ -87,10 +89,8 @@ static arts_guid_t latch(unsigned int count) {
 
 static arts_edt_hint_t named(unsigned int rank, unsigned int worker,
                              arts_guid_t completion) {
-  return (arts_edt_hint_t){.rank = rank,
-                           .completion_event = completion,
-                           .flags = ARTS_EDT_FLAG_WORKER,
-                           .worker = worker};
+  return (arts_edt_hint_t){
+      .rank = rank, .completion_event = completion, .worker = worker};
 }
 
 static arts_guid_t block_of(uint64_t word) {
@@ -144,17 +144,18 @@ static void occupant(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 /* One EDT a worker, on the rank the target names: the ranks by number, then the
- * ranks by a reserved GUID, then no preference. */
+ * ranks by a reserved GUID, then the calling rank by its sentinel. */
 static void name_every_worker(unsigned int target, enum way way,
                               arts_guid_t done) {
   const unsigned int ranks = arts_get_total_ranks();
   const unsigned int workers = arts_get_workers_per_rank();
-  const unsigned int rank = target < 2u * ranks ? target % ranks : NOWHERE;
+  const unsigned int rank =
+      target < 2u * ranks ? target % ranks : arts_get_current_rank();
   const arts_guid_t fire = way == FIRED ? latch(1) : NULL_GUID;
   for (unsigned int w = 0; w < workers; w++) {
     arts_edt_hint_t h =
-        named(rank == NOWHERE ? ARTS_HINT_ANY_RANK : rank, w, done);
-    if (rank != NOWHERE && target >= ranks) {
+        named(target < 2u * ranks ? rank : ARTS_HINT_CURRENT_RANK, w, done);
+    if (target < 2u * ranks && target >= ranks) {
       h.guid = arts_guid_reserve(ARTS_GUID_EDT, rank);
       h.rank = ARTS_HINT_CURRENT_RANK;
     }
@@ -186,8 +187,9 @@ static void name_behind_occupant(arts_guid_t done) {
   const unsigned int here = arts_get_current_rank();
   for (unsigned int w = 0; w < arts_get_workers_per_rank(); w++) {
     const arts_guid_t g = arts_guid_reserve(ARTS_GUID_EDT, here);
-    (void)arts_edt_create(occupant, 0, NULL, 1, NULL,
-                          &(arts_edt_hint_t){.guid = g});
+    (void)arts_edt_create(
+        occupant, 0, NULL, 1, NULL,
+        &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER});
     arts_edt_hint_t h = named(ARTS_HINT_CURRENT_RANK, w, done);
     h.guid = g;
     const uint64_t p[3] = {here, w, 0u};
@@ -288,7 +290,8 @@ static void sender(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)arts_edt_create(waits_for_holder, 3, p, 0, NULL, &h);
   }
   (void)arts_edt_create(all_sent, 0, NULL, 0, NULL,
-                        &(arts_edt_hint_t){.rank = (unsigned int)paramv[0]});
+                        &(arts_edt_hint_t){.rank = (unsigned int)paramv[0],
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* paramv: the end's latch */
@@ -309,18 +312,20 @@ static void holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   const uint64_t to_sender[3] = {here, me, paramv[0]};
   (void)arts_edt_create(sender, 3, to_sender, 0, NULL,
-                        &(arts_edt_hint_t){.rank = (here + 1u) % ranks});
-  /* The hints that name no worker.  The last two leave the rank to a
-   * zero-initialised hint and to no hint: on one rank they stay here. */
-  const arts_edt_hint_t zero = {0};
+                        &(arts_edt_hint_t){.rank = (here + 1u) % ranks,
+                                           .worker = ARTS_HINT_ANY_WORKER});
+  /* The hints that name no worker.  The last two leave the rank to the
+   * runtime as well: on one rank they stay here. */
   const arts_edt_hint_t defaults = ARTS_EDT_HINT_DEFAULTS;
-  const arts_edt_hint_t here_flag_clear = {.rank = ARTS_HINT_CURRENT_RANK,
-                                           .worker = me};
-  const arts_edt_hint_t beyond_flag_clear = {.rank = ARTS_HINT_CURRENT_RANK,
-                                             .flags = ARTS_EDT_FLAG_SAME_DEPTH,
-                                             .worker = UINT32_MAX};
-  const arts_edt_hint_t *const hints[] = {&defaults, &here_flag_clear,
-                                          &beyond_flag_clear, &zero, NULL};
+  const arts_edt_hint_t here_any = {.rank = ARTS_HINT_CURRENT_RANK,
+                                    .worker = ARTS_HINT_ANY_WORKER};
+  const arts_edt_hint_t here_same_depth = {.rank = ARTS_HINT_CURRENT_RANK,
+                                           .worker = ARTS_HINT_ANY_WORKER,
+                                           .same_depth = true};
+  const arts_edt_hint_t nowhere = {.rank = ARTS_HINT_ANY_RANK,
+                                   .worker = ARTS_HINT_ANY_WORKER};
+  const arts_edt_hint_t *const hints[] = {&defaults, &here_any,
+                                          &here_same_depth, &nowhere, NULL};
   const uint64_t mine = me;
   for (unsigned int i = 0; i < UNNAMED; i++) {
     (void)arts_edt_create(not_named, 1, &mine, 0, NULL,
@@ -485,8 +490,9 @@ static void tell_workers(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   const uint64_t p = arts_get_workers_per_rank();
-  (void)arts_edt_create(name_far_workers, 1, &p, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u});
+  (void)arts_edt_create(
+      name_far_workers, 1, &p, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
 }
 
 /* ---- stress -------------------------------------------------------------- */
@@ -665,7 +671,9 @@ static void out_of_range(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else if (strcmp(g_mode, "range_uneven") == 0) {
     h.worker--;
   } else if (strcmp(g_mode, "range_max") == 0) {
-    h.worker = UINT32_MAX;
+    /* The first number no rank can have: one more is 0 in the EDT's 16 bits,
+     * which names no worker. */
+    h.worker = 65535u;
   } else if (strcmp(g_mode, "range_parked") == 0) {
     h.guid = (arts_guid_t)paramv[0];
   } else if (strcmp(g_mode, "range_guid") == 0) {
@@ -673,8 +681,9 @@ static void out_of_range(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   (void)arts_edt_create(never_runs, 0, NULL, 0, NULL, &h);
   if (strcmp(g_mode, "range_parked") == 0) {
-    (void)arts_edt_create(not_refused, 0, NULL, 0, NULL,
-                          &(arts_edt_hint_t){.rank = 0u});
+    (void)arts_edt_create(
+        not_refused, 0, NULL, 0, NULL,
+        &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   }
   /* Another rank judges its own workers, and ends the run there. */
   if (strcmp(g_mode, "range_here") == 0) {
@@ -707,19 +716,22 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   } else if (strcmp(g_mode, "contended") == 0 && workers <= MAX_WORKERS) {
     on_every_rank(contend_on_rank, ranks * workers, pass_and_end);
   } else if (strcmp(g_mode, "uneven") == 0 && ranks == 2u) {
-    (void)arts_edt_create(tell_workers, 0, NULL, 0, NULL,
-                          &(arts_edt_hint_t){.rank = 1u});
+    (void)arts_edt_create(
+        tell_workers, 0, NULL, 0, NULL,
+        &(arts_edt_hint_t){.rank = 1u, .worker = ARTS_HINT_ANY_WORKER});
   } else if (strcmp(g_mode, "stress") == 0 && workers <= MAX_WORKERS) {
     on_every_rank(stress_rank, (unsigned int)stress_total(), stress_end);
   } else if (strncmp(g_mode, "range_", 6) == 0) {
     uint64_t live = (uint64_t)NULL_GUID;
     if (strcmp(g_mode, "range_parked") == 0) {
       const arts_guid_t g = arts_guid_reserve(ARTS_GUID_EDT, 0u);
-      live = (uint64_t)arts_edt_create(occupant, 0, NULL, 1, NULL,
-                                       &(arts_edt_hint_t){.guid = g});
+      live = (uint64_t)arts_edt_create(
+          occupant, 0, NULL, 1, NULL,
+          &(arts_edt_hint_t){.guid = g, .worker = ARTS_HINT_ANY_WORKER});
     }
-    (void)arts_edt_create(out_of_range, 1, &live, 0, NULL,
-                          &(arts_edt_hint_t){.rank = ranks - 1u});
+    (void)arts_edt_create(
+        out_of_range, 1, &live, 0, NULL,
+        &(arts_edt_hint_t){.rank = ranks - 1u, .worker = ARTS_HINT_ANY_WORKER});
   } else {
     fail("no such mode, or too many workers for it", workers, 0);
     arts_shutdown();

@@ -11,8 +11,8 @@
  *           before the creation has minted a GUID, joined the group or counted
  *           itself.  Read at the rank's end, which begins on the creating
  *           thread.
- *   flags   the two flags of a hint, each alone and both together: the worker
- *           and the depth are each as its own flag says.
+ *   combined  a hint's named worker and its same_depth, each alone, both and
+ *           neither: the worker and the depth are each as its own field says.
  *   helper  a delivery offered by a worker that is held is made by a third one:
  *           the EDT it readies is on the queue of the worker it named, held
  *           too, and runs there.
@@ -98,7 +98,6 @@ static arts_guid_t end_after(unsigned int count) {
 static arts_edt_hint_t named(unsigned int worker, arts_guid_t completion) {
   return (arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK,
                            .completion_event = completion,
-                           .flags = ARTS_EDT_FLAG_WORKER,
                            .worker = worker};
 }
 
@@ -126,7 +125,6 @@ struct made {
   uint64_t next_key;
   uint64_t group;
   uint64_t created;
-  uint64_t created_here;
   uint64_t same_depth;
 };
 static bool g_armed; /* the creating thread's own, as are the two below */
@@ -141,7 +139,6 @@ static struct made made_now(void) {
   m.group = atomic_load_explicit(&e->simple.state, memory_order_relaxed);
   arts_shared_release(&h);
   m.created = arts_test_counter_sum(NUM_EDT_CREATE);
-  m.created_here = arts_test_counter_sum(NUM_EDT_CREATE_LOCAL);
   m.same_depth = arts_test_counter_sum(NUM_EDT_CREATE_SAME_DEPTH);
   return m;
 }
@@ -156,9 +153,7 @@ int arts_app_exit_status(void) {
     if (m.group != g_before.group) {
       fail("the group was joined", g_before.group, m.group);
     }
-    if (m.created != g_before.created ||
-        m.created_here != g_before.created_here ||
-        m.same_depth != g_before.same_depth) {
+    if (m.created != g_before.created || m.same_depth != g_before.same_depth) {
       fail("the creation was counted", g_before.created, m.created);
     }
     if (atomic_load_explicit(&g_failures, memory_order_relaxed) == 0u) {
@@ -173,9 +168,8 @@ static void run_first(void) {
   g_group = arts_event_create(&eh);
   const uint64_t p = 0;
   arts_edt_hint_t h = named(arts_get_workers_per_rank(), NULL_GUID);
-  h.rank = ARTS_HINT_ANY_RANK;
   h.group = g_group;
-  h.flags |= ARTS_EDT_FLAG_SAME_DEPTH;
+  h.same_depth = true;
   g_before = made_now();
   g_armed = true;
   (void)arts_edt_create(placed, 1, &p, 0, NULL, &h);
@@ -184,12 +178,12 @@ static void run_first(void) {
   arts_shutdown();
 }
 
-/* ---- flags ----------------------------------------------------------------
+/* ---- combined -------------------------------------------------------------
  */
 
 /* paramv: its depth, its worker or UINT32_MAX */
-static void flagged(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-                    arts_edt_dep_t depv[]) {
+static void hinted(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                   arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
@@ -202,8 +196,8 @@ static void flagged(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-/* paramv: the end's latch.  Of depth 1, so that no flag gives 0 by default. */
-static void flag_creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+/* paramv: the end's latch.  Of depth 1, so that no depth is 0 by default. */
+static void hint_creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                          arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
@@ -211,12 +205,15 @@ static void flag_creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   const unsigned int workers = arts_get_workers_per_rank();
   for (unsigned int i = 0; i < 4u * workers; i++) {
     arts_edt_hint_t h = named(i / 4u, (arts_guid_t)paramv[0]);
-    h.flags = i % 4u;
-    const uint64_t p[2] = {
-        arts_current_edt->depth +
-            ((h.flags & ARTS_EDT_FLAG_SAME_DEPTH) != 0u ? 0u : 1u),
-        (h.flags & ARTS_EDT_FLAG_WORKER) != 0u ? h.worker : UINT32_MAX};
-    (void)arts_edt_create(flagged, 2, p, 0, NULL, &h);
+    /* The four combinations of a named worker and the creator's depth. */
+    h.same_depth = (i & 1u) != 0u;
+    if ((i & 2u) == 0u) {
+      h.worker = ARTS_HINT_ANY_WORKER;
+    }
+    const uint64_t p[2] = {arts_current_edt->depth + (h.same_depth ? 0u : 1u),
+                           h.worker != ARTS_HINT_ANY_WORKER ? h.worker
+                                                            : UINT32_MAX};
+    (void)arts_edt_create(hinted, 2, p, 0, NULL, &h);
   }
 }
 
@@ -325,7 +322,7 @@ static void taken(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     const uint64_t p = 0u;
     arts_edt_hint_t h = named(0u, done);
     const arts_guid_t e = arts_edt_create(delivered, 1, &p, 1, NULL, &h);
-    h.flags = ARTS_EDT_FLAG_NONE;
+    h.worker = ARTS_HINT_ANY_WORKER;
     (void)arts_edt_create(not_named, 0, NULL, 0, NULL, &h);
     offer(g_thread_of[0], e);
     struct arts_edt_s *got = arts_runtime_steal_from_worker();
@@ -397,9 +394,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_hint_t h = named(0u, NULL_GUID);
   if (strcmp(g_mode, "first") == 0) {
     run_first();
-  } else if (strcmp(g_mode, "flags") == 0) {
+  } else if (strcmp(g_mode, "combined") == 0) {
     p = (uint64_t)end_after(4u * workers);
-    (void)arts_edt_create(flag_creator, 1, &p, 0, NULL, &h);
+    (void)arts_edt_create(hint_creator, 1, &p, 0, NULL, &h);
   } else if (strcmp(g_mode, "helper") == 0) {
     p = (uint64_t)end_after(3u);
     (void)arts_edt_create(helper, 1, &p, 0, NULL, &h);
@@ -412,8 +409,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       h.worker = w;
       (void)arts_edt_create(name_worker_0, 1, &p, 0, NULL, &h);
     }
-    (void)arts_edt_create(name_worker_0, 1, &p, 0, NULL,
-                          &(arts_edt_hint_t){.rank = 1u});
+    (void)arts_edt_create(
+        name_worker_0, 1, &p, 0, NULL,
+        &(arts_edt_hint_t){.rank = 1u, .worker = ARTS_HINT_ANY_WORKER});
   } else {
     fail("no such mode", 0, 0);
     arts_shutdown();

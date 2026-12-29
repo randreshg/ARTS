@@ -36,8 +36,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
   eh.rank = ranks - 1u;
   arts_guid_t event = arts_event_create(&eh);
-  arts_guid_t edt = arts_edt_create(never_runs, 0, NULL, 4, NULL,
-                                    &(arts_edt_hint_t){.rank = ranks - 1u});
+  arts_guid_t edt = arts_edt_create(
+      never_runs, 0, NULL, 4, NULL,
+      &(arts_edt_hint_t){.rank = ranks - 1u, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_try_dependence_to_edt(event, edt, 3, DB_MODE_SCALAR);
   if (ranks == 1) {
     arts_shutdown();

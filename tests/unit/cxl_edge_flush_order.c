@@ -270,27 +270,33 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned i = 0; i < writers(); i++) {
     worked[i] = arts_event_create(NULL);
     uint64_t pv[3] = {db, slot, i};
-    arts_guid_t t = arts_edt_create(
-        worker_edt, 3, pv, 2, NULL,
-        &(arts_edt_hint_t){.rank = rank_b(), .completion_event = worked[i]});
+    arts_guid_t t =
+        arts_edt_create(worker_edt, 3, pv, 2, NULL,
+                        &(arts_edt_hint_t){.rank = rank_b(),
+                                           .completion_event = worked[i],
+                                           .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, t, 0, DB_MODE_RW);
     arts_add_dependence(made, t, 1, DB_MODE_SCALAR);
   }
 
   uint64_t pv[2] = {db, slot};
   arts_guid_t rewritten = arts_event_create(NULL);
-  arts_guid_t a2 = arts_edt_create(
-      rewrite_edt, 2, pv, 1u + writers(), NULL,
-      &(arts_edt_hint_t){.rank = rank_a(), .completion_event = rewritten});
+  arts_guid_t a2 =
+      arts_edt_create(rewrite_edt, 2, pv, 1u + writers(), NULL,
+                      &(arts_edt_hint_t){.rank = rank_a(),
+                                         .completion_event = rewritten,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, a2, 0, DB_MODE_RW);
   for (unsigned i = 0; i < writers(); i++) {
     arts_add_dependence(worked[i], a2, 1u + i, DB_MODE_SCALAR);
   }
 
   arts_guid_t read = arts_event_create(NULL);
-  arts_guid_t r = arts_edt_create(
-      reader_edt, 2, pv, 2, NULL,
-      &(arts_edt_hint_t){.rank = rank_b(), .completion_event = read});
+  arts_guid_t r =
+      arts_edt_create(reader_edt, 2, pv, 2, NULL,
+                      &(arts_edt_hint_t){.rank = rank_b(),
+                                         .completion_event = read,
+                                         .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(db, r, 0, DB_MODE_RO);
   arts_add_dependence(rewritten, r, 1, DB_MODE_SCALAR);
 
@@ -298,8 +304,9 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * nothing, and nothing flushes the block once no turn is open. */
   const unsigned where[2] = {rank_a(), rank_b()};
   for (unsigned i = 0; i < (rank_a() == rank_b() ? 1u : 2u); i++) {
-    arts_guid_t c = arts_edt_create(check_edt, 2, pv, 1, NULL,
-                                    &(arts_edt_hint_t){.rank = where[i]});
+    arts_guid_t c = arts_edt_create(
+        check_edt, 2, pv, 1, NULL,
+        &(arts_edt_hint_t){.rank = where[i], .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(read, c, 0, DB_MODE_SCALAR);
   }
 }
@@ -330,7 +337,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_create(creator_edt, 1, pv, 0, NULL,
                   &(arts_edt_hint_t){.rank = rank_a(),
                                      .group = group,
-                                     .completion_event = made});
+                                     .completion_event = made,
+                                     .worker = ARTS_HINT_ANY_WORKER});
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 

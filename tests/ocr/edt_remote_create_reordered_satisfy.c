@@ -120,11 +120,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * On W the install replays both queued satisfies, and the EDT fires once
    * under the sentinel. */
   arts_edt_create(member, 1, pv, 2, NULL,
-                  &(arts_edt_hint_t){.guid = mguid, .group = group});
+                  &(arts_edt_hint_t){.guid = mguid,
+                                     .group = group,
+                                     .worker = ARTS_HINT_ANY_WORKER});
 
   /* Collector gated on the group. */
-  arts_guid_t coll =
-      arts_edt_create(collector, 1, pv, 2, NULL, &(arts_edt_hint_t){.rank = 0});
+  arts_guid_t coll = arts_edt_create(
+      collector, 1, pv, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, coll, 0, DB_MODE_SCALAR);
   arts_add_dependence(cdb, coll, 1, DB_MODE_RO);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);

@@ -100,8 +100,9 @@ static void member(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     if (k % 2u == 0u) {
       (void)create_member(pv, NULL_GUID, signal);
     } else {
-      (void)arts_edt_create(early_helper, P_COUNT, pv, 0, NULL,
-                            &(arts_edt_hint_t){.rank = 0u});
+      (void)arts_edt_create(
+          early_helper, P_COUNT, pv, 0, NULL,
+          &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
     }
   }
 }
@@ -111,7 +112,8 @@ static arts_guid_t create_member(const uint64_t *pv, arts_guid_t group,
   return arts_edt_create(member, P_COUNT, pv, 2, NULL,
                          &(arts_edt_hint_t){.guid = (arts_guid_t)pv[P_RING],
                                             .group = group,
-                                            .completion_event = signal});
+                                            .completion_event = signal,
+                                            .worker = ARTS_HINT_ANY_WORKER});
 }
 
 static void early_helper(uint32_t paramc, const uint64_t *paramv,
@@ -124,8 +126,9 @@ static void early_helper(uint32_t paramc, const uint64_t *paramv,
 
 /* Gate the driver of generation `pv[P_GEN]` on `after` and the record. */
 static void start_driver(const uint64_t *pv, arts_guid_t after) {
-  arts_guid_t d = arts_edt_create(driver, P_COUNT, pv, 2, NULL,
-                                  &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t d = arts_edt_create(
+      driver, P_COUNT, pv, 2, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(after, d, 0, DB_MODE_SCALAR);
   arts_add_dependence((arts_guid_t)pv[P_RECORD], d, 1, DB_MODE_RO);
 }
@@ -163,8 +166,9 @@ static void driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       uint64_t pv[P_COUNT] = {LANE_EARLY, paramv[P_OTHER_RING],
                               paramv[P_OTHER_RECORD], 0u, NULL_GUID,
                               NULL_GUID, NULL_GUID};
-      arts_guid_t first = arts_edt_create(driver, P_COUNT, pv, 2, NULL,
-                                          &(arts_edt_hint_t){.rank = 0u});
+      arts_guid_t first = arts_edt_create(
+          driver, P_COUNT, pv, 2, NULL,
+          &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
       arts_edt_satisfy_slot(first, 0, NULL_GUID, DB_MODE_SCALAR);
       arts_add_dependence(pv[P_RECORD], first, 1, DB_MODE_RO);
     } else if (arts_test_status() == 0) {
@@ -247,13 +251,15 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                           (uint64_t)late_record, 0u,
                           NULL_GUID,           (uint64_t)early_ring,
                           (uint64_t)early_record};
-  arts_guid_t first =
-      arts_edt_create(driver, P_COUNT, pv, 2, NULL,
-                      &(arts_edt_hint_t){.rank = 0u, .group = group});
+  arts_guid_t first = arts_edt_create(
+      driver, P_COUNT, pv, 2, NULL,
+      &(arts_edt_hint_t){
+          .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
   arts_edt_satisfy_slot(first, 0, NULL_GUID, DB_MODE_SCALAR);
   arts_add_dependence(late_record, first, 1, DB_MODE_RO);
-  arts_guid_t f =
-      arts_edt_create(finale, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0u});
+  arts_guid_t f = arts_edt_create(
+      finale, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, f, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

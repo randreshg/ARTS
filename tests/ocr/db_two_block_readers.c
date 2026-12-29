@@ -254,9 +254,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   sh.auto_destroy = true;
   arts_guid_t started = arts_event_create(&sh);
   uint64_t sp[3] = {p[P_ROUNDS], p[P_K], (uint64_t)started};
-  (void)arts_edt_create(
-      setup_edt, 3, sp, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .completion_event = started});
+  (void)arts_edt_create(setup_edt, 3, sp, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u,
+                                           .completion_event = started,
+                                           .worker = ARTS_HINT_ANY_WORKER});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

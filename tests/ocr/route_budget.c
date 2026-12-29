@@ -202,7 +202,7 @@ static const arts_edt_hint_t g_here = {.rank = ARTS_HINT_CURRENT_RANK,
                                        .guid = NULL_GUID,
                                        .group = NULL_GUID,
                                        .completion_event = NULL_GUID,
-                                       .flags = ARTS_EDT_FLAG_NONE};
+                                       .worker = ARTS_HINT_ANY_WORKER};
 
 static void group_grandchild(uint32_t paramc, const uint64_t *paramv,
                              uint32_t depc, arts_edt_dep_t depv[]) {

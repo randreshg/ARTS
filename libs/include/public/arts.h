@@ -226,8 +226,9 @@ typedef enum {
  *  arts_edt_create's hint==NULL behavior, which this is equivalent to).
  *  Distinct from @c ARTS_HINT_CURRENT_RANK (explicit self) and from passing
  *  a NULL hint pointer: usable by callers that must still populate other
- *  hint fields (group, completion_event, flags) while leaving
- *  placement itself unpinned. */
+ *  hint fields (group, completion_event, id, same_depth) while leaving
+ *  placement itself unpinned.  It names no rank, and so goes with no named
+ *  worker. */
 #define ARTS_HINT_ANY_RANK ((unsigned int)-3)
 
 /** @defgroup hint_structs Creation hints (purpose-specific)
@@ -236,37 +237,74 @@ typedef enum {
  *  that do not apply to the others.
  *  @{ */
 
-/** Bit flags for arts_edt_hint_t.flags. */
-#define ARTS_EDT_FLAG_NONE 0x0000u
-/** The created EDT's depth is its creator's instead of one more.  The flag
- *  changes the depth alone: the EDT is placed as without it, by its rank or,
- *  with no placement preference, by its creator's depth. */
-#define ARTS_EDT_FLAG_SAME_DEPTH 0x0001u
-/** The created EDT's body runs on the worker its hint names
- *  (@c arts_edt_hint_t.worker) and on no other. */
-#define ARTS_EDT_FLAG_WORKER 0x0002u
+/** Sentinel for arts_edt_hint_t.worker: no worker is named. */
+#define ARTS_HINT_ANY_WORKER ((unsigned int)-1)
 
-/** Hint passed to @c arts_edt_create.  Optional fields:
- *    - @c rank   selects the home node (default current rank).
- *    - @c guid   when non-NULL_GUID pre-reserves the EDT GUID; the home
- *                rank is then taken from that GUID and @c rank is ignored,
- *                and a create of a live GUID parks until it ends.
- *    - @c group  when non-NULL_GUID joins this EDT to that group instead of
- *                the creator's.
- *    - @c completion_event  when non-NULL_GUID is satisfied at this EDT's
- *                completion.
- *    - @c flags  bitfield of ARTS_EDT_FLAG_* (default ARTS_EDT_FLAG_NONE).
- *    - @c worker with ARTS_EDT_FLAG_WORKER, the worker of the EDT's rank that
- *                runs its body.
- *  Of an EDT's scheduling a hint controls three things: its rank, its worker
- *  and its depth.
- *  The two event slots are independent: either, both or neither may be
- *  set. */
+/** Hint passed to @c arts_edt_create.  What it says of the EDT's place is read
+ *  from @c rank and @c worker; a reserved @c guid names a rank, its own,
+ *  whatever @c rank holds:
+ *    - no rank (ARTS_HINT_ANY_RANK) and no worker: the runtime places the EDT,
+ *      for any worker;
+ *    - a rank and no worker: the EDT is created and first queued on that rank,
+ *      for any worker;
+ *    - a worker and no rank: an error at the creation, which ends the run;
+ *    - a rank and a worker: that worker of that rank alone runs the body.
+ *  A NULL hint names neither and gives no id.
+ *  The two event slots, @c group and @c completion_event, are independent:
+ *  either, both or neither may be set. */
 typedef struct {
-  /** Target node rank.  ARTS_HINT_CURRENT_RANK = current node (default) |
-   *  ARTS_HINT_ANY_RANK = no preference (policy-selected, same as passing a
-   *  NULL hint) | specific rank. */
+  /** The rank the EDT is created on, where it is first queued: a rank of the
+   *  run, or ARTS_HINT_CURRENT_RANK (the calling rank, the value of
+   *  ARTS_EDT_HINT_DEFAULTS).  ARTS_HINT_ANY_RANK names none, and the runtime
+   *  chooses it.  @c worker is the one field that fixes where the body runs.
+   *  With a reserved @c guid the rank is the GUID's and this field is
+   *  ignored. */
   unsigned int rank;
+  /** The worker that runs the EDT's body, or ARTS_HINT_ANY_WORKER (the value
+   *  of ARTS_EDT_HINT_DEFAULTS) for no preference.  0 is a worker: a hint
+   *  whose initializer leaves this field out names worker 0, so a creation
+   *  that names a rank and no particular worker writes ARTS_HINT_ANY_WORKER
+   *  here or starts from ARTS_EDT_HINT_DEFAULTS.  A worker is one of a named
+   *  rank: with ARTS_HINT_ANY_RANK and no reserved @c guid, naming one ends
+   *  the run with an error.  A reserved @c guid names the rank, so it may go
+   *  with a worker whatever @c rank holds.  Workers are numbered from 0 as
+   *  @c arts_get_current_worker numbers them on their rank, and the number is
+   *  judged against that rank's own count of workers, which may differ from
+   *  the caller's.  One at or above it ends the run with an error: on the
+   *  calling rank, before the creation makes anything, when the EDT is homed
+   *  there; otherwise on the EDT's rank, when the creation arrives.  A number
+   *  of 65535 or above names a worker no rank has and is refused on the
+   *  calling rank.
+   *
+   *  The body runs on that worker and on no other: the EDT is never stolen,
+   *  and it waits for as long as its worker is inside another body.  It is
+   *  queued for its worker only once its data blocks are acquired, as for any
+   *  EDT by whichever thread makes it ready, so while it waits it HOLDS them:
+   *  EDTs of this or another rank that need those blocks wait with it,
+   *  whichever workers are idle.  Its group, its completion and its depth are
+   *  as with no worker named.  A worker takes first the EDTs that named it, in
+   *  the order they became runnable, but for those that a push still in
+   *  progress on another thread hides from that look; then it takes work as it
+   *  does without them, by default from its own deque, newest first, and then
+   *  what it can steal (the configuration key scheduler).  Those still queued
+   *  when the run ends are abandoned, as an EDT in a deque is.
+   *
+   *  Name a worker only for work whose worker is free when the work becomes
+   *  runnable and that returns to data that worker touched before, such as the
+   *  successive parts of one thread of an SPMD region.  For tasks name none:
+   *  the runtime balances them over the workers, which it cannot do for an EDT
+   *  that named one.  A GPU EDT is queued by its device, and names no
+   *  worker. */
+  unsigned int worker;
+  /** The EDT's kind, or 0 for none.  A program or its compiler that gives EDTs
+   *  one id promises that they are expected to take about the same time; the
+   *  runtime may use it to predict how long such an EDT runs.  It changes
+   *  nothing the program computes. */
+  uint32_t id;
+  /** The EDT's depth, its level in the creation tree, is its creator's instead
+   *  of one more.  It changes the depth alone: the EDT is placed as without
+   *  it, by its rank or, with no rank preference, by its creator's depth. */
+  bool same_depth;
   /** Pre-reserved GUID.  NULL_GUID = auto-allocate (default).  When set, it
    *  is an EDT GUID (@c ARTS_GUID_EDT); a GUID of another kind ends the run
    *  with an error.  The GUID's rank is the EDT's home and @c rank is
@@ -319,49 +357,20 @@ typedef struct {
    *  the EDT's group may still be open.  The event's latch count is the
    *  number of completions it waits for. */
   arts_guid_t completion_event;
-  /** Bitfield of ARTS_EDT_FLAG_*.  uint32_t for future flag growth.  Default
-   * ARTS_EDT_FLAG_NONE (0). */
-  uint32_t flags;
-  /** The worker that runs the EDT's body, read only when @c flags has
-   *  ARTS_EDT_FLAG_WORKER and ignored otherwise.  It is a worker of the EDT's
-   *  rank, numbered from 0 as @c arts_get_current_worker numbers them there.
-   *  The rank is chosen as without the flag, and the number is judged against
-   *  that rank's own count of workers, which may differ from the caller's.
-   *  One at or above it ends the run with an error: on the calling rank,
-   *  before the creation makes anything, when the EDT is homed there;
-   *  otherwise on the EDT's rank, when the creation arrives.
-   *
-   *  The body runs on that worker and on no other: the EDT is never stolen,
-   *  and it waits for as long as its worker is inside another body.  It is
-   *  queued for its worker only once its data blocks are acquired, as for any
-   *  EDT by whichever thread makes it ready, so while it waits it HOLDS them:
-   *  EDTs of this or another rank that need those blocks wait with it,
-   *  whichever workers are idle.  Its group, its completion and its depth are
-   *  as without the flag.  A worker takes first the EDTs that named it, in the
-   *  order they became runnable, but for those that a push still in progress
-   *  on another thread hides from that look; then it takes work as it does
-   *  without them, by default from its own deque, newest first, and then what
-   *  it can steal (the configuration key scheduler).  Those still queued when
-   *  the run ends are abandoned, as an EDT in a deque is.
-   *
-   *  Name a worker only for work whose worker is free when the work becomes
-   *  runnable and that returns to data that worker touched before, such as the
-   *  successive parts of one thread of an SPMD region.  For tasks leave the
-   *  flag clear: the runtime balances them over the workers, which it cannot
-   *  do for an EDT that named one.  A GPU EDT is queued by its device, and
-   *  names no worker. */
-  unsigned int worker;
 } arts_edt_hint_t;
 
 /* The hint macros below are C compound literals with designated initializers;
- * C++ code value-initializes the hint struct and assigns its fields. */
+ * C++ code value-initializes the hint struct and assigns its fields.  A field
+ * an initializer leaves out is zero, and a zero-initialised EDT hint names rank
+ * 0 and worker 0: give rank and worker, or start from the defaults. */
 #define ARTS_EDT_HINT_DEFAULTS                                                 \
   ((arts_edt_hint_t){.rank = ARTS_HINT_CURRENT_RANK,                           \
+                     .worker = ARTS_HINT_ANY_WORKER,                           \
+                     .id = 0u,                                                 \
+                     .same_depth = false,                                      \
                      .guid = NULL_GUID,                                        \
                      .group = NULL_GUID,                                       \
-                     .completion_event = NULL_GUID,                            \
-                     .flags = ARTS_EDT_FLAG_NONE,                              \
-                     .worker = 0u})
+                     .completion_event = NULL_GUID})
 
 /** Hint passed to @c arts_db_create.
  *
@@ -794,9 +803,9 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  * its workers, spread evenly; where all have as many workers it is rank 0 to
  * the last, again and again.  An EDT's depth is its level in the creation tree:
  * 0 for the main EDT and, for every other, its creator's plus one, or its
- * creator's own when the hint sets ARTS_EDT_FLAG_SAME_DEPTH; the hint's rank
- * never changes it.  The key's default is above every depth.
- * A NULL hint also inherits the caller's current group.
+ * creator's own when the hint sets same_depth; the hint's rank never changes
+ * it.  The key's default is above every depth.  A NULL hint also inherits the
+ * caller's current group.
  *
  * @par The slots given at creation
  * @p depv is NULL, and no slot is given, or an array of @p depc entries, one a
@@ -830,8 +839,8 @@ int64_t arts_guid_index_from(arts_guid_t range_guid, arts_guid_t guid);
  *                 entries, read during the call, before the EDT can run, so
  *                 the array may lie in a block the EDT writes.  @c ptr is
  *                 ignored.
- * @param hint     Placement and optional features (rank, guid, group,
- *                 completion_event, flags, worker).
+ * @param hint     Placement and optional features (rank, worker, id,
+ *                 same_depth, guid, group, completion_event).
  *                 NULL = no preference, as above.
  * @return GUID of the EDT (== hint->guid when pre-reserved), whether the
  *         create installed at once or parked behind the GUID's live EDT;

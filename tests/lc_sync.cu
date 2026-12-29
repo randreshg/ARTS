@@ -102,7 +102,7 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   unsigned int node_id = arts_get_current_rank();
-  arts_edt_hint_t hint_0 = {0, 0};
+  arts_edt_hint_t hint_0 = {0, ARTS_HINT_ANY_WORKER};
   arts_guid_t done_guid = arts_edt_create(
       done, 0, NULL, arts_get_gpus_per_rank() + 1, NULL, &hint_0);
   arts_lc_sync(done_guid, 0, db_guid);

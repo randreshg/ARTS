@@ -65,6 +65,7 @@ extern "C" {
 #include "arts/utils/mpsc.h"          /* arts_mpsc_t (event channel) */
 #include "arts/utils/shared.h"        /* arts_shared_ptr_t (EDT runnable ref) */
 #include "arts/utils/stdatomic_compat.h"
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -139,7 +140,7 @@ struct arts_edt_s {
                             to the EDT. */
   /** This EDT's level in the creation tree: 0 for an EDT created while none
    *  runs on the creating thread; otherwise its creator's when the creation
-   *  set ARTS_EDT_FLAG_SAME_DEPTH, and its creator's plus one, stopping at
+   *  set the hint's same_depth, and its creator's plus one, stopping at
    *  UINT32_MAX - 1, when it did not.  Written by the creating thread before
    *  the install publishes the EDT, or carried in the image a remote creation
    *  ships; read only by the thread that runs the EDT's body, at its own
@@ -203,8 +204,8 @@ struct arts_edt_s {
    * is freed, so the pointer is valid while any count is held, and copies
    * are only ever taken under another count. */
   arts_shared_ptr_t self_cb;
-  /* From here on the members fill the prefix's padding: 8 bytes, 4, 1, and
-   * the one that only some counter sets have. */
+  /* From here on the members fill the prefix's padding: 8 bytes, 2, 1, the
+   * one that only some counter sets have, and 4. */
   /* The EDT's place in its worker's queue (arts_worker_queue_t) while it is
    * runnable and named a worker; unused in any other EDT and at any other
    * time.  An EDT becomes runnable once, so it is linked at most once.  The
@@ -216,7 +217,7 @@ struct arts_edt_s {
    * thread before the install publishes the EDT, or carried in the image a
    * remote creation ships; constant from then on, and read by the thread that
    * makes the EDT runnable. */
-  uint32_t worker;
+  uint16_t worker;
   /* ARTS_EDT_MOVE_* bits, all clear where the run moves no EDT between ranks
    * (arts_node_info.edt_steal).  Set by the creation, FROM_AWAY by the home
    * when the image arrives; constant from the install on. */
@@ -227,7 +228,18 @@ struct arts_edt_s {
    * workers, and read by the one that takes it. */
   uint8_t idle_cause;
 #endif
+  /* The kind the creation's hint gave, 0 for none.  Written by the creating
+   * thread before the install publishes the EDT, or carried in the image a
+   * remote creation ships. */
+  uint32_t id;
 } ARTS_ALIGNED_MAX;
+
+/* A worker's number is below this, so `worker`, the number plus one, holds
+ * it. */
+#define ARTS_EDT_WORKER_LIMIT UINT16_MAX
+static_assert(ARTS_EDT_WORKER_LIMIT <=
+                  (1ull << (8 * sizeof(((struct arts_edt_s *)0)->worker))) - 1,
+              "an EDT's worker holds every worker number plus one");
 
 /* Total allocation size of an EDT = struct + trailing [paramv | depv].
  * Computed from paramc/depc; no separate object header stores it. */
