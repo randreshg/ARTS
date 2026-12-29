@@ -175,10 +175,10 @@ struct arts_runtime_shared_s {
   _Atomic(unsigned int) fanout_active ARTS_ALIGNED(64);
   /* Rotation over the ranks for an EDT created with no placement preference
    * (NULL hint or ARTS_HINT_ANY_RANK) while its creator's depth is below
-   * nohint_edt_spread_depth: modulo edt_round_len, the entry of edt_round that
-   * places the next one.  Moved by those creations alone.  Only its own
-   * value: it wraps at 2^32, which may fall inside a round.  Every such
-   * creation writes it, so it too has a line of its own. */
+   * nohint_edt_spread_depth, on a run of several ranks: modulo edt_round_len,
+   * the entry of edt_round that places the next one.  Moved by those creations
+   * alone.  Only its own value: it wraps at 2^32, which may fall inside a
+   * round.  Every such creation writes it, so it too has a line of its own. */
   _Atomic(unsigned int) edt_rr_route ARTS_ALIGNED(64);
   /* The next home, modulo the ranks, for arts_db_create with a NULL hint (no
    * node preference), where the build spreads those over the ranks. */

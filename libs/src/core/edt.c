@@ -288,8 +288,8 @@ static ARTS_ATTRIBUTE(__noinline__)
   }
 }
 
-/* Whether a creation with no placement preference takes the node's rotation:
- * while its creator's depth is below nohint_edt_spread_depth. */
+/* Whether a creation with no placement preference falls under the node's
+ * rotation: while its creator's depth is below nohint_edt_spread_depth. */
 static inline bool edt_spreads(const struct arts_edt_s *creator) {
   return (creator != NULL ? creator->depth : 0u) <
          arts_node_info.nohint_edt_spread_depth;
@@ -611,11 +611,10 @@ static ARTS_ALWAYS_INLINE arts_guid_t edt_create(
   if (guid != NULL_GUID) {
     rank = arts_guid_get_rank(guid);
   } else if (hint->rank == ARTS_HINT_ANY_RANK) {
-    /* No placement preference: the node's rotation while the creator's depth
-     * is below nohint_edt_spread_depth, the creating rank otherwise (the
-     * rotation is untouched then).  Either way a concrete rank results; the
-     * sentinel never reaches guid encoding. */
-    if (edt_spreads(arts_current_edt)) {
+    /* The node's rotation while the creator's depth is below
+     * nohint_edt_spread_depth and the node has another rank, the creating rank
+     * otherwise; the rotation is untouched then. */
+    if (arts_global_rank_count > 1u && edt_spreads(arts_current_edt)) {
       const unsigned int turn = atomic_fetch_add_explicit(
           &arts_node_info.edt_rr_route, 1U, memory_order_relaxed);
       rank = arts_node_info.edt_round[turn % arts_node_info.edt_round_len];

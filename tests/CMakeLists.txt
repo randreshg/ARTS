@@ -100,6 +100,7 @@ set(TEST_PROGRAMS
 set(ARTS_REFERENCE_TREE_PROGRAMS
     stress_edt
     edt_spread_depth
+    edt_rotation_one_rank
     rank_threads
     status_asks_workers
     edt_create_counters
@@ -2068,6 +2069,23 @@ foreach(_v 2n_9w_1p 4n_4w_1p)
         endif()
     endforeach()
 endforeach()
+endif()
+
+# edt_rotation_one_rank: on one rank, a creation that names no rank leaves the
+# node's rotation over the ranks untouched (tests/unit/edt_rotation_one_rank.c).
+# No cell compiles the placement differently.  The key stays unset, so every
+# creation is below the spread bound.
+if(ARTS_TEST_REFERENCE_TREE)
+arts_test_cfg(_cfg 1n_20w)
+arts_add_test(edt_rotation_one_rank COMMAND edt_rotation_one_rank)
+arts_test_properties(edt_rotation_one_rank PROPERTIES
+    LABELS "single_node"
+    TIMEOUT 30
+    RESOURCE_LOCK "arts_runtime"
+    ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+    ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
+    PASS_REGULAR_EXPRESSION "PASS: edt_rotation_one_rank"
+    FAIL_REGULAR_EXPRESSION "FAIL")
 endif()
 
 # rank_threads: ranks that run different numbers of threads, by the lists of
