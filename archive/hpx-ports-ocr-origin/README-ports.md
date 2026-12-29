@@ -178,7 +178,7 @@ locality inside its own mask:
 
 ```bash
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/nqueens_hinted_hpx 12 8
 ```
 
@@ -360,7 +360,7 @@ stack for the rest of the run, while a spawned reduction is demand-limited.
 ```bash
 build/benchmarks/hpx/nqueens_hpx 8 3
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/nqueens_hinted_hpx 8 3 1 3
 ```
 
@@ -439,7 +439,7 @@ workers per rank as the 8-locality rows. Gate: every geometry stays under
 ### Verification
 
 A small-size (`17 13 1 6`) consensus campaign — roster `hpx-gate`,
-`artsrun run -p ferrari -b hpx-gate --entries
+`artsexp run -p ferrari -b hpx-gate --entries
 arts_val_wb,arts_inv_wb,arts_excl_retain,hpx --apps nqueens --nodes
 1,2,4,8` — ran all 32 cells (four coherence arms x two tiers x four node
 counts) to `OK`, unanimously corroborated on `95815104`, no `DISAGREE`. The
@@ -452,7 +452,7 @@ The campaign's strong-scaling table follows — a small-size shape only, not
 a performance measurement: `17 13 1 6` exists to make the consensus run
 cheap, not to be representative of the calibrated size in the Sizing section
 of the nqueens application document
-(`tools/artsrun/src/artsrun/data/appdocs/nqueens.md`). Every cell below is
+(`tools/artsexp/src/artsexp/data/appdocs/nqueens.md`). Every cell below is
 one observation (`repeats=1`), so the spread between neighbouring cells is
 within run-to-run noise:
 
@@ -536,7 +536,7 @@ never from the port.
 ```bash
 build/benchmarks/hpx/p2p_hpx 8 256 100 10
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/p2p_hpx 8 256 100 10
 ```
 
@@ -651,7 +651,7 @@ They are MPICH/UCX teardown noise after the result is printed, the run exits
 
 ### Verification
 
-A small-size (`8 256 100 10`) consensus campaign — roster `hpx-gate`, `artsrun
+A small-size (`8 256 100 10`) consensus campaign — roster `hpx-gate`, `artsexp
 run -p ferrari -b hpx-gate --entries
 arts_val_wb,arts_inv_wb,arts_excl_retain,hpx --apps p2p --nodes 1,2,4,8` — ran
 all 16 cells (four coherence arms x four node counts) to `OK`, unanimously
@@ -684,7 +684,7 @@ allowed (see Budgets).
 The campaign's strong-scaling table follows — a small-size shape only, not a
 performance measurement: `8 256 100 10` exists to make the consensus run cheap,
 not to be representative of the calibrated size in the Sizing section of the
-p2p application document (`tools/artsrun/src/artsrun/data/appdocs/p2p.md`).
+p2p application document (`tools/artsexp/src/artsexp/data/appdocs/p2p.md`).
 Every cell below is one observation (`repeats=1`), and at hundredths of a
 second the whole table is inside run-to-run noise and startup cost:
 
@@ -707,7 +707,7 @@ the calibration itself is pending.
 Size `256 8192 1025 32` — 256 ranks over 1,025 rows and 32 timesteps, chosen
 so a cell lasts seconds rather than hundredths of one. Both sides get 16
 first-SMT CPUs per node, so `N x 16 <= 128` physical cores at every geometry:
-HPX runs `mpiexec -bind-to none -n N bash tools/artsrun/envelope.sh 16 N rank`
+HPX runs `mpiexec -bind-to none -n N bash tools/artsexp/envelope.sh 16 N rank`
 (`16 1 fixed` at one node) with 16 worker threads per locality, ARTS runs
 `configs/local/ferrari/{1n,2n_sc,4n_sc,8n_sc}.cfg` with 15 workers + 1
 progress thread per node. Counters compiled out on both sides
@@ -765,7 +765,7 @@ shutdown EDT, so it is inside the span on both sides.
 ```bash
 build/benchmarks/hpx/Stencil2D_intel_channelEVTs_hpx 1000 16 10
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/Stencil2D_intel_channelEVTs_hpx 1000 16 10
 ```
 
@@ -928,7 +928,7 @@ MIMALLOC_SHOW_STATS=1 \
 ### Verification
 
 A small-size (`1000 16 10`) consensus campaign — roster `hpx-gate`,
-`artsrun run -p ferrari -b hpx-gate --entries
+`artsexp run -p ferrari -b hpx-gate --entries
 arts_val_wb,arts_inv_wb,arts_excl_retain,hpx --apps
 Stencil2D_intel_channelEVTs --nodes 1,2,4,8` — ran all 16 cells (four
 coherence arms x four node counts) to `OK`, unanimously corroborated on
@@ -945,7 +945,7 @@ The campaign's strong-scaling table follows — a small-size shape only, not a
 performance measurement: `1000 16 10` exists to make the consensus run cheap,
 not to be representative of the calibrated size in the Sizing section of the
 application document
-(`tools/artsrun/src/artsrun/data/appdocs/Stencil2D_intel_channelEVTs.md`).
+(`tools/artsexp/src/artsexp/data/appdocs/Stencil2D_intel_channelEVTs.md`).
 Every cell below is one observation (`repeats=1`), and at hundredths of a
 second the whole table is inside run-to-run noise and startup cost:
 
@@ -1023,7 +1023,7 @@ build/benchmarks/hpx/smithwaterman_hpx 10 10 \
     datasets/smithwaterman/string2-gate.txt \
     datasets/smithwaterman/score-gate.txt
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/smithwaterman_hinted_hpx 10 10 \
     datasets/smithwaterman/string1-gate.txt \
     datasets/smithwaterman/string2-gate.txt \
@@ -1124,7 +1124,7 @@ entries until its inputs arrive.
 ### Verification
 
 A small-size (`10 10` over the `string{1,2}-gate.txt` pair) consensus
-campaign — roster `hpx-gate`, `artsrun run -p ferrari -b hpx-gate --entries
+campaign — roster `hpx-gate`, `artsexp run -p ferrari -b hpx-gate --entries
 arts_val_wb,arts_inv_wb,arts_excl_retain,hpx --apps smithwaterman --nodes
 1,2,4,8` — ran all **32 cells** (four coherence arms x two tiers x four node
 counts) to `OK`, unanimously corroborated on `1176` at every node count and
@@ -1149,7 +1149,7 @@ The campaign's strong-scaling table follows — a small-size shape only, not a
 performance measurement: `10 10` over a 2,000-character pair exists to make the
 consensus run cheap, not to be representative of the calibrated size in the
 Sizing section of the application document
-(`tools/artsrun/src/artsrun/data/appdocs/smithwaterman.md`). Every cell
+(`tools/artsexp/src/artsexp/data/appdocs/smithwaterman.md`). Every cell
 below is one observation (`repeats=1`):
 
 | app | configuration | 1n | 2n | 4n | 8n |
@@ -1222,7 +1222,7 @@ the OCR source:
 ```bash
 build/benchmarks/hpx/triangle_hpx 13 1 5
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/triangle_hinted_hpx 13 1 5
 ```
 
@@ -1365,7 +1365,7 @@ what is resident is the in-flight set, each entry a `node_t` holding its own
 ### Verification
 
 A small-size (`13 1 5`, the author's puzzle at full depth) consensus campaign —
-roster `hpx-gate`, `artsrun run -p ferrari -b hpx-gate --entries
+roster `hpx-gate`, `artsexp run -p ferrari -b hpx-gate --entries
 arts_val_wb,arts_inv_wb,arts_excl_retain,hpx --apps triangle --nodes 1,2,4,8` —
 ran all **32 cells** (four coherence arms x two tiers x four node counts) to
 `OK`, unanimously corroborated on `29760` at every node count and in both
@@ -1405,7 +1405,7 @@ The campaign's strong-scaling table follows — a small-size shape only, not a
 performance measurement: `13 1 5` is the author's 15-hole puzzle and exists to
 make the consensus run cheap, not to be representative of the calibrated size
 in the Sizing section of the application document
-(`tools/artsrun/src/artsrun/data/appdocs/triangle.md`). Every cell below is one
+(`tools/artsexp/src/artsexp/data/appdocs/triangle.md`). Every cell below is one
 observation (`repeats=1`):
 
 | app | configuration | 1n | 2n | 4n | 8n |
@@ -1500,7 +1500,7 @@ cost this port a hung 8-locality cell before the barrier was added.
 ```bash
 build/benchmarks/hpx/tempest_hpx 4 20
 mpiexec -bind-to none -n 2 \
-    bash tools/artsrun/envelope.sh 16 2 rank -- \
+    bash tools/artsexp/envelope.sh 16 2 rank -- \
     build/benchmarks/hpx/tempest_hinted_hpx 4 20
 ```
 
@@ -1634,7 +1634,7 @@ interrupted eight-rank runs in a row can make the *next* MPI job fail in
 
 ### Verification
 
-A small-size (`4 20`) consensus campaign — roster `hpx-gate`, `artsrun run -p
+A small-size (`4 20`) consensus campaign — roster `hpx-gate`, `artsexp run -p
 ferrari -b hpx-gate --entries arts_val_wb,arts_inv_wb,arts_excl_retain,hpx
 --apps tempest --nodes 1,2,4,8` — ran all **32 cells** (four coherence arms x
 two tiers x four node counts) to `OK`, unanimously corroborated on `81` at
@@ -1673,7 +1673,7 @@ probe and not a correctness one.)
 which is the only way these are comparable to anything; an earlier pair taken
 while another job held the same cores read 41 % and 147 % high and is
 superseded. The ARTS side of the same calibrated size is the application
-document's one-node row (`tools/artsrun/src/artsrun/data/appdocs/tempest.md`):
+document's one-node row (`tools/artsexp/src/artsexp/data/appdocs/tempest.md`):
 `48 1900` at 1 node x 15 workers + 1 progress thread measures 19.0 / 19.3 /
 20.2 s across the three coherence families. Port at 1 locality x 128 bare
 workers against runtime at 1 node x 15 workers, that is about **14x** (base)
@@ -1694,7 +1694,7 @@ pass quantifies the split.
 The campaign's strong-scaling table follows — a small-size shape only: `4 20`
 exists to make the consensus run cheap and is not representative of the
 calibrated size in the Sizing section of the application document
-(`tools/artsrun/src/artsrun/data/appdocs/tempest.md`). Every cell below is one
+(`tools/artsexp/src/artsexp/data/appdocs/tempest.md`). Every cell below is one
 observation (`repeats=1`), and at this size the whole run is 1,920 generations,
 so the node-count column measures distribution overhead only:
 
@@ -1718,7 +1718,7 @@ node on *both* runtimes (the two smaller sizes put ARTS at 0.116 s and
 still inside the window on this one, 4.007 s HPX against 2.609 s ARTS). The
 size is held fixed across both tiers and all four node counts. Both sides get 16 first-SMT CPUs per node, so `N x 16 <= 128`
 physical cores at every geometry: HPX runs `mpiexec -bind-to none -n N bash
-tools/artsrun/envelope.sh 16 N rank` (`16 1 fixed` at one node) with 16 worker
+tools/artsexp/envelope.sh 16 N rank` (`16 1 fixed` at one node) with 16 worker
 threads per locality, ARTS runs `configs/local/ferrari/{1n,2n_sc,4n_sc,8n_sc}.cfg`
 with 15 workers + 1 progress thread per node. Counters compiled out on both
 sides (`ARTS_COUNTER_CONFIG=configs/counters_off.cfg`), `UCX_TLS=^sysv` for the
@@ -1763,10 +1763,10 @@ the one-node figure the way they did on that build.
 
 ## Experiment driver
 
-`artsrun` offers HPX as the off-plane selection entry `hpx`: it runs the
+`artsexp` offers HPX as the off-plane selection entry `hpx`: it runs the
 applications whose catalog row carries `hpx: [<tiers>]`, one target per
 mirrored tier (nqueens, smithwaterman, triangle and tempest: `hpx: [base,
 hinted]`; p2p likewise; `Stencil2D_intel_channelEVTs`: `hpx: [base]`), launched like
 the other references (mpirun or srun + the CPU envelope) with the same `[E2E]`
-measurement and consensus vote. `artsrun run --entries hpx --apps nqueens ...`
+measurement and consensus vote. `artsexp run --entries hpx --apps nqueens ...`
 runs it alone.

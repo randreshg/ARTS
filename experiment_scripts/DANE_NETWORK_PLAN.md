@@ -70,7 +70,7 @@ For scale: on the testbed one pass of all 18 apps over TCP took about 250 s on
 ## Step 0: build on Dane
 
 Build inside a Slurm job, not on the login node. For example:
-`srun -N1 -n1 -c 32 -p pdebug --time=60 <cmake/ninja ...>`. artsrun's
+`srun -N1 -n1 -c 32 -p pdebug --time=60 <cmake/ninja ...>`. artsexp's
 `srun_build_prefix` does the same.
 
 1. Configure a **Release** tree, for example `build_dane_net/`, with:
@@ -79,8 +79,8 @@ Build inside a Slurm job, not on the login node. For example:
    - `-DARTS_COUNTER_CONFIG=$REPO/configs/counters_cxl.cfg`
      (the counter set the paper's runs were built with). A fresh tree defaults
      to `counters_off.cfg`, which records nothing.
-   - Use the same compiler/module setup artsrun uses with the `dane` profile.
-     If unsure, run `artsrun run -p dane -x smoke --dry-run` and copy the
+   - Use the same compiler/module setup artsexp uses with the `dane` profile.
+     If unsure, run `artsexp run -p dane -x smoke --dry-run` and copy the
      configure command it prints.
 2. **Verify:** the counter config parses on this tree. It lists
    `TIME/BYTES/NUM_CXL_FLUSH_{PRODUCER,CONSUMER}`. If the tree rejects any name,
@@ -91,7 +91,7 @@ Build inside a Slurm job, not on the login node. For example:
    Building every variant is slow and unnecessary.
 4. Stage the Smith-Waterman inputs (`string1-cmp.txt`, `string2-cmp.txt`,
    `score-cmp.txt` under `datasets/smithwaterman/`) with
-   `tools/artsrun/src/artsrun/fixtures.py` (`fixtures.stage([...])`; read its
+   `tools/artsexp/src/artsexp/fixtures.py` (`fixtures.stage([...])`; read its
    signature first). The generator is deterministic (seed 20260828001,
    200000 × 200000), so the files match the testbed's.
    `stage_inputs()` in `run_cxl_experiments_optimal.py` shows how to call it.
@@ -163,9 +163,9 @@ regpool_slab_mb=2048
   `cxl_db_allocation_strategy` key. Under `launcher=slurm` the runtime takes
   rank and hosts from the Slurm environment (`libs/src/core/system/config.c`,
   `libs/src/core/transport/socket.c`).
-- **Verify:** compare against what artsrun writes for Dane, using
-  `artsrun config render -p dane -n 2` (`experiments/profiles/dane.yaml`).
-  If artsrun adds a host-list, `net_interface`, `fabric_domain` or
+- **Verify:** compare against what artsexp writes for Dane, using
+  `artsexp config render -p dane -n 2` (`experiments/profiles/dane.yaml`).
+  If artsexp adds a host-list, `net_interface`, `fabric_domain` or
   `stack_size_bytes` key for Slurm runs, copy it. If the cell's key set
   differs from the block above, list the difference in the manifest.
 
@@ -177,7 +177,7 @@ repetition-major order, and each repetition gets a new allocation, so
 node-placement noise shows up in the 10-rep spread instead of being shared by
 all reps.
 
-sbatch header (adapt `sbatch_argv()` in `tools/artsrun/src/artsrun/run/slurm.py`):
+sbatch header (adapt `sbatch_argv()` in `tools/artsexp/src/artsexp/run/slurm.py`):
 
 ```
 #SBATCH --partition=pbatch
@@ -214,7 +214,7 @@ Two rules for this script:
 - Never add `srun --label`, because it breaks the `[E2E]` line parse.
 
 `--cpus-per-task` is set explicitly on the step because srun no longer
-inherits it (see the comment on `_launch()` in artsrun's `slurm.py`).
+inherits it (see the comment on `_launch()` in artsexp's `slurm.py`).
 
 The 2 h walltime is far above the expected ~5–10 min per job. It covers a hung
 app reaching its timeout. Expect HPCG and Smith-Waterman to be the longest

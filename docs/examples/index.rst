@@ -48,12 +48,12 @@ tree of the default cell only, every other example in every tree:
 
    ctest --test-dir build -L examples --output-on-failure
 
-``artsrun`` runs the examples across node counts and variants and votes a
+``artsexp`` runs the examples across node counts and variants and votes a
 consensus on their results:
 
 .. code-block:: bash
 
-   artsrun run -p <profile> -x examples
+   artsexp run -p <profile> -x examples
 
 Programs
 --------

@@ -774,14 +774,14 @@ def input_files(cells) -> list[str]:
                    if tok.startswith(root)})
 
 def stage_inputs(cells) -> list[str]:
-    """Generate the missing dataset inputs artsrun knows how to make (the
+    """Generate the missing dataset inputs artsexp knows how to make (the
     smithwaterman fixtures are synthesized, not checked in); return the ones
     still missing."""
     missing = [p for p in input_files(cells) if not Path(p).exists()]
     if not missing:
         return []
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "artsrun" / "src"))
-    from artsrun import fixtures
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "artsexp" / "src"))
+    from artsexp import fixtures
     for p in missing:
         print(f"staging input: {p}")
     return fixtures.stage(missing)

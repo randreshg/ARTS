@@ -53,10 +53,10 @@ third_party/ocrPNNL/
 /datasets/*
 !/datasets/README.md
 
-# Editable-install metadata for tools/artsrun
+# Editable-install metadata for tools/artsexp
 *.egg-info/
 .pytest_cache/
-# uv's project lockfile — artsrun installs via requirements.txt / editable
+# uv's project lockfile — artsexp installs via requirements.txt / editable
 # pip, so a stray `uv run` must not leave a lock behind as tracked noise
 uv.lock
 

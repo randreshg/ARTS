@@ -5,8 +5,8 @@
 # were sized on a two-worker host; nothing timed here is a paper number, and
 # nothing here replaces paper-gate as the pre-measurement conformance check.
 #
-#   artsrun run -p <profile> -x smoke -n 1 -e <entry> --dry-run --plain
-#   artsrun run -p <profile> -x smoke -n 1 --repeats 1 --build-dir <dir>
+#   artsexp run -p <profile> -x smoke -n 1 -e <entry> --dry-run --plain
+#   artsexp run -p <profile> -x smoke -n 1 --repeats 1 --build-dir <dir>
 #
 # A main experiment runs the OCR-model ARTS entries and the two OCR reference
 # runtimes by default; any other plane entry is turned on for one run with -e.

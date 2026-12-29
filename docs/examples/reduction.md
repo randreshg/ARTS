@@ -57,7 +57,7 @@ lands. `shut_down` prints
 Result <sum of rank ids>
 ```
 
-and calls `arts_shutdown`. artsrun reads the value from that line (`Result
+and calls `arts_shutdown`. artsexp reads the value from that line (`Result
 (\d+)`); the smoke tests pin it per rank count (0 on one rank, 1 on two, 6 on
 four).
 

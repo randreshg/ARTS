@@ -221,7 +221,7 @@ class Campaign:
             "pin=1",
             "route_table_size=16",
             "core_dump=0",
-            # artsrun's dane render (configs/templates/arts.cfg.j2) writes the
+            # artsexp's dane render (configs/templates/arts.cfg.j2) writes the
             # worker stack explicitly: 8 MiB, the profile default.
             "stack_size=8388608",
             # Not a runtime key of this tree (ignored); kept for parity with the
@@ -450,7 +450,7 @@ def write_manifest(camp: Campaign, plan: dict, extra: dict | None = None):
         # libfabric is the vendored copy, linked statically into every binary.
         "libfabric_linked": " ".join(sorted(p.name for p in camp.build.glob("libfabric-*"))),
         "arts_cfg_vs_plan": {
-            "added": {"stack_size": "8388608 (artsrun dane render)"},
+            "added": {"stack_size": "8388608 (artsexp dane render)"},
             "note": "port_count is not a runtime key of this tree; kept for parity",
         },
         "counter_config_note": ("counters_cxl.cfg used unchanged"
@@ -616,7 +616,7 @@ git revision, build settings, modules, libfabric and the full matrix.
   runs.csv records the configured split.
 - arts.cfg vs the testbed cells: no `nodes=` / `cxl_db_allocation_strategy`
   (launcher=slurm reads hosts from Slurm); `stack_size=8388608` added (what
-  artsrun's dane profile renders); `port_count=1` kept for parity though this tree
+  artsexp's dane profile renders); `port_count=1` kept for parity though this tree
   does not read it; provider=verbs;ofi_rxm instead of tcp.
 - Counters: built with configs/counters_cxl.cfg unchanged (the CXL
   flush counters exist in this tree and read zero in this network build).

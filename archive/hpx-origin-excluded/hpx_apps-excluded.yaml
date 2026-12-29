@@ -1,6 +1,6 @@
 # The seven catalog rows of the HPX-origin section retired 2026-09-16, verbatim
 # (see README.md).  They were the `apps:` entries of
-# tools/artsrun/src/artsrun/data/hpx_apps.yaml.
+# tools/artsexp/src/artsexp/data/hpx_apps.yaml.
 
 apps:
   pi_hpx:

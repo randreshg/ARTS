@@ -4,7 +4,7 @@
 # the plane's arms voting against each other, and a row whose answer does
 # not depend on the node count also meets its pinned answer.
 #
-#   artsrun run -p <profile> -x examples -n 1,2 --repeats 1
+#   artsexp run -p <profile> -x examples -n 1,2 --repeats 1
 #
 # The CXL and CDAG entries are turned on for one run with -e.  Every row
 # keeps the catalog's own arguments: an override would leave its pin behind.

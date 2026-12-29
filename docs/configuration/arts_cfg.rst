@@ -453,8 +453,8 @@ A rank that gives up closes its connections first, so every rank connected to
 it that still needed it (one still forming the mesh, or still lacking its thread
 counts or its addresses) ends at once with a ``hangup`` line naming it: a
 ``hangup`` line names a rank that gave up, not a cause.  A startup that fails by
-itself names its cause in a line of another phase, and ``artsrun`` relaunches
-such a run (``tools/artsrun/README.md``, "Mesh failures").  The run ends with 75,
+itself names its cause in a line of another phase, and ``artsexp`` relaunches
+such a run (``tools/artsexp/README.md``, "Mesh failures").  The run ends with 75,
 or with a higher status a rank ended with (one killed by a signal, for
 instance).  A rank stuck in a step that cannot wait on the deadline itself is
 ended a second after it by the startup timer (see `Ending a Run`_), whose line
@@ -631,9 +631,9 @@ whole number of seconds in 1-86400.  Unset, it is 30 s, raised to the run's
 startup budget plus the watchdog's bound when that is larger.  A set value
 below that sum is refused at start, because it would kill a rank that was
 about to end on its own.  A run that writes large counter files (``PERIODIC``
-histories) sets it above the sum by the files' write time.  ``artsrun``
+histories) sets it above the sum by the files' write time.  ``artsexp``
 sets it per campaign with ``--end-grace`` and raises it for a cell whose bound
-is larger (``tools/artsrun/README.md``, "End grace").
+is larger (``tools/artsexp/README.md``, "End grace").
 
 CXL Store
 ---------

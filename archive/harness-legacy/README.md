@@ -1,9 +1,9 @@
 # Legacy harness material
 
 The performance and correctness harnesses that used to live in
-`benchmarks/scripts/` were replaced by `tools/artsrun` (`artsrun`), which
+`benchmarks/scripts/` were replaced by `tools/artsexp` (`artsexp`), which
 carries the same knowledge as data rather than as accreted code: the
-application catalog is `tools/artsrun/src/artsrun/data/apps.yaml`, machine
+application catalog is `tools/artsexp/src/artsexp/data/apps.yaml`, machine
 settings are profiles under `experiments/profiles/`, and application rosters
 are benchsets under `experiments/benchsets/`.
 
@@ -17,12 +17,12 @@ What is kept here, and why:
   and the exclusion-contention probe. These drive the bespoke probe
   applications (`benchmarks/apps/rwmix.c`, `rwrounds.c`), which are still
   built; the drivers were never part of the application matrix and are not
-  wired into `artsrun`. `harness_common.py` sits alongside them because they
+  wired into `artsexp`. `harness_common.py` sits alongside them because they
   import it.
 - `figures/` — the figure generators. Figure production is outside the
   driver's scope; it consumes a campaign's `results.csv` / `report.json`.
   The runtime series naming and colours they established are carried forward
-  in `artsrun/report.py` (`RT_LABEL` / `RT_COLOR`).
+  in `artsexp/report.py` (`RT_LABEL` / `RT_COLOR`).
 
 Nothing here is on a supported path. The drivers expect the old layout
 (`benchmarks/scripts/`) and will need their imports adjusted if revived.

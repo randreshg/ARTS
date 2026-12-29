@@ -321,7 +321,7 @@ MEDIUM_APPS: dict[str, str] = {
     "RSBench_intel_sharedDB": "-s large -l 1728000 -t 216 -p 16",
     # Weak-scaling by construction: M = TPN x nodes map tiles.
     "mapreduce_wordcount": "16384 16000000 188 8 100 0 16 1",
-    # Gate pair (2000 x 2000, staged by artsrun's fixtures); the DP scratch
+    # Gate pair (2000 x 2000, staged by artsexp's fixtures); the DP scratch
     # is ~4 * len1 * len2 bytes and is never reclaimed.
     "smithwaterman": f"8 8 {_MEDIUM_SW}",
     "smithwaterman_hinted": f"8 8 {_MEDIUM_SW}",
@@ -794,14 +794,14 @@ def input_files(cells) -> list[str]:
                    if tok.startswith(root)})
 
 def stage_inputs(cells) -> list[str]:
-    """Generate the missing dataset inputs artsrun knows how to make (the
+    """Generate the missing dataset inputs artsexp knows how to make (the
     smithwaterman fixtures are synthesized, not checked in); return the ones
     still missing."""
     missing = [p for p in input_files(cells) if not Path(p).exists()]
     if not missing:
         return []
-    sys.path.insert(0, str(REPO_ROOT / "tools" / "artsrun" / "src"))
-    from artsrun import fixtures
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "artsexp" / "src"))
+    from artsexp import fixtures
     for p in missing:
         print(f"staging input: {p}")
     return fixtures.stage(missing)

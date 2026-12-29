@@ -19,7 +19,7 @@ project into `build/benchmarks/hpx/`. `<row>_arts_<variant>`,
 `<row>_xsocr` and `<row>_ocrvx` are the OCR mirror
 (`benchmarks/apps/hpx_origin/<row>.c`), built by the app factory into
 `build/benchmarks/apps/`. One row in the catalog carries all four
-binaries: `tools/artsrun/src/artsrun/data/hpx_apps.yaml`.
+binaries: `tools/artsexp/src/artsexp/data/hpx_apps.yaml`.
 
 The mirrors name their cross-task events with labels, one creator per label
 and the create ordered before every use. Where every consumer of a

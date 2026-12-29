@@ -1,7 +1,7 @@
 # Experiment paper-main-restructured: the restructured tier of the rows that
 # offer one, on paper-main's entries, so the rewrite of each program can be
 # read against the same eight configurations and the two OCR references.
-#   artsrun run -p dane -x paper-main-restructured -c census --repeats 3 --detach
+#   artsexp run -p dane -x paper-main-restructured -c census --repeats 3 --detach
 #
 # Each row runs its rewrite only (`versions: [restructured]`): a different
 # program registered as its own target, so it takes the rewrite's own

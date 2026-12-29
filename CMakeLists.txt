@@ -80,7 +80,7 @@ add_compile_definitions(${ARTS_FEATURE_TEST_MACROS})
 #    run host's libatomic, and under Clang loads and stores are inline
 #    (ldaxp/stxp) and the CAS is libgcc's __aarch64_cas16_acq_rel when it
 #    outlines.
-# artsrun's AMD64_PROCESSOR applies the same expression to a tree's processor
+# artsexp's AMD64_PROCESSOR applies the same expression to a tree's processor
 # to tell whether the tree has benchmark variants; the two must stay the same.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
     set(ARTS_TARGET_AMD64 ON)
@@ -550,7 +550,7 @@ add_compile_definitions(ARTS_EXIT_WATCHDOG_S=${ARTS_EXIT_WATCHDOG_S})
 # (To pick a faster linker, use CMake's own -DCMAKE_LINKER_TYPE=MOLD/LLD/GOLD
 #  (cmake >= 3.29) or -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold.)
 # A fresh tree measures with every counter compiled out; a counter set is opted
-# into per campaign (artsrun -c), never inherited from the tree's default.
+# into per campaign (artsexp -c), never inherited from the tree's default.
 set(ARTS_COUNTER_CONFIG
     "${CMAKE_CURRENT_SOURCE_DIR}/configs/counters_off.cfg"
     CACHE FILEPATH "ARTS counter configuration file (parsed to generate introspection macros)")

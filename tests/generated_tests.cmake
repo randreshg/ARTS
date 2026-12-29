@@ -2085,7 +2085,7 @@ endif()
 # Rank files of two runs in one counter folder are refused, not reduced as one
 # run: a run on two ranks and then one on one rank write into one folder that
 # nothing clears between them, so rank 0's file names the second run and rank
-# 1's the first; artsrun's reducer reads the folder as one run after the
+# 1's the first; artsexp's reducer reads the folder as one run after the
 # first and exits with status 2 and "mixed run ids" after the second.  The
 # reducer imports the standard library alone and runs isolated (-I).
 # Registered where some counter is captured and Python 3.11 or later is
@@ -2095,7 +2095,7 @@ if(ARTS_TEST_REFERENCE_TREE)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(_n AND Python3_Interpreter_FOUND AND
        NOT Python3_VERSION VERSION_LESS 3.11)
-        set(_reducer "${CMAKE_SOURCE_DIR}/tools/artsrun/src/artsrun/reduce.py")
+        set(_reducer "${CMAKE_SOURCE_DIR}/tools/artsexp/src/artsexp/reduce.py")
         set(_script
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/record_foreign_run_id.cmake")
         arts_test_cfg(_mn_cfg 2n_9w_1p)

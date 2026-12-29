@@ -448,7 +448,7 @@ the edge lines above, not that the runtime serialises them. Under
 `ARTS_MEMORY_MODEL=DB_WRF`, whose contract covers disjoint-region
 siblings, they are unordered write-write conflicts on one block and the result
 is not defined. The row measures identical under the `DB_WRF` build at one and
-two ranks, which is evidence and not proof; `DB_WRF` is not on artsrun's
+two ranks, which is evidence and not proof; `DB_WRF` is not on artsexp's
 coherence plane, so no campaign cell exercises it. `network_storage_hpx`'s
 storage slots were the first exception to this section's one-writer-per-block
 rule; these are the second.

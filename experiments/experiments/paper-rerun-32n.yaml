@@ -7,7 +7,7 @@
 # startup mesh budget), not the program.  The reference runtimes' cells of
 # these rows already stand, so the entries are the eight ARTS
 # configurations.  Run it as
-#   artsrun run -p dane -x paper-rerun-32n -n 32 --repeats 5
+#   artsexp run -p dane -x paper-rerun-32n -n 32 --repeats 5
 # Everything omitted falls through to the catalog, as in paper-main-base.
 
 name: paper-rerun-32n

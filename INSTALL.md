@@ -237,7 +237,7 @@ directory (or the file named by the `ARTS_CONFIG` environment variable).
 Templates live under `configs/`:
 
 - `configs/local/test/{1n_20w,2n_9w_1p,2n_8w_2p,4n_4w_1p}.cfg` — localhost, the ctest shapes (`<nodes>n_<workers>w[_<progress>p]`)
-- `configs/templates/{arts,ocr,counters}.cfg.j2` — what `artsrun` renders a campaign's configurations from, per node profile (`experiments/profiles/*.yaml`)
+- `configs/templates/{arts,ocr,counters}.cfg.j2` — what `artsexp` renders a campaign's configurations from, per node profile (`experiments/profiles/*.yaml`)
 
 The values most often changed are the launcher, the `worker_threads`/
 `progress_threads` counts, and the GPU count.

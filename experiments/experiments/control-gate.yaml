@@ -4,7 +4,7 @@
 # is never reported; the catalog's calibrated arguments remain the
 # measurement.  The cross-runtime consensus vote is the gate:
 #
-#   artsrun run -p <profile> -x control-gate -n 1,2,4,8 --repeats 1
+#   artsexp run -p <profile> -x control-gate -n 1,2,4,8 --repeats 1
 #
 # A control experiment runs the ARTS entries and HPX by default: the
 # adversarial rows are ARTS-only by design (they compare the plane's own arms

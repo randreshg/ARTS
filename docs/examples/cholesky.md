@@ -90,7 +90,7 @@ Cholesky-ARTS: N=<N> tile=<T> numTiles=<n> trace(L L^T)=<t> expect=<trace(A)> re
 
 with `FAIL` in place of `PASS` when the relative error is not below 1e-6,
 and calls `arts_shutdown`. A non-positive pivot prints
-`Cholesky: non-SPD at k=… kB=… val=…` and shuts down instead. artsrun
+`Cholesky: non-SPD at k=… kB=… val=…` and shuts down instead. artsexp
 requires `PASS` in its completion marker and reads the trace from that line.
 
 ## Placement

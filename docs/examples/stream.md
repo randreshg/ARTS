@@ -85,7 +85,7 @@ stores the elapsed time, destroys its phase's latch, and wires the next
 phase — copy, scale, add, triad, then the next repetition — or, after the
 last, `finalize_benchmark`. That EDT prints the table, the predicted values
 and the validation line, destroys every array and the metadata block, and
-shuts the runtime down. artsrun reads the completion line as the row's
+shuts the runtime down. artsexp reads the completion line as the row's
 marker and times the run by the runtime's `[E2E]` stamp.
 
 ## Placement

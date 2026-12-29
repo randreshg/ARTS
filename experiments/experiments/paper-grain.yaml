@@ -6,7 +6,7 @@
 # A counter sum needs no median, so one repeat suffices.  The roster,
 # arguments and program versions are the paper suite's: the hinted version
 # where one is registered (paper-main-hinted), the base version otherwise.
-#   artsrun run -p dane -x paper-grain -n 1 -c grain --repeats 1
+#   artsexp run -p dane -x paper-grain -n 1 -c grain --repeats 1
 # Afterwards: consolidate the campaign (copro/tools/consolidate-campaign.py)
 # and add its counter records to the paper data with
 # copro/tools/merge-counters.py .scratch/paper-data/suite.json <grain.json>

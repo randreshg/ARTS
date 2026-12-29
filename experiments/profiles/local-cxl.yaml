@@ -6,7 +6,7 @@
 # anything.  The entries are named per run, since no experiment lists a CXL
 # entry by default:
 #
-#   artsrun run -p local-cxl -x paper-gate -n 1 \
+#   artsexp run -p local-cxl -x paper-gate -n 1 \
 #       -e arts_excl_purge_home,arts_excl_purge_home_cxl_staged,arts_excl_purge_home_cxl_direct,xsocr
 #
 # The fake library is one host's shared memory with one name, so one campaign

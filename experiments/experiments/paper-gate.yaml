@@ -5,7 +5,7 @@
 # measured; nothing timed here is a paper number -- the calibrated paper-main
 # arguments remain the measurement.
 #
-#   artsrun run -p <profile> -x paper-gate -n 1,2,4,8 --repeats 1 \
+#   artsexp run -p <profile> -x paper-gate -n 1,2,4,8 --repeats 1 \
 #       --build-dir build_release
 #
 # A main experiment runs the OCR-model ARTS entries and the two OCR reference

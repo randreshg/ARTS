@@ -4,7 +4,7 @@ This directory holds large, expensive-to-regenerate datasets that benchmark
 apps read **at runtime via argv**. It is excluded from git (`/datasets/` in
 the repo `.gitignore`): the payloads never enter git history, and the pure
 OCR app trees under `third_party/ocr-apps` carry no external paths — the
-experiment driver (`artsrun`, `tools/artsrun/`) passes the paths on the
+experiment driver (`artsexp`, `tools/artsexp/`) passes the paths on the
 command line, from the arguments in its application catalog.
 
 **Presence gating**: the driver checks at startup that the dataset a case
@@ -14,7 +14,7 @@ fresh clone works out of the box minus the gated cases.
 
 **Two subclasses.** Cheap deterministic datasets (identity matrices, the
 tile-stream binaries derived from them, counting files) are *synthesized in
-place* by the driver's fixture staging (`tools/artsrun/.../fixtures.py`)
+place* by the driver's fixture staging (`tools/artsexp/.../fixtures.py`)
 under per-app subdirectories (`cholesky/`, `basicIO/`), so for them the
 gating never fires. Expensive ones (`sar-huge/`) are staged by hand and
 verified by checksum, and only those gate cases. Build-embedded data (the

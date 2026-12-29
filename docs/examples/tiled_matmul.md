@@ -101,7 +101,7 @@ and then
 DONE <elapsed ns>
 ```
 
-and calls `arts_shutdown`. artsrun takes `DONE \d+` as the completion marker
+and calls `arts_shutdown`. artsexp takes `DONE \d+` as the completion marker
 and reads no value.
 
 ## Placement

@@ -136,7 +136,7 @@ region (`/dev/shm/arts_fake_cxl`).
   arenas from it (`ARTS_CXL_DB_ARENA_SIZE_BYTES`, one data-block arena per
   device count), so the region must exceed their total;
   it is allocated sparsely and only touched pages count against `/dev/shm`.
-  The ctest registration of a fake-library tree and `artsrun` both set it to
+  The ctest registration of a fake-library tree and `artsexp` both set it to
   the tree's `ARTS_CXL_DB_ARENA_SIZE_BYTES` plus 128 MiB (the data-block
   arena, since the fake reports one device, and headroom for the arena
   table, its lock and the library's own header) — for every test and every
@@ -153,15 +153,15 @@ region (`/dev/shm/arts_fake_cxl`).
 - It covers one host only: a run of more than one rank is refused at load
   unless `launcher=local`. See `third_party/fake_arts_cxl_lib/README.md`.
 
-Benchmarks and experiment campaigns are driven by `artsrun` rather than run
-by hand — see `tools/artsrun/README.md`.
+Benchmarks and experiment campaigns are driven by `artsexp` rather than run
+by hand — see `tools/artsexp/README.md`.
 
 ## Repository Layout (selected paths)
 
 - `libs/include/` – Public and internal API headers
 - `libs/src/` – Runtime sources: task scheduler, GUID tables, datablock manager, network transports, logging
 - `cmake/` – Build helpers
-- `configs/` – The ctest configurations (`local/test/`), the counter sets (`counters*.cfg`), the templates artsrun renders a node profile's configurations from (`templates/`), and the crete cluster's configurations (`crete/`)
+- `configs/` – The ctest configurations (`local/test/`), the counter sets (`counters*.cfg`), the templates artsexp renders a node profile's configurations from (`templates/`), and the crete cluster's configurations (`crete/`)
 - `examples/` – Native ARTS programs on the public API alone, built under `ARTS_BUILD_EXAMPLES` and smoke-tested in the test trees (`basics/`, `dense/`, `graph/`, `stream/`, `random_access/`, `proxy/`); `gpu/` holds GPU programs not yet ported, not part of the build
 - `benchmarks/` – The OCR benchmark applications (ARTS, XSOCR and ocr-vx backends), the OCR shim, and the HPX-origin section's HPX programs
 - `docs/` – Sphinx/Doxygen documentation sources (see Documentation below)

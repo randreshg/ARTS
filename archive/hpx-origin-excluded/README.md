@@ -33,7 +33,7 @@ hpx/<row>/                the HPX program as built: ORIGIN.md (origin path, pin,
                           origin.patch (the complete disclosed diff origin -> ours), sources
 mirrors/<row>.c           the OCR mirror (was benchmarks/apps/hpx_origin/<row>.c);
                           shen_rng.h is sheneos_hpx's RNG header
-appdocs/<row>.md          the artsrun appdoc of each row (Overview .. Sizing)
+appdocs/<row>.md          the artsexp appdoc of each row (Overview .. Sizing)
 hpx_apps-excluded.yaml    the seven catalog rows of hpx_apps.yaml, verbatim, with their
                           calibrated arguments, pins and sizing notes
 hpx-gate-excluded.yaml    the seven entries of the hpx-gate roster, verbatim
@@ -77,7 +77,7 @@ Things these rows established that the section keeps:
 
 Put `hpx/<row>/` back under `benchmarks/hpx/`, its mirror under
 `benchmarks/apps/hpx_origin/`, its appdoc under
-`tools/artsrun/src/artsrun/data/appdocs/`; add its name to
+`tools/artsexp/src/artsexp/data/appdocs/`; add its name to
 `benchmarks/hpx/apps.cmake` and its `add_hpx_origin_app` /
 `add_bespoke_app` calls; append its rows to `hpx_apps.yaml` and
 `hpx-gate.yaml`; and re-add the origin submodule (`mini_ghost_hpx`,

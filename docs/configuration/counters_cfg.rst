@@ -88,7 +88,7 @@ Available Counters
 
 The list below follows the ``ARTS_COUNTER_LIST`` X-macro in
 ``libs/include/internal/arts/counter/counter.h`` — the single source of
-truth the enum, the string table, and ``artsrun``'s catalog are all
+truth the enum, the string table, and ``artsexp``'s catalog are all
 derived from.  Grouping follows the header's own comments.
 
 Every counter is kept per thread: the thread that does the event adds to its
@@ -231,7 +231,7 @@ counters sum to ``NUM_EDT_CREATE``.
    * - ``NUM_EDT_MAX_DEPTH``
      - The largest depth of an EDT created on this rank.  A largest value,
        not a count: configure it with the ``MAX`` reduction
-       (``NUM_EDT_MAX_DEPTH=ONCE,NODE,MAX``), which artsrun's ``c.json``
+       (``NUM_EDT_MAX_DEPTH=ONCE,NODE,MAX``), which artsexp's ``c.json``
        carries across ranks; a ``SUM`` of it means nothing.
 
 Event Fire — Shared Deliveries
@@ -486,7 +486,7 @@ DataBlock Lifecycle — Bytes
        name's size class for its capacity, and counts at that bound for as
        long as it stays installed.  A thread's own value wraps when another
        thread drops what it drew, so read it as a node ``SUM``, or as the
-       ``SUM`` over ranks that artsrun's ``c.json`` holds.
+       ``SUM`` over ranks that artsexp's ``c.json`` holds.
    * - ``BYTES_DB_HELD_COPY``
      - The same of data blocks homed on other ranks, read the same way.
 
@@ -572,7 +572,7 @@ Memory — Bytes
        the C library's blocks, which leave out the library's own header.)  A
        thread's own value wraps when another thread frees what it
        allocated, so read it as a node ``SUM``, or as the ``SUM`` over
-       ranks that artsrun's ``c.json`` holds.  A capture or a mark taken while
+       ranks that artsexp's ``c.json`` holds.  A capture or a mark taken while
        memory is allocated and freed can show a node sum that wrapped below
        zero (a value near 2\ :sup:`64`): the rows are not read at one instant.
        The value once nothing allocates or frees is exact.
@@ -741,7 +741,7 @@ Event — Count
    * - ``NUM_EVENT_DESTROY``
      - Events retired on their home: an explicit destroy, an auto-destroy
        after firing, or a counted event's last bind.  Summed over the
-       ranks (artsrun's ``c.json``), creates minus this is what the run
+       ranks (artsexp's ``c.json``), creates minus this is what the run
        still holds.
 
 Scheduling
@@ -1186,8 +1186,8 @@ still writing when it fires ends with its own status and the files are lost,
 and the watchdog's line says so.  A rank that ends before it has a node state
 writes its node file with the metadata and no counter value.
 
-The runtime does not reduce across ranks: ``artsrun`` reduces a run's
-``n{node}.json`` files into one ``c.json`` (``tools/artsrun/README.md``).
+The runtime does not reduce across ranks: ``artsexp`` reduces a run's
+``n{node}.json`` files into one ``c.json`` (``tools/artsexp/README.md``).
 
 Each JSON file has a ``metadata`` object and a ``counters`` object whose keys
 are counter names.  ``metadata`` holds ``timestamp`` (Unix epoch),
@@ -1255,8 +1255,8 @@ rounded down; a rank whose ``clock_sync`` is ``timeout`` has no
 ``t0_synced_ns`` and counts its epochs on its own clock, so there it is (*t* -
 ``capture_epoch0_ns``) divided by the interval.
 
-``artsrun`` writes ``c.json`` beside a cell's rank files after the cell runs
-(``artsrun counters reduce <run_dir>`` rebuilds it).  It reduces each counter
+``artsexp`` writes ``c.json`` beside a cell's rank files after the cell runs
+(``artsexp counters reduce <run_dir>`` rebuilds it).  It reduces each counter
 by the method its rank files record (a ``SUM`` modulo 2\ :sup:`64`, the
 runtime's own arithmetic over a rank's threads, so a rank whose sum wrapped
 below zero and one whose did not combine to the true total), merges

@@ -66,7 +66,7 @@ result. `fib_done` prints
 Fib <n>: <fib(n)> time: <elapsed> nodes: <ranks> workers: <workers>
 ```
 
-and calls `arts_shutdown`. artsrun reads the value from that line (`Fib \d+:
+and calls `arts_shutdown`. artsexp reads the value from that line (`Fib \d+:
 (\d+) time:`) and times the run by the runtime's `[E2E]` stamp, not by the
 printed elapsed time.
 

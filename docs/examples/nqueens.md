@@ -76,7 +76,7 @@ Expected solutions for <n>-queens: <known count>
 
 with `✗ Result incorrect!` in place of the last line when the count differs
 from the table, and without the last two lines for `n ≥ 19`; then it calls
-`arts_shutdown`. artsrun reads the count from `Number of solutions: (\d+)`.
+`arts_shutdown`. artsexp reads the count from `Number of solutions: (\d+)`.
 
 ## Placement
 
