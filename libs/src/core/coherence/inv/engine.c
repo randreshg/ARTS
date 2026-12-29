@@ -998,7 +998,10 @@ void arts_handler_db_inv_invalidate(struct arts_db_s *db,
   if (act == INV_CACHE_ACT_PURGE_ACK || act == INV_CACHE_ACT_NOOP_ACK) {
     arts_send_db_inv_invalidate_ack(round_rank, cache->db_guid, round_token);
   }
-  /* KILL_MARKED: the ack is owed — the doomed DELIVER fires it after its
+  /* PURGE_ACK answers at once, also while a reply's committer still serves the
+   * chain its step to VALID took: that chain closed before this answer, so no
+   * reader in it is ordered after the round's release.
+   * KILL_MARKED: the ack is owed — the doomed DELIVER fires it after its
    * serve-once, keeping every pre-ack serve legally racy. */
 }
 

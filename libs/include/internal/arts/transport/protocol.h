@@ -332,9 +332,10 @@ struct ARTS_PACKED arts_msg_grant_request_packet_s {
 
 /* GRANT_RESPONSE — the single ownership-transfer wire message, ONE header
  * for both read sources, with a trailer INLINE after it; the buffer payload
- * does NOT ride the wire — it travels one-sided (the old owner PUTs it into
- * the landing the requester advertised in its GRANT_REQUEST) and this packet
- * pairs with that write completion by rdzv_txid.  The trailer is a
+ * does NOT ride the wire — it travels one-sided (this packet's sender, the
+ * old owner or under PURGE the home, PUTs it into the landing the requester
+ * advertised in its GRANT_REQUEST) and this packet pairs with that write
+ * completion by rdzv_txid.  The trailer is a
  * serialized cached_version map (trailer_count pairs) on every cell but
  * INV·OWNER: VAL·OWNER serializes its owner-side map, and HOME (which dedups
  * RO via the home's cached_version) and INV·HOME send trailer_count=0.  On
@@ -463,8 +464,10 @@ struct ARTS_PACKED arts_msg_grant_invalidate_packet_s {
    * home's own request, which asks for the permission alone. */
   struct arts_msg_rdzv_landing_s new_owner_rdzv;
   /* The version the new owner reported holding in its GRANT_REQUEST
-   * (ARTS_GRANT_VERSION_NONE when it holds none): the holder ships the
-   * permission alone when its canonical bytes are at that version. */
+   * (ARTS_GRANT_VERSION_NONE when it holds none): under the OWNER read
+   * source the holder ships the permission alone when its buffer is at that
+   * version; under HOME the copies are stamped on the home's axis and the
+   * holder does not compare it. */
   uint64_t new_owner_have;
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   uint64_t new_owner_token; /* the new owner's request's */
