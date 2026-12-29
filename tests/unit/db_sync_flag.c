@@ -28,7 +28,8 @@
  *   control  neither call is made, and R must read older words: what the calls
  *            are for, and that this test can fail.
  *
- * Every EDT is a member of one group, which the check follows.
+ * Every EDT of the run is a member of one group, which the check follows; the
+ * set-up, the report and the check are outside it.
  *
  * Under same with the calls, O tells the hook's rank when it looked, before its
  * call, and a run in which the hold had already ended by then fails: it tested

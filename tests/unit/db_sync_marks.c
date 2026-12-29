@@ -32,7 +32,7 @@
  * compiled into the unit under names of its own.
  *
  * Arguments: [random rounds [seed [program]]]; program is one of the table's
- * names, "random" or "all" (the default).  With DS_PATHS_FREE defined the
+ * names, "random", "cut" or "all" (the default).  With DS_PATHS_FREE defined the
  * counts are not judged, so that a mutated source is judged by what its EDTs
  * hand on.
  */
