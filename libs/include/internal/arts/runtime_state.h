@@ -232,7 +232,7 @@ struct arts_thread_stop_s {
    * it, before its stopped release: the EDT it was running and its
    * created-DB list, both left as they were. */
   struct arts_edt_s *caller_edt;
-  arts_vector_t *caller_dbs;
+  const arts_vector_t *caller_dbs;
 } ARTS_ALIGNED(64);
 /* This thread's slot in arts_node_info.thread_stop; NULL on a thread the
  * runtime did not create. */

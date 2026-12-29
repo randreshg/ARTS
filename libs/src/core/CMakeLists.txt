@@ -83,10 +83,11 @@ if(HWLOC_INCLUDE_DIRS)
 endif()
 arts_apply_protocol(arts_memory ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
 
-# Event, EDT execution context, the per-EDT queue, the calls around a
-# synchronizing atomic and EDT stealing (CPU-only; reused as-is in GPU builds).
-add_library(arts_sync OBJECT event.c edt_context.c edt_queue.c db_sync.c
-    edt_steal.c edt_steal_rules.c)
+# Event, EDT execution context, the list of an EDT's created blocks, the per-EDT
+# queue, the calls around a synchronizing atomic and EDT stealing (CPU-only;
+# reused as-is in GPU builds).
+add_library(arts_sync OBJECT event.c edt_context.c edt_created.c edt_queue.c
+    db_sync.c edt_steal.c edt_steal_rules.c)
 target_link_libraries(arts_sync PRIVATE arts_interface)
 if(HWLOC_INCLUDE_DIRS)
     target_include_directories(arts_sync PRIVATE ${HWLOC_INCLUDE_DIRS})

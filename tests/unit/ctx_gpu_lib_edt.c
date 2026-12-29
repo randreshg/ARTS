@@ -15,10 +15,10 @@
  * (CPU) libarts.  Pattern mirrors the protocol-macro self-skip idiom.
  *
  * What the real body pins inside a lib EDT body (where arts_current_edt is the
- * lib EDT and the worker's created_db_list starts empty — the previous EDT's
+ * lib EDT and the worker's created list starts empty — the previous EDT's
  * epilogue drained it):
  *   1. A DB created inside the lib body is tracked into THIS lib EDT's context
- *      (created_db_list length == 1 after one create — the epilogue left it
+ *      (the created list's length == 1 after one create — the epilogue left it
  *      empty, track appended exactly one).
  *   2. arts_current_group()/arts_current_edt are non-NULL inside the
  *      lib body (the lib EDT context is established by set before the body
@@ -70,7 +70,7 @@ void lib_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 
   /* (1) a DB created here is tracked into the lib EDT's context: the previous
-   * EDT's epilogue drained the worker's created_db_list, so exactly this one
+   * EDT's epilogue drained the worker's created list, so exactly this one
    * entry. */
   void *np = NULL;
   arts_guid_t ndb =
@@ -78,9 +78,9 @@ void lib_body(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (np) {
     ((int *)np)[0] = 0xBEEF;
   }
-  arts_vector_t *list = arts_get_created_db_list();
+  const arts_vector_t *list = arts_get_created_db_list();
   if (arts_vector_count(list) != 1) {
-    arts_printf("FAIL ctx_gpu_lib_edt: lib-body created_db_list length != 1 "
+    arts_printf("FAIL ctx_gpu_lib_edt: lib-body created list length != 1 "
                 "(epilogue did not drain / track did not append)\n");
     arts_test_fail();
   }

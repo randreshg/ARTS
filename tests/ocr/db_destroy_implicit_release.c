@@ -38,11 +38,11 @@
 ******************************************************************************/
 
 /// @file db_destroy_implicit_release.c
-/// @brief arts_db_destroy implicit release: Path-1 (created_db_list) fires for
+/// @brief arts_db_destroy implicit release: Path-1 (the created list) fires for
 ///        a DB the destroying EDT created and still holds.
 ///
 /// arts_db_destroy(guid) first releases the calling EDT's own hold on the
-/// block (OCR ocrDbDestroy semantics).  The release scans created_db_list
+/// block (OCR ocrDbDestroy semantics).  The release searches the created list
 /// (Path 1) before depv (Path 2); on a match it releases the created hold and
 /// removes the entry, so the epilogue finds nothing left to release.
 ///
@@ -56,7 +56,7 @@
 /// once, and the program judges only that the path runs and the run ends.
 ///
 /// Every cell, on one rank.  The create and the destroy run in one body, so
-/// on one worker (the created_db_list is thread-local).
+/// on one worker (the created list is thread-local).
 
 #include "arts.h"
 

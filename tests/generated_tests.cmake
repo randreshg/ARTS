@@ -340,6 +340,24 @@ add_arts_test(ctx_created_db_release_order)
 register_single_node_test(ctx_created_db_release_order TIMEOUT 30)
 set_tests_properties(ctx_created_db_release_order PROPERTIES PASS_REGULAR_EXPRESSION "PASS ctx_created_db_release_order")
 
+# The list of an EDT's created blocks finds every hold by its block's GUID, in
+# any order of releases, with an index only past a few entries.  A rule of the
+# list alone, which no cell changes.  Its check of the index is a function the
+# runtime defines only where it is compiled without NDEBUG.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(db_created_list_index)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" _created_bt)
+    if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_created_bt}}" MATCHES "-DNDEBUG")
+        target_compile_definitions(db_created_list_index PRIVATE
+            ARTS_TEST_RUNTIME_NDEBUG_UNSET=1)
+    endif()
+    unset(_created_bt)
+    register_single_node_test(db_created_list_index TIMEOUT 60)
+    arts_test_properties(db_created_list_index PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_created_list_index"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endif()
+
 # ctx_gpu_lib_edt: GPU-only real body (ARTS_TEST_GPU); SKIP stub links CPU libarts otherwise.
 if(BUILD_CUDA_LIBRARY)
     add_arts_test(ctx_gpu_lib_edt)

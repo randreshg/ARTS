@@ -142,8 +142,8 @@ void *arts_db_user_ptr(struct arts_db_s *db) {
  * downgrade acts on it mid-body, and the EDT's epilogue releases what is
  * still there.
  */
-static void arts_db_auto_acquire(arts_shared_ptr_t h) {
-  arts_track_created_db(h);
+static void arts_db_auto_acquire(arts_shared_ptr_t h, arts_guid_t guid) {
+  arts_created_track(h, guid);
 }
 
 /* Bytes a descriptor allocation must span.  A coherent DB's payload is its
@@ -574,7 +574,7 @@ static void db_create_enter(struct arts_db_s *db, arts_guid_t guid,
   arts_shared_ptr_t cb = arts_route_table_make_handle(db, guid, ARTS_GUID_DB);
   db->self_cb = cb;
   if (acquires) {
-    arts_db_auto_acquire(arts_shared_copy(cb));
+    arts_db_auto_acquire(arts_shared_copy(cb), guid);
   }
   db_create_install(cb, guid);
   *addr = acquires ? arts_db_user_ptr(db) : NULL;
@@ -2470,8 +2470,7 @@ static_assert(sizeof(struct arts_created_db_s) <= ARTS_EDT_QUEUE_ARGS,
 static ARTS_ATTRIBUTE(__noinline__) arts_shared_ptr_t
     db_created_release_queued(struct arts_edt_queue_s *q,
                               struct arts_created_db_s entry, bool keep) {
-  arts_guid_t start =
-      ((const struct arts_db_s *)arts_shared_get(entry.db))->cache.db_guid;
+  arts_guid_t start = entry.guid;
   if (arts_edt_queue_at_call(q, ARTS_EDT_QUEUE_DATA_OP, start)) {
     return release_one_created(&entry);
   }
@@ -2492,23 +2491,6 @@ static ARTS_ALWAYS_INLINE arts_shared_ptr_t db_created_release(
     return db_created_release_queued(q, *entry, keep);
   }
   return release_one_created(entry);
-}
-
-/* Index of the created-list entry whose block's name is `start`, scanned from
- * the back because the common shape is create-then-release; the list's count
- * when none is.  An entry is removed when its hold is released, so the list
- * holds what is still held and a search that finds nothing costs only that. */
-static uint64_t db_created_index(arts_vector_t *list, arts_guid_t start) {
-  uint64_t count = arts_vector_count(list);
-  for (uint64_t i = count; i > 0; i--) {
-    struct arts_created_db_s *entry =
-        (struct arts_created_db_s *)arts_vector_at(list, i - 1);
-    if (((struct arts_db_s *)arts_shared_get(entry->db))->cache.db_guid ==
-        start) {
-      return i - 1;
-    }
-  }
-  return count;
 }
 
 /*
@@ -2566,7 +2548,7 @@ static uint32_t db_dep_owner(const struct arts_edt_s *edt,
  *
  * Two search paths, in this order (db_hold_find, the search of
  * arts_db_downgrade_release and arts_db_publish, takes the same two):
- *   1. created_db_list — DBs the current EDT created (held from the create).
+ *   1. the created list — DBs the current EDT created (held from the create).
  *   2. depv — DBs received as dependencies (RW or RO mode).
  *
  * Both paths funnel through release_one_dep / release_one_created so the
@@ -2587,16 +2569,12 @@ static arts_shared_ptr_t db_release_hold(arts_guid_t word, arts_guid_t start,
   if (start == NULL_GUID) {
     return NULL;
   }
-  /* Path 1: an entry is REMOVED on a match rather than blanked, so the list
-   * tracks what is still held (db_created_index). */
-  arts_vector_t *list = arts_get_created_db_list();
-  uint64_t c = db_created_index(list, start);
-  if (c < arts_vector_count(list)) {
-    struct arts_created_db_s entry =
-        *(struct arts_created_db_s *)arts_vector_at(list, c);
+  /* Path 1: the hold leaves the list before its release, which works on a copy
+   * of the entry. */
+  struct arts_created_db_s entry;
+  if (arts_created_take(start, &entry)) {
     DB_WORD_CHECK(word, start,
                   (const struct arts_db_s *)arts_shared_get(entry.db), what);
-    arts_vector_swap_remove(list, c);
     return db_created_release(&entry, arts_current_edt_queue(), keep);
   }
 
@@ -2662,10 +2640,8 @@ static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
   if (start == NULL_GUID) {
     return false;
   }
-  arts_vector_t *list = arts_get_created_db_list();
-  uint64_t c = db_created_index(list, start);
-  if (c < arts_vector_count(list)) {
-    h->entry = (struct arts_created_db_s *)arts_vector_at(list, c);
+  h->entry = arts_created_find(start);
+  if (h->entry != NULL) {
     DB_WORD_CHECK(word, start,
                   (const struct arts_db_s *)arts_shared_get(h->entry->db),
                   what);
@@ -2860,25 +2836,20 @@ void arts_db_publish(arts_guid_t guid) {
 
 /*
  * arts_release_created_dbs — EDT epilogue helper: release every entry in
- * the thread-local created_db_list that hasn't already been explicitly
+ * the thread's created list that hasn't already been explicitly
  * released by arts_db_release.  Every entry leaves the list here; each
  * release is a data operation of the running EDT on the entry's block.
  */
 void arts_release_created_dbs(void) {
-  /* Epilogue: whatever is still on the list was never released.  Drain from
-   * the back so each removal is the cheap case and the walk stays linear.
-   * The trip count is taken ONCE: a release must not grow this list, and a
-   * bounded loop turns that contract violation into a leftover entry, which
-   * a Debug build reports when the next EDT starts, rather than a livelock
-   * here. */
-  arts_vector_t *list = arts_get_created_db_list();
+  /* Epilogue: whatever is still held was never released.  The trip count is
+   * taken ONCE: a release must not grow this list, and a bounded loop turns
+   * that contract violation into a leftover entry, which a Debug build reports
+   * when the next EDT starts, rather than a livelock here. */
+  assert(arts_created_check(NULL, NULL) && "the created list and its index");
   struct arts_edt_s *self = arts_current_edt;
-  for (uint64_t remaining = arts_vector_count(list); remaining > 0;
-       remaining--) {
-    uint64_t last = arts_vector_count(list) - 1;
-    struct arts_created_db_s entry =
-        *(struct arts_created_db_s *)arts_vector_at(list, last);
-    arts_vector_swap_remove(list, last);
+  struct arts_created_db_s entry;
+  for (uint64_t remaining = arts_vector_count(arts_get_created_db_list());
+       remaining > 0 && arts_created_take_last(&entry); remaining--) {
     arts_shared_ptr_t h =
         db_created_release(&entry, self != NULL ? self->q : NULL, false);
     arts_shared_release(&h);

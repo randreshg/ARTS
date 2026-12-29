@@ -40,55 +40,28 @@
 
 #include "arts.h"
 #include "arts/system/print.h"
-#include "arts/utils/shared.h"
-#include "arts/utils/vector.h"
 
 ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt = NULL;
-static ARTS_THREAD_LOCAL_IE arts_vector_t created_db_list = {0};
 
 arts_guid_t arts_current_group(void) {
   return arts_current_edt ? arts_current_edt->group : NULL_GUID;
 }
 
-void arts_track_created_db(arts_shared_ptr_t h) {
-  if (created_db_list.element_size == 0) {
-    arts_vector_init(&created_db_list, sizeof(struct arts_created_db_s), 8);
-  }
-  struct arts_created_db_s entry = {.db = h, .read = NULL, .read_only = false};
-  arts_vector_push(&created_db_list, &entry);
-}
-
-/* Frees a created-DB list's storage, dropping the refs of every entry still
- * in it.  Only a list whose holds were already released, or abandoned with
- * their task, reaches here with entries. */
-static void created_db_list_free(arts_vector_t *list) {
-  uint64_t n = arts_vector_count(list);
-  for (uint64_t i = 0; i < n; i++) {
-    struct arts_created_db_s *entry =
-        (struct arts_created_db_s *)arts_vector_at(list, i);
-    arts_shared_release(&entry->read);
-    arts_shared_release(&entry->db);
-  }
-  arts_vector_free(list);
-}
-
-arts_vector_t *arts_get_created_db_list(void) { return &created_db_list; }
-
 void arts_set_thread_local_edt_info(struct arts_edt_s *edt) {
-  /* The created-DB list must already be EMPTY here: the epilogue
+  /* The created list must already be EMPTY here: the epilogue
    * (arts_release_created_dbs) drains it after every EDT.  There is
    * deliberately no clear: clearing would silently DROP any hold a broken run
    * path failed to release, and the entries would otherwise be released
    * against the next EDT's epilogue — a stranger's task.  An entry surviving
    * to this point is that bug, made loud. */
 #ifndef NDEBUG
-  if (arts_vector_count(&created_db_list) != 0) {
-    ARTS_ERROR("created_db_list carries %lu entries into a new EDT — a hold "
+  if (arts_vector_count(arts_get_created_db_list()) != 0) {
+    ARTS_ERROR("the created list carries %lu entries into a new EDT — a hold "
                "leaked across tasks",
-               (unsigned long)arts_vector_count(&created_db_list));
+               (unsigned long)arts_vector_count(arts_get_created_db_list()));
   }
 #endif
   arts_current_edt = edt;
 }
 
-void arts_cleanup_edt_tls() { created_db_list_free(&created_db_list); }
+void arts_cleanup_edt_tls() { arts_created_cleanup(); }

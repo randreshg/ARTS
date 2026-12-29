@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * An EDT's thread-local context: the created-DB list
+ * An EDT's thread-local context: the created list
  * (libs/src/core/edt_context.c).
  *
  * Pinned properties (white-box reads on the running worker thread):
  *
  *   1. Footprint: the first DB created on a worker lazily allocates
- *      created_db_list with element_size == sizeof(struct arts_created_db_s)
+ *      the created list with element_size == sizeof(struct arts_created_db_s)
  *      (one creator hold per entry), and the block GROWS to hold what was
  *      pushed — NDB exceeds the small initial capacity, so the doubling is
  *      actually exercised, not just permitted.
@@ -24,7 +24,7 @@
 #include "../test_failure_status.h"
 #include "arts/utils/vector.h"
 
-#include "arts/edt_context.h" /* created-DB list */
+#include "arts/edt_context.h" /* the created list */
 
 #include <stdint.h>
 
@@ -60,7 +60,7 @@ void successor(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (sp) {
     ((uint64_t *)sp)[0] = 0;
   }
-  arts_vector_t *list = arts_get_created_db_list();
+  const arts_vector_t *list = arts_get_created_db_list();
   uint64_t len = list ? arts_vector_count(list) : 0;
   arts_db_release(sdb);
   if (len != 1) {
@@ -95,7 +95,7 @@ void producer(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
 
-  arts_vector_t *list = arts_get_created_db_list();
+  const arts_vector_t *list = arts_get_created_db_list();
   if (list->data == NULL ||
       list->element_size != sizeof(struct arts_created_db_s) ||
       list->capacity < (uint64_t)NDB) {

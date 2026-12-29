@@ -547,7 +547,7 @@ void arts_schedule_to_gpu_internal(arts_edt_t fn_ptr, uint32_t paramc,
     arts_unset_thread_local_edt_info(false);
     /* Release DBs created during the lib function NOW, on the worker thread.
        The wrap-up callback runs on the CUDA callback thread whose TLS
-       created_db_list is empty, so arts_release_created_dbs() there would be
+       created list is empty, so arts_release_created_dbs() there would be
        a no-op — leaving dependent acquisitions un-progressed and consumer
        EDTs stuck. */
     arts_release_created_dbs();

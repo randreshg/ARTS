@@ -53,7 +53,6 @@
 #include "arts/edt_context.h"
 #include "arts/gas/route_table.h"
 #include "arts/utils/shared.h"
-#include "arts/utils/vector.h"
 
 #ifdef ARTS_VALIDITY_EXCL
 #include "arts/coherence/excl/types.h"
@@ -117,15 +116,7 @@ static struct arts_db_s *local_db(arts_guid_t g, arts_shared_ptr_t *h) {
 
 /* The running EDT's created record of `g`. */
 static struct arts_created_db_s *created_record(arts_guid_t g) {
-  arts_vector_t *list = arts_get_created_db_list();
-  for (uint64_t i = arts_vector_count(list); i > 0; i--) {
-    struct arts_created_db_s *e =
-        (struct arts_created_db_s *)arts_vector_at(list, i - 1);
-    if (((struct arts_db_s *)arts_shared_get(e->db))->cache.db_guid == g) {
-      return e;
-    }
-  }
-  return NULL;
+  return arts_created_find(g);
 }
 
 /* Raised on this rank once a shape's wait ran out here, or when a publisher

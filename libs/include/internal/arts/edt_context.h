@@ -44,18 +44,18 @@ extern "C" {
 
 #include "arts.h"               /* ARTS_EVENT_LATCH_DECR_SLOT */
 #include "arts/defs.h"          /* ARTS_THREAD_LOCAL */
+#include "arts/edt_created.h"   /* the running EDT's created blocks */
 #include "arts/event.h"         /* arts_event_satisfy_slot_on, _queued */
 #include "arts/runtime_types.h" /* arts_guid_t, struct arts_edt_s */
-#include "arts/utils/vector.h"  /* arts_vector_t (created-DB list) */
 
 /*
  * Per-worker EDT-execution context.
  *
  * Each worker thread maintains, while it runs an EDT, a small set of
  * thread-local pieces of state: which EDT is currently running and the list
- * of DBs the running EDT has created.  An EDT runs to completion on its
- * worker with no other EDT running inside it, so the worker holds one such
- * set at a time.
+ * of DBs the running EDT has created (arts/edt_created.h).  An EDT runs to
+ * completion on its worker with no other EDT running inside it, so the worker
+ * holds one such set at a time.
  *
  * The running-EDT pointer has external linkage so foreign TUs that consult
  * the current EDT directly (memory/coherence, event satisfy fast-path,
@@ -103,24 +103,6 @@ arts_unset_thread_local_edt_info(bool decr_group) {
   arts_current_edt = NULL;
 }
 void arts_cleanup_edt_tls(void);
-
-/* Created-DB tracking on the current worker (auto-acquire / release path).
- * Each entry is one creator hold: the descriptor handle of a block this
- * worker created (one strong ref), through which the creator's release goes.
- * A creator's operations on its own block name the descriptor it made,
- * because the route slot may hold another generation of the GUID until that
- * descriptor installs.  After arts_db_downgrade_release the hold is a read
- * hold: `read_only` is set and `read` is the buffer reference that keeps the
- * creator's bytes (NULL for a block with no bytes); both are written and read
- * only by the running EDT's thread. */
-struct arts_created_db_s {
-  arts_shared_ptr_t db;
-  arts_shared_ptr_t read;
-  bool read_only;
-};
-
-void arts_track_created_db(arts_shared_ptr_t h);
-arts_vector_t *arts_get_created_db_list(void);
 
 /* arts_current_group is declared once in the public header (arts.h);
  * callers include that.  Not re-declared here (redundant declaration). */
