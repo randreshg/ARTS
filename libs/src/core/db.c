@@ -2687,6 +2687,17 @@ static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
   return true;
 }
 
+#ifndef NDEBUG
+bool arts_db_held_for_write(arts_guid_t word) {
+  struct db_hold_ref_s h;
+  if (!db_hold_find(word, &h, "arts_db_sync_before_store")) {
+    return false;
+  }
+  return h.entry != NULL ? !h.entry->read_only
+                         : h.depv[h.owner].mode == DB_MODE_RW;
+}
+#endif
+
 /* A hold's write half at its turn — a downgrade's join and write release, or
  * a publish: the descriptor, borrowed under the hold's own reference (the
  * created entry's handle, or the slot's pin), which only a later operation of

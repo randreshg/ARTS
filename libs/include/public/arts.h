@@ -1537,6 +1537,75 @@ void arts_db_downgrade_release(arts_guid_t guid);
 void arts_db_publish(arts_guid_t guid);
 
 /**
+ * @brief Announce the calling EDT's earlier operations through the atomic
+ *        store that follows, into a word of a DataBlock it holds for writing.
+ *
+ * EDTs of one node that hold a block for writing at the same time may
+ * synchronize through an atomic word of it.  C11 orders their memory accesses;
+ * this call and arts_db_sync_after_load() order what they hand on.  Let an EDT
+ * X call arts_db_sync_before_store(B) and then store into a word of B with
+ * release order (release, acq_rel or seq_cst).  Let an EDT Y read that value,
+ * or a value made from it by atomic updates of the word, with acquire order
+ * (acquire, acq_rel or seq_cst), and then call arts_db_sync_after_load(); one
+ * call covers every such value Y has read before it.  Then whatever X did
+ * before its call, and whatever happens before that call, happens before
+ * whatever Y does after its call: an EDT that Y starts, and one that acquires
+ * B after Y gave it up, sees what X had published.  What Y has learned from B
+ * in this way, its own later stores into B pass on when it makes this call
+ * before them; no arts_db_sync_after_load() is needed again.  X and Y each
+ * hold B for writing when they access the word.
+ *
+ * With an explicit flush beside a relaxed atomic, the flush stands between the
+ * call and the access on both sides: X calls, flushes, then stores; Y loads,
+ * flushes, then calls.  The calls themselves are no flush.
+ *
+ * An atomic that both reads and writes (an exchange, a fetch-and-add, a
+ * compare-and-swap, one that failed included) takes this call before it and
+ * arts_db_sync_after_load() after it.  A synchronizing store with no call
+ * before it announces nothing.
+ *
+ * Neither call waits, publishes or releases anything: what X wants seen it
+ * publishes first (arts_db_publish()).  Where a publication the call announces
+ * has not completed, the EDT's later synchronizing operations and its later
+ * operations on B take effect only once it has, as after a release; so do Y's
+ * later synchronizing operations and its later destroys, whatever they
+ * destroy.  Where none is outstanding on the node, a
+ * call is a few loads.
+ *
+ * Use the pair where an EDT hands work or data on because of a value another
+ * EDT stored.  It is not needed for accesses to the blocks both EDTs hold for
+ * writing, which the atomics order, nor where an event, a dependence or an
+ * EDT's completion already leads from X to Y.  A block Y holds for reading may
+ * be an older copy, and neither the atomics nor the calls bring X's writes
+ * into it: an EDT that Y starts after its call reads them.
+ *
+ * The calls give this order under every coherence protocol but CDAG.  Under
+ * CDAG a program in which two EDTs hold the flag's block for writing with no
+ * order between them is outside the contract, and the calls do nothing for it.
+ *
+ * The call does nothing on a thread that runs no EDT.  A Debug build ends the
+ * run when the calling EDT does not hold the block for writing.
+ *
+ * @param db Any word of the DataBlock the store writes into.
+ * @see arts_db_sync_after_load
+ */
+void arts_db_sync_before_store(arts_guid_t db);
+
+/**
+ * @brief Take part in what the values the calling EDT read by synchronizing
+ *        atomic loads announced.
+ *
+ * Called after an atomic load, one with acquire order or one followed by a
+ * flush, of a word of a DataBlock the EDT holds for writing.  What the calling
+ * EDT hands on afterwards follows what the storers of those values did before
+ * their arts_db_sync_before_store(), which states the whole contract.  The call
+ * names no block, does not wait, and does nothing on a thread that runs no EDT.
+ *
+ * @see arts_db_sync_before_store
+ */
+void arts_db_sync_after_load(void);
+
+/**
  * @brief Destroy all copies of a DataBlock system-wide, from any rank.
  *
  * The program orders the destroy after the release of every hold that any

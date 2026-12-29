@@ -25,15 +25,17 @@
 extern "C" {
 #endif
 
-#include "arts.h" /* arts_guid_t */
+#include "arts.h"                     /* arts_guid_t */
 #include "arts/utils/lockfree_lifo.h" /* arts_lf_link_t */
-#include "arts/utils/shared.h" /* arts_shared_ptr_t */
+#include "arts/utils/shared.h"        /* arts_shared_ptr_t */
 #include "arts/utils/stdatomic_compat.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-/* The wait a record is. */
+/* The wait a record is.  A cell that comes to open one while a word of another
+ * block can already be read by an EDT of the rank belongs in
+ * ARTS_DB_SYNC_MARKS (db_sync.h). */
 enum arts_cut_site_e {
   /* A write half's publish: its waiter, its flight's gate when the frame
    * claimed the flight, and, on the CTS counter, the CTS of a flight that
@@ -45,6 +47,9 @@ enum arts_cut_site_e {
   /* A write half's entry on the invalidation round of the rank that holds
    * the write grant (INV under OWNER): the round's finish takes its unit. */
   ARTS_CUT_INV_ROUND,
+  /* An EDT's wait for a mark of its rank (db_sync.h): the mark's end takes its
+   * unit, and held.pin is the wait's count on the mark. */
+  ARTS_CUT_SYNC_MARK,
 };
 
 /* What a queued publish record of a release owes the home of the write
@@ -63,7 +68,8 @@ enum arts_cut_hand_back_e {
  * whose answer the end cut, by the queue's sweep where the teardown runs one
  * (edt_queue.h). */
 struct arts_cut_held_s {
-  arts_shared_ptr_t pin;    /* on the block's descriptor */
+  arts_shared_ptr_t pin;    /* on the block's descriptor, or on the mark awaited
+                             * (ARTS_CUT_SYNC_MARK) */
   arts_shared_ptr_t source; /* on the buffer its transfer is posted from */
 };
 
@@ -71,7 +77,8 @@ struct arts_cut_s;
 
 /* A publish record's node on its block's waiter stack (pub_waiters): one unit
  * of the record's due, taken once a publish of at least `version` is
- * acknowledged.  Written before its push; after the drain that takes it, the
+ * acknowledged.  A wait for a mark pushes it on the mark's list, with no
+ * version.  Written before its push; after the drain that takes it, the
  * drainer alone writes its link, and nothing touches it after its unit. */
 struct arts_db_pub_waiter_s {
   arts_lf_link_t link;    /* FIRST — Treiber membership */

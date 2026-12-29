@@ -347,6 +347,12 @@ void arts_release_dbs(struct arts_edt_s *edt, bool gpu);
 void arts_release_created_dbs(void);
 void arts_prep_dbs(struct arts_edt_s *edt, bool gpu);
 
+#ifndef NDEBUG
+/* Whether the EDT this thread runs holds the block `word` names for writing:
+ * its own create's hold not downgraded, or a slot in DB_MODE_RW. */
+bool arts_db_held_for_write(arts_guid_t word);
+#endif
+
 void arts_db_free(void *ptr);
 
 #ifdef ARTS_DEBUG_TEARDOWN

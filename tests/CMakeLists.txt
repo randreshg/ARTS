@@ -145,6 +145,7 @@ set(ARTS_REFERENCE_TREE_PROGRAMS
     cut_record_units
     edt_queue_seq
     edt_queue_mt
+    db_sync_marks
     gated_mpsc_mt
 )
 
@@ -3417,6 +3418,12 @@ set_tests_properties(edt_queue_seq PROPERTIES
 register_pure_unit_test(edt_queue_mt TIMEOUT 300)
 set_tests_properties(edt_queue_mt PROPERTIES
     PASS_REGULAR_EXPRESSION "PASS edt_queue_mt")
+# The two calls around a synchronizing atomic: the queue's source and the calls'
+# compiled into the unit, every deciding order of the rank's marks forced through
+# the calls' step hook, then random programs.
+register_pure_unit_test(db_sync_marks TIMEOUT 300)
+set_tests_properties(db_sync_marks PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS db_sync_marks")
 # The gated queue as a thread's offer of deliveries: pushed by its thread,
 # also from inside a delivery, and taken by that thread and by every other;
 # every node is delivered once.
@@ -4460,6 +4467,100 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY STREQUAL "INV" AND
     unset(_ol_timeout)
     unset(_ol_cfg)
     unset(_ol_shapes)
+endif()
+# The two calls around a synchronizing atomic, in the shape that is wrong
+# without them: a storer publishes a datum and stores a flag, and an observer of
+# the flag, on the storer's rank (same) or on another that takes the flag's block
+# (other), starts an EDT on a rank that can still read the old datum, the
+# publication held back by a hook until that EDT ran or for its bound.  With the
+# calls the EDT reads the new datum; the control, without them, must read an old
+# one.  The cells where a publication opens a record.  The soak runs in every
+# cell whose contract takes the program.
+if(ARTS_DEBUG_INJECTION AND
+   (ARTS_VALIDITY STREQUAL "INV" OR
+    (ARTS_VALIDITY STREQUAL "VAL" AND ARTS_READ_SOURCE STREQUAL "HOME")))
+    add_arts_test(db_sync_flag)
+    set(_ds_hold_ms 300)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_ds_hold_ms 3000)
+    endif()
+    arts_test_cfg(_ds_cfg 2n_8w_2p)
+    foreach(_shape same other)
+        foreach(_mode calls control)
+            set(_name db_sync_flag_${_shape}_${_mode}_2n_8w_2p)
+            arts_add_multinode_test(${_name}
+                COMMAND db_sync_flag ${_shape} ${_mode} ${_ds_hold_ms})
+            arts_test_properties(${_name} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT 120
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_ds_cfg}"
+                PASS_REGULAR_EXPRESSION
+                    "PASS: db_sync_flag ${_shape} ${_mode}"
+                FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+        endforeach()
+    endforeach()
+    # The observer destroys the datum the storer gave up instead: a destroy that
+    # overtakes the storer's operations leaves the run to its time limit.
+    set(_name db_sync_flag_destroy_calls_2n_8w_2p)
+    arts_add_multinode_test(${_name}
+        COMMAND db_sync_flag destroy calls ${_ds_hold_ms})
+    arts_test_properties(${_name} PROPERTIES
+        LABELS "multinode"
+        TIMEOUT 60
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_ds_cfg}"
+        PASS_REGULAR_EXPRESSION "PASS: db_sync_flag destroy calls"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    unset(_name)
+    unset(_ds_hold_ms)
+    unset(_ds_cfg)
+endif()
+# The same two calls in every cell, in a program the CDAG model takes too: the
+# published datum reaches every reader and a cell without the mechanism links
+# and runs them.  A Debug build ends the run at a store call whose EDT does not
+# hold the block for writing.
+add_arts_test(db_sync_calls)
+register_single_node_test(db_sync_calls TIMEOUT 60 ARGS calls)
+register_multinode_test(db_sync_calls TIMEOUT 60 ARGS calls)
+set(_ds_names db_sync_calls)
+foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
+    list(APPEND _ds_names db_sync_calls_${_v})
+endforeach()
+foreach(_name IN LISTS _ds_names)
+    arts_test_properties(${_name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: db_sync_calls"
+        FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+endforeach()
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    arts_test_cfg(_ds_cfg 1n_20w)
+    arts_add_test(db_sync_calls_refused STATUS 1
+        COMMAND db_sync_calls refused)
+    set_tests_properties(db_sync_calls_refused PROPERTIES
+        LABELS "single_node"
+        TIMEOUT 30
+        RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_ds_cfg}"
+        PASS_REGULAR_EXPRESSION
+            "arts_db_sync_before_store: the calling EDT does not hold"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    unset(_ds_cfg)
+endif()
+unset(_ds_names)
+if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
+    add_arts_test(db_sync_soak)
+    register_multinode_test(db_sync_soak TIMEOUT 180 ARGS 40)
+    # A countdown whose last member destroys every member's block.
+    add_arts_test(db_sync_countdown)
+    register_multinode_test(db_sync_countdown TIMEOUT 60 ARGS 40)
+    foreach(_v IN LISTS ARTS_TEST_MULTINODE_VARIANTS)
+        arts_test_properties(db_sync_countdown_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: db_sync_countdown"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+        arts_test_properties(db_sync_soak_${_v} PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: db_sync_soak"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
 endif()
 # A rank reads a block it does not home and then writes it, across migrations
 # of the write right, with a second reader beside the write that may run in

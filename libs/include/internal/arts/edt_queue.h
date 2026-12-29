@@ -27,6 +27,12 @@
  * it holds until the process exits, but for the counts of its open records,
  * which the teardown's sweep releases where one runs (arts_edt_queue_sweep).
  *
+ * The calls around a synchronizing atomic (db_sync.h) append entries of the
+ * two kinds with no question asked: a wait for another EDT's mark, a CUT, and
+ * an OP that ends the EDT's own mark or only names a block.  Like any live
+ * entry each holds back the EDT's synchronizing operations, and the later
+ * operations on the block it names.
+ *
  * References on the EDT: its runnable-phase reference is the body's until its
  * END claim and the queue's from then on; each open record holds one more,
  * taken when the record opens and dropped as the last access of the thread
@@ -54,6 +60,7 @@ extern "C" {
 
 #include "arts.h" /* arts_guid_t */
 #include "arts/coherence/cut.h"
+#include "arts/db_sync.h" /* ARTS_DB_SYNC_MARKS */
 #include "arts/utils/shared.h"
 #include "arts/utils/stdatomic_compat.h"
 
@@ -95,7 +102,11 @@ enum arts_edt_queue_class_e {
    * the block. */
   ARTS_EDT_QUEUE_DATA_OP,
   /* A retire of another object, obj its GUID: the destroy of a block or of
-   * an event.  Runs at the call when no live entry names obj. */
+   * an event.  Runs at the call when no live entry names obj, the entries
+   * naming what this EDT did to it.  An EDT that joined marks (sync_joined
+   * written) may have learned of other EDTs' operations on obj, which its
+   * waits stand for and name nothing: its retire runs at the call only when no
+   * entry is live. */
   ARTS_EDT_QUEUE_RETIRE_OP,
   /* An obtain (a create's GUID or name, a reservation, an object build, an
    * event create's install) or a query.  Depends on no earlier operation of
@@ -187,6 +198,18 @@ struct arts_edt_queue_s {
   struct arts_edt_queue_chunk_s *last_chunk;
   struct arts_edt_queue_entry_s *scan;
   uint64_t scan_index;
+#ifdef ARTS_DB_SYNC_MARKS
+  /* The producer's, written by the two calls around a synchronizing atomic
+   * (db_sync.c): the entries appended up to which nothing of the EDT's own is
+   * unannounced; the marks counted in the rank's place that the EDT waits
+   * for or found ended (UINT64_MAX: none, a value no count of marks takes);
+   * and the entry whose retire implies that those marks and the EDT's own
+   * have ended, NULL when they had when it was written, read only once a call
+   * wrote sync_joined or made a mark. */
+  uint64_t sync_marked;
+  uint64_t sync_joined;
+  struct arts_edt_queue_entry_s *sync_entry;
+#endif
   /* The link to the first entry; written once, by the block's first append. */
   _Atomic(struct arts_edt_queue_entry_s *) first;
   struct arts_edt_queue_entry_s entry[ARTS_EDT_QUEUE_INLINE];
@@ -234,6 +257,23 @@ static inline void arts_edt_queue_issue(struct arts_edt_queue_s *q,
     arts_edt_queue_append(q, obj, run, args, size);
   }
 }
+
+#ifdef ARTS_DB_SYNC_MARKS
+/* The producer's last entry.  q has one; the entry may be retired already, and
+ * its storage lives as long as the EDT. */
+static inline struct arts_edt_queue_entry_s *
+arts_edt_queue_last(struct arts_edt_queue_s *q) {
+  char *at =
+      (char *)q->tail_link - offsetof(struct arts_edt_queue_entry_s, next);
+  return (struct arts_edt_queue_entry_s *)(void *)at;
+}
+
+/* Asked by the producer: whether a live entry, `from` or a later one, names
+ * obj.  An entry before `from` does not count: it may retire first. */
+bool arts_edt_queue_live_names_from(struct arts_edt_queue_s *q,
+                                    struct arts_edt_queue_entry_s *from,
+                                    arts_guid_t obj);
+#endif
 
 /* Opens a cut for the operation a frame runs, taking a reference on the EDT
  * for the record, and returns the record with due 1, the frame's own unit,

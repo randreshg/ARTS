@@ -186,3 +186,20 @@ arts_tsan_residue(db_publish_noop
 arts_tsan_residue(db_publish_word
     CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME FLUSH
     SHAPES R6)
+
+# The storer keeps its hold through a publish and writes the block again at
+# once, off the block's home.
+foreach(_t IN ITEMS db_sync_flag_same_calls db_sync_flag_same_control
+        db_sync_flag_other_calls db_sync_flag_other_control
+        db_sync_flag_destroy_calls)
+    arts_tsan_residue(${_t}
+        CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
+        SHAPES R6 VARIANTS 2n_8w_2p)
+endforeach()
+# Several writers of a rank publish one block while the others write it, and
+# readers on every rank are unordered with those writers.
+arts_tsan_residue(db_sync_soak
+    CELLS VAL/RETAIN/OWNER INV/RETAIN/OWNER SHAPES R1)
+arts_tsan_residue(db_sync_soak
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
+    SHAPES R1 R2 R3 R6)

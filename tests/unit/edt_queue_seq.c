@@ -54,6 +54,7 @@
 
 #define arts_edt_queue_admits qt_admits
 #define arts_edt_queue_append qt_append
+#define arts_edt_queue_live_names_from qt_live_names_from
 #define arts_edt_queue_open_cut qt_open_cut
 #define arts_edt_queue_open_frame_cut qt_open_frame_cut
 #define arts_edt_queue_entries_live qt_entries_live

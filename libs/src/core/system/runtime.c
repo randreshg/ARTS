@@ -56,6 +56,7 @@
 #include "arts/counter/Preamble.h"
 #include "arts/counter/counter.h"
 #include "arts/db.h"
+#include "arts/db_sync.h"
 #include "arts/defs.h"
 #include "arts/edt.h"
 #include "arts/edt_context.h" /* ctx tls */
@@ -503,7 +504,7 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
    * definition. */
   arts_db_debug_quiescence_check(
       exempt, queued_edts, (unsigned int)arts_edt_queue_entries_live(),
-      arts_event_debug_channel_check());
+      arts_event_debug_channel_check() + arts_db_sync_debug_check());
 #ifdef ARTS_DEBUG_LANDING_BALANCE
   /* Information beside the landing figure: destroy rounds this rank started
    * and has not ended, apart from its landings and its live blocks. */
@@ -571,6 +572,7 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
     runtime_retired_home_report(writes_shut_out, &walk, ended);
   }
 #endif
+  arts_db_sync_teardown();
 #ifndef ARTS_USE_GPU
   /* Every runtime thread has stopped outside a take or a give, and nothing
    * gives in the sweep or the walk above.  A GPU build's callback thread is

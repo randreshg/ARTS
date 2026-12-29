@@ -776,6 +776,7 @@ reference  queue_advance            rmw    retired         1/1  release
 reference  queue_make               init   retired         -/1  -
 reference  queue_advance            store  stage           1/1  release
 reference  queue_live_names         load   stage           1/1  acquire
+INV.*.*,VAL.*.HOME  arts_edt_queue_live_names_from  load  stage  -/1  -
 reference  queue_advance            load   stage           -/2  -
 reference  arts_edt_queue_open_cut  load   stage           -/1  -
 reference  arts_edt_queue_open_cut  store  stage           -/1  -
@@ -787,6 +788,31 @@ reference  arts_edt_queue_sweep     load   done            -/1  -
 reference  arts_edt_queue_unit      rmw    due             1/1  acq_rel
 reference  arts_edt_queue_cts_unit  rmw    cts             1/1  acq_rel
 reference  arts_edt_queue_continue  call   arts_cut_close  -/1  -
+
+# ---- The calls around a synchronizing atomic (libs/src/core/db_sync.c) ------
+#
+# The store-side call's load of `retired` lets it go on without a mark only
+# behind the operations its EDT's entries were.  `made_open` counts the marks:
+# a maker's add, after the slot's exchange, releases, so who reads the count
+# finds in the slot the last counted mark or a later one and never records an
+# uncounted one as waited for; an end's subtraction releases what the mark stood
+# for to a call that reads no mark open; both calls load it with acquire.
+# `wait_head` is one word both sides of a wait exchange: a push reads the ended
+# value with acquire, at its first load or on failure, or is read by the
+# close's exchange.  The two looks at an entry's `stage` choose only whether an
+# entry is appended and carry nothing.
+INV.*.*,VAL.*.HOME  arts_db_sync_before_store  load  retired  1/1  acquire
+INV.*.*,VAL.*.HOME  sync_join  load  stage  -/1  -
+INV.*.*,VAL.*.HOME  sync_make  rmw  made_open  1/1  release
+INV.*.*,VAL.*.HOME  sync_end_run  rmw  made_open  1/1  release
+INV.*.*,VAL.*.HOME  arts_db_sync_before_store  load  made_open  1/1  acquire
+INV.*.*,VAL.*.HOME  arts_db_sync_after_load  load  made_open  1/1  acquire
+INV.*.*,VAL.*.HOME  arts_db_sync_debug_check  load  made_open  -/1  -
+INV.*.*,VAL.*.HOME  mark_push  load  wait_head  1/1  acquire
+INV.*.*,VAL.*.HOME  mark_push  rmw  wait_head  1/1  acq_rel/acquire
+INV.*.*,VAL.*.HOME  mark_close  rmw  wait_head  1/1  acq_rel
+INV.*.*,VAL.*.HOME  mark_is_ended  load  wait_head  1/1  acquire
+INV.*.*,VAL.*.HOME  sync_make  init  wait_head  -/1  -
 
 # ---- The counters' readers' words (libs/src/core/counter/counter.c) -------
 #

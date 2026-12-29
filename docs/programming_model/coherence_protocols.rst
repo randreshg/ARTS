@@ -113,7 +113,10 @@ satisfies therefore never exposes bytes whose release has not completed
 (rule (3)); under ``INV`` a release completes only once its round has retired
 every copy the release made stale, which under ``HOME`` the home acknowledges
 and under ``OWNER`` the rank that holds the write grant sees for itself, the
-home being told nothing.
+home being told nothing.  An EDT that took part in what another announced
+through a word of a block holds back every later destroy too, whatever it
+destroys, until what was announced has completed
+(:ref:`announcing-through-a-word`).
 Under ``EXCL`` with ``PURGE`` the call returns at once and nothing acknowledges
 the release: the home counts the releasing node's turn until the release's
 commit has arrived and its payload has landed, and admits no other access to
@@ -177,8 +180,9 @@ it never carries synchronization semantics. An atomic access to a payload word
 keeps the program's own accesses to that word free of data races, and nothing
 more: a read that races a write still falls under the racing-read rule above,
 and the access orders no acquisition, and no access to any other data, after
-a release. Synchronization is the exclusive business of events. For this
-reason ARTS **permanently omits** OCR's two service modes:
+a release. Between EDTs of one node, for the blocks they both hold for
+writing, see :ref:`announcing-through-a-word`. Synchronization is the
+exclusive business of events. For this reason ARTS **permanently omits** OCR's two service modes:
 
 * OCR ``Exclusive write`` (a critical-section service embedded in a mode) —
   mutual exclusion is the program's job, exactly as on hardware shared memory.
@@ -243,6 +247,11 @@ with a write returns unspecified bytes. ``FLUSH`` requires it:
   block are still two write acquisitions. The property is
   placement-independent: where the EDTs run, and where the block is homed,
   do not enter the definition.
+
+Two EDTs that announce through a word of a block they both hold for writing
+(:ref:`announcing-through-a-word`) are such a pair, so CDAG excludes the
+program, and ``arts_db_sync_before_store`` and ``arts_db_sync_after_load`` give
+no order under it.
 
 The word "race" is not used for this model: write-race-freedom at byte
 granularity already holds for every OCR-legal program, so it would name

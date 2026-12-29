@@ -95,6 +95,10 @@ static struct arts_edt_queue_s *queue_make(arts_shared_ptr_t cb) {
   q->last_chunk = NULL;
   q->scan = NULL;
   q->scan_index = 0;
+#ifdef ARTS_DB_SYNC_MARKS
+  q->sync_marked = 0;
+  q->sync_joined = UINT64_MAX;
+#endif
   return q;
 }
 
@@ -164,6 +168,23 @@ static bool queue_live_names(struct arts_edt_queue_s *q, arts_guid_t obj) {
   return false;
 }
 
+#ifdef ARTS_DB_SYNC_MARKS
+bool arts_edt_queue_live_names_from(struct arts_edt_queue_s *q,
+                                    struct arts_edt_queue_entry_s *from,
+                                    arts_guid_t obj) {
+  (void)q;
+  for (struct arts_edt_queue_entry_s *e = from; e != NULL;
+       e = atomic_load_explicit(&e->next, memory_order_relaxed)) {
+    ARTS_EDT_QUEUE_STEP(q, ARTS_EDT_QUEUE_STEP_ADMIT_STAGE);
+    uint8_t stage = atomic_load_explicit(&e->stage, memory_order_acquire);
+    if (stage != ARTS_EDT_QUEUE_RETIRED && e->obj == obj) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif
+
 bool arts_edt_queue_admits(struct arts_edt_queue_s *q,
                            enum arts_edt_queue_class_e cls, arts_guid_t obj) {
   assert(q != NULL && "an EDT that never cut runs every operation at the call");
@@ -171,8 +192,15 @@ bool arts_edt_queue_admits(struct arts_edt_queue_s *q,
   case ARTS_EDT_QUEUE_SYNC_OP:
   case ARTS_EDT_QUEUE_OWN_RETIRE:
     return !queue_live(q);
+#ifdef ARTS_DB_SYNC_MARKS
+  case ARTS_EDT_QUEUE_RETIRE_OP:
+    return !(q->sync_joined != UINT64_MAX ? queue_live(q)
+                                          : queue_live_names(q, obj));
+  case ARTS_EDT_QUEUE_DATA_OP:
+#else
   case ARTS_EDT_QUEUE_DATA_OP:
   case ARTS_EDT_QUEUE_RETIRE_OP:
+#endif
     return !queue_live_names(q, obj);
   case ARTS_EDT_QUEUE_OBTAIN_OP:
     return true;

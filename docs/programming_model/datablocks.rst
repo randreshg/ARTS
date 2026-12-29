@@ -141,6 +141,74 @@ stable reads, or does not depend on the values its other reads return.  Ordered
 accesses are unaffected: an acquisition ordered after a write never receives a
 copy that raced that write.
 
+.. _announcing-through-a-word:
+
+Announcing through a word of a block
+------------------------------------
+
+Whoever you start sees everything you have published.  Whoever takes a block
+after you gave it up sees that block.  Whoever reads a value that was
+announced, and says so, passes on everything the announcer had published.
+
+The third is for EDTs of one node that hold a block for writing at the same
+time and synchronize through an atomic word of it.  Release and acquire orders
+on that word order their accesses to the blocks they both hold for writing, as
+C11 says.  A block one of them holds for reading may be an older copy, which
+another EDT's later writes do not reach.  The orders on the word do not order an
+acquisition on another node: an EDT the reader of the word starts elsewhere is
+ordered with the storer's publications only by a pair of calls.
+The storer calls :c:func:`arts_db_sync_before_store` with the word's block
+before its atomic store, and the reader calls
+:c:func:`arts_db_sync_after_load` after its atomic load:
+
+.. code-block:: c
+
+   /* X holds data and flags for writing */
+   fill(depv[0].ptr);
+   arts_db_publish(depv[0].guid);              /* data: what is announced */
+   arts_db_sync_before_store(depv[1].guid);    /* flags */
+   atomic_store_explicit(flag, 1, memory_order_release);
+
+   /* Y holds flags for writing, on the same node */
+   if (atomic_load_explicit(flag, memory_order_acquire) == 1) {
+       arts_db_sync_after_load();
+       arts_add_dependence(data, reader, 0, DB_MODE_RO);  /* on any node */
+   }
+
+Whatever X did before its call, and whatever happens before that call, then
+happens before whatever Y does after its call.  So the reader above sees what X
+published, and an EDT that acquires the flag's block after Y gave it up sees
+it too.  The order passes on: when Y stores into the block in its turn, after a
+store-side call of its own, the reader of that value has X's publications as
+well as Y's.
+
+The rules of use:
+
+* The value announces what was **published** before the call.  A write not yet
+  published is no part of it.
+* The store has release order and the load acquire order.  With a relaxed
+  atomic and an explicit flush, the flush stands between the call and the
+  access on both sides: call, flush, store; load, flush, call.
+* An atomic that reads and writes takes both calls, the store side before it
+  and the load side after it, whether or not a compare-and-swap succeeds.
+* Both EDTs hold the block for writing when they access the word.  A Debug
+  build ends the run at a store-side call without such a hold.
+* One load-side call covers every value read before it.
+
+Neither call waits.  Where a publication they order has not completed, the
+later synchronizing operations and destroys of the EDT, and after a store-side
+call its later operations on that block, take effect only once it has, as they
+do after a release (:ref:`the OCR contract <ocr_contract>`).  So the EDT that
+finds itself the last of a count may destroy what the others used, once each
+of them released it before its store-side call.  A program that makes
+neither call is unaffected, and one that needs no such order (an event, a
+dependence or a completion already leads from the storer to the reader, or
+the reader hands nothing on) has no use for them.
+
+The calls give this order under every coherence protocol but CDAG, whose
+contract excludes two unordered write acquisitions of the word's block in the
+first place; there they do nothing.
+
 Creating a DataBlock
 --------------------
 
@@ -307,6 +375,11 @@ without waiting for another rank, as a release does:
    arts_db_publish(depv[0].guid);         /* publish; slot stays DB_MODE_RW */
    arts_add_dependence(depv[0].guid, reader, 0, DB_MODE_RO);
    fill(p, n, 2 * n);                     /* published at the release */
+
+EDTs of one node that hold a block for writing at the same time can
+synchronize through an atomic word of it, a flag or a counter; see
+:ref:`announcing-through-a-word` for what such a word carries to the EDTs they
+start.
 
 A downgraded hold, and a hold whose writes were published, is a hold like any
 other for the destroy rule below: a destroyer reached through the hand-off is
