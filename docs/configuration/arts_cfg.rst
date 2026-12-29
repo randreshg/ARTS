@@ -314,7 +314,16 @@ Networking
        pinned to (one object every thread sweeps has no owning node), while
        a smaller payload comes from the allocating thread's own node.
        Placement is a preference throughout: a page its node cannot give at
-       once lands on another node. A mapping placed on one node is settled
+       once lands on another node. Where
+       ``/sys/kernel/mm/transparent_hugepage/enabled`` is ``madvise`` the
+       pool asks for transparent huge pages under its mappings, as far as the
+       nodes they are placed on have free 2 MiB blocks (``/proc/buddyinfo``)
+       beyond 8 MiB for each CPU of the machine, so that the kernel need not
+       compact memory or give up file cache for them; the rest of a mapping
+       is of base pages. An interleaved mapping then alternates between its
+       nodes every 2 MiB instead of every base page, as it does under
+       ``always``. Under ``always`` and ``never`` the pool asks for nothing.
+       A mapping placed on one node is settled
        as it is populated: each thread has the pages it just populated that
        landed elsewhere moved to that node, a few 2 MiB parts at a time and
        all of it before the mapping is registered, which makes the kernel

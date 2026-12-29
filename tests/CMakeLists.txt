@@ -3577,6 +3577,14 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     set_test_log_level(regpool_settle 2)
     target_link_options(regpool_settle PRIVATE
         -Wl,--wrap=madvise,--wrap=munmap)
+    # Huge pages are asked for under a mapping before it is populated, only of
+    # a kernel that gives them on request alone, and only while the mapping's
+    # nodes have free ones beyond the margin.
+    add_regpool_counted_test(regpool_huge_ask)
+    # What this host's kernel records of the pool's mappings: every page
+    # resident, and huge pages asked for where the pool asks this kernel.  It
+    # prints how much of them lies in huge pages, which is the host's to decide.
+    add_regpool_counted_test(regpool_huge_pages)
     # The allocator serves or refuses two requests of one class alike.  It
     # links the allocator directly, with neither the pool nor the runtime.
     add_executable(regpool_request_classes unit/regpool_request_classes.c)
@@ -3632,7 +3640,8 @@ if(ARTS_MALLOC STREQUAL "mimalloc")
     add_regpool_counted_test(regpool_oversize_reuse)
     set(_regpool_numa_tests regpool_basic regpool_fallback_order
         regpool_topology_order regpool_theap_no_room regpool_room_per_thread
-        regpool_mapped_bytes regpool_settle
+        regpool_mapped_bytes regpool_settle regpool_huge_ask
+        regpool_huge_pages
         regpool_fast_path regpool_oversize_reuse ${_allocator_error_tests})
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         list(APPEND _regpool_numa_tests ${ARTS_REGPOOL_REPORT_TESTS})

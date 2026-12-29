@@ -302,6 +302,17 @@ static _Atomic(unsigned) regpool_sim_move_calls;
  * call's log entry, before the call returns. */
 static void (*regpool_sim_move_pages_enter)(bool move, uintptr_t first);
 static void (*regpool_sim_move_pages_hook)(const regpool_sim_move_t *call);
+/* The machine's huge pages: what transparent_hugepage/enabled reads (NULL: the
+ * file is missing), and of each node the 2 MiB blocks /proc/buddyinfo lists
+ * free (a machine with the list hidden: regpool_sim_buddy_hidden).  Beside them
+ * the list names smaller blocks and a DMA32 zone, which are none of them.  The
+ * blocks change while other threads read them, relaxed: only their own value;
+ * the rest is set while one thread runs. */
+static const char *regpool_sim_huge_setting;
+static size_t regpool_sim_huge_bytes = 2 * 1024 * 1024; /* hpage_pmd_size */
+static bool regpool_sim_buddy_hidden;
+static _Atomic(size_t) regpool_sim_huge_free[REGPOOL_SIM_MAX_NODES];
+static _Atomic(unsigned) regpool_sim_buddy_reads;
 /* SELF_FULL reads: a node read as empty by its own grow, and as having room
  * by anyone else. */
 static _Atomic(unsigned) regpool_sim_self_reads[REGPOOL_SIM_MAX_NODES];
@@ -1010,6 +1021,41 @@ FILE *__wrap_fopen(const char *path, const char *mode) {
              regpool_sim_machine_avail >> 10);
     regpool_sim_after_machine_read = true;
     return regpool_sim_stream(machine);
+  }
+  static const char thp_dir[] = "/sys/kernel/mm/transparent_hugepage/";
+  if (strncmp(path, thp_dir, sizeof thp_dir - 1) == 0) {
+    static __thread char thp[64];
+    const char *file = path + sizeof thp_dir - 1;
+    if (regpool_sim_huge_setting == NULL) {
+      errno = ENOENT;
+      return NULL;
+    }
+    if (strcmp(file, "enabled") == 0)
+      snprintf(thp, sizeof thp, "%s\n", regpool_sim_huge_setting);
+    else
+      snprintf(thp, sizeof thp, "%zu\n", regpool_sim_huge_bytes);
+    return regpool_sim_stream(thp);
+  }
+  if (strcmp(path, "/proc/buddyinfo") == 0) {
+    static __thread char list[REGPOOL_SIM_MAX_NODES * 256 + 1];
+    atomic_fetch_add_explicit(&regpool_sim_buddy_reads, 1u,
+                              memory_order_relaxed);
+    if (regpool_sim_buddy_hidden) {
+      errno = EACCES;
+      return NULL;
+    }
+    size_t at = 0;
+    for (int i = 0; i < regpool_sim_nodes; i++)
+      at += (size_t)snprintf(
+          list + at, sizeof list - at,
+          "Node %d, zone    DMA32      9      9      9      9      9      9"
+          "      9      9      9   9999   9999 \n"
+          "Node %d, zone   Normal   7777   7777   7777   7777   7777   7777"
+          "   7777   7777   7777 %6zu      0 \n",
+          i, i,
+          atomic_load_explicit(&regpool_sim_huge_free[i],
+                               memory_order_relaxed));
+    return regpool_sim_stream(list);
   }
   static const char node_dir[] = "/sys/devices/system/node/node";
   if (strncmp(path, node_dir, sizeof node_dir - 1) != 0)

@@ -36,6 +36,14 @@ static void expect_unknown(const char *text) {
   assert(r.reclaimable == 0);
 }
 
+static size_t huge(const char *text, int node, size_t page, size_t block) {
+  FILE *f = fmemopen((void *)text, strlen(text) + 1, "r");
+  assert(f != NULL);
+  size_t room = arts_regpool_parse_huge_room(f, node, page, block);
+  fclose(f);
+  return room;
+}
+
 int main(void) {
   /* Cache-heavy node: its free pages are all a preferred mapping lands on;
    * of the tens of GiB on the two file lists, half of what is neither dirty
@@ -178,6 +186,33 @@ int main(void) {
                     "Node 0 HugePages_Free:      0\n"
                     "Node 0 HugePages_Surp:      0\n";
     expect(t, 108191140, (1447356 + 14567652 - 120 - 32) / 2);
+  }
+
+  /* Free huge pages: the blocks of 2 MiB and more of the node's own zones;
+   * neither smaller blocks, however many, nor a device's zone, nor another
+   * node's whose number begins alike. */
+  {
+    const char *t =
+        "Node 0, zone      DMA      1      1      1      0      2      1"
+        "      1      0      1      1      3 \n"
+        "Node 0, zone    DMA32    147    130    120    205    178    151"
+        "    118     70     41     18    479 \n"
+        "Node 0, zone   Normal     87 1045205 2482560 1164209 241531  43198"
+        "   5825   1727    790   3307    554 \n"
+        "Node 1, zone   Normal 354854 2091965 524780 147661  44812  15605"
+        "   5429   2711   1311    929    131 \n"
+        "Node 1, zone  Movable      0      0      0      0      0      0"
+        "      0      0      0      5      1 \n"
+        "Node 12, zone   Normal      9      9      9      9      9      9"
+        "      9      9      9      0      0 \n";
+    const size_t mib = 1024 * 1024;
+    assert(huge(t, 0, 4096, 2 * mib) == (3307 * 2 + 554 * 4) * mib);
+    assert(huge(t, 1, 4096, 2 * mib) ==
+           (929 * 2 + 131 * 4 + 5 * 2 + 1 * 4) * mib);
+    assert(huge(t, 12, 4096, 2 * mib) == 0);
+    assert(huge(t, 2, 4096, 2 * mib) == 0);
+    assert(huge("", 0, 4096, 2 * mib) == 0);
+    assert(huge("Node 0, zone   Normal \n", 0, 4096, 2 * mib) == 0);
   }
 
   printf("regpool_node_room: all cases passed\n");

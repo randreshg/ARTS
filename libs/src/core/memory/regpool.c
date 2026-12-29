@@ -43,7 +43,9 @@
  * NUMA node for an arena slab, the caller's whole node set for an oversize
  * one (see regpool_place) — and populated at creation, so a slab's
  * residency is decided when the slab is made and the pool's resident set is
- * its mapped capacity.  The pages of a mapping placed on one node that the
+ * its mapped capacity.  Where a machine gives huge pages only on request the
+ * pool asks for them under it, as far as its nodes have free ones (see
+ * regpool_huge_t).  The pages of a mapping placed on one node that the
  * preference left on another are moved to it as the mapping is populated,
  * where the node can take them (see regpool_settle_run).  When a fabric
  * domain is supplied the whole mapping is pinned behind one
@@ -165,6 +167,37 @@ arts_regpool_node_room_t arts_regpool_parse_node_room(FILE *f) {
   r.free = free_kb * 1024;
   r.reclaimable = file_kb > held_kb ? (file_kb - held_kb) / 2 * 1024 : 0;
   return r;
+}
+
+/* What the kernel's list of free blocks by zone and size, from blocks of `page`
+ * bytes up, says node `node` has free in blocks of at least `block` bytes (a
+ * power of two): the huge pages of that size it can give without compacting,
+ * reclaiming or going to another node.  The zones kept for devices (DMA,
+ * DMA32) are left out, since the kernel holds part of them back from any other
+ * use.  0 when the stream does not name the node.  Pure over the stream, so it
+ * is testable in isolation. */
+size_t arts_regpool_parse_huge_room(FILE *f, int node, size_t page,
+                                    size_t block) {
+  char line[512];
+  size_t room = 0;
+  while (fgets(line, sizeof(line), f) != NULL) {
+    int at = -1, end = 0;
+    char zone[32];
+    if (sscanf(line, "Node %d, zone %31s%n", &at, zone, &end) != 2 ||
+        at != node || strncmp(zone, "DMA", 3) == 0)
+      continue;
+    const char *p = line + end;
+    for (size_t bytes = page;; bytes *= 2) {
+      char *next;
+      unsigned long n = strtoul(p, &next, 10);
+      if (next == p)
+        break;
+      p = next;
+      if (bytes >= block)
+        room += n * bytes;
+    }
+  }
+  return room;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -591,6 +624,11 @@ static void regpool_store_forced_full_locked(uint64_t mask) {
 /* Read at init: print the pool's shape at teardown. */
 static bool g_report_enabled;
 #endif
+
+/* What each node keeps in free huge pages when the pool asks for some
+ * (regpool_huge_t), or 0: the pool asks for none.  Written at init, before any
+ * mapping, and read without g_lock by the mapping paths, like g_numa_nodes. */
+static size_t g_huge_margin;
 
 /* Kernels predating the populate advice report EINVAL; there a slab is
  * populated by a write per page instead, for the process lifetime.  Latched
@@ -1114,6 +1152,108 @@ static bool regpool_populate(void *base, size_t len) {
   return true;
 }
 
+/* Whether the pool asks for huge pages at all: only of a kernel that gives them
+ * on request alone.  One set to give them to every program does so without
+ * compacting for them, which a request would add, and one set to give none has
+ * nothing to ask for.  And only where a huge page is exactly a chunk, which is
+ * what is placed, populated and settled as one.  Read once, at init; a file
+ * that is missing or hidden says no. */
+static bool regpool_huge_on_request(void) {
+  char line[64] = "";
+  FILE *f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+  if (f == NULL)
+    return false;
+  bool on_request =
+      fgets(line, sizeof line, f) != NULL && strstr(line, "[madvise]") != NULL;
+  fclose(f);
+  size_t bytes = 0;
+  f = fopen("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size", "r");
+  if (f == NULL)
+    return false;
+  bool chunk = fscanf(f, "%zu", &bytes) == 1 && bytes == REGPOOL_POPULATE_CHUNK;
+  fclose(f);
+  return on_request && chunk;
+}
+
+/* A mapping's request for huge pages.
+ *
+ * Every page of a mapping is made resident, so a huge page adds no memory to
+ * it.  But a request takes more than what is free.  Where the node has no free
+ * huge page a fault compacts the node and reclaims its file cache to form one,
+ * however many base pages are free, and then takes another node's; moving that
+ * one home compacts again, and splits it when that fails; and an interleaved
+ * mapping takes another node's at once, so it ends on the members that have
+ * some.  So huge pages are taken as base pages are, against what is free: each
+ * thread reads, before each batch of chunks it populates, what every node the
+ * mapping is placed on has in free huge pages, and once that is less than the
+ * margin the request is withdrawn from the rest of the mapping, which is
+ * populated by base pages.
+ *
+ * The margin is what readings cannot see: every CPU may be running a thread, of
+ * this rank or another, that has read and not yet populated its batch, so it is
+ * a batch for each (g_huge_margin).  With it, the pool's own requests find a
+ * free huge page each.  Outside it are a program that takes free huge pages in
+ * the same moment, and a node whose free memory is within the reserve the
+ * kernel keeps in every zone, where a free block is not given. */
+typedef struct {
+  uint64_t nodes; /* the node the mapping is placed on, or its interleave set */
+  char *end;      /* one past the mapping */
+  /* The request stands for chunks below this address: the mapping's end once
+   * asked for, its base where it was not.  Set before the mapping's population
+   * opens; then lowered to its own chunk by a thread that read a node short,
+   * only after it withdrew the request from there on.  So a thread whose chunk
+   * is at or above it need not read, and one below it always does.  Several
+   * threads may withdraw, each from its own chunk; the last store wins, and
+   * a higher one costs a reading.  Only its own value. */
+  _Atomic(char *) until;
+} regpool_huge_t;
+
+/* Whether every node of `nodes` has the margin in free huge pages.  A list
+ * that is missing or hidden says no. */
+static bool regpool_huge_room(uint64_t nodes) {
+  FILE *f = fopen("/proc/buddyinfo", "r");
+  if (f == NULL)
+    return false;
+  size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  bool room = true;
+  for (; room && nodes != 0; nodes &= nodes - 1) {
+    rewind(f);
+    room =
+        arts_regpool_parse_huge_room(f, __builtin_ctzll(nodes), page,
+                                     REGPOOL_POPULATE_CHUNK) >= g_huge_margin;
+  }
+  fclose(f);
+  return room;
+}
+
+/* Ask for huge pages under a range just reserved, no page of which is resident:
+ * advice governs only later faults.  `node` and `set` are as regpool_place has
+ * them; nothing is asked for a range the kernel places, whose node is not
+ * known. */
+static void regpool_huge_begin(regpool_huge_t *h, char *base, size_t len,
+                               int node, uint64_t set) {
+  h->nodes = set != 0                ? set
+             : regpool_is_node(node) ? (uint64_t)1 << (unsigned)node
+                                     : 0;
+  h->end = base + len;
+  bool asked = g_huge_margin != 0 && h->nodes != 0 &&
+               regpool_huge_room(h->nodes) &&
+               madvise(base, len, MADV_HUGEPAGE) == 0;
+  atomic_store_explicit(&h->until, asked ? h->end : base, memory_order_relaxed);
+}
+
+/* The calling thread is about to populate a batch of chunks from `chunk` on:
+ * where a node of the mapping lacks the margin the request is withdrawn from
+ * there to the mapping's end, and only then do other threads stop reading; a
+ * withdrawal the kernel refuses leaves them reading.  Chunks are claimed in
+ * order, and what is populated keeps its pages. */
+static void regpool_huge_check(regpool_huge_t *h, char *chunk) {
+  if (chunk < atomic_load_explicit(&h->until, memory_order_relaxed) &&
+      !regpool_huge_room(h->nodes) &&
+      madvise(chunk, (size_t)(h->end - chunk), MADV_NOHUGEPAGE) == 0)
+    atomic_store_explicit(&h->until, chunk, memory_order_relaxed);
+}
+
 /* Close a slab's registration (NULL, an unregistered slab, closes trivially).
  * A close the provider refuses leaves the registration live, able to take a
  * write at its key, so on false the caller keeps the range mapped and never
@@ -1477,9 +1617,10 @@ static void regpool_settle_end(const regpool_settle_t *s) {
 
 /* Reserve, populate and register one range on the calling thread alone: an
  * oversize mapping, which no other thread waits on.  A range placed on one
- * node is populated a batch of chunks at a time, each settled before the
- * next is populated (regpool_settle_run).  On success fills *out_* and
- * returns true; on any failure unwinds and returns false. */
+ * node, or asked huge pages for, is populated a batch of chunks at a time;
+ * in the first each batch is settled before the next is populated
+ * (regpool_settle_run).  On success fills *out_* and returns true; on any
+ * failure unwinds and returns false. */
 static bool regpool_map_slab(int node, uint64_t set, size_t len, size_t align,
                              void **out_base, struct fid_mr **out_mr,
                              uint64_t *out_rkey) {
@@ -1489,12 +1630,18 @@ static bool regpool_map_slab(int node, uint64_t set, size_t len, size_t align,
   regpool_settle_t settle;
   regpool_settle_begin(&settle, set == 0 ? node : -1);
   regpool_settle_batch_t *batch = regpool_settle_batch(settle.node);
-  const size_t step =
-      batch != NULL ? REGPOOL_SETTLE_CHUNKS * REGPOOL_POPULATE_CHUNK : len;
+  regpool_huge_t huge;
+  regpool_huge_begin(&huge, base, len, node, set);
+  const bool asked =
+      atomic_load_explicit(&huge.until, memory_order_relaxed) != (char *)base;
+  const size_t step = batch != NULL || asked
+                          ? REGPOOL_SETTLE_CHUNKS * REGPOOL_POPULATE_CHUNK
+                          : len;
   bool ok = true;
   for (size_t off = 0; ok && off < len; off += step) {
     char *part = (char *)base + off;
     size_t part_len = len - off < step ? len - off : step;
+    regpool_huge_check(&huge, part);
     ok = regpool_populate(part, part_len);
     if (ok && batch != NULL)
       regpool_settle_run(&settle, batch,
@@ -1847,8 +1994,9 @@ typedef enum {
  * the range up and opens the next round a step down, or ends the grow.  The
  * plain fields are written by the grower before its first round opens and
  * under g_lock at each open, and read under g_lock or by the round's finisher;
- * `settle.node` also by a thread with a claimed chunk not yet counted done.
- * Such a chunk keeps the round open, so no reader sees a rewrite. */
+ * `settle.node` and the plain fields of `huge` also by a thread with a claimed
+ * chunk not yet counted done.  Such a chunk keeps the round open, so no reader
+ * sees a rewrite. */
 typedef struct {
   regpool_grow_mode_t mode;
   int placed;        /* node the slab is placed on, or -1: the kernel's */
@@ -1889,6 +2037,9 @@ typedef struct {
   _Atomic(bool) failed;
   /* The settle of the open round's range; begun under g_lock at an open. */
   regpool_settle_t settle;
+  /* Its request for huge pages; begun before the open, while no thread has a
+   * chunk of the grow. */
+  regpool_huge_t huge;
 } regpool_grow_t;
 static regpool_grow_t g_grow[REGPOOL_MAX_NODES];
 
@@ -2080,6 +2231,7 @@ static bool regpool_round_open(int node, size_t want) {
   for (;;) {
     void *base = NULL;
     if (regpool_reserve(g->placed, /*set=*/0, want, align, &base)) {
+      regpool_huge_begin(&g->huge, base, want, g->placed, /*set=*/0);
       pthread_mutex_lock(&g_lock);
       uint64_t gen =
           (atomic_load_explicit(&g->claim, memory_order_relaxed) >> 32) + 1;
@@ -2174,6 +2326,8 @@ static unsigned regpool_round_work(int node, const regpool_round_t *r) {
         continue;
       char *part = r->base + (size_t)(uint32_t)c * REGPOOL_POPULATE_CHUNK;
       if (!atomic_load_explicit(&g->failed, memory_order_relaxed)) {
+        if (mine % REGPOOL_SETTLE_CHUNKS == 0)
+          regpool_huge_check(&g->huge, part);
         if (!regpool_populate(part, REGPOOL_POPULATE_CHUNK)) {
           atomic_store_explicit(&g->failed, true, memory_order_relaxed);
         } else {
@@ -3223,6 +3377,11 @@ bool arts_regpool_init(struct fid_domain *domain_or_null,
     g_node_growing[i] = false;
   }
   g_unplaced_growing = false;
+  long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+  g_huge_margin = regpool_huge_on_request()
+                      ? (size_t)(cpus > 0 ? cpus : 1) * REGPOOL_SETTLE_CHUNKS *
+                            REGPOOL_POPULATE_CHUNK
+                      : 0;
   atomic_store_explicit(&g_settle_refused, false, memory_order_relaxed);
 #if ARTS_REGPOOL_REPORTS
   regpool_tallies_clear_locked();

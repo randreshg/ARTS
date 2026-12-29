@@ -75,6 +75,12 @@ extern "C" {
  * take the oversize mappings, live and retired, past the most the live ones
  * have held together plus an eighth of it.  A free gives nothing back.
  *
+ * On a machine that gives huge pages on request alone the pool asks for them
+ * under every mapping it places, while the mapping's nodes have free ones
+ * beyond a batch for each CPU, and populates the rest by base pages, so that
+ * the kernel need not compact memory or give up file cache for a huge page.  An
+ * interleaved mapping then alternates between its nodes by huge pages.
+ *
  * Where a block lands: an arena slab is placed on the node whose threads
  * carved it, so a small payload is served by the memory of the node that
  * allocated it.  An oversize payload is INTERLEAVED across the caller's
@@ -309,6 +315,14 @@ typedef struct {
 
 /* Pure over the stream — exposed for hermetic testing. */
 arts_regpool_node_room_t arts_regpool_parse_node_room(FILE *f);
+
+/* The bytes node `node` has free in blocks of at least `block` bytes (a power
+ * of two), from a stream in the form of /proc/buddyinfo with blocks of `page`
+ * bytes up: the huge pages of that size it can give without compacting memory
+ * or reclaiming any.  Zones named DMA* are not counted.  0 when the stream does
+ * not name the node.  Pure over the stream; exposed for hermetic testing. */
+size_t arts_regpool_parse_huge_room(FILE *f, int node, size_t page,
+                                    size_t block);
 
 /* Held back from a node's figures before a mapping is sized against them.
  * It covers what the figures do not show: concurrent consumers, the lag of
