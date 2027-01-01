@@ -1247,8 +1247,8 @@ endif()
 # EDT that holds it (tests/ocr/db_get_size.c): the creator, RO and RW holders on
 # up to three ranks, and the first holder of a block created with no acquire;
 # every arm brings a rank the size its own way.  A call for a block the caller
-# does not hold, or with a word past the block's length, ends the run on the
-# calling rank; that check is the same in every cell.
+# does not hold ends the run on the calling rank, and in a Debug build so does a
+# word past the block's length; both checks are the same in every cell.
 register_single_node_test(db_get_size TIMEOUT 60)
 register_multinode_test(db_get_size TIMEOUT 90)
 foreach(_t db_get_size db_get_size_2n_9w_1p db_get_size_4n_4w_1p
@@ -1260,7 +1260,7 @@ endforeach()
 if(ARTS_TEST_REFERENCE_TREE)
     set(_text "\\[ERROR\\] arts_db_get_size: the calling EDT holds no data block named by [0-9]+")
     foreach(_case no_edt null event not_held other other_slot released
-            destroyed slot_released scalar past_end beyond zero_past)
+            destroyed slot_released scalar)
         set(_t db_get_size_refused_${_case})
         arts_test_cfg(_cfg 1n_20w)
         arts_add_test(${_t} STATUS 1 COMMAND db_get_size ${_case})
@@ -1272,6 +1272,22 @@ if(ARTS_TEST_REFERENCE_TREE)
             PASS_REGULAR_EXPRESSION "\\[0:[0-9]+\\] ${_text}"
             FAIL_REGULAR_EXPRESSION "FAIL:")
     endforeach()
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(_word "\\[ERROR\\] data block [0-9]+: word [0-9]+ names byte [0-9]+, past the block's [0-9]+ bytes \\(arts_db_get_size\\)")
+        foreach(_case past_end beyond zero_past)
+            set(_t db_get_size_refused_${_case})
+            arts_test_cfg(_cfg 1n_20w)
+            arts_add_test(${_t} STATUS 1 COMMAND db_get_size ${_case})
+            set_tests_properties(${_t} PROPERTIES
+                LABELS "single_node"
+                TIMEOUT 30
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                PASS_REGULAR_EXPRESSION "\\[0:[0-9]+\\] ${_word}"
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endforeach()
+        unset(_word)
+    endif()
     arts_test_cfg(_cfg 2n_9w_1p)
     arts_add_multinode_test(db_get_size_refused_remote_2n_9w_1p STATUS 1
                             COMMAND db_get_size remote)

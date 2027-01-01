@@ -283,8 +283,7 @@ An EDT reads the length of a block it holds, the ``len`` of its create, with
 ``ARTS_DB_PROP_NO_ACQUIRE``, that the EDT has not released or destroyed.  Any
 word of the block names it, and the result is the whole block's length.  The
 call sends no message.  A call for a block the EDT does not hold, or outside
-any EDT, ends the run with an error; so does a word at or past the block's
-length (for a block of size zero, any word but its start).
+any EDT, ends the run with an error.
 
 Accessing Data
 --------------

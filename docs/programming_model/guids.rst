@@ -103,9 +103,7 @@ A word past the block's length, and a word of a block that was destroyed, name
 nothing defined: once the block's destroy round has ended, its name may name a
 later block (see `Reuse and generations`_), and a use of such a word may meet
 that block.  A normal build detects neither, and a Debug build stops the run
-on a word past the length wherever the block's exact length is known;
-:c:func:`arts_db_get_size`, which has the length in hand, ends the run on such
-a word in every build.  A use
+on a word past the length wherever the block's exact length is known.  A use
 of a destroyed block's word that reaches the block's home while no block holds
 the name waits there for the block the name names next, which it then meets;
 the teardown of a tree built with ``ARTS_DEBUG_TEARDOWN`` counts a use still

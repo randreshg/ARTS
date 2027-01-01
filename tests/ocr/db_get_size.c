@@ -34,6 +34,7 @@
  *                  nothing;
  *   remote         a block homed on rank 0, by an EDT on the last rank that
  *                  does not hold it;
+ * and, in a Debug build, whose check of a block's word ends the run:
  *   past_end       the word at the length of a block the EDT created;
  *   beyond         the last word of the class's stride, past the length, of a
  *                  block a slot holds;

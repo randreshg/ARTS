@@ -1427,8 +1427,8 @@ arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
  * ends; arts_db_downgrade_release() and arts_db_publish() keep the hold.  A
  * DB_MODE_SCALAR slot holds nothing.  A call for a block the calling EDT does
  * not hold, NULL_GUID and a word that is no block's included, or from outside
- * any EDT, ends the run with an error; so does a word at or past the block's
- * length (a block of size zero is named by its start alone).
+ * any EDT, ends the run with an error.  A word at or past the block's length
+ * names nothing defined, as for every entry that takes a block's word.
  * arts_db_size_bound() needs no hold and gives only the bound of the word's
  * size class.
  *

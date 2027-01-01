@@ -2621,11 +2621,10 @@ void arts_db_release(arts_guid_t guid) {
 }
 
 /* The calling EDT's hold on the block `word` names that a mid-body call acts
- * on, searched by the block's start as db_release_hold searches (`what` names
- * the entry in the word check, NULL for none): the created-list entry when
- * this EDT created the block (whatever that entry's state), else the owner
- * slot of its dependence vector.  False when it holds none, a start of
- * NULL_GUID included. */
+ * on, searched by the block's start as db_release_hold searches: the
+ * created-list entry when this EDT created the block (whatever that entry's
+ * state), else the owner slot of its dependence vector.  False when it holds
+ * none, a start of NULL_GUID included. */
 struct db_hold_ref_s {
   arts_guid_t start;               /* the block's start */
   struct arts_created_db_s *entry; /* a create's hold, else NULL */
@@ -2643,11 +2642,9 @@ static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
   }
   h->entry = arts_created_find(start);
   if (h->entry != NULL) {
-    if (what != NULL) {
-      DB_WORD_CHECK(word, start,
-                    (const struct arts_db_s *)arts_shared_get(h->entry->db),
-                    what);
-    }
+    DB_WORD_CHECK(word, start,
+                  (const struct arts_db_s *)arts_shared_get(h->entry->db),
+                  what);
     return true;
   }
   struct arts_edt_s *edt = arts_current_edt;
@@ -2659,34 +2656,24 @@ static bool db_hold_find(arts_guid_t word, struct db_hold_ref_s *h,
   if (owner == edt->depc) {
     return false;
   }
-  if (what != NULL) {
-    DB_WORD_CHECK(word, start, dep_db_of(&edt->dep_acq[owner]), what);
-  }
+  DB_WORD_CHECK(word, start, dep_db_of(&edt->dep_acq[owner]), what);
   h->edt = edt;
   h->depv = depv;
   h->owner = owner;
   return true;
 }
 
-/* A hold's descriptor carries the block's exact size on every rank: its
- * create's, or the one the answer that gave the rank the block declared.  The
- * word is judged against that size here, so the search is handed no name to
- * check it under. */
+/* A hold's descriptor carries the block's exact size on every rank. */
 uint64_t arts_db_get_size(arts_guid_t db) {
   struct db_hold_ref_s h;
-  if (db_hold_find(db, &h, NULL)) {
-    const struct arts_db_s *held = (const struct arts_db_s *)arts_shared_get(
-        h.entry != NULL ? h.entry->db : dep_release_pin(h.edt, h.owner));
-    uint64_t size =
-        atomic_load_explicit(&held->cache.db_size, memory_order_relaxed);
-    /* The start, or a byte below the length. */
-    if (db == h.start || (uint64_t)db - (uint64_t)h.start < size) {
-      return size;
-    }
+  if (!db_hold_find(db, &h, "arts_db_get_size")) {
+    ARTS_ERROR("arts_db_get_size: the calling EDT holds no data block named by "
+               "%lu",
+               (unsigned long)db);
   }
-  ARTS_ERROR("arts_db_get_size: the calling EDT holds no data block named by "
-             "%lu",
-             (unsigned long)db);
+  const struct arts_db_s *held = (const struct arts_db_s *)arts_shared_get(
+      h.entry != NULL ? h.entry->db : dep_release_pin(h.edt, h.owner));
+  return atomic_load_explicit(&held->cache.db_size, memory_order_relaxed);
 }
 
 #ifndef NDEBUG
