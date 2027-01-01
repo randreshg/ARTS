@@ -504,7 +504,8 @@ the ``PERIODIC`` history of the two, which holds what the captures met: a peak
 between two captures is not in it.
 
 What the held bytes say.  They say which blocks the bytes belong to, not how
-much memory the registered pool has mapped: the pool keeps what it mapped.
+much memory the registered pool has mapped (``BYTES_POOL_MAPPED``, below, in
+every build): the pool keeps what it mapped.
 How long a rank holds another rank's block is its arm's own:
 
 - On the validation, invalidation and exclusion arms a rank holds a block's
