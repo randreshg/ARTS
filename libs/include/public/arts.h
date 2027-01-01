@@ -1275,9 +1275,10 @@ void arts_add_dependence(arts_guid_t source, arts_guid_t destination,
  * size zero is named by its start alone.  A word at or past the block's
  * length names nothing defined, though it reduces to the same start: a Debug
  * build ends the run on one wherever the length is known.  Every entry that
- * takes a DataBlock takes any word of it (a dependence slot, arts_db_release,
- * arts_db_downgrade_release, arts_db_publish, arts_db_destroy) and acts on the
- * block its start names; arts_add_dependence takes a block by its start.
+ * takes a DataBlock takes any word of it (a dependence slot, arts_db_get_size,
+ * arts_db_release, arts_db_downgrade_release, arts_db_publish,
+ * arts_db_destroy) and acts on the block its start names; arts_add_dependence
+ * takes a block by its start.
  * After a block's destroy its words name nothing defined, and a later block
  * of its size class may take its start.
  *
@@ -1415,6 +1416,31 @@ static inline unsigned int arts_db_home(arts_guid_t word) {
  */
 arts_guid_t arts_db_create(void **addr, uint64_t len, arts_db_types_t db_type,
                            uint16_t flags, const arts_db_hint_t *hint);
+
+/**
+ * @brief The size in bytes of a DataBlock the calling EDT holds: the @c len its
+ * arts_db_create() was given.
+ *
+ * An EDT holds a block through a dependence slot in DB_MODE_RO or DB_MODE_RW
+ * that acquired it, and through the hold its own arts_db_create() gave it (no
+ * @c ARTS_DB_PROP_NO_ACQUIRE), until it releases or destroys the block or
+ * ends; arts_db_downgrade_release() and arts_db_publish() keep the hold.  A
+ * DB_MODE_SCALAR slot holds nothing.  A call for a block the calling EDT does
+ * not hold, NULL_GUID and a word that is no block's included, or from outside
+ * any EDT, ends the run with an error; so does a word at or past the block's
+ * length (a block of size zero is named by its start alone).
+ * arts_db_size_bound() needs no hold and gives only the bound of the word's
+ * size class.
+ *
+ * The call sends no message and waits for nothing.  It acts on the holds of the
+ * EDT running on the calling thread, including from functions its body calls on
+ * that thread.
+ *
+ * @param db Any word of the DataBlock.
+ * @return The size of the whole block that @p db 's start (arts_db_start)
+ *         names, whichever byte of it @p db names; 0 for a block of size zero.
+ */
+uint64_t arts_db_get_size(arts_guid_t db);
 
 /**
  * @brief Release the calling EDT's access to a DataBlock before it returns.
