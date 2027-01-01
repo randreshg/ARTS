@@ -116,6 +116,34 @@ extern void (*arts_edt_installed_hook)(struct arts_edt_s *edt);
 #endif
 void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
                            const void *edt, uint32_t edt_size);
+
+/* An acquired EDT that leaves its rank before it began, with what it holds
+ * (arts/coherence/move.h): the giver composes its image and gives the EDT up,
+ * in this order, once its slots keep no count here; the taker installs the
+ * image.  A given EDT keeps its GUID, whose home stays the rank it was created
+ * for.  A satisfy or a destroy of an EDT that has all its dependences is the
+ * program's error; once the EDT was given it would wait under the GUID at that
+ * home. */
+
+/* The most dependence slots of an EDT that is given. */
+#define ARTS_EDT_GIFT_SLOTS_MAX 256u
+/* The image of an EDT taken from a deque, arts_edt_total_size(edt) bytes at
+ * `out` (8-aligned): no address of this rank is left in it, and its move byte
+ * is the one the EDT has from its install on.  The EDT itself is not written.
+ */
+void arts_edt_image_compose(const struct arts_edt_s *edt, void *out);
+/* The EDT leaves this rank unrun: its GUID is retired here and the
+ * runnable-phase reference dropped, after which the caller touches it no more.
+ * Its completion event and its group's count are left to the taker's copy. */
+void arts_edt_give_up(struct arts_edt_s *edt);
+/* The EDT of an image, installed on this rank and not runnable.  Nothing of it
+ * is acquired: its acquire record is prepared, with every slot that names a
+ * block unresolved, and its acquire count is one of the caller's, one for each
+ * such slot and `extra`, each owed one arts_db_acquire_account.  The
+ * runnable-phase reference is taken, so the EDT stays valid until the last of
+ * them.  Any thread that owns a deque. */
+struct arts_edt_s *arts_edt_arrive(const void *image, uint32_t size,
+                                   uint32_t extra);
 /* Cross-rank EDT destroy forwarder: forward to the EDT's home rank.  The
  * home-rank RX handler is arts_handler_edt_destroy (declared above as an OoO
  * body): the dispatcher decodes the GUID and routes through

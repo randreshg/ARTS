@@ -76,6 +76,20 @@ static_assert(sizeof(struct arts_event_s) == ARTS_CACHE_LINE_SIZE,
 static_assert(offsetof(struct arts_event_s, is_channel) == 0,
               "is_channel must be first");
 
+/* An EDT's record of a slot: every slot of every EDT pays for a member of it.
+ * Only the measurements the counter list turns on add to its 32 bytes. */
+#if ARTS_DB_ACQUIRE_TIMED
+#define DEP_ACQ_MEASURED 24
+#elif ARTS_DB_CENSUS
+#define DEP_ACQ_MEASURED 8
+#else
+#define DEP_ACQ_MEASURED 0
+#endif
+static_assert(sizeof(struct arts_dep_acq_s) == 32 + DEP_ACQ_MEASURED,
+              "a slot's record is 32 bytes and its measurements");
+static_assert(offsetof(struct arts_dep_acq_s, start) == 24,
+              "a slot's record ends with its block's start");
+
 /* EDT layout is fixed-prefix; the trailing arrays are computed, never declared,
  * so sizeof(struct arts_edt_s) must be exactly the prefix size.  The prefix is
  * two cache lines and starts on one (ARTS_ALIGNED_MAX): a member that does not
@@ -122,12 +136,25 @@ static_assert(sizeof(struct arts_runtime_shared_s) ==
 /* A row of EDT stealing: what is read often on one line, the count of bodies in
  * another 128-byte pair of lines, and no two rows in one pair. */
 static_assert(offsetof(struct arts_steal_row_s, harms) + sizeof(uint64_t) <=
-                  ARTS_CACHE_LINE_SIZE,
-              "a row's marks and HARMs share its first line");
+                      ARTS_CACHE_LINE_SIZE &&
+                  offsetof(struct arts_steal_row_s, walking) +
+                          sizeof(uint32_t) <=
+                      ARTS_CACHE_LINE_SIZE,
+              "a row's marks, HARMs and number share its first line");
 static_assert(offsetof(struct arts_steal_row_s, bodies) == 128 &&
-                  sizeof(struct arts_steal_row_s) == 256 &&
+                  sizeof(struct arts_steal_row_s) == 512 &&
                   alignof(struct arts_steal_row_s) == 128,
               "a row's bodies lie in a pair of lines of their own");
+
+/* A table of kinds: what a reader loads first on one line, then the counts, and
+ * two kinds' sums a line. */
+static_assert(sizeof(struct arts_steal_kind_row_s) == 32,
+              "a kind's sums fill half a line");
+static_assert(offsetof(struct arts_steal_kind_table_s, queued) == 64 &&
+                  offsetof(struct arts_steal_kind_table_s, kind) == 16448 &&
+                  sizeof(struct arts_steal_kind_table_s) == 147520 &&
+                  alignof(struct arts_steal_kind_table_s) == 64,
+              "a table's parts begin on lines of their own");
 
 static void check_event_layout(void) {
   /* Structural facts that pin the layout regardless of host: the whole
@@ -233,6 +260,8 @@ typedef struct arts_route_table_s route_table_t;
 typedef struct arts_runtime_shared_s runtime_shared_t;
 typedef struct arts_runtime_private_s runtime_private_t;
 typedef struct arts_steal_row_s steal_row_t;
+typedef struct arts_steal_kind_row_s steal_kind_row_t;
+typedef struct arts_steal_kind_table_s steal_kind_table_t;
 typedef struct arts_thread_stop_s thread_stop_t;
 
 static void print_fingerprint(void) {
@@ -371,7 +400,21 @@ static void print_fingerprint(void) {
   MEMBER(steal_row_t, gifts_begun);
   MEMBER(steal_row_t, last_gift);
   MEMBER(steal_row_t, harms);
+  MEMBER(steal_row_t, gift_number);
+  MEMBER(steal_row_t, walking);
   MEMBER(steal_row_t, bodies);
+  MEMBER(steal_row_t, kinds);
+  TYPE(steal_kind_row_t);
+  MEMBER(steal_kind_row_t, timed);
+  MEMBER(steal_kind_row_t, squares);
+  MEMBER(steal_kind_row_t, time);
+  MEMBER(steal_kind_row_t, begun);
+  TYPE(steal_kind_table_t);
+  MEMBER(steal_kind_table_t, blocks);
+  MEMBER(steal_kind_table_t, running);
+  MEMBER(steal_kind_table_t, begun_at);
+  MEMBER(steal_kind_table_t, queued);
+  MEMBER(steal_kind_table_t, kind);
   TYPE(thread_stop_t);
   MEMBER(thread_stop_t, state);
   MEMBER(thread_stop_t, caller_edt);

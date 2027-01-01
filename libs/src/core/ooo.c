@@ -46,6 +46,7 @@
 
 #include "arts.h"
 #include "arts/coherence/handlers.h" /* arts_handler_db_destroy */
+#include "arts/coherence/move.h"     /* arts_handler_db_move_land */
 #include "arts/db.h" /* the data-block kinds' handlers, arts_db_read_gone */
 #include "arts/edt.h" /* arts_handler_edt_create / satisfy_slot / destroy */
 #include "arts/edt_context.h" /* arts_current_edt (the force-defer check) */
@@ -134,8 +135,9 @@
 /* A data block's kinds run on the block the engine pinned and resolve
  * nothing by name: a parked packet's body (arts_db_packet_body, through
  * arts_handler_db_packet and arts_handler_db_read), a home-rank acquire's
- * re-fire (arts_db_acquire_refire) and a home-rank destroy's body
- * (arts_handler_db_destroy). */
+ * re-fire (arts_db_acquire_refire), a home-rank destroy's body
+ * (arts_handler_db_destroy) and an offered block's landing
+ * (arts_handler_db_move_land). */
 
 /* Mirrors the ooo_kind enum, each kind ↔ its handler 1:1. */
 static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
@@ -151,6 +153,7 @@ static const arts_ooo_handler_fn_t g_ooo_table[OOO_KIND_COUNT] = {
     [OOO_DB_READ] = arts_handler_db_read,
     [OOO_DB_ACQUIRE] = arts_db_acquire_refire,
     [OOO_DB_DESTROY] = arts_handler_db_destroy,
+    [OOO_DB_MOVE_LAND] = arts_handler_db_move_land,
 };
 
 /* ===== payload alloc ====================================================== */
@@ -188,7 +191,7 @@ static bool ooo_kind_is_create(ooo_kind_t k) {
 
 static bool ooo_kind_is_db(ooo_kind_t k) {
   return k == OOO_DB_PACKET || k == OOO_DB_READ || k == OOO_DB_ACQUIRE ||
-         k == OOO_DB_DESTROY;
+         k == OOO_DB_DESTROY || k == OOO_DB_MOVE_LAND;
 }
 
 /* `h`, pinned from a slot that named `guid` when its key was checked, is the

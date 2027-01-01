@@ -7,10 +7,11 @@
  * thread acts for itself (ARTS_IDLE_SIGNAL_LOCAL).  A scope sets the cause and
  * restores the enclosing one at its end:
  *   - the dispatch of what another rank sent (a message, or the arrival of a
- *     payload whose continuation runs): ARTS_IDLE_SIGNAL_REMOTE;
+ *     payload whose continuation runs), and arts_steal_step, which acts on
+ *     messages after their dispatch: ARTS_IDLE_SIGNAL_REMOTE;
  *   - a delivery of another thread's fire, made here: the firing thread's
- *     cause, which is the dispatch's for a progress thread, whose only acts
- *     are dispatches, and its own for a worker, which dispatches nothing;
+ *     cause, which is the scope's above for a progress thread, whose only acts
+ *     are in it, and its own for a worker, which dispatches nothing;
  *   - the account of an acquisition the EDT waited for: ARTS_IDLE_ACQUIRE_*,
  *     by the acquire census's verdict.  Nothing but that account is in the
  *     scope, so no satisfaction is ever made under it;

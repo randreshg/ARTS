@@ -240,16 +240,14 @@ static void p_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t rp = r;
     arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
     arts_guid_t e = arts_event_create(&eh);
-    arts_guid_t g =
-        arts_edt_create(g_edt, 1, &rp, 1, NULL,
-                        &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                                           .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t g = arts_edt_create(
+        g_edt, 1, &rp, 1, NULL,
+        &(arts_edt_hint_t){.rank = arts_get_current_rank(), .worker = 1u});
     arts_add_dependence(e, g, 0, DB_MODE_SCALAR);
-    arts_guid_t t =
-        arts_edt_create(t_edt, 1, &rp, 1, NULL,
-                        &(arts_edt_hint_t){.rank = readers,
-                                           .completion_event = e,
-                                           .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t t = arts_edt_create(t_edt, 1, &rp, 1, NULL,
+                                    &(arts_edt_hint_t){.rank = readers,
+                                                       .completion_event = e,
+                                                       .worker = 1u});
     arts_add_dependence(d, t, 0, DB_MODE_RO);
     ok = await_rounds(r + 1u);
   }
@@ -315,10 +313,10 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t pparam[4] = {kind, home, readers, (uint64_t)end};
   if (kind == 1u) {
-    arts_edt_create(p_edt, 4, pparam, 0, NULL,
-                    &(arts_edt_hint_t){.rank = 0u,
-                                       .group = group,
-                                       .worker = ARTS_HINT_ANY_WORKER});
+    /* P and G share their rank's count: each names a worker. */
+    arts_edt_create(
+        p_edt, 4, pparam, 0, NULL,
+        &(arts_edt_hint_t){.rank = 0u, .group = group, .worker = 0});
   } else {
     arts_db_hint_t h = ARTS_DB_HINT_DEFAULTS;
     h.rank = home;
@@ -339,8 +337,7 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_add_dependence(d, m, 0, DB_MODE_RO);
     arts_guid_t pe = arts_edt_create(
         p_edt, 4, pparam, 2, NULL,
-        &(arts_edt_hint_t){
-            .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
+        &(arts_edt_hint_t){.rank = 0u, .group = group, .worker = 0});
     arts_add_dependence(d, pe, 0, DB_MODE_RW);
     arts_add_dependence(m_done, pe, 1, DB_MODE_SCALAR);
   }
@@ -375,12 +372,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   uint64_t sparam[4] = {kind, hsel, rsel, (uint64_t)group};
-  (void)arts_edt_create(setup_edt, 4, sparam, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u,
-                                           .completion_event = group,
-                                           .worker = ARTS_HINT_ANY_WORKER});
+  /* setup_edt names a group of this rank in its hints: a named worker. */
+  (void)arts_edt_create(
+      setup_edt, 4, sparam, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = group, .worker = 0});
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

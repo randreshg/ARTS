@@ -232,9 +232,9 @@ void phase_done(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   if (next_iter < NTIMES) {
     uint64_t args[2] = {next_iter, next_kernel};
-    arts_guid_t edt = arts_edt_create(
-        run_phase, 2, args, 1, NULL,
-        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t edt =
+        arts_edt_create(run_phase, 2, args, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .worker = 0});
     arts_add_dependence(meta_guid, edt, 0, DB_MODE_RO);
   } else {
     arts_guid_t edt = arts_edt_create(
@@ -293,9 +293,9 @@ void run_phase(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t start_bits;
   memcpy(&start_bits, &start_time, sizeof(double));
   uint64_t done_args[4] = {iter, kernel, start_bits, (uint64_t)latch};
-  arts_guid_t done_edt = arts_edt_create(
-      phase_done, 4, done_args, 2, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t done_edt =
+      arts_edt_create(phase_done, 4, done_args, 2, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(latch, done_edt, 0, DB_MODE_SCALAR);
   arts_add_dependence(meta_guid, done_edt, 1, DB_MODE_RW);
 }
@@ -441,9 +441,10 @@ void start_benchmark(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   /* Start first phase */
   uint64_t args[2] = {0, 0}; /* iter=0, kernel=0 */
-  arts_guid_t edt = arts_edt_create(
-      run_phase, 2, args, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  /* A phase is timed by two readings of one rank's clock: run_phase and
+   * phase_done name a worker, which keeps them on that rank. */
+  arts_guid_t edt = arts_edt_create(run_phase, 2, args, 1, NULL,
+                                    &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(meta_guid, edt, 0, DB_MODE_RO);
 }
 

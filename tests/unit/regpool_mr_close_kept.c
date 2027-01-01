@@ -69,6 +69,9 @@ void arts_free(void *ptr) { free(ptr); }
 #ifdef ARTS_DEBUG_INJECTION
 void arts_sched_fuzz_point(void) {}
 #endif
+#ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_run_let_go(void) { return false; }
+#endif
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   (void)packet;
 }

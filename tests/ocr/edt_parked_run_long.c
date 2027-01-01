@@ -242,7 +242,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t fin = arts_edt_create(
       final_body, 0, NULL, 3u + NSIB, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = 0, .worker = 0}); /* reads rank 0's g_runs */
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   arts_add_dependence(x, fin, 1, DB_MODE_RO);
   for (unsigned int i = 0; i <= NSIB; i++) {

@@ -142,6 +142,10 @@ void arts_net_held_edt_returned(void);
  *       arrivals' installs and drains.
  *   ARTS_DB_NAME_BATCH_HOLD — each refill answer, sent after its names were
  *       counted against the asking rank.
+ *   ARTS_EDT_STEAL_ASK_HOLD — each ask for ready EDTs.
+ *   ARTS_EDT_STEAL_GIFT_HOLD — each gift (GIVE, whole; not its blocks' bytes,
+ *       nor the OFFER and TAKE before it): its EDTs have left this rank and
+ *       are on no other until the copy leaves.
  * Each hold's two test entries read 0 and do nothing while it is off: the
  * count (`..._held`, monotone, an acquire load ordered after the pushes it
  * counts) and the open (`..._hold_open`), which is one-way: the held
@@ -157,6 +161,10 @@ uint64_t arts_net_db_create_returns_held(void);
 void arts_net_db_create_return_hold_open(void);
 uint64_t arts_net_db_name_batches_held(void);
 void arts_net_db_name_batch_hold_open(void);
+uint64_t arts_net_edt_steal_asks_held(void);
+void arts_net_edt_steal_ask_hold_open(void);
+uint64_t arts_net_edt_steal_gifts_held(void);
+void arts_net_edt_steal_gift_hold_open(void);
 #endif
 void arts_transport_send_payload_async_free(int rank, char *message,
                                             unsigned int length, char *payload,

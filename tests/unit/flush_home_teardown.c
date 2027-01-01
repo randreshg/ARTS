@@ -163,6 +163,19 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
     fflush(stdout);                                                            \
     _exit(1);                                                                  \
   }
+/* The arm's part of a moving EDT is driven by no case here. */
+#ifdef ARTS_DEBUG_INJECTION
+void (*arts_move_step_hook)(unsigned int step, arts_guid_t object,
+                            uint64_t value) = NULL;
+#endif
+UNREACHED(struct arts_db_buffer_s *arts_move_landing_draw(
+    uint64_t size, struct arts_msg_move_landing_s *out))
+UNREACHED(
+    arts_shared_ptr_t arts_db_buf_landing_own(struct arts_db_buffer_s *landing))
+UNREACHED(void arts_move_tell_home(struct arts_move_in_s *in))
+UNREACHED(void arts_move_answer(unsigned int rank, arts_guid_t db_guid,
+                                uint64_t in,
+                                const struct arts_msg_move_landing_s *credit))
 UNREACHED(struct arts_db_buffer_s *arts_db_buf_install(
     struct arts_db_cache_s *c, uint64_t v, const void *d, uint64_t s))
 UNREACHED(arts_shared_ptr_t arts_db_buf_detached(uint64_t size,

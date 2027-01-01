@@ -55,7 +55,8 @@
  * g_init and g_iter are rank-0 state: main_edt fills g_init's topology before
  * it creates any EDT, post_init_edt records the block names into g_init before
  * the first iteration is launched, and launch_iteration and reduce_dt_edt
- * share both, ordered by the iteration chain.  Every other EDT body accesses
+ * share both, ordered by the iteration chain.  An EDT that uses either names a
+ * worker of rank 0, which keeps its body there; every other EDT body accesses
  * data exclusively through its parameters and depv[].
  */
 
@@ -1079,29 +1080,28 @@ void init_tile_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
          fsz = compute_force_db_size(T);
 
   void *ptr = NULL;
-  arts_guid_t cg = arts_db_create(&ptr, (uint64_t)csz, ARTS_DB, 0,
-                                  &ARTS_DB_HINT_DEFAULTS);
+  arts_guid_t cg =
+      arts_db_create(&ptr, (uint64_t)csz, ARTS_DB, 0, &ARTS_DB_HINT_DEFAULTS);
   const_db_header_t *ch = ptr;
   memset(ch, 0, csz);
-  arts_guid_t pg = arts_db_create(&ptr, (uint64_t)pvsz, ARTS_DB, 0,
-                                  &ARTS_DB_HINT_DEFAULTS);
+  arts_guid_t pg =
+      arts_db_create(&ptr, (uint64_t)pvsz, ARTS_DB, 0, &ARTS_DB_HINT_DEFAULTS);
   pos_vel_db_header_t *pvh = ptr;
   memset(pvh, 0, pvsz);
-  arts_guid_t es_guid = arts_db_create(&ptr, (uint64_t)essz, ARTS_DB, 0,
-                                       &ARTS_DB_HINT_DEFAULTS);
+  arts_guid_t es_guid =
+      arts_db_create(&ptr, (uint64_t)essz, ARTS_DB, 0, &ARTS_DB_HINT_DEFAULTS);
   elem_state_db_header_t *esh = ptr;
   memset(esh, 0, essz);
-  arts_guid_t gg = arts_db_create(&ptr, (uint64_t)gsz, ARTS_DB, 0,
-                                  &ARTS_DB_HINT_DEFAULTS);
+  arts_guid_t gg =
+      arts_db_create(&ptr, (uint64_t)gsz, ARTS_DB, 0, &ARTS_DB_HINT_DEFAULTS);
   grad_db_header_t *gh = ptr;
   memset(gh, 0, gsz);
-  arts_guid_t fg = arts_db_create(&ptr, (uint64_t)fsz, ARTS_DB, 0,
-                                  &ARTS_DB_HINT_DEFAULTS);
+  arts_guid_t fg =
+      arts_db_create(&ptr, (uint64_t)fsz, ARTS_DB, 0, &ARTS_DB_HINT_DEFAULTS);
   force_db_header_t *fh = ptr;
   memset(fh, 0, fsz);
-  arts_guid_t dt_guid =
-      arts_db_create(&ptr, (uint64_t)sizeof(dt_result_db_t), ARTS_DB, 0,
-                     &ARTS_DB_HINT_DEFAULTS);
+  arts_guid_t dt_guid = arts_db_create(&ptr, (uint64_t)sizeof(dt_result_db_t),
+                                       ARTS_DB, 0, &ARTS_DB_HINT_DEFAULTS);
   dt_result_db_t *dr = ptr;
   dr->dt_courant = 1.e20;
   dr->dt_hydro = 1.e20;
@@ -1368,9 +1368,8 @@ void post_init_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   memcpy(&p[1], &dt, sizeof(double));
   double zero = 0.0;
   memcpy(&p[2], &zero, sizeof(double));
-  arts_edt_create(
-      next_iter_edt, 3, p, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(next_iter_edt, 3, p, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 0, .worker = 0});
 }
 
 /* ========================================================================= */
@@ -1434,12 +1433,9 @@ static void launch_iteration(int iter, double dt, double elapsed) {
     rd_guids[t] = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
     ed_guids[t] = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
     vd_guids[t] = arts_event_create(&ARTS_EVENT_HINT_DEFAULTS);
-    rr_guids[t] =
-        arts_event_create(&ARTS_EVENT_HINT_LATCH(1 + na));
-    er_guids[t] =
-        arts_event_create(&ARTS_EVENT_HINT_LATCH(1 + nf));
-    vr_guids[t] =
-        arts_event_create(&ARTS_EVENT_HINT_LATCH(1 + nf));
+    rr_guids[t] = arts_event_create(&ARTS_EVENT_HINT_LATCH(1 + na));
+    er_guids[t] = arts_event_create(&ARTS_EVENT_HINT_LATCH(1 + nf));
+    vr_guids[t] = arts_event_create(&ARTS_EVENT_HINT_LATCH(1 + nf));
   }
 
   /* Step 2: Wire event-to-event deps (fd->rr, rd->er, ed->vr) */
@@ -1555,9 +1551,8 @@ static void launch_iteration(int iter, double dt, double elapsed) {
   {
     uint64_t p[3] = {(uint64_t)iter, dtb, elb};
     uint32_t depc = (uint32_t)(1 + nt + 1);
-    arts_guid_t e = arts_edt_create(
-        reduce_dt_edt, 3, p, depc, NULL,
-        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t e = arts_edt_create(reduce_dt_edt, 3, p, depc, NULL,
+                                    &(arts_edt_hint_t){.rank = 0, .worker = 0});
     arts_add_dependence(dr, e, 0, DB_MODE_SCALAR);
     for (int t = 0; t < nt; t++)
       arts_add_dependence(g_init.dt_result_guids[t], e, (uint32_t)(1 + t),
@@ -2047,9 +2042,8 @@ void reduce_dt_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t p[4] = {(uint64_t)(iter + 1), 0, 0, 0};
     memcpy(&p[1], &dt_new, sizeof(double));
     memcpy(&p[2], &new_elapsed, sizeof(double));
-    arts_edt_create(
-        next_iter_edt, 3, p, 0, NULL,
-        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+    arts_edt_create(next_iter_edt, 3, p, 0, NULL,
+                    &(arts_edt_hint_t){.rank = 0, .worker = 0});
   }
 }
 
@@ -2142,9 +2136,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
    * and every other slot of post_init_edt is satisfied by an init task. */
   arts_guid_t init_done = g_init.init_done =
       arts_event_create(&ARTS_EVENT_HINT_LATCH(nt));
-  arts_guid_t post_init = arts_edt_create(
-      post_init_edt, 0, NULL, 3 + 6 * (uint32_t)nt, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t post_init =
+      arts_edt_create(post_init_edt, 0, NULL, 3 + 6 * (uint32_t)nt, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(init_done, post_init, 0, DB_MODE_SCALAR);
 
   /* Create init_tile_edts with the neighbours in paramv */

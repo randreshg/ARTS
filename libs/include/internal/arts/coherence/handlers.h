@@ -209,6 +209,7 @@ struct arts_db_grant_invalidate_args_s {
   uint64_t new_owner_token; /* the new owner's request's answer token */
   uint64_t home_token;      /* the transfer's, for the new owner's CONFIRM */
 #endif
+  unsigned int number; /* the holder's tenure the home named at the send */
 };
 
 /* arts_handler_db_snapshot_response body args.  data_present mirrors the wire
@@ -413,8 +414,8 @@ void arts_db_rdzv_discard_landing(uint64_t txid, uint64_t len,
  * home names as the invalidate target (rw_holder) a rank whose cache is
  * installed (the post-install CONFIRM owner-swap) or the creator, which
  * installs before any rank can request the block, so the holder's cache is
- * installed when INVALIDATE arrives.  HOME/OWNER define the real body
- * (sentinel withdrawal / transfer trigger); a home whose grants come back
+ * installed when INVALIDATE arrives.  Its body is the order
+ * (arts_db_grant_order); a home whose grants come back
  * unasked sends no INVALIDATE at all. */
 void arts_handler_db_grant_invalidate(void *item_v, void *args_v);
 /* PUBLISH_ACK (an answer when cut == 0).  cut != 0 takes the unit of a
@@ -474,6 +475,17 @@ void arts_handler_db_grant_confirm(
  * db is the new owner's descriptor, which the caller holds; home_token the
  * transfer's, from its GRANT_RESPONSE. */
 void arts_send_db_grant_confirm(struct arts_db_s *db, uint64_t home_token);
+
+/* ORDER_BACK at the home, on the descriptor its home token names, under the
+ * tenure's count and one of its own: keeps the order in the home's slot, or
+ * sends it on when the name has moved since the order left. */
+void arts_handler_db_order_back(const struct arts_msg_order_back_packet_s *p);
+/* TURN_OVER at the home: the round ends with nothing moved, and the baton's
+ * holder goes on; on a retired home it only ends the tenure. */
+void arts_handler_db_turn_over(const struct arts_msg_turn_over_packet_s *p);
+/* The caller touches nothing of the home's descriptor on the tenure's count
+ * after this. */
+void arts_send_db_turn_over(struct arts_db_s *db, uint64_t home_token);
 #endif /* shared grant plane, revoking retention */
 
 /* ===== Sender helpers ================================================ */
@@ -516,14 +528,23 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
 void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
                               uint64_t cut, uint64_t version, bool credit,
                               uint64_t token);
+#ifdef ARTS_READ_SOURCE_HOME
+/* A credit for `rank`'s next write-back of the block, homed here: where the
+ * home's buffer lies and a fresh pairing number; all 0 for this rank itself and
+ * where the home has no buffer. */
+void arts_db_publish_credit(struct arts_db_s *db, unsigned int rank,
+                            uint64_t *addr, uint64_t *key, uint64_t *txid);
+#endif
 /* db: the home's descriptor, which the caller holds, named by the message's
- * home token; new_owner_rank: rank home selected as next owner;
+ * home token; holder_word: the holder and its tenure, from the caller's load of
+ * rw_holder; new_owner_rank: rank home selected as next owner;
  * new_owner_rdzv: that rank's transfer landing (from its queued request),
  * forwarded so the current holder can PUT the transfer payload directly
  * (NULL = zero landing — a zero-size or data-less round); new_owner_token: that
- * request's token, which the grant echoes. */
-void arts_send_db_grant_invalidate(
-    struct arts_db_s *db, unsigned int owner_rank, unsigned int new_owner_rank,
+ * request's token, which the grant echoes.  False: the holder is this rank, and
+ * the caller carries the order out itself (arts_db_grant_order's body). */
+bool arts_send_db_grant_invalidate(
+    struct arts_db_s *db, unsigned int holder_word, unsigned int new_owner_rank,
     const struct arts_rdzv_landing_s *new_owner_rdzv, uint64_t new_owner_have,
     uint64_t new_owner_token);
 /* Send SNAPSHOT_REQUEST to the DB's home, advertising a fresh snapshot
@@ -614,11 +635,11 @@ void arts_send_db_grant_confirm_ack(
     struct arts_db_s *db, unsigned int new_owner_rank, uint64_t new_owner_token,
     unsigned int piggyback_new_owner,
     const struct arts_rdzv_landing_s *piggyback_rdzv, uint64_t piggyback_have,
-    uint64_t piggyback_token);
+    uint64_t piggyback_token, unsigned int piggyback_number);
 /* CONFIRM_ACK at the new owner (an answer: it closes the write request the
  * packet's token names).  Opens the gate, drains the parked RW waiters that
- * the GRANT_RESPONSE handler deferred, applies the piggybacked invalidate
- * effect (publish incoming_new_owner + withdraw the sentinel), removes the
+ * the GRANT_RESPONSE handler deferred, carries the piggybacked order out
+ * (arts_db_grant_order), removes the
  * drain guard (the relocated 0-edge ship-check) and drops the write
  * request's count.  On a retired descriptor it only drops that count: the
  * gated waiters are acquires the destroy contract excludes, freed with the
@@ -632,7 +653,7 @@ void arts_handler_db_grant_confirm_ack(
  * current buffer, with the trailer protocol.h states for the cell, to
  * new_owner via the GRANT_RESPONSE wire.  The target is an argument because
  * where it comes from is the retention's: a revocation round publishes
- * it on the holder's cache ahead of the sentinel withdrawal, a home serving
+ * it on the holder's cache ahead of the right's withdrawal, a home serving
  * its own queue names the requester it just popped. */
 void arts_db_send_grant_response(struct arts_db_cache_s *cache,
                                  unsigned int new_owner,
@@ -645,6 +666,15 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
  * release_rw / the INVALIDATE handler (both read sources) and the OWNER
  * CONFIRM_ACK / HOME GRANT_RESPONSE drain-guard removal. */
 void arts_db_grant_ship_pending(struct arts_db_cache_s *cache);
+/* No next owner is noted.  By the frame that takes what was: the ship, the
+ * reopen's turn over, or an order that finds no right. */
+static inline void arts_db_grant_order_clear(struct arts_db_cache_s *cache) {
+  cache->incoming_new_owner = ARTS_NO_PENDING_OWNER;
+  cache->incoming_new_owner_rdzv = ARTS_RDZV_NO_LANDING;
+  cache->incoming_new_owner_have = ARTS_GRANT_VERSION_NONE;
+  cache->incoming_new_owner_token = 0u;
+  cache->incoming_new_owner_home_token = 0u;
+}
 #endif
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)

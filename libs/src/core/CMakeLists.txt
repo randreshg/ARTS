@@ -63,7 +63,7 @@ arts_apply_protocol(arts_compute ${ARTS_VALIDITY} ${ARTS_RETENTION} ${ARTS_READ_
 # DB coherence TU selection: each arm compiles the TU of the axis that changes
 # it (home.c/owner.c, the read source; purge.c/retain.c, EXCL's retention) plus
 # its shared directory infrastructure (directory.c) and home request FIFO
-# (grantreq_queue.c).  Arms whose ownership is a migrating sentinel grant (VAL,
+# (grantreq_queue.c).  Arms whose ownership is a migrating grant (VAL,
 # INV) also link the protocol-independent grant plane (coherence/grant.c).
 # FLUSH compiles flush.c alone (no grant plane, no directory, no version
 # ledger).  Each TU defines its arts_handler_db_* / arts_db_* bodies directly;
@@ -74,7 +74,8 @@ arts_coherence_model_tus(DB_COHERENCE_MODEL_TU ${ARTS_VALIDITY} ${ARTS_RETENTION
 set(ARTS_MEMORY_SOURCES
     db.c
     coherence/coherence.c coherence/buffer.c coherence/cut.c
-    coherence/destroy.c coherence/handlers.c coherence/senders.c
+    coherence/destroy.c coherence/handlers.c coherence/move.c
+    coherence/senders.c
     ${DB_COHERENCE_MODEL_TU})
 add_library(arts_memory OBJECT ${ARTS_MEMORY_SOURCES})
 target_link_libraries(arts_memory PRIVATE arts_interface)

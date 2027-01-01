@@ -84,6 +84,7 @@ VAL.*.OWNER,INV.*.OWNER      arts_handler_db_grant_response       ref   owner_re
 EXCL.PURGE.*                 excl_grant_on                        ref   lock_grant_landed_cb     -/1  -
 EXCL.PURGE.*                 arts_handler_db_excl_release         ref   lock_release_landed_cb   -/1  -
 EXCL.RETAIN.*                excl_deliver_on                      ref   lock_deliver_landed_cb   -/1  -
+reference                    arts_move_given                      ref   move_landed_cb           -/1  -
 
 # ---- The slot: a separately landed buffer reaches every later loader ----
 #
@@ -214,12 +215,15 @@ VAL.*.OWNER  arts_handler_db_acquire  load  writer_count              1/1  acqui
 # The exchange is the one write-turn test, which the fast path and the write
 # axis's winner both call: the winner's exchange is the hold under which it
 # takes the stack and wakes the waiters it took, each of which uses that
-# buffer.  A grant's re-arm merges the waiters it finds into its drain's
+# buffer; the PURGE home's tail takes the same hold for the home's own
+# request.  A grant's re-arm merges the waiters it finds into its drain's
 # chain, under the drain's own hold, by a claim, a take and a give-back.
 VAL.*.*,INV.*.*                  arts_db_grant_take_hold        rmw   writer_count                1/1  acquire
 VAL.*.*,INV.*.*                  arts_db_acquire_rw_local_fast  call  arts_db_grant_take_hold     -/1  -
-VAL.*.*,INV.*.*                  arts_db_acquire_remote_rw      call  arts_db_grant_take_hold     -/1  -
-VAL.*.*,INV.*.*                  arts_db_acquire_remote_rw      call  arts_pending_rw_queue_take  -/1  -
+VAL.*.*,INV.*.*                  arts_db_acquire_remote_rw      call  arts_db_grant_drive         -/1  -
+VAL.*.*,INV.*.*                  arts_db_grant_drive            call  arts_db_grant_take_hold     -/1  -
+VAL.*.*,INV.*.*                  arts_db_grant_drive            call  arts_pending_rw_queue_take  -/1  -
+VAL.PURGE.HOME,INV.PURGE.HOME    grant_tail                     call  arts_db_grant_take_hold     -/1  -
 VAL.*.*,INV.*.*                  arts_db_grant_rearm            call  arts_db_rw_req_claim        -/1  -
 VAL.*.*,INV.*.*                  arts_db_grant_rearm            call  arts_pending_rw_queue_take  -/1  -
 VAL.*.*,INV.*.*                  arts_db_grant_rearm            call  arts_db_rw_req_giveback     -/1  -
@@ -231,6 +235,8 @@ VAL.PURGE.HOME,INV.PURGE.HOME    arts_db_grant_install          rmw   writer_cou
 VAL.*.OWNER,INV.*.OWNER          owner_response_landed_cb       call  arts_db_buf_install_landed  -/1  -
 VAL.*.OWNER,INV.*.OWNER          owner_response_landed_cb       call  owner_response_commit       -/1  -
 VAL.*.OWNER,INV.*.OWNER          owner_response_commit          rmw   writer_count                1/1  release
+# A written block that came with its EDT: its install on the taker, as a grant's.
+INV.*.*,VAL.*.*                  arts_db_move_install           rmw   writer_count                1/1  release
 # PURGE: a remote holder's last release hands the right back with its bytes,
 # which land in place at the home; the landing's thread stamps them and
 # latches the hand-back.  The latch is the edge the code names for what that
@@ -330,6 +336,7 @@ reference                    net_rdzv_unpass                      rmw   word    
 # Initializations (atomic_init) of a buffer or a cache before it is shared.
 reference                    arts_db_buf_adopt_landing            init  version       -/1  -
 reference                    arts_db_buf_detached                 init  version       -/1  -
+reference                    arts_db_buf_landing_own              init  version       -/1  -
 reference                    arts_db_buf_ensure                   init  version       -/1  -
 reference                    arts_db_buf_install                  init  version       -/1  -
 reference                    arts_db_buf_install_landed           init  version       -/1  -
@@ -404,7 +411,17 @@ INV.*.*,VAL.*.*                arts_send_db_grant_request           load  versio
 # owner_response_commit's, and arts_db_grant_install is compiled and not
 # called.
 INV.*.*,VAL.*.*                  arts_db_drain_pending_rw_after_grant rmw   writer_count  -/1  -
-INV.*.*,VAL.*.*                  arts_db_acquire_remote_rw            rmw   writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_grant_drive                  rmw   writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_grant_drive                  load  writer_count  -/2  -
+INV.*.*,VAL.*.*                  arts_db_grant_close                  load  writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_grant_close                  rmw   writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_grant_reopen                 load  writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_grant_reopen                 rmw   writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_move_look                    load  writer_count  -/1  -
+INV.*.*,VAL.*.*                  arts_db_move_give                    rmw   writer_count  -/1  -
+INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_wake_own               rmw   writer_count  -/1  -
+INV.RETAIN.*,VAL.RETAIN.*        order_carry_out                      load  writer_count  -/2  -
+INV.RETAIN.*,VAL.RETAIN.*        order_carry_out                      rmw   writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_commit_drain           rmw   writer_count  -/1  -
 INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_commit_finish          rmw   writer_count  -/1  -
 INV.*.OWNER,VAL.*.OWNER          arts_db_grant_install                rmw   writer_count  -/1  -
@@ -413,8 +430,7 @@ INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_claim          rmw   writ
 INV.RETAIN.*,VAL.RETAIN.*        arts_db_grant_release_commit         rmw   writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_grant_release_acked          load  writer_count  -/1  -
 INV.*.*,VAL.*.*                  arts_db_grant_release_skip           load  writer_count  -/1  -
-INV.*.OWNER,VAL.*.OWNER          arts_handler_db_grant_confirm_ack    rmw   writer_count  -/3  -
-INV.RETAIN.*,VAL.RETAIN.*        arts_handler_db_grant_invalidate     rmw   writer_count  -/1  -
+INV.*.OWNER,VAL.*.OWNER          arts_handler_db_grant_confirm_ack    rmw   writer_count  -/2  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_commit_count_edge              load  writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_commit_count_edge              rmw   writer_count  -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_tail                           load  writer_count  -/1  -
@@ -438,9 +454,10 @@ VAL.*.OWNER                        arts_handler_db_snapshot_redirect    load  wr
 VAL.*.*                            arts_handler_db_snapshot_response    load  version       -/1  -
 INV.*.OWNER,VAL.*.OWNER            arts_db_grant_ship_pending           load  version       -/1  -
 INV.*.*,VAL.*.*                    arts_db_send_grant_response          load  version       -/1  -
+VAL.RETAIN.OWNER                   arts_db_grant_trailer_compose        load  version       -/1  -
+INV.*.*,VAL.*.*                    arts_db_move_give                    load  version       -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME      arts_db_grant_leg_landed             load  writer_count  -/1  -
 INV.*.*,VAL.*.*                    arts_db_grant_rearm                  load  writer_count  -/1  -
-INV.*.*,VAL.*.*                    arts_db_acquire_remote_rw            load  writer_count  -/1  -
 
 # Other atomics of the same name, and the slot helpers that install an empty
 # or adopted buffer, never landed bytes.  The addr markers: addresses of other
@@ -730,6 +747,7 @@ EXCL.PURGE.*  arts_handler_db_create_return  rmw  txid  1/1  release
 # them.
 VAL.*.HOME,INV.*.HOME  arts_handler_db_publish_ack    store  home_pub_txid  1/1  release
 VAL.*.HOME,INV.*.HOME  arts_handler_db_create_return  rmw    home_pub_txid  1/1  release
+VAL.*.HOME,INV.*.HOME  arts_db_move_answered          rmw    home_pub_txid  1/1  release
 VAL.*.HOME,INV.*.HOME  pub_flight_drive               rmw    home_pub_txid  1/1  acquire
 
 # ---- The per-EDT queue (libs/src/core/edt_queue.c) ------------------------
@@ -830,9 +848,9 @@ INV.RETAIN.OWNER  inv_nothing_to_retire        rmw    words        1/1  acq_rel
 INV.RETAIN.OWNER  inv_nothing_to_retire        load   round_queue  1/1  acquire
 INV.RETAIN.OWNER  arts_rank_bitset_set         rmw    words        1/1  acq_rel
 INV.RETAIN.OWNER  inv_round_run                rmw    words        1/1  acq_rel
-INV.RETAIN.OWNER  arts_db_send_grant_response  rmw    words        1/1  acq_rel
-INV.RETAIN.OWNER  owner_response_commit        rmw    words        1/2  acq_rel
-INV.RETAIN.OWNER  owner_response_commit        rmw    words        2/2  acq_rel
+INV.RETAIN.OWNER  arts_db_grant_trailer_compose rmw   words        1/1  acq_rel
+INV.RETAIN.OWNER  arts_db_grant_list_join      rmw    words        1/2  acq_rel
+INV.RETAIN.OWNER  arts_db_grant_list_join      rmw    words        2/2  acq_rel
 INV.RETAIN.OWNER  inv_round_submit             rmw    round_queue  2/2  release  ": atomic_compare"
 INV.RETAIN.OWNER  inv_round_finish             rmw    round_queue  1/2  release  "&want"
 INV.RETAIN.OWNER  inv_round_finish             rmw    round_queue  2/2  acquire  "batch ="
@@ -849,3 +867,34 @@ INV.RETAIN.OWNER  arts_rank_bitset_next        load   words        -/1  -
 # The largest value a reading returned: only its own value, which rises.
 reference  arts_counter_value  load  seen  -/1  -
 reference  arts_counter_value  rmw   seen  -/1  -
+
+# ---- The blocks of an EDT that moved (libs/src/core/coherence/move.c) -----
+#
+# The landed bytes are published to no slot: the thread of the arrival makes
+# them the EDT's by the slot's record, and its account's release carries both to
+# the zero edge, whose acquire takes them before the push that queues the EDT.
+reference  move_landed_cb            call  move_read_in              -/1  -
+reference  move_landed_cb            call  move_written_in           -/1  -
+reference  move_read_in              call  arts_db_buf_landing_own   -/1  -
+reference  move_read_in              call  arts_dep_own_copy         -/1  -
+reference  arts_dep_own_copy         call  arts_dep_moved_in         -/1  -
+reference  move_written_in           call  arts_db_move_install      -/1  -
+reference  move_written_in           call  arts_dep_moved_in         -/1  -
+reference  arts_dep_moved_in         call  arts_db_acquire_account   -/1  -
+reference  arts_db_acquire_account   rmw   acquire_remaining  1/1  acq_rel
+reference  acquire_owes              store acquire_remaining  -/1  -
+reference  edt_from_image            store acquire_remaining  -/1  -
+reference  arts_db_acquire_refire    rmw   acquire_remaining  -/1  -
+reference  rw_fire_from_cursor       load  acquire_remaining  -/1  -
+reference  arts_dep_acq_resolve_once load  acquire_remaining  -/1  -
+# A record's end hands it back to the thread that draws records.
+reference  move_in_end                store live   1/1  release
+reference  move_pool_fill             load  live   1/1  acquire
+reference  move_in_draw               store live   -/1  -
+reference  move_answered              load  live   -/1  -
+reference  move_live                  load  live   -/1  -
+reference  arts_move_landings_discard load  live   -/1  -
+# The last of an offer's steps reads what every other one wrote.
+reference  move_take_step             rmw   steps  1/1  acq_rel
+reference  arts_move_offered          store steps  -/1  -
+reference  move_find_db               rmw   steps  -/2  -

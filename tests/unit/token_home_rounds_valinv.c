@@ -66,6 +66,7 @@
  * PURE test: no arts_rt, no ports, no threads.
  */
 #include "coherence/coherence.c"
+
 #include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
@@ -76,6 +77,7 @@
 #include "coherence/rank_u64_map.c"
 #include "coherence/reader_pool.c"
 #include "coherence/senders.c"
+#include "move_stubs.h"
 #ifdef ARTS_READ_SOURCE_OWNER
 #include "coherence/grant_owner.c"
 #else
@@ -187,6 +189,10 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
 }
 #ifdef ARTS_DEBUG_INJECTION
 void arts_sched_fuzz_point(void) {}
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;
@@ -825,7 +831,8 @@ static void owner_takes_grant(uint64_t served, int writers) {
   ca.new_owner_rank = ARTS_NO_PENDING_OWNER;
   ca.new_owner_have = ARTS_GRANT_VERSION_NONE;
   arts_handler_db_grant_confirm_ack(&ca);
-  if (g_wakes != writers || holds() != 1u + (unsigned int)writers ||
+  if (g_wakes != writers ||
+      holds() != (ARTS_GRANT_OWN | (unsigned int)writers) ||
       list() != (served | RANK_BIT(HOME))) {
     fail("the rank does not hold the grant with its writers' holds and the "
          "list its grant brought, without its own rank");
@@ -881,17 +888,18 @@ static void owner_round_last_ack(void) {
     fail("the round did not take its list and arm for its two acks, none "
          "counted before it arrives");
   }
-  if (!release_open(0) || holds() != 2u) {
+  if (!release_open(0) || holds() != ARTS_GRANT_SEED_HOLDING) {
     fail("the release's record closed, or its hold went, before the round's "
          "acks");
   }
   ack(0);
-  if (round_word() == 0u || !release_open(0) || holds() != 2u) {
+  if (round_word() == 0u || !release_open(0) ||
+      holds() != ARTS_GRANT_SEED_HOLDING) {
     fail("the round ended before its last ack");
   }
   ack(1);
   if (acks_out() != 0u || round_word() != 0u || !release_closed(0) ||
-      holds() != 1u) {
+      holds() != ARTS_GRANT_SEED_IDLE) {
     fail("the last ack did not finish the round and close the release, "
          "dropping its hold");
   }
@@ -915,7 +923,7 @@ static void owner_round_retired(void) {
   }
   ack(1);
   if (acks_out() != 0u || round_word() == 0u || !release_open(0) ||
-      holds() != 2u) {
+      holds() != ARTS_GRANT_SEED_HOLDING) {
     fail("a retired owner's round was finished");
   }
   qedt_swept(0);
@@ -957,19 +965,20 @@ static void owner_round_rearmed(void) {
   owner_serves(3u);
   owner_releases(1);
   if (count_sent(MSG_DB_INV_INVALIDATE) != 1 || !release_open(0) ||
-      !release_open(1) || holds() != 3u) {
+      !release_open(1) || holds() != (ARTS_GRANT_OWN | 2u)) {
     fail("a release behind the armed round ran a round of its own, or closed "
          "before one covered it");
   }
   ack(0);
   round_targeted(RANK_BIT(HOME) | RANK_BIT(3u));
   if (!release_closed(0) || !release_open(1) || acks_out() != 1u ||
-      holds() != 2u || list() != 0u) {
+      holds() != ARTS_GRANT_SEED_HOLDING || list() != 0u) {
     fail("the finish did not close the first release and run the queued "
          "release's round over the rank served since");
   }
   ack(1);
-  if (!release_closed(1) || round_word() != 0u || holds() != 1u) {
+  if (!release_closed(1) || round_word() != 0u ||
+      holds() != ARTS_GRANT_SEED_IDLE) {
     fail("the second round did not finish");
   }
   qedt_end(0);
@@ -1175,22 +1184,14 @@ static unsigned int holder(void) {
       atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed));
 }
 
-/* The holder word names `rank` after `flips` CONFIRMs of this home: where the
- * word carries a number (INV under the OWNER read source) each flip advanced
- * it by one from the 0 the descriptor starts with; elsewhere the word is the
- * rank alone and its number reads 0. */
+/* The holder word names `rank` in the tenure `flips` CONFIRMs of this home
+ * came to, from the 0 the descriptor starts with. */
 static bool holder_is(unsigned int rank, unsigned int flips) {
   unsigned int word =
       atomic_load_explicit(&g_db->rw_holder, memory_order_relaxed);
-#if OWNER_ROUNDS
   return word == arts_db_holder_word(rank, flips) &&
          arts_db_holder_rank(word) == rank &&
          arts_db_holder_number(word) == flips;
-#else
-  (void)flips;
-  return word == rank && arts_db_holder_rank(word) == rank &&
-         arts_db_holder_number(word) == 0u;
-#endif
 }
 
 #if OWNER_ROUNDS
@@ -1225,9 +1226,10 @@ static const struct arts_msg_grant_invalidate_packet_s *invalidate(int nth) {
 }
 
 /* The new owner's CONFIRM once it installed, built from what the round sent
- * it: its own token and the transfer's home token. */
-static void confirm(unsigned int new_owner, uint64_t token,
-                    uint64_t home_token) {
+ * it: its own token, the transfer's home token and its tenure, one after the
+ * holder's that the order was sent under. */
+static void confirm(unsigned int new_owner, uint64_t token, uint64_t home_token,
+                    unsigned int number) {
   struct arts_msg_grant_confirm_packet_s p;
   memset(&p, 0, sizeof(p));
   p.header.message_type = MSG_DB_GRANT_CONFIRM;
@@ -1235,6 +1237,7 @@ static void confirm(unsigned int new_owner, uint64_t token,
   p.db_guid = GUID_SIZED;
   p.token = token;
   p.home_token = home_token;
+  p.number = number + 1u;
   arts_handler_db_grant_confirm(&p);
 }
 
@@ -1244,7 +1247,11 @@ static void confirm_round(int nth) {
       i->new_owner_token != requester_token(i->new_owner_rank)) {
     fail("an INVALIDATE does not carry the transfer's tokens");
   }
-  confirm(i->new_owner_rank, i->new_owner_token, i->home_token);
+  if (i->number != arts_db_holder_number(atomic_load_explicit(
+                       &g_db->rw_holder, memory_order_relaxed))) {
+    fail("an INVALIDATE does not carry its holder's tenure");
+  }
+  confirm(i->new_owner_rank, i->new_owner_token, i->home_token, i->number);
 }
 
 static void tenure_pops_nothing(void) {
@@ -1316,7 +1323,10 @@ static void tenure_carried(void) {
       ca->new_owner_token != requester_token(3u)) {
     fail("the piggybacked transfer does not carry its tokens");
   }
-  confirm(ca->new_owner_rank, ca->new_owner_token, ca->home_token);
+  if (ca->number != 1u) {
+    fail("the piggybacked order does not carry its holder's tenure");
+  }
+  confirm(ca->new_owner_rank, ca->new_owner_token, ca->home_token, ca->number);
 #else
   if (count_sent(MSG_DB_GRANT_INVALIDATE) != 2 ||
       invalidate(1)->new_owner_rank != 3u) {
@@ -1366,7 +1376,8 @@ static void holder_ships_home_token(void) {
   begin("the holder's GRANT_RESPONSE carries the home token", false);
   /* Holding the right, every writer gone: the INVALIDATE's withdrawal is
    * the zero edge. */
-  atomic_store_explicit(&g_db->cache.writer_count, 1u, memory_order_relaxed);
+  atomic_store_explicit(&g_db->cache.writer_count, ARTS_GRANT_SEED_IDLE,
+                        memory_order_relaxed);
   struct arts_db_grant_invalidate_args_s inv = {
       .db_guid = GUID_SIZED,
       .new_owner_rank = 2u,
@@ -1374,14 +1385,18 @@ static void holder_ships_home_token(void) {
       .new_owner_have = ARTS_GRANT_VERSION_NONE,
       .new_owner_token = requester_token(2u),
       .home_token = FOREIGN_HOME_TOKEN,
+      .number = 4u,
   };
+  atomic_store_explicit(&g_db->cache.tenure, 4u, memory_order_relaxed);
   arts_handler_db_grant_invalidate(g_db, &inv);
   const struct arts_msg_grant_response_packet_s *r =
       (const struct arts_msg_grant_response_packet_s *)sent(
           MSG_DB_GRANT_RESPONSE, 0);
   if (g_sent[sent_index(MSG_DB_GRANT_RESPONSE, 0)].rank != 2 ||
-      r->token != requester_token(2u) || r->home_token != FOREIGN_HOME_TOKEN) {
-    fail("the ship does not carry the transfer's tokens");
+      r->token != requester_token(2u) || r->home_token != FOREIGN_HOME_TOKEN ||
+      r->number != 5u) {
+    fail("the ship does not carry the transfer's tokens and the next "
+         "tenure's number");
   }
   if (g_db->cache.incoming_new_owner_home_token != 0u) {
     fail("the ship left the home token armed");
@@ -1408,6 +1423,7 @@ static void new_owner_confirms(bool payload) {
   m.hdr.rdzv_cookie = w->rdzv.cookie;
   m.hdr.token = w->token;
   m.hdr.home_token = FOREIGN_HOME_TOKEN;
+  m.hdr.number = 7u;
   size_t size = grant_msg_trailer(&m, HOME, 0u);
   arts_handler_db_grant_response(&m, size);
   if (payload) {
@@ -1416,8 +1432,11 @@ static void new_owner_confirms(bool payload) {
   const struct arts_msg_grant_confirm_packet_s *c =
       (const struct arts_msg_grant_confirm_packet_s *)sent(MSG_DB_GRANT_CONFIRM,
                                                            0);
-  if (c->home_token != FOREIGN_HOME_TOKEN || c->token != w->token) {
-    fail("the CONFIRM does not echo the transfer's home token");
+  if (c->home_token != FOREIGN_HOME_TOKEN || c->token != w->token ||
+      c->number != 7u ||
+      atomic_load_explicit(&g_db->cache.tenure, memory_order_relaxed) != 7u) {
+    fail("the CONFIRM does not echo the transfer's home token and the "
+         "tenure's number");
   }
 #ifdef ARTS_READ_SOURCE_OWNER
   struct arts_msg_grant_confirm_ack_packet_s ca;

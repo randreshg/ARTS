@@ -4,10 +4,10 @@
  *
  * Properties:
  *   - an empty configuration file gives edt_steal=0,
- *     edt_steal_wait_factor=2 and edt_steal_patience=3;
+ *     edt_steal_wait_factor=2 and edt_steal_patience=1;
  *   - each key is read from the file, and the environment overrides it;
- *   - each of the two numbers is refused outside 1..64, naming the key and the
- *     value, whether edt_steal is set or not.
+ *   - the factor is refused outside 1..64 and the patience outside 0..64,
+ *     naming the key and the value, whether edt_steal is set or not.
  *
  * config_compute_derived is file-static, so config.c is included whole;
  * ARTS_ERROR reaches the longjmp abort stub of config_test_common.h.
@@ -124,7 +124,7 @@ static void derives(bool steal, unsigned int factor, unsigned int patience,
 
 int main(void) {
   clear_env();
-  loads("an empty file", "", false, 2, 3);
+  loads("an empty file", "", false, 2, 1);
   const char *const set =
       "edt_steal=1\nedt_steal_wait_factor=4\nedt_steal_patience=6\n";
   loads("the file", set, true, 4, 6);
@@ -144,8 +144,8 @@ int main(void) {
     derives(steal != 0, 0, 3, "edt_steal_wait_factor=0 is out of range 1..64");
     derives(steal != 0, 65, 3,
             "edt_steal_wait_factor=65 is out of range 1..64");
-    derives(steal != 0, 2, 0, "edt_steal_patience=0 is out of range 1..64");
-    derives(steal != 0, 2, 65, "edt_steal_patience=65 is out of range 1..64");
+    derives(steal != 0, 2, 0, NULL);
+    derives(steal != 0, 2, 65, "edt_steal_patience=65 is out of range 0..64");
   }
 
   if (fails != 0) {

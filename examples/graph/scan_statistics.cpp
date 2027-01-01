@@ -150,14 +150,15 @@ void find_intersection(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(db_guid, max_reducer_guid, source, DB_MODE_RO);
 }
 
+// paramv[0]: the partition, which is also this EDT's slot of the count.
 // Slot 0: the source's information block (its neighbour list and the
 // find_intersection to report to), which this EDT destroys; slot 1: this
-// rank's partition.
+// partition.
 void visit_one_hop_neighbor_on_rank(uint32_t paramc, const uint64_t *paramv,
                                     uint32_t depc, arts_edt_dep_t depv[]) {
   (void)depc;
   (void)paramc;
-  (void)paramv;
+  arts_partition_t part = (arts_partition_t)paramv[0];
   source_info_t *src_info = (source_info_t *)depv[0].ptr;
   arts_csr_graph_t *graph = (arts_csr_graph_t *)depv[1].ptr;
   arts_vertex_t *one_hop_neighbor;
@@ -165,8 +166,7 @@ void visit_one_hop_neighbor_on_rank(uint32_t paramc, const uint64_t *paramv,
   std::vector<arts_vertex_t> local_intersection;
   for (unsigned int i = 0; i < src_info->num_neighbors; i++) {
     arts_vertex_t current_neighbor = src_info->neighbors[i];
-    if (arts_block_dist_get_owner(current_neighbor, &distribution) ==
-        arts_get_current_rank()) {
+    if (arts_block_dist_get_owner(current_neighbor, &distribution) == part) {
       // std::cout << "Source " << src_info->source << " Current_neighbor: " <<
       // current_neighbor << std::endl;
       arts_vertex_t *one_hop_neighbors = NULL;
@@ -196,8 +196,8 @@ void visit_one_hop_neighbor_on_rank(uint32_t paramc, const uint64_t *paramv,
   // arts_get_current_node() << " set intersection size: " <<
   // local_intersection.size() <<std::endl;
   arts_db_release(db_guid);
-  arts_add_dependence(db_guid, src_info->find_intersection_guid,
-                      arts_get_current_rank(), DB_MODE_RO);
+  arts_add_dependence(db_guid, src_info->find_intersection_guid, (uint32_t)part,
+                      DB_MODE_RO);
   arts_db_destroy(depv[0].guid);
 }
 
@@ -246,8 +246,9 @@ void visit_source(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_edt_hint_t hop_hint = {};
       hop_hint.worker = ARTS_HINT_ANY_WORKER;
       hop_hint.rank = i;
+      uint64_t part = i;
       arts_guid_t visit_one_hop_neighbor_guid = arts_edt_create(
-          visit_one_hop_neighbor_on_rank, 0, NULL, 2, NULL, &hop_hint);
+          visit_one_hop_neighbor_on_rank, 1, &part, 2, NULL, &hop_hint);
       arts_add_dependence(db_guid, visit_one_hop_neighbor_guid, 0, DB_MODE_RO);
       arts_event_add_dependence_to_edt(
           arts_block_dist_guid_for_partition(&distribution, i),
@@ -307,8 +308,10 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
 
   // Create max reducer EDT
+  // start_time is this rank's memory: the reducer and this EDT name a worker,
+  // which keeps their bodies on the rank.
   arts_edt_hint_t reducer_hint = {};
-  reducer_hint.worker = ARTS_HINT_ANY_WORKER;
+  reducer_hint.worker = 0;
   reducer_hint.guid = max_reducer_guid;
   arts_edt_create(
       max_reducer, 0, NULL,
@@ -371,14 +374,15 @@ extern "C" void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t init_done = arts_event_create(&group_hint);
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
     arts_edt_hint_t node_hint = {};
-    node_hint.worker = ARTS_HINT_ANY_WORKER;
+    // The loader fills rank i's memory: a named worker keeps it there.
+    node_hint.worker = 0;
     node_hint.rank = i;
     node_hint.group = init_done;
     arts_edt_create(init_node, (uint32_t)init_paramv.size(), init_paramv.data(),
                     0, NULL, &node_hint);
   }
   arts_edt_hint_t cont_hint = {};
-  cont_hint.worker = ARTS_HINT_ANY_WORKER;
+  cont_hint.worker = 0;
   cont_hint.rank = 0;
   arts_guid_t cont =
       arts_edt_create(main_continue, paramc, paramv, 1, NULL, &cont_hint);

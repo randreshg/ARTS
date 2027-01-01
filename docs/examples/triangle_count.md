@@ -65,9 +65,10 @@ On `N` ranks, with `W` workers in all:
 
 ## Wiring
 
-A local `visit_vertex` takes its rank's partition on slot 0, RO. A remote
-one takes the neighbour-list copy on slot 0 and its rank's partition on
-slot 1, both RO; the two forms are told apart by their slot count. A
+A local `visit_vertex` takes a partition on slot 0, RO. A remote one takes
+the neighbour-list copy on slot 0 and a partition on slot 1, both RO; the two
+forms are told apart by their slot count. Either form, and `start_work`, takes
+the partition's index as a parameter. A
 partition reaches its slot through a dependence on the partition's event.
 The sender creates the copy, fills it and releases it before it wires it,
 and the remote form destroys it after its merge. The loaders are members of
@@ -81,9 +82,9 @@ rank's count to `final_reduce`'s slot of that rank as a slot value.
 `start_reduce` and `final_reduce` are created under GUIDs that `main_edt`
 reserves and every `init_node` copies into its rank's memory, so a
 `local_reduce` on any rank names `final_reduce`. The counters are C11 atomic
-words in each rank's memory, added to with relaxed adds by that rank's
-`visit_vertex` EDTs and read by its `local_reduce` after the second group
-has fired.
+words in each rank's memory, added to with relaxed adds by the
+`visit_vertex` EDTs that run on the rank and read by its `local_reduce` after
+the second group has fired.
 
 ## Flow
 
@@ -96,13 +97,13 @@ releases the opener's count. Each `init_node` writes its rank's copies of
 the distribution and the reducers' GUIDs, which every later EDT on the rank
 reads, loads the partition homed on its rank (it creates the partition's
 event and its block, builds the block, releases it and then satisfies the
-event with the block's name), sets its rank's vertex range and chunk size
-and, if the load failed, prints its message and shuts down. `main_continue`
+event with the block's name) and, if the load failed, prints its message and
+shuts down. `main_continue`
 on rank 0 starts the timer, creates the two reducers, wires `final_reduce`'s
 name slots, creates the second group with one `start_work` per rank in it,
 wires `start_reduce` on its latch and releases the opener's count. Each
-`start_work` creates its rank's local `visit_vertex` EDTs over the whole of
-its block. `final_reduce` sums the counts, prints the result, destroys every
+`start_work` creates the local `visit_vertex` EDTs over the whole of its
+partition's block. `final_reduce` sums the counts, prints the result, destroys every
 partition by the name its slot delivered, every reader having finished, and
 then the partition's event, every dependence on it having been served, and
 shuts the runtime down.
@@ -116,7 +117,9 @@ that holds the neighbours it merges, so every partition read is local. A
 neighbour-list copy is created with no hint, so the build's no-hint
 data-block policy homes it, on the sender's rank by default, and the remote
 rank reads it. `main_continue`,
-`start_reduce` and `final_reduce` run on rank 0.
+`start_reduce` and `final_reduce` run on rank 0. `init_node`, `local_reduce`,
+`main_continue` and `final_reduce` use their rank's memory and name a
+worker.
 
 ## Sizing
 

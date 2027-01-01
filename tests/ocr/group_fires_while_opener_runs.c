@@ -40,15 +40,15 @@ static void child(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   atomic_store_explicit(&g_child_done, 1u, memory_order_release);
 }
 
+/* paramv[0]: the worker of rank 0 that runs the child. */
 static void member(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   (void)arts_edt_create(
       child, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = 0u, .worker = (unsigned int)paramv[0]});
 }
 
 static void successor(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -74,13 +74,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int last = arts_get_total_ranks() - 1u;
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t g = arts_event_create(&gh);
-  (void)arts_edt_create(member, 0, NULL, 0, NULL,
+  /* The child and the successor use rank 0's memory while this body waits:
+   * they name a worker of the rank other than this one. */
+  uint64_t keep =
+      (arts_get_current_worker() + 1u) % arts_get_workers_per_rank();
+  (void)arts_edt_create(member, 1, &keep, 0, NULL,
                         &(arts_edt_hint_t){.rank = last,
                                            .group = g,
                                            .worker = ARTS_HINT_ANY_WORKER});
   arts_guid_t succ = arts_edt_create(
       successor, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = 0u, .worker = (unsigned int)keep});
   arts_add_dependence(g, succ, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 
@@ -98,6 +102,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

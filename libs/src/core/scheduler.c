@@ -103,6 +103,21 @@ static ARTS_ATTRIBUTE(__noinline__) void sched_queue_named(
   arts_mpsc_push(&arts_node_info.worker_queue[worker].q, &edt->worker_link);
 }
 
+/* The same onto this thread's deque where ranks give EDTs to each other: out of
+ * line, so that the push of a run that does not stays small enough to be in
+ * line for every EDT. */
+static ARTS_ATTRIBUTE(__noinline__) void sched_push_noted(
+    struct arts_deque_s *q, struct arts_edt_s *edt) {
+  /* After the push the EDT may have run. */
+  const uint8_t move = edt->move;
+  const uint32_t id = edt->id;
+  if (ARTS_UNLIKELY((move & ARTS_EDT_MOVE_GIVEN) != 0u)) {
+    arts_steal_ready(edt);
+  }
+  arts_deque_push_front_noted(q, edt, arts_steal_note(edt));
+  arts_steal_queued(move, 0u, id);
+}
+
 /* Queue a fully DB-acquired EDT where a worker takes it: on the queue of the
  * worker it named, else on the calling thread's own work-stealing deque.
  * Reached when the acquire phase ends: every acquisition resolved at this
@@ -114,10 +129,10 @@ static ARTS_ATTRIBUTE(__noinline__) void sched_queue_named(
  * every thread that dispatches a message owns one.  A worker's queue takes a
  * push from any thread. */
 void arts_schedule_ready_edt(struct arts_edt_s *edt) {
-  /* After the push the EDT may have run. */
-  const uint8_t move = edt->move;
-  const uint32_t worker = edt->worker;
-  INCREMENT_NUM_EDT_ACQUIRE_BY(1);
+  /* A given EDT brought what it holds and was counted where it acquired it. */
+  INCREMENT_NUM_EDT_ACQUIRE_BY((edt->move & ARTS_EDT_MOVE_GIVEN) == 0u ? 1u
+                                                                       : 0u);
+  arts_steal_gift_queued(edt);
 #if ARTS_IDLE_CAUSED
   edt->idle_cause = arts_idle_cause;
 #endif
@@ -130,22 +145,32 @@ void arts_schedule_ready_edt(struct arts_edt_s *edt) {
     struct arts_deque_s *q = arts_thread_info.my_gpu_deque;
     assert(q != NULL && "only the owner of a GPU deque pushes onto it");
     ARTS_INFO("EDT[Guid:%lu] pushed to GPU deque", edt->guid);
+    const uint8_t move = edt->move;
+    const uint32_t worker = edt->worker;
     arts_deque_push_front(q, edt, 0);
+    arts_steal_queued(move, worker, 0u);
   } else
 #else
   /* Only a GPU build has a creation that makes one of the GPU type. */
   assert(edt->edt_type == ARTS_EDT_CPU);
 #endif
-      if (ARTS_UNLIKELY(worker != 0u)) {
+      if (ARTS_UNLIKELY(edt->worker != 0u)) {
+    const uint8_t move = edt->move;
+    const uint32_t worker = edt->worker;
+    const uint32_t id = edt->id;
     sched_queue_named(edt);
+    arts_steal_queued(move, worker, id);
   } else {
     struct arts_deque_s *q = arts_thread_info.my_deque;
     assert(q != NULL && "only the owner of a deque pushes onto it");
     ARTS_INFO("EDT[Guid:%lu] pushed to worker deque", edt->guid);
     arts_net_held_edt_runnable();
-    arts_deque_push_front(q, edt, 0);
+    if (ARTS_LIKELY(arts_thread_info.steal_row == NULL)) {
+      arts_deque_push_front(q, edt, 0);
+    } else {
+      sched_push_noted(q, edt);
+    }
   }
-  arts_steal_queued(move, worker);
 }
 
 #if ENABLE_TIME_EDT_READY
@@ -222,9 +247,9 @@ void arts_sched_idle_end(uint8_t cause) {
  * arts_handle_ready_edt — Transition an EDT from "all deps signaled" to DB
  * acquisition.  Called when depc_needed reaches 0 (the satisfy phase
  * completes), or by the create body of an EDT whose creation left no
- * dependence open.  Seeds the cursor (rw_cursor = 0) and enters
- * arts_db_acquire_all, which sets the readiness counter acquire_remaining to
- * its bias plus the acquisitions, fires all non-serialized (RO) deps at once
+ * dependence open.  Enters arts_db_acquire_all, which seeds the cursor
+ * (rw_cursor = 0), sets the readiness counter acquire_remaining to its bias
+ * plus the acquisitions, fires all non-serialized (RO) deps at once
  * and walks the serialized (RW) deps by GUID-ordered cursor.  The EDT is
  * scheduled (via arts_schedule_ready_edt) when acquire_remaining reaches 0 —
  * i.e. when every DB dep's data has resolved at this rank — or at once when it
@@ -246,13 +271,13 @@ void arts_handle_ready_edt(struct arts_edt_s *edt) {
    * recover a control block to ref-count.  Copying the install-time self alias
    * pins the EDT cb alive across that whole span, so a concurrent destroy
    * (which only CAS-detaches the route slot, dropping the install ref) cannot
-   * free an EDT that is still queued or running.  Released exactly once at run
-   * completion (arts_run_edt / the GPU completion path).  Route-independent:
+   * free an EDT that is still queued or running.  Released exactly once: at run
+   * completion (arts_run_edt / the GPU completion path), or where the EDT
+   * leaves this rank unrun (arts_edt_give_up).  Route-independent:
    * the copy succeeds even if destroy already detached the slot, because the
    * caller still holds a ref (the OoO dispatch pin, or the creating thread).
    * arts_shared_copy(NULL) is a safe no-op for any unarmed path. */
   arts_shared_copy(edt->self_cb);
-  edt->rw_cursor = 0;
   arts_db_acquire_all(edt);
 #if ENABLE_TIME_EDT_READY
   if (timed) {
@@ -293,7 +318,8 @@ void arts_run_edt(struct arts_edt_s *edt) {
 #else
   arts_sched_idle_end(ARTS_IDLE_NONE);
 #endif
-  arts_steal_busy(edt->move);
+  arts_steal_busy(edt);
+  arts_steal_gift_begun(edt);
 
   uint32_t depc = edt->depc;
   arts_edt_dep_t *depv =
@@ -366,7 +392,7 @@ void arts_run_edt(struct arts_edt_s *edt) {
   }
 
   arts_unset_thread_local_edt_info(true);
-  arts_steal_body_ended(edt->move);
+  arts_steal_body_ended(edt);
 
 #if ARTS_LOG_LEVEL >= 2
   ARTS_INFO("EDT[Guid:%lu] finished (exec_ns=%lu)", edt->guid,

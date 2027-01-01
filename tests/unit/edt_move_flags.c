@@ -30,9 +30,11 @@
 
 #include "../test_failure_status.h"
 #include "arts/edt_context.h"
+#include "arts/edt_steal.h"
 #include "arts/runtime_state.h"
 #include "arts/runtime_types.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,4 +176,18 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   create_child(4, pinned | away, done, &h);
 }
 
-int main(int argc, char **argv) { return arts_rt(argc, argv); }
+#ifdef ARTS_DEBUG_INJECTION
+/* A rank with no EDT would ask for some. */
+static bool never_asks(unsigned int *victim, unsigned int *want) {
+  (void)victim;
+  (void)want;
+  return false;
+}
+#endif
+
+int main(int argc, char **argv) {
+#ifdef ARTS_DEBUG_INJECTION
+  arts_steal_ask_hook = never_asks;
+#endif
+  return arts_rt(argc, argv);
+}

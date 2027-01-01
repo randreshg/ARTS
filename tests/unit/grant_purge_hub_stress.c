@@ -337,18 +337,23 @@ static _Atomic(int) g_woken[WRITERS];
 static _Atomic(uint64_t) g_drains, g_empty_drains;
 static _Atomic(uint64_t) g_home_requests, g_home_serves;
 
-/* The fast path's test: a hold taken by one CAS from a word that
- * possesses. */
-static bool take_turn(struct arts_db_cache_s *c) {
+/* The write turn's test, as the grant plane has it: a hold taken by one CAS
+ * from a word a writer may join. */
+bool arts_db_grant_take_hold(struct arts_db_cache_s *c, unsigned int *refused) {
   unsigned int wc = atomic_load_explicit(&c->writer_count, memory_order_acquire);
-  while ((int)wc > 0) {
+  while (arts_grant_joinable(wc)) {
     if (atomic_compare_exchange_strong_explicit(&c->writer_count, &wc, wc + 1u,
                                                 memory_order_acq_rel,
                                                 memory_order_acquire)) {
       return true;
     }
   }
+  *refused = wc;
   return false;
+}
+static bool take_turn(struct arts_db_cache_s *c) {
+  unsigned int refused;
+  return arts_db_grant_take_hold(c, &refused);
 }
 
 /* The winner's serve: its hold becomes the first waiter's, every other

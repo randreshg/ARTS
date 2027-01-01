@@ -11,21 +11,23 @@
  *
  * Nor does the holder owe the home anything but the hand-back.  The home's
  * directory is its own word: possession set means the right is here,
- * possession clear means one other rank has it, and that rank's hand-back is
- * the only event that can set it again.  A hand-back is sent
+ * possession clear means one other rank has it, or it is on its way with an EDT
+ * that moves (arts/coherence/move.h).  That rank's hand-back sets it again, or
+ * the install of an EDT that brings the right here.  A hand-back is sent
  * only after the holder installed and ran its writers, so it already says
  * everything an acknowledgement of the install could, and nothing has to
  * be told which rank holds the right.
  *
  * That leaves the home with two things to arbitrate and one place to do it.
  * The two are the request FIFO and a single-slot return latch; the one place
- * is THE TAIL below, entered under the serving baton from three points — a
- * return arrived, a request arriving at a home that holds the right, and the
- * home's own last writer finishing with a request queued.  The tail serves AT
- * MOST ONE grant to another rank before it tries to put the baton down: the
- * grant clears possession, so a second serve finds nothing to give until the
- * hand-back has been accepted, and the latch exists only for a hand-back that
- * arrives while another thread holds the baton.
+ * is THE TAIL below, entered under the serving baton from four points — a
+ * return arrived, a request arriving at a home that holds the right, the
+ * home's own last writer finishing with a request queued, and a closed word
+ * opened there with one.  The tail serves AT MOST ONE grant to another rank
+ * before it tries to put the baton down: the grant clears possession, so a
+ * second serve finds nothing to give until the hand-back has been accepted, and
+ * the latch exists only for a hand-back that arrives while another thread holds
+ * the baton.
  *
  * Everything hands off by an RMW or by ending in that tail.  Nothing here
  * publishes a fact and assumes a consumer: every claimant publishes before it
@@ -116,10 +118,12 @@ enum grant_tail_entry_e {
   GRANT_TAIL_PUT_DOWN, /* the baton was won with nothing of its own to apply */
 };
 
-/* Whether the write right is at the home.  Once the descriptor is visible
- * the home's possession is cleared only by a serve and set only by an
- * accepted hand-back, both under the baton, so a baton holder reads it
- * stable; anyone else reads a snapshot and re-checks behind a fence. */
+/* Whether the write right is at the home, a word closed there included.  Once
+ * the descriptor is visible it is served to a requester, and set by an accepted
+ * hand-back, under the baton alone; with an EDT that moves it comes, and
+ * leaves, outside it.  So this is a snapshot for everyone: a baton holder takes
+ * the right by a step on the word that needs it still there, anyone else
+ * re-checks behind a fence. */
 static bool grant_home_holds(struct arts_db_cache_s *cache) {
   return ARTS_GRANT_OWN_OF(
       atomic_load_explicit(&cache->writer_count, memory_order_acquire));
@@ -156,14 +160,26 @@ serve: {
    * producer has not linked it yet is not waited for: a producer that read
    * possession set claims after its link, so the put-down below fails and
    * the tail looks again, or its claim finds the baton free and it serves
-   * itself; one that read possession clear claims nothing, and the accept
-   * that sets possession again looks behind it. */
+   * itself; one that read possession clear claims nothing, and whoever
+   * sets possession again, or opens the word it came closed in, looks behind
+   * it. */
   if (arts_home_grantreq_queue_peek_linked(&db->pending_rw, &front, &front_rdzv,
                                            NULL, NULL) &&
       grant_home_holds(cache)) {
     if (front == home) {
       /* Nothing travels and nothing installs: the home already holds both the
-       * right and the bytes, so the round completes here, synchronously. */
+       * right and the bytes, so the round completes here, synchronously,
+       * under a hold this frame takes by the writers' own test.  Refused, the
+       * right is in transit with an EDT, or left with it since the look: the
+       * front stays queued, and whoever opens the word, the idle edge of that
+       * EDT's release here, or the hand-back that brings the right home, serves
+       * it. */
+      ARTS_DB_GRANT_STEP(cache->db_guid, OWN_FRONT, 0u);
+      arts_sched_fuzz_point(); /* widen the look<->hold window */
+      unsigned int refused = 0u;
+      if (!arts_db_grant_take_hold(cache, &refused)) {
+        goto put_down;
+      }
       unsigned int self_rank;
       struct arts_rdzv_landing_s self_rdzv;
       uint64_t self_token = 0u;
@@ -184,11 +200,15 @@ serve: {
       arts_db_drain_pending_rw_after_grant(cache);
       arts_db_census_served(census);
       served_self++;
+      /* The baton is this frame's, so an idle edge here only claims it: the
+       * put-down then fails and the tail looks again. */
+      arts_db_grant_release_commit(cache);
       /* Look again rather than put the baton down: whatever queued behind
        * the self front is served now, or left to the drained writers' idle
        * edge by the give-up below. */
       goto serve;
     }
+    ARTS_DB_GRANT_STEP(cache->db_guid, REMOTE_FRONT, front);
     /* Remote front: claim the right away from the home in ONE CAS.  It is
      * what separates "the home can grant" from "home writers are live", where
      * it fails and the home's own release inherits the duty. */
@@ -205,11 +225,12 @@ serve: {
       /* Judge the requester's copy against the canonical axis, and read that
        * axis AFTER the claim above.  The claim is what holds it still: the
        * home may only serve while it possesses the right, which the previous
-       * holder gave back — and it gave it back only once its own publish had
-       * landed and been stamped.  So no publish can be in flight here, and an
-       * equality found now cannot go stale under the send.  Reading before
-       * the claim would compare against an axis a landing publish could still
-       * advance, and promise a freshness the bytes no longer have.
+       * holder gave back, or lost to an EDT that brought it here — and its
+       * holds went only once their own publishes had landed and been stamped.
+       * So no publish can be in flight here, and an equality found now cannot
+       * go stale under the send.  Reading before the claim would compare
+       * against an axis a landing publish could still advance, and promise a
+       * freshness the bytes no longer have.
        *
        * A requester that reported nothing is never suppressed: it has no copy
        * to keep, so "equal" would be equal to nothing. */
@@ -227,10 +248,11 @@ serve: {
       arts_sched_fuzz_point(); /* widen the grant<->put-down window */
       goto put_down;
     }
-    /* Home writers are live.  Put the baton down and stop — holding on here
-     * spins until they finish and, on a progress thread, spins against the
-     * very round a writer's release is waiting on.  The last of them serves
-     * the front at its idle edge (grant_commit_count_edge). */
+    /* Home writers are live, or the right is in transit or gone with an EDT.
+     * Put the baton down and stop — holding on here spins until they finish
+     * and, on a progress thread, spins against the very round a writer's
+     * release is waiting on.  The last of them serves the front at its idle
+     * edge (grant_commit_count_edge), or the hand-back's acceptance does. */
     if (!atomic_compare_exchange_strong_explicit(&db->grant_baton, &seen, 0u,
                                                  memory_order_acq_rel,
                                                  memory_order_acquire)) {
@@ -257,9 +279,10 @@ serve: {
 put_down:
   arts_sched_fuzz_point(); /* widen the look<->put-down window */
   /* Same-word pairing with every claim (arts_db_grant_request_arrived,
-   * arts_db_grant_return_arrived, grant_commit_count_edge): a claim made
-   * since `seen` makes this CAS fail, and its acquire failure order takes
-   * that claimant's publication for the re-examination. */
+   * arts_db_grant_return_arrived, grant_commit_count_edge,
+   * arts_db_grant_opened): a claim made since `seen` makes this CAS fail, and
+   * its acquire failure order takes that claimant's publication for the
+   * re-examination. */
   if (atomic_compare_exchange_strong_explicit(&db->grant_baton, &seen, 0u,
                                               memory_order_acq_rel,
                                               memory_order_acquire)) {
@@ -434,12 +457,13 @@ void arts_db_grant_request_arrived(struct arts_db_cache_s *cache,
                                    struct arts_db_s *db,
                                    unsigned int requester) {
   (void)requester;
-  /* seq_cst fence: store->load pair with grant_tail's accept (possession
-   * set, fence, the serve's look at this FIFO): either that look finds this
-   * request, or the load below reads the possession the accept set and the
-   * claim hands the request to the baton.  A home that reads its possession
-   * clear is one whose pending hand-back's acceptance will find the request;
-   * there is no notice to the holder — it hands the right back on its own. */
+  /* seq_cst fence: store->load pair with grant_tail's accept and with the
+   * opening of a closed word (possession set or opened, fence, a look at this
+   * FIFO): either that look finds this request, or the load below reads the
+   * possession and the claim hands the request to the baton.  A home that
+   * reads its possession clear or closed is one whose next hand-back's
+   * acceptance, or whose word's opening, finds the request; there is no
+   * notice to the holder — it hands the right back on its own. */
   atomic_thread_fence(memory_order_seq_cst);
   if (!grant_home_holds(cache)) {
     return;
@@ -452,12 +476,27 @@ void arts_db_grant_request_arrived(struct arts_db_cache_s *cache,
   }
 }
 
-bool arts_db_grant_release_skip(struct arts_db_cache_s *cache) {
-  /* Possession is not a hold here, so the guard tests the count field alone:
-   * the home's idle state carries possession with no writer under it, and
-   * decrementing that word would borrow the possession bit. */
-  return ARTS_GRANT_COUNT_OF(atomic_load_explicit(&cache->writer_count,
-                                                  memory_order_acquire)) == 0u;
+/* A word was opened, and a seq_cst fence followed: at the home the requests it
+ * could not serve while it was closed get their look.  One of the home's own is
+ * served beside the EDT that holds the right; another rank's waits for that
+ * EDT's idle edge, as behind any writer here.  Neither safety nor progress
+ * rests on this look: the idle edge serves whatever is queued.  It is what lets
+ * a writer of the home run beside that EDT and not after it. */
+void arts_db_grant_opened(struct arts_db_cache_s *cache) {
+  if (arts_guid_get_rank(cache->db_guid) != arts_global_rank_id) {
+    return;
+  }
+  struct arts_db_s *db = arts_db_of_cache(cache);
+  /* Store->load pair with arts_db_grant_request_arrived (push, fence,
+   * possession load), whose fence is the caller's: either this look finds the
+   * request, or that load reads the opened word and the requester claims.  A
+   * tail that was refused by the closed word has the baton, or put it down:
+   * same-word pairing, as every claim's. */
+  if (arts_home_grantreq_queue_pending(&db->pending_rw) &&
+      atomic_fetch_add_explicit(&db->grant_baton, 1u, memory_order_acq_rel) ==
+          0u) {
+    grant_tail(db, GRANT_TAIL_SERVE, ARTS_GRANT_NO_RETURNER);
+  }
 }
 
 /* The two count-dropping edges share one committer: one CAS carries the
@@ -481,7 +520,7 @@ static bool grant_commit_count_edge(struct arts_db_cache_s *cache,
         atomic_load_explicit(&cache->writer_count, memory_order_acquire);
     unsigned int next = arts_grant_purge_release_next(cur, purgeable, &act);
     if (act == ARTS_GRANT_ACT_ILLEGAL) {
-      assert(false && "a count-dropping edge found possession with no hold");
+      assert(false && "a count-dropping edge found no hold it may drop");
       return false;
     }
     if (next == cur) {
@@ -531,7 +570,7 @@ bool arts_db_grant_release_claim(struct arts_db_cache_s *cache,
      * idle edge SERVES, and serving before the publish has stamped the
      * canonical axis would hand the next owner a version this release has
      * already moved past; a claim here would also clear the home's own
-     * possession, which only an accepted hand-back sets again. */
+     * possession, which only what comes from another rank sets again. */
     return false;
   }
   /* ONE attempt, on the exact word that says "this rank holds it and I am its
@@ -644,6 +683,9 @@ void arts_db_grant_install(struct arts_db_cache_s *cache) {
    * would leave the bit's meaning depending on what the word happened to
    * hold.  Grants are baton-serialized and the serve clears possession before
    * it ships, so the precondition is met by construction. */
+#ifndef NDEBUG
+  atomic_store_explicit(&cache->right_moved, (uint8_t)0, memory_order_relaxed);
+#endif
   unsigned int prev = 0u;
   if (!atomic_compare_exchange_strong_explicit(
           &cache->writer_count, &prev, ARTS_GRANT_SEED_HOLDING,

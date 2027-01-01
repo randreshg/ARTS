@@ -154,11 +154,11 @@ uint64_t hpcc_starts_cpu(int64_t N) {
 }
 
 // void hpcc_starts_tiled(int64_cu_t N, uint64_cu_t num_updates,
-                          //  uint64_cu_t num_tiles, uint64_cu_t tile_size,
-                          //  uint64_cu_t tableSize, uint64_cu_t *r_array) {
+//  uint64_cu_t num_tiles, uint64_cu_t tile_size,
+//  uint64_cu_t tableSize, uint64_cu_t *r_array) {
 
 void hpcc_starts_tiled(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-                          arts_edt_dep_t depv[]) {
+                       arts_edt_dep_t depv[]) {
   uint64_cu_t N = paramv[0];
   uint64_cu_t index = paramv[1];
   uint64_cu_t num_updates = paramv[2];
@@ -167,10 +167,10 @@ void hpcc_starts_tiled(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_cu_t tile_size = paramv[5];
   arts_guid_t update_guid = paramv[6];
   arts_guid_t tile_guid = depv[0].guid;
-  uint64_cu_t* table = depv[0].ptr;
+  uint64_cu_t *table = depv[0].ptr;
   // The frontier.  A step has at most MAX_TOTAL_PENDING_UPDATES updates, so
   // only index 0 writes it, through the RW slot it alone is given.
-  uint64_cu_t* r_array = depv[1].ptr;
+  uint64_cu_t *r_array = depv[1].ptr;
 
   for (uint64_cu_t local = 0; local < MAX_TOTAL_PENDING_UPDATES_CU; local++) {
     uint64_cu_t local_index = index * MAX_TOTAL_PENDING_UPDATES_CU + local;
@@ -217,36 +217,36 @@ void hpcc_starts_tiled(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
       ran = (ran << 1) ^ ((int64_cu_t)ran < 0 ? POLY : 0);
 
-      r_array[local_index + num_tiles] = ran; //TODO: Check logic here
+      r_array[local_index + num_tiles] = ran; // TODO: Check logic here
       uint64_cu_t owner = get_owner_index(ran);
       r_array[owner] += 1ULL;
     }
   }
   arts_db_release(depv[1].guid);
   arts_db_release(tile_guid);
-  arts_add_dependence(tile_guid, update_guid, (index+1), DB_MODE_RW);
+  arts_add_dependence(tile_guid, update_guid, (index + 1), DB_MODE_RW);
 }
 
 /* Utility routine to start random number generator at Nth step */
-void hpcc_starts(int64_cu_t N, uint64_cu_t num_updates,
-                           uint64_cu_t num_tiles, uint64_cu_t tile_size,
-                           uint64_cu_t table_size, arts_guid_t next_guid) {
+void hpcc_starts(int64_cu_t N, uint64_cu_t num_updates, uint64_cu_t num_tiles,
+                 uint64_cu_t tile_size, uint64_cu_t table_size,
+                 arts_guid_t next_guid) {
   uint64_t next = arts_get_current_rank();
   for (uint64_cu_t index = 0; index < num_tiles; index++) {
-    uint64_t args[7] = {N, index, num_updates, num_tiles,
-                       table_size, tile_size, next_guid};
+    uint64_t args[7] = {N,          index,     num_updates, num_tiles,
+                        table_size, tile_size, next_guid};
     arts_guid_t hpcc_tiled_guid = arts_edt_create(
         hpcc_starts_tiled, 7, args, 2, NULL,
         &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(tile_guids[index], hpcc_tiled_guid, 0, DB_MODE_RW);
     arts_add_dependence(update_frontier_guid, hpcc_tiled_guid, 1,
                         index == 0 ? DB_MODE_RW : DB_MODE_RO);
-    next = (next+1)%arts_get_total_ranks();
+    next = (next + 1) % arts_get_total_ranks();
   }
 }
 
 void update_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-                          arts_edt_dep_t depv[]) {
+                arts_edt_dep_t depv[]) {
   uint64_cu_t tile_size = paramv[0];
   uint64_cu_t num_tiles = paramv[1];
   uint64_cu_t table_size = paramv[2];
@@ -262,9 +262,10 @@ void update_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint64_cu_t local = 0; local < num_updates; local++) {
     uint64_cu_t local_ran = ran[local];
     uint64_cu_t global_ran_index = local_ran & (table_size - 1);
-    if (global_ran_index / tile_size == part_index) {  // Check if this update belongs to our partition
-        uint64_cu_t local_ran_index = global_ran_index % tile_size;
-        table[local_ran_index] ^= local_ran;
+    if (global_ran_index / tile_size ==
+        part_index) { // Check if this update belongs to our partition
+      uint64_cu_t local_ran_index = global_ran_index % tile_size;
+      table[local_ran_index] ^= local_ran;
     }
   }
   arts_db_release(depv[1].guid);
@@ -273,7 +274,7 @@ void update_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 void update_driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-               arts_edt_dep_t depv[]) {
+                   arts_edt_dep_t depv[]) {
   uint64_t tile_size = paramv[0];
   uint64_t num_tiles = paramv[1];
   uint64_t table_size = paramv[2];
@@ -282,64 +283,66 @@ void update_driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_guid_t read_only = depv[0].guid;
   arts_db_release(read_only);
-  uint64_t update_args[] = {tile_size, num_tiles, table_size, num_random, 0, next_random_guid, 0};
+  uint64_t update_args[] = {tile_size, num_tiles,        table_size, num_random,
+                            0,         next_random_guid, 0};
   uint64_t next = arts_get_current_rank();
   for (uint64_t i = 0; i < num_tiles; i++) {
     update_args[4] = i;
-    update_args[6] = i+1;
+    update_args[6] = i + 1;
     arts_guid_t update_guid = arts_edt_create(
         update_edt, 7, update_args, 2, NULL,
         &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
-    arts_guid_t tile_guid = depv[i+1].guid;
+    arts_guid_t tile_guid = depv[i + 1].guid;
     arts_db_release(tile_guid);
     arts_add_dependence(tile_guid, update_guid, 0, DB_MODE_RW);
     arts_add_dependence(read_only, update_guid, 1, DB_MODE_RO);
-    next = (next+1)%arts_get_total_ranks();
+    next = (next + 1) % arts_get_total_ranks();
   }
 }
 
 void random_driver(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-               arts_edt_dep_t depv[]) {
+                   arts_edt_dep_t depv[]) {
   uint64_t num_rem_updates = paramv[0];
   uint64_t num_random = (num_rem_updates > MAX_UPDATES_PER_CPU_STEP)
-                          ? MAX_UPDATES_PER_CPU_STEP
-                          : num_rem_updates; // Number of updates in the step
+                            ? MAX_UPDATES_PER_CPU_STEP
+                            : num_rem_updates; // Number of updates in the step
   uint64_t step = paramv[1];
   uint64_t index = paramv[2];
 
   int64_t start_index =
-      (int64_t)(step * MAX_UPDATES_PER_CPU_STEP +
-                index * num_random);
+      (int64_t)(step * MAX_UPDATES_PER_CPU_STEP + index * num_random);
   uint64_t table_size = TABLESIZE;
   arts_guid_t frontier_guid = depv[0].guid;
   arts_db_release(frontier_guid);
 
-  //TODO: Probably need to separate hpcc and update edts. Need to wait for all hpcc
-  // EDTs to finish before running update
+  // TODO: Probably need to separate hpcc and update edts. Need to wait for all
+  // hpcc EDTs to finish before running update
 
   if (num_rem_updates) {
     uint64_t next_random = num_rem_updates - num_random;
-    uint64_t args[4] = {next_random, step+1, index, num_tiles};
-    arts_guid_t next_guid = arts_edt_create(
-        random_driver, 4, args, num_tiles + 1, NULL,
-        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+    uint64_t args[4] = {next_random, step + 1, index, num_tiles};
+    /* The table's names are rank 0's memory: a named worker keeps the driver
+     * there. */
+    arts_guid_t next_guid =
+        arts_edt_create(random_driver, 4, args, num_tiles + 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0, .worker = 0});
     arts_add_dependence(update_frontier_guid, next_guid, 0, DB_MODE_RO);
 
-    uint64_t update_args[5] = {tile_size, num_tiles, table_size, num_random, next_guid};
+    uint64_t update_args[5] = {tile_size, num_tiles, table_size, num_random,
+                               next_guid};
     arts_guid_t update_guid = arts_edt_create(
         update_driver, 5, update_args, num_tiles + 1, NULL,
         &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
-    hpcc_starts(start_index, num_random, num_tiles,
-                tile_size, table_size, update_guid);
+    hpcc_starts(start_index, num_random, num_tiles, tile_size, table_size,
+                update_guid);
     arts_add_dependence(frontier_guid, update_guid, 0, DB_MODE_RO);
-  }
-  else {
+  } else {
     arts_edt_satisfy_slot(done_guid, num_tiles, NULL_GUID, DB_MODE_SCALAR);
   }
 }
 
 void sync_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
-             arts_edt_dep_t depv[]) {
+              arts_edt_dep_t depv[]) {
   uint64_t time = arts_get_time_stamp() - start;
   arts_printf("Time %lu\n", time);
 
@@ -382,7 +385,7 @@ void sync_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   double GUPS = (double)NUPDATE / time;
   arts_printf("GUPS: %lf MB: %lu\n", GUPS,
-         (TABLESIZE * sizeof(uint64_t)) / (1024 * 1024));
+              (TABLESIZE * sizeof(uint64_t)) / (1024 * 1024));
 
   free(Table);
   for (unsigned int i = 0; i < num_tiles; i++)
@@ -448,14 +451,12 @@ static void start_updates(char **argv) {
   }
   arts_printf("Num updates: %lu\n", NUPDATE);
   uint64_t args[] = {NUPDATE, 0, 0, num_tiles};
-  arts_edt_create(
-      random_driver, 4, args, 1, NULL,
-      &(arts_edt_hint_t){.guid = update_guid, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(random_driver, 4, args, 1, NULL,
+                  &(arts_edt_hint_t){.guid = update_guid, .worker = 0});
   arts_add_dependence(update_frontier_guid, update_guid, 0, DB_MODE_RO);
 
-  arts_edt_create(
-      sync_edt, 0, NULL, 1 + num_tiles, NULL,
-      &(arts_edt_hint_t){.guid = done_guid, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(sync_edt, 0, NULL, 1 + num_tiles, NULL,
+                  &(arts_edt_hint_t){.guid = done_guid, .worker = 0});
   for (unsigned int i = 0; i < num_tiles; i++) {
     arts_add_dependence(tile_guids[i], done_guid, i, DB_MODE_RW);
   }

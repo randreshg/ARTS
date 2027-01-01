@@ -45,4 +45,7 @@ arts_example(NAME smithwaterman
     ARGS_SMOKE 100 100 ${_sw_data}/string1-medium-large.txt
                ${_sw_data}/string2-medium-large.txt
                ${_sw_data}/score-medium-large.txt
+    ARGS_STEAL 5 5 ${_sw_data}/string1-medium-large.txt
+               ${_sw_data}/string2-medium-large.txt
+               ${_sw_data}/score-medium-large.txt
     PASS_REGEX "SW-ARTS final score = 1460 \\(expected 1460\\) PASS")

@@ -46,10 +46,13 @@
 
 #define MATSIZE 3
 #define TILE 1
+#define NUM_BLOCKS (MATSIZE / TILE)
 
 uint64_t start = 0;
 
-unsigned int num_blocks = 1;
+/* Rank 0's memory, written by main_edt and read by finish_block_mm, which
+ * names a worker there; every other EDT takes what it needs from its
+ * parameters. */
 arts_guid_t a_mat_guid = NULL_GUID;
 arts_guid_t b_mat_guid = NULL_GUID;
 arts_guid_t c_mat_guid = NULL_GUID;
@@ -116,15 +119,17 @@ void init_block_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int j = paramv[1];
   arts_guid_t init_latch = (arts_guid_t)paramv[2];
   arts_guid_t done_guid = (arts_guid_t)paramv[3];
+  arts_guid_t a_events = (arts_guid_t)paramv[4];
+  arts_guid_t b_events = (arts_guid_t)paramv[5];
 
   //    arts_printf("%s %u %u\n", __func__, i, j);
 
   float *a_mat = (float *)depv[0].ptr;
   float *b_mat = (float *)depv[1].ptr;
 
-  unsigned int idx = (i * num_blocks) + j;
-  arts_guid_t a_event = arts_guid_from_index(a_tile_guids, idx);
-  arts_guid_t b_event = arts_guid_from_index(b_tile_guids, idx);
+  unsigned int idx = (i * NUM_BLOCKS) + j;
+  arts_guid_t a_event = arts_guid_from_index(a_events, idx);
+  arts_guid_t b_event = arts_guid_from_index(b_events, idx);
 
   void *a_ptr = NULL;
   void *b_ptr = NULL;
@@ -145,9 +150,9 @@ void init_block_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_db_release(b_guid);
   arts_event_satisfy(a_event, a_guid);
   arts_event_satisfy(b_event, b_guid);
-  arts_edt_satisfy_slot(done_guid, 1 + (num_blocks * num_blocks) + idx, a_guid,
+  arts_edt_satisfy_slot(done_guid, 1 + (NUM_BLOCKS * NUM_BLOCKS) + idx, a_guid,
                         DB_MODE_SCALAR);
-  arts_edt_satisfy_slot(done_guid, 1 + (2 * num_blocks * num_blocks) + idx,
+  arts_edt_satisfy_slot(done_guid, 1 + (2 * NUM_BLOCKS * NUM_BLOCKS) + idx,
                         b_guid, DB_MODE_SCALAR);
   arts_event_satisfy(init_latch, NULL_GUID);
 }
@@ -255,7 +260,7 @@ void sum_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_destroy(depv[i].guid);
   }
   arts_db_release(c_tile_guid);
-  arts_add_dependence(c_tile_guid, done_guid, 1 + (idx_i * num_blocks + idx_j),
+  arts_add_dependence(c_tile_guid, done_guid, 1 + (idx_i * NUM_BLOCKS + idx_j),
                       DB_MODE_RO);
 }
 
@@ -266,9 +271,9 @@ void finish_block_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_printf("%s\n", __func__);
   arts_guid_t init_latch = (arts_guid_t)paramv[0];
   float *c_mat = (float *)depv[0].ptr;
-  for (unsigned int i = 0; i < num_blocks; i++) {
-    for (unsigned int j = 0; j < num_blocks; j++) {
-      float *c_tile = (float *)depv[1 + (i * num_blocks) + j].ptr;
+  for (unsigned int i = 0; i < NUM_BLOCKS; i++) {
+    for (unsigned int j = 0; j < NUM_BLOCKS; j++) {
+      float *c_tile = (float *)depv[1 + (i * NUM_BLOCKS) + j].ptr;
       copy_block(i, j, TILE, c_tile, MATSIZE, c_mat, false);
     }
   }
@@ -279,7 +284,7 @@ void finish_block_mm(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (unsigned int i = 1; i < depc; i++) {
     arts_db_destroy(depv[i].guid);
   }
-  for (unsigned int t = 0; t < num_blocks * num_blocks; t++) {
+  for (unsigned int t = 0; t < NUM_BLOCKS * NUM_BLOCKS; t++) {
     arts_event_destroy(arts_guid_from_index(a_tile_guids, t));
     arts_event_destroy(arts_guid_from_index(b_tile_guids, t));
   }
@@ -296,13 +301,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  num_blocks = MATSIZE / TILE;
-
   a_tile_guids =
-      arts_guid_reserve_range(ARTS_GUID_EVENT, num_blocks * num_blocks, 0);
+      arts_guid_reserve_range(ARTS_GUID_EVENT, NUM_BLOCKS * NUM_BLOCKS, 0);
   b_tile_guids =
-      arts_guid_reserve_range(ARTS_GUID_EVENT, num_blocks * num_blocks, 0);
-  for (unsigned int t = 0; t < num_blocks * num_blocks; t++) {
+      arts_guid_reserve_range(ARTS_GUID_EVENT, NUM_BLOCKS * NUM_BLOCKS, 0);
+  for (unsigned int t = 0; t < NUM_BLOCKS * NUM_BLOCKS; t++) {
     arts_event_hint_t a_hint = ARTS_EVENT_HINT_DEFAULTS;
     a_hint.guid = arts_guid_from_index(a_tile_guids, t);
     arts_event_create(&a_hint);
@@ -342,28 +345,33 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   start = arts_get_time_stamp();
 
   arts_guid_t init_latch =
-      arts_event_create(&ARTS_EVENT_HINT_LATCH(num_blocks * num_blocks));
+      arts_event_create(&ARTS_EVENT_HINT_LATCH(NUM_BLOCKS * NUM_BLOCKS));
   uint64_t done_args[] = {(uint64_t)init_latch};
   arts_guid_t done_guid = arts_edt_create(
-      finish_block_mm, 1, done_args, 1 + (3 * num_blocks * num_blocks), NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+      finish_block_mm, 1, done_args, 1 + (3 * NUM_BLOCKS * NUM_BLOCKS), NULL,
+      &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(c_mat_guid, done_guid, 0, DB_MODE_RW);
 
-  for (unsigned int i = 0; i < num_blocks; i++) {
-    for (unsigned int j = 0; j < num_blocks; j++) {
-      uint64_t init_args[] = {i, j, (uint64_t)init_latch, (uint64_t)done_guid};
+  for (unsigned int i = 0; i < NUM_BLOCKS; i++) {
+    for (unsigned int j = 0; j < NUM_BLOCKS; j++) {
+      uint64_t init_args[] = {i,
+                              j,
+                              (uint64_t)init_latch,
+                              (uint64_t)done_guid,
+                              (uint64_t)a_tile_guids,
+                              (uint64_t)b_tile_guids};
       arts_guid_t init_guid = arts_edt_create(
-          init_block_mm, 4, init_args, 2, NULL,
+          init_block_mm, 6, init_args, 2, NULL,
           &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
       arts_add_dependence(a_mat_guid, init_guid, 0, DB_MODE_RO);
       arts_add_dependence(b_mat_guid, init_guid, 1, DB_MODE_RO);
 
       uint64_t sum_args[] = {(uint64_t)done_guid, i, j};
       arts_guid_t sum_guid = arts_edt_create(
-          sum_mm, 3, sum_args, num_blocks, NULL,
+          sum_mm, 3, sum_args, NUM_BLOCKS, NULL,
           &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
       arts_printf("SUMGUID: i: %u j: %u %" PRIdPTR "\n", i, j, sum_guid);
-      for (unsigned int k = 0; k < num_blocks; k++) {
+      for (unsigned int k = 0; k < NUM_BLOCKS; k++) {
         uint64_t args[] = {(uint64_t)sum_guid, i, j, k};
         arts_guid_t mul_guid = arts_edt_create(
             multiply_mm, 4, args, 3, NULL,
@@ -371,14 +379,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         arts_printf("%" PRIdPTR " Signaling: i: %u k: %u %" PRIdPTR
                     " i: %u k: %u %" PRIdPTR "\n",
                     mul_guid, i, k,
-                    arts_guid_from_index(a_tile_guids, (i * num_blocks) + k), k,
+                    arts_guid_from_index(a_tile_guids, (i * NUM_BLOCKS) + k), k,
                     j,
-                    arts_guid_from_index(b_tile_guids, (k * num_blocks) + j));
+                    arts_guid_from_index(b_tile_guids, (k * NUM_BLOCKS) + j));
         arts_event_add_dependence_to_edt(
-            arts_guid_from_index(a_tile_guids, (i * num_blocks) + k), mul_guid,
+            arts_guid_from_index(a_tile_guids, (i * NUM_BLOCKS) + k), mul_guid,
             0, DB_MODE_RO);
         arts_event_add_dependence_to_edt(
-            arts_guid_from_index(b_tile_guids, (k * num_blocks) + j), mul_guid,
+            arts_guid_from_index(b_tile_guids, (k * NUM_BLOCKS) + j), mul_guid,
             1, DB_MODE_RO);
         arts_add_dependence(init_latch, mul_guid, 2, DB_MODE_SCALAR);
       }

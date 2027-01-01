@@ -45,6 +45,8 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
   atomic_store_explicit(&db->grant_baton, 0u, memory_order_relaxed);
 #ifndef ARTS_RETENTION_PURGE
   atomic_store_explicit(&db->pending_install_owner, 0u, memory_order_relaxed);
+  atomic_store_explicit(&db->kept_order, (struct arts_db_kept_order_s *)NULL,
+                        memory_order_relaxed);
 #endif
 #ifdef ARTS_RETENTION_PURGE
   atomic_store_explicit(&db->pending_return_from, ARTS_GRANT_NO_RETURNER,
@@ -81,6 +83,12 @@ void arts_db_home_teardown(struct arts_db_s *db) {
     return;
   }
   arts_home_grantreq_queue_destroy(&db->pending_rw);
+#ifndef ARTS_RETENTION_PURGE
+  /* Outside the destroy contract an order can still be kept here.  Relaxed:
+   * the descriptor's last-reference decrement orders this after every
+   * access. */
+  arts_free(atomic_load_explicit(&db->kept_order, memory_order_relaxed));
+#endif
 #ifdef ARTS_READ_SOURCE_OWNER
   /* Free the reads still held.  Under the destroy contract none is (the
    * destroy round ends with the list empty); outside it a shutdown can cut

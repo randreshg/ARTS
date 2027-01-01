@@ -33,7 +33,7 @@ counters:
   TIME_EDT_SORT:
     group: 'EDT time'
     unit: ns
-    help: 'The part of TIME_EDT_READY that finds the slots of an EDT that name one block and orders the acquisitions the protocol takes in the global order, once for each EDT that has slots; the allocation that holds the answer is not in it, nor the pass that sizes it for an EDT of many slots'
+    help: 'The part of TIME_EDT_READY that finds the slots of an EDT that name one block and orders the acquisitions the protocol takes in the global order, once for each EDT that has slots, and once more on the rank such an EDT moves to, there outside TIME_EDT_READY; the allocation that holds the answer is not in it, nor the pass that sizes it for an EDT of many slots'
 
   NUM_EDT_CREATE:
     group: 'EDT counts'
@@ -43,7 +43,7 @@ counters:
   NUM_EDT_ACQUIRE:
     group: 'EDT counts'
     unit: count
-    help: 'EDTs whose dependences and DB acquires all completed and that were queued to run, on the EDT''s rank'
+    help: 'EDTs whose dependences and DB acquires all completed and that were queued to run, on the EDT''s rank; one that moves to another rank after that is counted once, on the rank it left'
 
   NUM_EDT_FINISH:
     group: 'EDT counts'
@@ -308,7 +308,7 @@ counters:
   NUM_EVENT_CREATE:
     group: 'Event counts'
     unit: count
-    help: 'Event creates issued on this rank, including the task-group proxies the runtime makes on an EDT''s home when its group is homed elsewhere'
+    help: 'Event creates issued on this rank, including the task-group proxies the runtime makes on an EDT''s home when the EDT''s group is homed elsewhere, and on the rank a member of a group moves to'
 
   NUM_EVENT_DESTROY:
     group: 'Event counts'
@@ -344,6 +344,71 @@ counters:
     group: 'Scheduling'
     unit: count
     help: 'EDTs a worker took from another thread''s deque (a worker''s or a progress thread''s) and ran, counted on the thief'
+
+  NUM_EDT_STEAL_ASK:
+    group: 'Scheduling'
+    unit: count
+    help: 'Asks this rank sent to another one for ready EDTs'
+
+  NUM_EDT_STEAL_GIFT:
+    group: 'Scheduling'
+    unit: count
+    help: 'Gifts this rank sent, each the answer to one ask'
+
+  NUM_EDT_STEAL_GIVEN:
+    group: 'Scheduling'
+    unit: count
+    help: 'EDTs in those gifts'
+
+  BYTES_EDT_STEAL_GIVEN:
+    group: 'Scheduling'
+    unit: bytes
+    help: 'What went with those EDTs to the other rank: their images and the data of the blocks they hold, each buffer once a gift. Two EDTs of a gift that read one block hold one buffer or, where each acquisition has a copy of its own, two. A block whose data the other rank has already adds nothing'
+
+  NUM_EDT_STEAL_NONE_UNMEASURED:
+    group: 'Scheduling'
+    unit: count
+    help: 'Asks answered with nothing though an EDT was queued, because the asking rank did not know yet what a move takes: a rank''s first ask of another one'
+
+  NUM_EDT_STEAL_NONE_EMPTY:
+    group: 'Scheduling'
+    unit: count
+    help: 'Asks answered with nothing because no EDT was queued'
+
+  NUM_EDT_STEAL_NONE_HELD:
+    group: 'Scheduling'
+    unit: count
+    help: 'Asks answered with nothing because none of the EDTs looked at may leave this rank as it is, or because the asking rank had no memory for what the EDTs offered to it hold. Of each deque only the oldest EDT is looked at, not those behind one that may not leave'
+
+  NUM_EDT_STEAL_NONE_SHORT:
+    group: 'Scheduling'
+    unit: count
+    help: 'Asks answered with nothing because a move was not worth it, for either of two causes: the EDT looked at was expected to wait here for too short a time, or its move takes too long, counted edt_steal_wait_factor times'
+
+  NUM_EDT_STEAL_HARM:
+    group: 'Scheduling'
+    unit: count
+    help: 'Looks at the workers that found that an EDT which another rank created had become ready with no free worker while a given EDT ran, at most one a look for each given EDT: neither the number of EDTs that waited so nor the times the rank''s patience grew. Those that leave the patience as it is, since edt_steal_patience is 0 or it has grown to its most, are counted too'
+
+  NUM_EDT_STEAL_LATE:
+    group: 'Scheduling'
+    unit: count
+    help: 'EDTs given to this rank that waited for a worker, with all they need, for longer than one long body of this rank, as it was when the gift arrived'
+
+  TIME_EDT_STEAL_WAIT_WORKER:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The time EDTs given to this rank waited for a worker, with all they need: from when each was queued until a worker took it'
+
+  TIME_EDT_STEAL_EXPECT_STAY:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The time the given EDTs were expected to wait for a worker had they stayed on this rank, as each was judged: how long EDTs at the old ends of this rank''s deques lately waited until a worker took them, or half of the time that this one''s deque has had no such take where that is longer'
+
+  TIME_EDT_STEAL_EXPECT_MOVE:
+    group: 'Scheduling'
+    unit: ns
+    help: 'The time the moves of the given EDTs were expected to take, as each was judged: what the asking rank measured of its last ones, or its estimate where it goes by no measured time. Each EDT of a gift adds the whole time of a move'
 
   NUM_OO_ENQUEUE:
     group: 'Out-of-order'

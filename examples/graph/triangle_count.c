@@ -53,14 +53,10 @@ arts_block_dist_t distribution;
 arts_guid_t start_reduce_guid = NULL_GUID;
 arts_guid_t final_reduce_guid = NULL_GUID;
 
-arts_vertex_t dist_start = 0;
-/* One past this rank's last vertex. */
-arts_vertex_t dist_end = 0;
-uint64_t block_size = 0;
 uint64_t over_sub = 16;
 
-/* Added to by this rank's concurrent visit_vertex EDTs; local_reduce reads them
- * once the counting group has closed. */
+/* Added to by the visit_vertex EDTs that run on this rank; local_reduce reads
+ * them once the counting group has closed. */
 _Atomic(uint64_t) other_count = 0;
 _Atomic(uint64_t) local_triangle_count = 0;
 uint64_t timer = 0;
@@ -131,10 +127,10 @@ void start_reduce(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   (void)paramc;
   (void)paramv;
+  /* local_reduce reads its rank's counters: a named worker keeps it there. */
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
-    arts_edt_create(
-        local_reduce, 0, NULL, 0, NULL,
-        &(arts_edt_hint_t){.rank = i, .worker = ARTS_HINT_ANY_WORKER});
+    arts_edt_create(local_reduce, 0, NULL, 0, NULL,
+                    &(arts_edt_hint_t){.rank = i, .worker = 0});
   }
 }
 
@@ -172,13 +168,12 @@ static inline uint64_t count_triangles(const arts_vertex_t *a, uint64_t a_start,
   return count;
 }
 
-/* graph is this rank's partition. */
-static inline uint64_t process_vertex(arts_csr_graph_t *graph, arts_vertex_t i,
-                                      arts_vertex_t *neighbors,
-                                      uint64_t neighbor_count,
-                                      uint64_t *visit_mask,
-                                      uint64_t *proc_local,
-                                      uint64_t *proc_remote) {
+/* graph is partition part. */
+static inline uint64_t
+process_vertex(arts_csr_graph_t *graph, arts_partition_t part, arts_vertex_t i,
+               arts_vertex_t *neighbors, uint64_t neighbor_count,
+               uint64_t *visit_mask, uint64_t *proc_local,
+               uint64_t *proc_remote) {
   uint64_t local_count = 0;
 
   uint64_t first_pred = lower_bound(i, 0, neighbor_count, neighbors);
@@ -188,8 +183,7 @@ static inline uint64_t process_vertex(arts_csr_graph_t *graph, arts_vertex_t i,
        next_pred++) {
     arts_vertex_t j = neighbors[next_pred];
     unsigned int owner = arts_block_dist_get_owner(j, &distribution);
-    if (arts_block_dist_get_owner(j, &distribution) ==
-        arts_get_current_rank()) {
+    if (owner == part) {
       arts_vertex_t *j_neighbors = NULL;
       uint64_t j_neighbor_count = 0;
       arts_csr_get_neighbors(graph, j, &j_neighbors, &j_neighbor_count);
@@ -201,12 +195,13 @@ static inline uint64_t process_vertex(arts_csr_graph_t *graph, arts_vertex_t i,
       //            arts_printf("%lu %lu -- %lu\n", i, j, temp);
       (*proc_local)++;
     } else if (check_and_set(visit_mask, owner)) {
-      uint64_t args[3];
+      uint64_t args[4];
       args[0] = i;
       args[1] = i;
       args[2] = neighbor_count;
+      args[3] = owner;
       arts_guid_t guid = arts_edt_create(
-          visit_vertex, 3, args, 2, NULL,
+          visit_vertex, 4, args, 2, NULL,
           &(arts_edt_hint_t){.rank = owner, .worker = ARTS_HINT_ANY_WORKER});
       arts_vertex_t *copy;
       arts_guid_t copy_guid =
@@ -224,12 +219,12 @@ static inline uint64_t process_vertex(arts_csr_graph_t *graph, arts_vertex_t i,
   return local_count;
 }
 
-/* Two forms, told apart by their slot count.  Local (paramv: a vertex range;
- * slot 0: this rank's partition): the triangles whose smallest vertex lies in
- * the range.  Remote (paramv: one vertex twice and its degree; slot 0: a copy
- * of its neighbour list, which this EDT destroys, slot 1: this rank's
- * partition): that vertex's triangles through the neighbours this rank
- * owns. */
+/* Two forms, told apart by their slot count.  Local (paramv: a vertex range and
+ * its partition; slot 0: that partition): the triangles whose smallest vertex
+ * lies in the range.  Remote (paramv: one vertex twice, its degree and a
+ * partition; slot 0: a copy of its neighbour list, which this EDT destroys,
+ * slot 1: that partition): the vertex's triangles through the neighbours the
+ * partition holds. */
 void visit_vertex(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                   arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -250,8 +245,9 @@ void visit_vertex(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     neighbors = depv[0].ptr;
     neighbor_count = paramv[2];
     uint64_t visit_mask = (uint64_t)-1;
-    local_count = process_vertex(graph, start, neighbors, neighbor_count,
-                                 &visit_mask, &proc_incoming, &proc_remote);
+    local_count = process_vertex(graph, (arts_partition_t)paramv[3], start,
+                                 neighbors, neighbor_count, &visit_mask,
+                                 &proc_incoming, &proc_remote);
     arts_db_destroy(depv[0].guid);
     atomic_fetch_add_explicit(&other_count, local_count, memory_order_relaxed);
     atomic_fetch_add_explicit(&incoming, proc_incoming, memory_order_relaxed);
@@ -261,8 +257,9 @@ void visit_vertex(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       uint64_t visit_mask = 0;
       arts_csr_get_neighbors(graph, i, &neighbors, &neighbor_count);
       //            arts_printf("Neighbors: %lu %lu\n", i, neighbor_count);
-      local_count += process_vertex(graph, i, neighbors, neighbor_count,
-                                    &visit_mask, &proc_local, &proc_remote);
+      local_count += process_vertex(graph, (arts_partition_t)paramv[2], i,
+                                    neighbors, neighbor_count, &visit_mask,
+                                    &proc_local, &proc_remote);
     }
     atomic_fetch_add_explicit(&local_triangle_count, local_count,
                               memory_order_relaxed);
@@ -295,38 +292,39 @@ void init_node(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     }
   }
 
-  dist_start = arts_block_dist_partition_start(node_id, &distribution);
-  dist_end = dist_start + arts_block_dist_block_size(node_id, &distribution);
-  block_size = (arts_block_dist_partition_end(node_id, &distribution) -
-                arts_block_dist_partition_start(node_id, &distribution)) /
-               (arts_get_total_workers() * over_sub);
-  if (!block_size) {
-    block_size = 1;
-  }
-
   if (rc != 0) {
     arts_printf("Failed to load the graph on rank %u\n", node_id);
     arts_shutdown();
   }
 }
 
+/* paramv[0]: the partition to count. */
 void start_work(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                 arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
-  unsigned int node_id = arts_get_current_rank();
+  arts_partition_t part = (arts_partition_t)paramv[0];
   arts_guid_t partition =
-      arts_block_dist_guid_for_partition(&distribution, node_id);
+      arts_block_dist_guid_for_partition(&distribution, part);
+  arts_vertex_t first = arts_block_dist_partition_start(part, &distribution);
+  arts_vertex_t past = first + arts_block_dist_block_size(part, &distribution);
+  uint64_t block_size =
+      (arts_block_dist_partition_end(part, &distribution) - first) /
+      (arts_get_total_workers() * over_sub);
+  if (!block_size) {
+    block_size = 1;
+  }
 
-  uint64_t args[2];
-  for (arts_vertex_t i = dist_start; i < dist_end; i += block_size) {
+  uint64_t args[3];
+  args[2] = part;
+  for (arts_vertex_t i = first; i < past; i += block_size) {
     args[0] = i;
-    args[1] = (i + block_size < dist_end) ? i + block_size : dist_end;
-    arts_guid_t guid = arts_edt_create(
-        visit_vertex, 2, args, 1, NULL,
-        &(arts_edt_hint_t){.rank = node_id, .worker = ARTS_HINT_ANY_WORKER});
+    args[1] = (i + block_size < past) ? i + block_size : past;
+    arts_guid_t guid =
+        arts_edt_create(visit_vertex, 3, args, 1, NULL,
+                        &(arts_edt_hint_t){.rank = (unsigned int)part,
+                                           .worker = ARTS_HINT_ANY_WORKER});
     arts_event_add_dependence_to_edt(partition, guid, 0, DB_MODE_RO);
   }
 }
@@ -344,10 +342,10 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_edt_create(start_reduce, 0, NULL, 1, NULL,
                   &(arts_edt_hint_t){.guid = start_reduce_guid,
                                      .worker = ARTS_HINT_ANY_WORKER});
+  /* timer is this rank's memory, as is this EDT's: both name a worker. */
   arts_edt_create(final_reduce, 0, NULL,
                   arts_get_total_ranks() + distribution.num_blocks, NULL,
-                  &(arts_edt_hint_t){.guid = final_reduce_guid,
-                                     .worker = ARTS_HINT_ANY_WORKER});
+                  &(arts_edt_hint_t){.guid = final_reduce_guid, .worker = 0});
   for (arts_partition_t p = 0; p < distribution.num_blocks; ++p) {
     arts_event_add_dependence_to_edt(
         arts_block_dist_guid_for_partition(&distribution, p), final_reduce_guid,
@@ -359,7 +357,8 @@ void main_continue(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   group_hint.auto_destroy = true;
   arts_guid_t work_done = arts_event_create(&group_hint);
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
-    arts_edt_create(start_work, 0, NULL, 0, NULL,
+    uint64_t part = i;
+    arts_edt_create(start_work, 1, &part, 0, NULL,
                     &(arts_edt_hint_t){.rank = i,
                                        .group = work_done,
                                        .worker = ARTS_HINT_ANY_WORKER});
@@ -409,16 +408,16 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t group_hint = ARTS_EVENT_HINT_LATCH(1);
   group_hint.auto_destroy = true;
   arts_guid_t init_done = arts_event_create(&group_hint);
+  /* The loader fills rank i's memory: a named worker keeps it there. */
   for (unsigned int i = 0; i < arts_get_total_ranks(); i++) {
-    arts_edt_create(init_node, init_paramc, init_paramv, 0, NULL,
-                    &(arts_edt_hint_t){.rank = i,
-                                       .group = init_done,
-                                       .worker = ARTS_HINT_ANY_WORKER});
+    arts_edt_create(
+        init_node, init_paramc, init_paramv, 0, NULL,
+        &(arts_edt_hint_t){.rank = i, .group = init_done, .worker = 0});
   }
   free(init_paramv);
-  arts_guid_t cont = arts_edt_create(
-      main_continue, paramc, paramv, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t cont =
+      arts_edt_create(main_continue, paramc, paramv, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(init_done, cont, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(init_done, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }

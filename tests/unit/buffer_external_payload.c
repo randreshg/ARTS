@@ -137,6 +137,9 @@ void *arts_calloc_aligned(size_t nmemb, size_t size, size_t align) {
 void *arts_regpool_alloc_aligned(size_t size, size_t align) {
   return arts_malloc_aligned(size, align);
 }
+void *arts_regpool_try_alloc_aligned(size_t size, size_t align) {
+  return arts_regpool_alloc_aligned(size, align);
+}
 void arts_regpool_free(void *p) {
   if (p != NULL && g_nfreed < 16) {
     g_freed[g_nfreed++] = p;

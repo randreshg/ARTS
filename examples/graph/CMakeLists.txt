@@ -43,6 +43,12 @@
 get_filename_component(_graph "${CMAKE_CURRENT_SOURCE_DIR}/../inputs/graph_smoke.txt" ABSOLUTE)
 set(_graph_args --file ${_graph} --num-vertices 16 --num-edges 23 --flip)
 
+# 256 vertices and 1500 edges, for the runs with stealing on: the smoke graph's
+# EDTs end before any waits.  Its answers, from the same script, are 287
+# triangles and, at vertex 20, a largest scan statistic of 43.
+get_filename_component(_steal_graph "${CMAKE_CURRENT_SOURCE_DIR}/../inputs/graph_steal.txt" ABSOLUTE)
+set(_steal_args --file ${_steal_graph} --num-vertices 256 --num-edges 1500 --flip)
+
 # bfs prints the levels of rank 0's vertices only, so its answer is pinned
 # where rank 0 holds every vertex: the single-node test, which must print all
 # sixteen levels from source 0 in order (vertex 15 is unreachable).
@@ -64,10 +70,14 @@ arts_example(NAME bfs
 arts_example(NAME triangle_count
     SOURCES triangle_count.c
     ARGS_SMOKE ${_graph_args}
-    PASS_REGEX "Triangle Count: 10 Time: ")
+    ARGS_STEAL ${_steal_args}
+    PASS_REGEX "Triangle Count: 10 Time: "
+    PASS_REGEX_STEAL "Triangle Count: 287 Time: ")
 
 # Vertex 3: degree 6 and six triangles, 6 + 2 * 6 = 18.
 arts_example(NAME scan_statistics
     SOURCES scan_statistics.cpp
     ARGS_SMOKE ${_graph_args}
-    PASS_REGEX "Max vertex_t: 3 scan_stat: 18[^0-9]")
+    ARGS_STEAL ${_steal_args}
+    PASS_REGEX "Max vertex_t: 3 scan_stat: 18[^0-9]"
+    PASS_REGEX_STEAL "Max vertex_t: 20 scan_stat: 43[^0-9]")

@@ -149,7 +149,8 @@ enum {
  * cache is the runtime's coherence-protocol state: ownership, the live
  * buffer, parked waiters, and destroy lifecycle.
  *
- *   writer_count   ownership counter AND confirmation state in one word.
+ *   writer_count   the grant word (types_common.h): the write right, the
+ *                  writers inside and the states that keep others out.
  *                  > 0 ⇒ this rank holds RW ownership; 0 ⇒ it holds none;
  *                  < 0 (ARTS_GRANT_UNCONFIRMED set, OWNER only) ⇒ held
  *                  but the directory flip is not yet published, so the data is
@@ -173,6 +174,13 @@ struct arts_db_cache_s {
    * Every load outside the post-stop quiescence walk is acquire, a load
    * whose value a following CAS re-validates included. */
   _Atomic(unsigned int) writer_count;
+#ifndef ARTS_RETENTION_PURGE
+  /* The number of the tenure this rank holds the right in (types_common.h):
+   * written by the frame that brings the right before its read-modify-write of
+   * writer_count, read by the frame that sends the right on after its own.
+   * Relaxed: the word orders it. */
+  _Atomic(unsigned int) tenure;
+#endif
   /* The home token of the destroy round whose answer owed defers: written by
    * the frame that may defer it (the notice, or the home rank's own destroy
    * frame) before its step on req_state, read by the closer whose CAS finds
@@ -211,14 +219,22 @@ struct arts_db_cache_s {
    * descriptor, and the teardown's sweep reads it after every thread
    * stopped, to drop that count for an answer the end cut. */
   _Atomic(uint8_t) credit_owed;
+#ifdef ARTS_RETENTION_PURGE
+  /* Whether the right this rank has came with an EDT that moved here, for an
+   * assertion alone (arts_db_right_came_unasked), so written in a Debug build
+   * alone: by the frame that brings the right, before its read-modify-write of
+   * writer_count.  Relaxed: the word orders it.  In a hole: it costs no
+   * byte. */
+  _Atomic(uint8_t) right_moved;
+#endif
 #endif
 #ifndef ARTS_RETENTION_PURGE
   /* New owner rank for the next ownership transfer, published by this round's
-   * GRANT_INVALIDATE handler BEFORE it withdraws the sentinel.  Sentinel
+   * GRANT_INVALIDATE handler BEFORE it withdraws the right.
    * ARTS_NO_PENDING_OWNER == no transfer pending.  The publish-before-
-   * sentinel-withdraw ordering makes a separate transfer_pending flag
+   * withdrawal ordering makes a separate transfer_pending flag
    * redundant: whichever actor drives writer_count to 0 (the INVALIDATE, or the
-   * last release_rw) reads this field — a non-sentinel value names the target,
+   * last release_rw) reads this field — any other value names the target,
    * so that actor ships the grant to it (GRANT_RESPONSE under both read
    * sources).  Single writer per round
    * (home baton gate), and the decrement that reaches 0 reads the withdrawal's
@@ -355,8 +371,8 @@ struct arts_db_s {
                           */
 #ifdef ARTS_READ_SOURCE_OWNER
   /* The write holder a revocation targets and a read is redirected to:
-   * stored release and loaded acquire under the baton; loads outside it (the
-   * redirect, the destroy, the walk) carry only its value (directory.h). */
+   * written by a CAS that keeps the newer tenure and loaded with
+   * acquire (directory.h). */
   _Atomic(unsigned int) rw_holder;
   struct arts_home_grantreq_queue_s pending_rw; /* embedded Vyukov MPSC */
   /* The serving baton, a claim counter (directory.h). */
@@ -371,8 +387,9 @@ struct arts_db_s {
 #else /* HOME */
 #ifndef ARTS_RETENTION_PURGE
   /* The holder a revocation targets.  A home whose grants come back unasked
-   * revokes no one, and its own possession is its whole directory.  Stored
-   * release and loaded acquire under the baton (directory.h). */
+   * revokes no one, and its own possession is its whole directory.  Written
+   * by a CAS that keeps the newer tenure and loaded
+   * with acquire (directory.h). */
   _Atomic(unsigned int) rw_holder;
 #endif
   struct arts_home_grantreq_queue_s pending_rw; /* embedded Vyukov MPSC */
@@ -409,6 +426,15 @@ struct arts_db_s {
 #endif
   /* The home's destroy round (types_common.h). */
   struct arts_db_destroy_round_s destroy_round;
+#ifndef ARTS_RETENTION_PURGE
+  /* An order that came back from a rank without the right, or NULL.  Its
+   * handler exchanges it in and then reads rw_holder; whoever writes rw_holder
+   * then exchanges it out, unconditionally: of the two exchanges the later
+   * reads the other, so either the writer takes the order or the handler reads
+   * the new name, and one of them sends it on.  A block has at most one order
+   * out, so the slot is empty at every store. */
+  _Atomic(struct arts_db_kept_order_s *) kept_order;
+#endif
 #ifdef ARTS_GPU_LAYOUT
   /* GPU staging state.  The lock exists only for an ARTS_DB_GPU block (NULL
    * otherwise) and is set before the create publishes the descriptor.  A CPU
@@ -421,26 +447,6 @@ struct arts_db_s {
   unsigned int time_stamp;       /* LC time stamp */
 #endif
 } ARTS_ALIGNED_MAX;
-
-#if defined(ARTS_READ_SOURCE_OWNER) || !defined(ARTS_RETENTION_PURGE)
-/* ── the holder word's encoding (rw_holder) ─────────────────────────────── */
-/* The holder's rank is the whole word, and the number reads 0.  A load of
- * the word passes the value it read through arts_db_holder_rank, and a store
- * writes a word made by arts_db_holder_word; each access states its own order
- * (directory.h). */
-static inline unsigned int arts_db_holder_rank(unsigned int word) {
-  return word;
-}
-static inline unsigned int arts_db_holder_number(unsigned int word) {
-  (void)word;
-  return 0u;
-}
-static inline unsigned int arts_db_holder_word(unsigned int rank,
-                                               unsigned int number) {
-  (void)number;
-  return rank;
-}
-#endif
 
 #ifdef __cplusplus
 }

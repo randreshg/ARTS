@@ -140,84 +140,68 @@ struct arts_db_destroy_round_s {
  */
 #define ARTS_NO_PENDING_OWNER ((unsigned int)-1)
 
-/* Sign bit of arts_db_cache_s.writer_count: this rank holds the grant, but the
- * home has not yet published the directory flip naming it.  The two facts a
- * write turn needs — held, and confirmed — share ONE word so that the
- * turn-taking CAS is itself the test; separate fields cannot be read atomically
- * with each other nor with the CAS, which leaves a hold that is lost and
- * re-granted between the reads indistinguishable from one that was never lost.
- * With the bit set the word reads back negative, which the fast path's
- * `(int)wc <= 0` rejection already refuses.
- *
- * Set and cleared by ADD/SUB of this value rather than by masking: it is its
- * own negation mod 2^32, so either direction toggles it exactly whatever the
- * low bits hold, and it commutes with the ±1 that the sentinel, the drain and
- * every local writer apply.  A word carrying it can never be exactly 0, so the
- * ownership-transfer zero edge cannot be crossed while a hold is unconfirmed.
- * Arms with no migrating grant (EXCL) never set it. */
-#define ARTS_GRANT_UNCONFIRMED 0x80000000u
-
-#ifndef ARTS_VALIDITY_EXCL
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 /*--- The grant word ------------------------------------------------------
- * writer_count answers two questions — does this rank possess the write
- * right, and how many local writers are inside it — and the retention
- * decides how the two share the word.
+ * writer_count = [UNCONFIRMED:1 (31) | OWN:1 (30) | CLOSED:1 (29) | count:29].
  *
- * RETAIN keeps the sentinel encoding: possession IS a +1 that outlives every
- * writer, so the word is (possession ? 1 : 0) + live writers and only an
- * INVALIDATE ever takes the sentinel back.
+ *   OWN          the write right is, and may stay, on this rank.  Under RETAIN
+ *                it outlives every writer and only an INVALIDATE takes it off;
+ *                writers still counted then hold the right until the last of
+ *                them releases, whose edge leaves 0 and ships it.  Under PURGE
+ *                it goes off with the last hold: OWN clear means count 0.
+ *   count        the writers inside, plus the hold an install or a serve keeps
+ *                for itself while it drains.
+ *   UNCONFIRMED  (OWNER) this rank holds the right, but the home has not yet
+ *                published the directory flip that names it.  Set and cleared
+ *                by ADD and SUB of the bit, which commute with every step of
+ *                the bits below it.
+ *   CLOSED       the one hold the word counts is in transit to another rank
+ *                with its EDT: the word gains no hold until the bit goes off,
+ *                and whoever takes it off, or empties the word, looks at the
+ *                parked writers behind a seq_cst fence.
  *
- * PURGE gives possession its own bit beside a PURE activity count, because
- * the two are surrendered independently: a holder that reaches its own idle
- * edge hands the right back while its count is already zero, and a home that
- * is idle must still be distinguishable from a home that owns nothing.  Bit
- * 30 carries it — bit 31 is the unconfirmed marker's, and an owned word must
- * stay positive as a signed int so the acquire fast path, the ownership
- * predicate and the covering-read test all keep reading it unchanged.
- *
- * The load-bearing encoding invariant is `own == 0 ⟹ count == 0`: possession
- * is only ever cleared by a transition whose resulting count is zero.  It is
- * what makes `(int)word > 0` mean exactly `own == 1` under both retentions, so
- * the fast path and the drain (one hold per woken waiter) are one shared body.
- *
- * An arm with no migrating write right carries the same word as a pure
- * reference count and reaches only the seeds below, whose values are the
- * counts it always used. */
-#ifdef ARTS_RETENTION_PURGE
+ * Every fact a write turn needs is in the one word, so the CAS that takes a
+ * hold is itself the test: facts read apart could each be true at a different
+ * instant.  0 alone says that neither the right nor a writer is here: a closed
+ * word is positive as an int, since both are here until it is emptied. */
+#define ARTS_GRANT_UNCONFIRMED 0x80000000u
 #define ARTS_GRANT_OWN 0x40000000u
-#define ARTS_GRANT_COUNT_MASK 0x3fffffffu
+#define ARTS_GRANT_CLOSED 0x20000000u
+#define ARTS_GRANT_COUNT_MASK 0x1fffffffu
 #define ARTS_GRANT_OWN_OF(w) (((w) & ARTS_GRANT_OWN) != 0u)
 #define ARTS_GRANT_COUNT_OF(w) ((w) & ARTS_GRANT_COUNT_MASK)
-/* Seeds — every path that confers possession names it together with the
- * hold underneath; there is no path that seeds a count without possession,
- * and none that adds possession to a word that has lost it (a rank takes the
- * right from a grant or from the create that establishes the block, never
- * from itself). */
+/* Seeds: possession with one hold under it, and possession alone.  A rank
+ * takes the right from a grant or from the create that establishes the block,
+ * never from itself. */
 #define ARTS_GRANT_SEED_HOLDING (ARTS_GRANT_OWN | 1u)
 #define ARTS_GRANT_SEED_IDLE (ARTS_GRANT_OWN)
-#else
-/* The accessors are diagnostics (tests, oracles); the release-entry guard
- * has its own per-retention predicate and must not be expressed through them —
- * this mapping would fire it on the sentinel-only word, which is exactly the
- * state whose release still owes a transfer. */
-#define ARTS_GRANT_OWN_OF(w) ((int)(w) >= 1)
-#define ARTS_GRANT_COUNT_OF(w) ((int)(w) >= 1 ? ((w) - 1u) : 0u)
-#define ARTS_GRANT_SEED_HOLDING 2u
-#define ARTS_GRANT_SEED_IDLE 1u
-#endif /* ARTS_RETENTION_PURGE */
+
+/* A writer may take a hold on the word: confirmed, not empty, not closed. */
+static ARTS_ALWAYS_INLINE bool arts_grant_joinable(unsigned int w) {
+  return (int)w > 0 && (w & ARTS_GRANT_CLOSED) == 0u;
+}
+
+/* The word counts one writer and nothing keeps its hold here: the right may
+ * stay on this rank or be promised to a next owner. */
+static ARTS_ALWAYS_INLINE bool arts_grant_sole(unsigned int w) {
+  return (w & ~ARTS_GRANT_OWN) == 1u;
+}
 
 #ifdef ARTS_RETENTION_PURGE
 /* The count-dropping edge, as a pure function of the word committed by one
  * CAS.  `purgeable` is the caller's own position — a rank that can hand the
  * right back at all (not the home, in a run with peers).  Rows:
  *
+ *   CLOSED                     ILLEGAL     its hold is in transit, and is
+ *                                          released only once it arrived or
+ *                                          the word was opened again
  *   own==0                     no-op       a double or spurious release
  *   own==1, c>1                [1, c-1]    other writers remain
  *   own==1, c==1, purgeable    [0, 0]      the idle edge: hand it back
  *   own==1, c==1, !purgeable   [1, 0]      the home goes idle: serve demand
  *   own==1, c==0               ILLEGAL     nothing to drop; a raw decrement
  *                                          here borrows the possession bit
- *                                          and manufactures a count of 2^30-1
+ *                                          into the bits below it
  *
  * A next equal to cur means "commit nothing". */
 #define ARTS_GRANT_ACT_NONE 0
@@ -227,6 +211,10 @@ struct arts_db_destroy_round_s {
 static ARTS_ALWAYS_INLINE unsigned int
 arts_grant_purge_release_next(unsigned int cur, bool purgeable,
                               unsigned int *out_act) {
+  if ((cur & ARTS_GRANT_CLOSED) != 0u) {
+    *out_act = ARTS_GRANT_ACT_ILLEGAL;
+    return cur;
+  }
   if (!ARTS_GRANT_OWN_OF(cur)) {
     /* Nothing is held, so nothing is owed: a double or spurious release. */
     *out_act = ARTS_GRANT_ACT_NONE;
@@ -235,8 +223,8 @@ arts_grant_purge_release_next(unsigned int cur, bool purgeable,
   unsigned int count = ARTS_GRANT_COUNT_OF(cur);
   if (count == 0u) {
     /* Possession with no hold under it.  A decrement here would borrow the
-     * possession bit and leave a count of 2^30-1 that nothing can ever drain,
-     * so the edge is refused rather than committed. */
+     * possession bit and leave a count that nothing can ever drain, so the
+     * edge is refused rather than committed. */
     *out_act = ARTS_GRANT_ACT_ILLEGAL;
     return cur;
   }
@@ -277,6 +265,65 @@ struct arts_rdzv_landing_s {
 #endif
 };
 #define ARTS_RDZV_NO_LANDING ((struct arts_rdzv_landing_s){0})
+
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_RETENTION_RETAIN)
+/*--- The holder word and the tenure's number ------------------------------
+ * rw_holder = [number:15 | rank:16], the rank a revocation targets (and, under
+ * OWNER, a read is redirected to) and the number of its tenure.  Every
+ * departure of the write right gives the next tenure the next number, modulo
+ * 2^15: the holder keeps its own (tenure), the message that carries the right
+ * carries the new one, and the home is told it with the new holder's name.
+ * Two messages about one block can overtake each other, so a write of the name
+ * keeps the newer number (arts_db_holder_advance, arts_db_holder_confirm); an
+ * order that came back, and under INV·OWNER a read, tells by the number it
+ * was sent under whether the name has moved since.  It decides no copy's
+ * validity.  A load passes the value it read through the first two
+ * conversions, a store writes a word made by the third; each access states its
+ * own order (directory.h). */
+#define ARTS_DB_HOLDER_RANK_BITS 16u
+#define ARTS_DB_HOLDER_NUMBER_MASK 0x7FFFu
+/* In a rank's own tenure word, beside the number: the right came with an EDT
+ * that moved here, set by the frame that installs it.  A grant's install writes
+ * the number alone. */
+#define ARTS_DB_TENURE_MOVED 0x8000u
+/* And: the right left this rank with an EDT.  Written and read under assertions
+ * alone: by an order that finds no right, and by the walk at the end, which
+ * finds a home still named the holder where the news was cut. */
+#define ARTS_DB_TENURE_LEFT 0x10000u
+static_assert(ARTS_RANK_LIMIT < (1u << ARTS_DB_HOLDER_RANK_BITS),
+              "a rank fits the holder word's rank field");
+static inline unsigned int arts_db_holder_rank(unsigned int word) {
+  return word & ((1u << ARTS_DB_HOLDER_RANK_BITS) - 1u);
+}
+static inline unsigned int arts_db_holder_number(unsigned int word) {
+  return (word >> ARTS_DB_HOLDER_RANK_BITS) & ARTS_DB_HOLDER_NUMBER_MASK;
+}
+static inline unsigned int arts_db_holder_word(unsigned int rank,
+                                               unsigned int number) {
+  return ((number & ARTS_DB_HOLDER_NUMBER_MASK) << ARTS_DB_HOLDER_RANK_BITS) |
+         rank;
+}
+/* Whether tenure `a` follows tenure `b`, by serial comparison: exact while
+ * the two are fewer than 2^14 tenures apart. */
+static inline bool arts_tenure_newer(unsigned int a, unsigned int b) {
+  unsigned int ahead = (a - b) & ARTS_DB_HOLDER_NUMBER_MASK;
+  return ahead != 0u && ahead <= (ARTS_DB_HOLDER_NUMBER_MASK >> 1);
+}
+
+/* An order "hand the right on to new_owner" that met a rank without the right
+ * and came back to the home, with the number it was sent under and the new
+ * owner's landing, held version and answer token.  Written by the frame that
+ * makes it, read by the one that takes it from the home's slot (kept_order)
+ * and frees it. */
+struct arts_db_kept_order_s {
+  unsigned int new_owner;
+  unsigned int number;
+  struct arts_rdzv_landing_s rdzv;
+  uint64_t have;
+  uint64_t token;
+};
+#endif
 
 /* The home's ownership-request FIFO: one queued requester per node.  Producers
  * are request handlers on any thread; the single consumer is the holder of the

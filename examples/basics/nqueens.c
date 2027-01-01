@@ -203,9 +203,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t time_bits;
   memcpy(&time_bits, &start_time, sizeof(double));
   uint64_t final_paramv[2] = {time_bits, (uint64_t)n};
-  arts_guid_t final_guid = arts_edt_create(
-      final_nqueens, 2, final_paramv, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  /* The time is two readings of rank 0's clock: final_nqueens names a worker,
+   * which keeps it there. */
+  arts_guid_t final_guid =
+      arts_edt_create(final_nqueens, 2, final_paramv, 1, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .worker = 0});
   uint64_t fork_paramv[2] = {final_guid, 0};
   arts_guid_t fork_guid = arts_edt_create(
       fork_nqueens, 2, fork_paramv, 1, NULL,

@@ -78,8 +78,10 @@ static struct arts_edt_queue_entry_s *entry_of(struct arts_cut_s *cut) {
  * so the caller touches neither after it. */
 static void queue_drop(arts_shared_ptr_t cb) { arts_shared_release(&cb); }
 
-/* The producer's block, made at the EDT's first cut; reachable from another
- * thread only through an entry the producer links later. */
+/* The producer's block, made at the EDT's first cut (of an EDT that moved here,
+ * by the frame that installs it, the producer until the EDT is queued);
+ * reachable from another thread only through an entry the producer links later.
+ */
 static struct arts_edt_queue_s *queue_make(arts_shared_ptr_t cb) {
   struct arts_edt_queue_s *q = arts_malloc(sizeof *q);
   atomic_init(&q->qw, (uint64_t)0);

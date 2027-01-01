@@ -141,6 +141,11 @@ stable reads, or does not depend on the values its other reads return.  Ordered
 accesses are unaffected: an acquisition ordered after a write never receives a
 copy that raced that write.
 
+An EDT that moved to another rank (``edt_steal``, :ref:`edt_moving`) sees a
+data block it only reads as it held it before the move.  A later write by
+another EDT does not reach it, even if a word of a third block announces it;
+the same is so without a move for a reader that holds a copy.
+
 .. _announcing-through-a-word:
 
 Announcing through a word of a block

@@ -127,6 +127,27 @@ void arts_send_db_publish_cts(unsigned int releaser_rank, arts_guid_t db_guid,
  * their dispatchers refuse the wire message. */
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&             \
     defined(ARTS_READ_SOURCE_HOME)
+void arts_db_publish_credit(struct arts_db_s *db, unsigned int rank,
+                            uint64_t *addr, uint64_t *key, uint64_t *txid) {
+  *addr = *key = *txid = 0u;
+  /* Receiver-minted by the rendezvous contract (the pairing table is local to
+   * this rank).  No expectation is registered at issue time — the commit packet
+   * registers the pairing on arrival — so an unused credit is only a burned
+   * counter value.  A rank never PUTs to itself. */
+  const uint64_t size =
+      atomic_load_explicit(&db->cache.db_size, memory_order_relaxed);
+  if (size == 0u || rank == arts_global_rank_id) {
+    return;
+  }
+  arts_shared_ptr_t held = arts_db_buf_acquire(&db->cache);
+  struct arts_db_buffer_s *master =
+      (struct arts_db_buffer_s *)arts_shared_get(held);
+  if (master != NULL && arts_net_rdzv_local(master->data, size, addr, key)) {
+    *txid = arts_net_rdzv_txid_next();
+  }
+  arts_db_buf_release(&held);
+}
+
 void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
                               uint64_t cut, uint64_t version, bool credit,
                               uint64_t token) {
@@ -138,34 +159,15 @@ void arts_send_db_publish_ack(unsigned int releaser_rank, struct arts_db_s *db,
   p.cut = cut;
   p.version = version;
   p.token = token;
-  p.credit_addr = 0;
-  p.credit_rkey = 0;
-  p.credit_txid = 0;
-  /* Mint the releaser's next in-place publish credit: the stable buffer's
-   * wire advertisement plus a fresh pairing txid.  Receiver-minted by the
-   * rendezvous contract (the pairing table is local to this rank).  No
-   * expectation is registered at issue time — the commit packet registers the
-   * pairing on arrival — so an unused credit is only a burned counter value.
-   * A self-rank releaser never PUTs to itself: no credit.  A home with no
-   * buffer yet simply teaches no credit, and the releaser's next flight
+  /* A home with no buffer yet teaches no credit, and the releaser's next flight
    * takes the announce leg — this path never has to materialize one. */
-  uint64_t home_size =
-      credit ? atomic_load_explicit(&db->cache.db_size, memory_order_relaxed)
-             : 0u;
-  if (home_size > 0 && releaser_rank != arts_global_rank_id &&
-      arts_global_rank_count > 1) {
-    arts_shared_ptr_t mh = arts_db_buf_acquire(&db->cache);
-    struct arts_db_buffer_s *master =
-        (struct arts_db_buffer_s *)arts_shared_get(mh);
-    uint64_t addr = 0, rkey = 0;
-    if (master != NULL &&
-        arts_net_rdzv_local(master->data, home_size, &addr, &rkey)) {
-      p.credit_addr = addr;
-      p.credit_rkey = rkey;
-      p.credit_txid = arts_net_rdzv_txid_next();
-    }
-    arts_db_buf_release(&mh);
+  uint64_t addr = 0, rkey = 0, txid = 0;
+  if (credit) {
+    arts_db_publish_credit(db, releaser_rank, &addr, &rkey, &txid);
   }
+  p.credit_addr = addr;
+  p.credit_rkey = rkey;
+  p.credit_txid = txid;
   if (releaser_rank == arts_global_rank_id) {
     /* Self-send: the answer, as on the wire (the token names the releaser's
      * descriptor, which is this rank's one descriptor of the block). */

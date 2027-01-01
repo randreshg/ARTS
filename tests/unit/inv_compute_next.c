@@ -60,7 +60,7 @@
  *     alignment, asserted at run time where a release submits its entry).
  *
  * There is deliberately NO writer-count coverage: write ownership is the
- * migrating sentinel grant, which lives in plain counters
+ * migrating grant, which lives in plain counters
  * (coherence/grant.c), not in either word.
  *
  * Built standalone by #including coherence/inv/arbiters.c.  Built and

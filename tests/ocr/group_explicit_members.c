@@ -62,29 +62,36 @@ static void marker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   atomic_fetch_add_explicit(&g_marks, 1u, memory_order_release);
 }
 
+/* paramv, here and in member: main_edt's worker, which the markers' workers
+ * avoid, and the member's index, which spreads them over the others. */
+static unsigned int marker_worker(const uint64_t *paramv, unsigned int step) {
+  unsigned int n = arts_get_workers_per_rank();
+  return ((unsigned int)paramv[0] + 1u +
+          ((unsigned int)paramv[1] + step) % (n - 1u)) %
+         n;
+}
+
 static void grandchild(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                        arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   (void)arts_edt_create(
       marker, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = 0u, .worker = marker_worker(paramv, 1u)});
 }
 
 static void member(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                    arts_edt_dep_t depv[]) {
   (void)paramc;
-  (void)paramv;
   (void)depc;
   (void)depv;
   unsigned int next = (arts_get_current_rank() + 1u) % arts_get_total_ranks();
   (void)arts_edt_create(
       marker, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = 0u, .worker = marker_worker(paramv, 0u)});
   (void)arts_edt_create(
-      grandchild, 0, NULL, 0, NULL,
+      grandchild, 2, paramv, 0, NULL,
       &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
 }
 
@@ -137,8 +144,14 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t g = arts_event_create(&gh);
+  /* The markers and the checker use rank 0's memory while this body waits:
+   * they name a worker of the rank other than this one. */
+  uint64_t keep =
+      (arts_get_current_worker() + 1u) % arts_get_workers_per_rank();
+  uint64_t mine = arts_get_current_worker();
   for (unsigned int i = 0; i < K; i++) {
-    (void)arts_edt_create(member, 0, NULL, 0, NULL,
+    uint64_t mp[2] = {mine, i};
+    (void)arts_edt_create(member, 2, mp, 0, NULL,
                           &(arts_edt_hint_t){.rank = i % n,
                                              .group = g,
                                              .worker = ARTS_HINT_ANY_WORKER});
@@ -147,7 +160,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t rd = read_done;
   arts_guid_t chk = arts_edt_create(
       checker, 0, NULL, 2, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = 0u, .worker = (unsigned int)keep});
   arts_add_dependence(g, chk, 0, DB_MODE_SCALAR);
   arts_add_dependence(read_done, chk, 1, DB_MODE_SCALAR);
   arts_guid_t rdr = arts_edt_create(
@@ -168,6 +181,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
            OPENER_HOLD_NS);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

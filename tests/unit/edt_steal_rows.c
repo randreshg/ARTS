@@ -89,6 +89,15 @@ static struct arts_steal_row_s *row_of(unsigned int thread) {
   return arts_thread_info.steal_row - arts_thread_info.thread_id + thread;
 }
 
+/* The calling worker, in a body, writes what it writes as another one with
+ * these bits begins, which has no kind and names no worker. */
+static void begin_as(uint8_t move) {
+  struct arts_edt_s edt;
+  memset(&edt, 0, sizeof(edt));
+  edt.move = move;
+  arts_steal_busy(&edt);
+}
+
 static uint64_t harms(void) {
   uint64_t sum = 0;
   for (unsigned int t = 0; t < arts_node_info.total_thread_count; t++) {
@@ -333,7 +342,10 @@ static void states(arts_guid_t done) {
 
 static void harm_cases(const uint64_t *away) {
   /* This body plays a gift's. */
-  arts_steal_busy(ARTS_EDT_MOVE_GIVEN);
+  begin_as(ARTS_EDT_MOVE_GIVEN);
+  struct arts_steal_row_s *own = arts_thread_info.steal_row;
+  const uint64_t number = load(&own->gift_number);
+  expect("the number of the worker's gift", number, load(&own->gifts_begun));
   hold_worker_1(2u);
   const uint64_t ran = load(&g_ran);
 
@@ -398,12 +410,21 @@ static void begin_order(void) {
   expect("worker 1's bodies as a look reads them", w[1].bodies,
          load(&row_of(1)->bodies));
 
-  /* An EDT made here carries no mark of a gift, so one that waits is given
-   * it. */
+  /* An EDT made here carries no mark of a gift, so one that waits is given it.
+   * Its second slot makes the room that a given EDT has behind its slots, and
+   * is then no slot any more.  Worker 1 alone is free for it. */
   const uint64_t ran = load(&g_ran);
-  const arts_guid_t given = here(counted, 1u, 1, 0, NULL_GUID);
+  const arts_guid_t given = here(counted, UINT32_MAX, 2, 0, NULL_GUID);
+  arts_edt_satisfy_slot(given, 1, NULL_GUID, DB_MODE_SCALAR);
   arts_shared_ptr_t pin = arts_route_table_lookup_edt(given);
-  ((struct arts_edt_s *)arts_shared_get(pin))->move |= ARTS_EDT_MOVE_GIVEN;
+  struct arts_edt_s *edt = (struct arts_edt_s *)arts_shared_get(pin);
+#if ARTS_STEAL_STAMPED
+  static_assert(sizeof(arts_edt_dep_t) >= ARTS_STEAL_STAMPS_SIZE,
+                "a slot holds what lies behind a given EDT's");
+#endif
+  edt->depc = 1u;
+  edt->move |= ARTS_EDT_MOVE_GIVEN;
+  arts_steal_gift_arrives(edt);
   arts_shared_release(&pin);
 
   atomic_store_explicit(&g_mark_armed, 1u, memory_order_release);
@@ -414,6 +435,7 @@ static void begin_order(void) {
   expect("begin_order: a gift runs at the marks", arts_steal_gift_runs(&w[1]),
          1u);
   expect("begin_order: gifts begun at the marks", w[1].begun, begun);
+  expect("begin_order: the gift named at the marks", w[1].number, begun + 1u);
   atomic_store_explicit(&g_mark_let_go, 1u, memory_order_release);
   (void)reaches(&g_ran, ran + 1u, "the gift's body");
   (void)idle_after(from);
@@ -470,7 +492,7 @@ static void after_main(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   expect("marked, in a body", arts_steal_busy_marked(marked), 1u);
   pass_time(MS);
   const uint64_t least = arts_steal_busy_at(marked, arts_get_time_stamp());
-  arts_steal_busy(ARTS_EDT_MOVE_MAIN);
+  begin_as(ARTS_EDT_MOVE_MAIN);
   const uint64_t most = arts_steal_busy_at(marked, arts_get_time_stamp());
   const uint64_t word = load(&row->busy);
   expect("marked, as main_edt begins", arts_steal_busy_marked(word), 0u);
@@ -478,7 +500,7 @@ static void after_main(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (sum < least || sum > most) {
     fail("the busy time kept as main_edt begins", sum, least);
   }
-  arts_steal_busy(0u);
+  begin_as(0u);
 }
 
 /* ---- off ---- */
@@ -619,8 +641,18 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
+#ifdef ARTS_DEBUG_INJECTION
+/* A rank with no EDT would ask for some. */
+static bool never_asks(unsigned int *victim, unsigned int *want) {
+  (void)victim;
+  (void)want;
+  return false;
+}
+#endif
+
 int main(int argc, char **argv) {
 #ifdef ARTS_DEBUG_INJECTION
+  arts_steal_ask_hook = never_asks;
   if (argc == 2 && strcmp(argv[1], "on") == 0) {
     arts_steal_row_hook = row_hook;
   } else {

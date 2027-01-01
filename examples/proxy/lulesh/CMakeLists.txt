@@ -42,6 +42,7 @@
 arts_example(NAME lulesh
     SOURCES lulesh.c
     ARGS_SMOKE -s 10 -i 10
+    ARGS_STEAL -s 10 -i 10
     PASS_REGEX "Final Origin Energy = 2\\.596764e\\+05")
 
 # The same program with launch_iteration's serial time measured and printed

@@ -23,8 +23,8 @@
 
 #include <stdint.h>
 
-#include "arts.h"
 #include "../test_failure_status.h"
+#include "arts.h"
 
 #define GENERATIONS 64u
 #define VALUE(k) ((arts_guid_t)(0x5000u + (k)))
@@ -58,8 +58,9 @@ static void start_generation(arts_guid_t label, arts_guid_t group, uint64_t k) {
   uint64_t pv[P_COUNT] = {(uint64_t)label, (uint64_t)group, k};
   arts_guid_t c = arts_edt_create(
       consumer, P_COUNT, pv, 1, NULL,
-      &(arts_edt_hint_t){
-          .rank = 0u, .group = group, .worker = ARTS_HINT_ANY_WORKER});
+      /* The consumer names the group, rank 0's, in the next generation's
+       * hints: a named worker keeps it there. */
+      &(arts_edt_hint_t){.rank = 0u, .group = group, .worker = 0});
   arts_add_dependence(label, c, 0, DB_MODE_SCALAR);
   (void)arts_edt_create(producer, P_COUNT, pv, 0, NULL,
                         &(arts_edt_hint_t){.rank = last,
@@ -116,6 +117,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

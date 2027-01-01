@@ -20,8 +20,9 @@ An EDT consists of:
 - **Dependencies** (``depv``) — up to ``depc`` slots that receive
   DataBlocks or values at runtime.
 
-When every dependency slot has been signaled, the runtime schedules the
-EDT for execution on the target node.
+When every dependency slot has been signaled, the runtime acquires the EDT's
+DataBlocks and queues it to run on its node.  With the configuration key
+``edt_steal`` set, another node may then run it (:ref:`edt_moving`).
 
 EDT Function Signature
 ----------------------
@@ -46,7 +47,7 @@ Creating an EDT
 .. code-block:: c
 
    arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
-   h.rank = target_node;                 /* placement */
+   h.rank = target_node;                 /* where it is created */
    arts_guid_t guid = arts_edt_create(
        my_edt,                /* function pointer      */
        paramc, paramv,        /* static params         */
@@ -68,8 +69,8 @@ hint's rank never changes it.  With the key set, a program whose EDTs form
 a tree spreads the few large subtrees at the top over the ranks and keeps
 the many small ones below with their creators.  A creation without
 ``.same_depth`` is a level, so a chain of such EDTs is as deep as it is
-long: from the bound on, everything it creates with no preference stays on
-its rank.  A chain whose links are one task's successive parts sets
+long: from the bound on, everything it creates with no preference is placed
+on its creator's rank.  A chain whose links are one task's successive parts sets
 ``.same_depth`` at each link and stays at the task's level:
 
 .. code-block:: c
@@ -80,11 +81,12 @@ its rank.  A chain whose links are one task's successive parts sets
    arts_edt_create(rest_of_task, paramc, paramv, depc, NULL, &next);
 
 It changes the depth alone: the EDT is placed as without it, by its
-rank or, with no preference, by its creator's depth.  Set ``.rank`` to place
-the EDT on a given node.  The EDT does not run until all its slots are
-satisfied.  A hint can also name the worker of that node that runs the EDT
-(:ref:`below <edt_named_worker>`): a hint controls an EDT's rank, its worker
-and its depth, and nothing else of its scheduling.
+rank or, with no preference, by its creator's depth.  Set ``.rank`` to choose
+the node the EDT is created and first queued on (:ref:`edt_rank_and_worker`).
+The EDT does not run until all its slots are satisfied.  A hint can also name
+the worker of that node that runs the EDT (:ref:`below <edt_named_worker>`):
+a hint controls an EDT's rank, its worker and its depth, and nothing else of
+its scheduling.
 
 The rotation deals the EDTs a node creates without a preference to the ranks in
 proportion to their workers, which may differ from rank to rank.  In one round
@@ -183,7 +185,8 @@ Creation Hint Fields
 :c:func:`arts_edt_create` is the single entry point; optional features ride
 in :c:type:`arts_edt_hint_t`:
 
-- ``rank`` — the node the EDT is placed on (see :ref:`edt_rank_and_worker`):
+- ``rank`` — the node the EDT is created and first queued on (see
+  :ref:`edt_rank_and_worker`):
   a node of the run, ``ARTS_HINT_CURRENT_RANK`` = current node, or
   ``ARTS_HINT_ANY_RANK`` = no preference, placed as a ``NULL`` hint is.
 - ``guid`` — create at a pre-reserved GUID (``NULL_GUID`` =
@@ -199,8 +202,9 @@ in :c:type:`arts_edt_hint_t`:
 - ``worker`` — the worker that runs the EDT (see :ref:`edt_named_worker`),
   or ``ARTS_HINT_ANY_WORKER`` for no preference.
 - ``id`` — the EDT's kind, 0 for none.  EDTs given one id are expected to
-  take about the same time, which the runtime may use to predict how long
-  one runs.
+  take about the same time.  With ``edt_steal`` it keeps a few long bodies of a
+  rare kind from standing for how long a rank's bodies are; no EDT is given or
+  kept by its kind.
 - ``same_depth`` — the EDT's depth is its creator's instead of one more.
 
 A field an initializer leaves out is zero, and a zero hint names rank 0 and
@@ -232,13 +236,74 @@ Rank and Worker
 ``.guid`` names a rank too, its own, whatever ``.rank`` holds.  ``.worker``
 is the one field that fixes where the body runs.
 
+.. _edt_moving:
+
+Moving to Another Rank
+----------------------
+
+With the configuration key ``edt_steal`` set (:doc:`../configuration/arts_cfg`;
+off by default), an EDT that is ready and waits for a worker may be run by
+another rank, one that has an idle worker and asks for work.  ``.rank`` is
+where the EDT is first placed, not a promise of where its body runs.  It moves
+with the DataBlocks it has acquired: it keeps every hold, acquires nothing
+again, and reads in a ``DB_MODE_RO`` block the bytes it held on the rank it
+left (see "Consistency" in :doc:`datablocks`).
+
+An EDT stays on its rank if its hint names a worker, if it was created under a
+reserved GUID, if it is ``main_edt`` or a GPU EDT, or if it has moved once
+already.  One that is taken and cannot go at that moment stays too, for instance
+one that writes a DataBlock which another EDT of its rank also holds for
+writing.  Under the ``EXCL`` protocol an EDT that holds a DataBlock does not
+move at all yet: that move is not implemented there (unfinished), so only
+EDTs that hold none are given.  The ``edt_steal`` entry of :doc:`../configuration/arts_cfg` gives the
+protocols and the other limits.  Of the rest, a rank that is asked gives those
+that would start sooner on the rank that asks; the same entry says how that is
+judged.
+
+A body sees the rank that runs it: :c:func:`arts_get_current_rank` returns
+that rank, and the memory of the process is that rank's.  A body whose state
+is all in its parameters, DataBlocks and events needs nothing, with one
+exception, a group's latch.  Inheriting a group, naming what the body's own
+call of :c:func:`arts_current_group` returns and naming a latch the body
+itself created all survive a move; naming in ``group`` a latch whose GUID came
+to the body as a parameter, in a slot or from memory does not, and such a body
+names a worker too (:doc:`task_groups`).  A body that reads or writes its
+process's memory, or takes the current rank as its identity, names a worker
+beside its rank:
+
+.. code-block:: c
+
+   for (unsigned int r = 0; r < arts_get_total_ranks(); r++) {
+       arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+       h.rank = r;
+       h.worker = 0;   /* its body uses rank r's memory */
+       arts_edt_create(fill_table, paramc, paramv, 0, NULL, &h);
+   }
+
+An EDT that follows data names the rank of that data in its hint, also in the
+EDTs it creates to continue itself:
+
+.. code-block:: c
+
+   arts_edt_hint_t next = ARTS_EDT_HINT_DEFAULTS;
+   next.rank = arts_guid_get_rank(data);   /* the data block's home rank */
+   next.same_depth = true;
+   arts_edt_create(rest_of_task, paramc, paramv, depc, depv_of_rest, &next);
+
+Naming the current rank says "where I run is where I want to be".  After a move
+the current rank is the rank that took the EDT, so a chain that names it stays
+there and fetches its data from the rank it left.  The rank a hint names is the
+EDT's first placement, and another rank may take the EDT from it.
+
 .. _edt_named_worker:
 
 Naming the Worker
 -----------------
 
-An EDT whose hint names no worker is run by any worker of its rank.  One whose
-hint names a worker in ``.worker`` is run by that worker and by no other:
+An EDT whose hint names no worker is run by any worker of the rank it is on,
+which with ``edt_steal`` set need not be the rank it was created on
+(:ref:`edt_moving`).  One whose hint names a worker in ``.worker`` is run by
+that worker and by no other:
 
 .. code-block:: c
 
@@ -274,8 +339,9 @@ every idle worker.  First is of those it finds: a push still in progress on
 another thread can hide its own EDT, those behind it and the one just ahead
 from a look made at that moment.  Where no other worker is free to steal (a
 rank of one worker, or one whose workers all have a steady stream of EDTs that
-named them), the deques' EDTs wait for that stream to end, so an EDT that polls
-by creating itself again on its worker must not wait for one of them.  EDTs
+named them), the deques' EDTs wait for that stream to end unless another rank
+takes them (``edt_steal``), so an EDT that polls by creating itself again on
+its worker must not wait for one of them.  EDTs
 still queued for their worker when the run ends are abandoned, as those in a
 deque are.
 
@@ -285,11 +351,13 @@ it is queued for its worker only after its DataBlocks are acquired, so it holds
 them while it waits: EDTs of this or another rank that need those blocks wait
 with it.  Hence name a worker only when that worker is free by the time the
 work becomes runnable, for work that returns to data it touched before: the
-parts of an SPMD region, where thread *i* of each phase works on the same part
-of an array and there are at most as many threads on a rank as workers.  Do not
-name one for tasks, whose number and length vary: the runtime's own placement
-keeps an EDT near the thread that made it ready and lets idle workers take what
-is left, and naming workers gives that balance up.
+parts of an SPMD region, where thread *i* of each phase works on the same
+part of an array and there are at most as many threads on a rank as workers.
+With ``edt_steal`` set, a body that uses its process's memory or its rank's
+number names one too (:ref:`edt_moving`).  Do not name one for tasks, whose
+number and length vary: the runtime's own placement keeps an EDT near the
+thread that made it ready and lets idle workers take what is left, and naming
+workers gives that balance up.
 
 ``.worker`` is not read for a GPU EDT, which its device's queue serves.
 
@@ -319,8 +387,9 @@ Execution Guarantees
   ready (a create, a satisfy, an added dependence, a release that serves a
   waiting acquire) only queues it, and bodies run only from a worker's
   scheduler loop. Any other EDT, even one the body creates or makes ready,
-  may run on a different worker unless its hint names this one, so a body must
-  not expect thread-local state it sets to carry over to another EDT.
+  may run on a different worker, and with ``edt_steal`` set on a different
+  rank, unless its hint names this worker, so a body must not expect
+  thread-local state it sets to carry over to another EDT.
 - ``.rank`` says where an EDT is created and first queued; ``.worker`` alone
-  fixes where its body runs (:ref:`edt_rank_and_worker`).
+  fixes where its body runs (:ref:`edt_rank_and_worker`, :ref:`edt_moving`).
 - Static parameters are copied at creation; the runtime owns the copy.

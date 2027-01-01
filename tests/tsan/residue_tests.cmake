@@ -208,3 +208,28 @@ arts_tsan_residue(db_sync_soak
 arts_tsan_residue(db_sync_soak
     CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME
     SHAPES R1 R2 R3 R6)
+
+# The EDT that moves and a writer that waits on the rank it moves to, or two that
+# waited on the rank it left, share that rank's write turn, unordered.  Every
+# reader is ordered with every writer.
+foreach(_t IN ITEMS held_h1 yours_travels_h0 yours_noted_h0 opens_under_note_h0
+        asked_as_it_came_h0 parked_at_A_h1 parked_at_B_h0 two_blocks_undone_h1)
+    arts_tsan_residue(edt_move_forced_${_t}
+        CELLS VAL/RETAIN/HOME INV/RETAIN/HOME SHAPES R2 VARIANTS 2n_8w_2p)
+endforeach()
+foreach(_t IN ITEMS yours_noted_h2 opens_under_note_h2 parked_at_A_h1
+        parked_at_A_h2 parked_at_B_h2 two_blocks_undone_h1 two_blocks_undone_h2)
+    arts_tsan_residue(edt_move_forced_${_t}
+        CELLS VAL/RETAIN/HOME INV/RETAIN/HOME SHAPES R2 VARIANTS 4n_4w_1p)
+endforeach()
+# The same where the right goes home with each turn: fewer writers meet there,
+# since one that had asked before the EDT came runs after its turn.  In
+# two_blocks_undone the two are on the second block, homed on the other rank.
+foreach(_t IN ITEMS held_h1 parked_at_A_h1 parked_at_B_h0 two_blocks_undone_h0)
+    arts_tsan_residue(edt_move_forced_${_t}
+        CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 2n_8w_2p)
+endforeach()
+foreach(_t IN ITEMS parked_at_A_h1 parked_at_A_h2 parked_at_B_h2)
+    arts_tsan_residue(edt_move_forced_${_t}
+        CELLS VAL/PURGE/HOME INV/PURGE/HOME SHAPES R2 VARIANTS 4n_4w_1p)
+endforeach()

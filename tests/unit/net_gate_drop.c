@@ -18,6 +18,10 @@
  *       piece is the last one, and nothing is subtracted.
  *   (c) A send spinning on a full ring returns false within 1 s of the
  *       gate's close, its free run once.
+ *   (m) On a thread whose ring data sends have filled to their cap, the
+ *       home's answer for a moved EDT's block, which the EDT's start can wait
+ *       for, is queued at once: the handler that sends it does not spin.  The
+ *       taker's message to the home is of the data sends' class.
  *   (p) The post skips this rank and every peer it never contacted without
  *       asking the mesh, and a contacted peer the mesh reports gone without
  *       injecting.
@@ -103,6 +107,9 @@ void arts_free(void *ptr) {
 void arts_sched_fuzz_point(void) {}
 #endif
 
+#ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_run_let_go(void) { return false; }
+#endif
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   (void)packet;
 }
@@ -422,6 +429,41 @@ static void case_c(void) {
   gate_open();
 }
 
+/* ---- (m) ----------------------------------------------------------------- */
+
+static void *answer_sender(void *arg) {
+  struct net_ring_s *r = ring_hold_fill(DATA_CAP, false);
+  bool queued = net_submit(net_txn_new(0, NULL, 0, NULL, NULL, NULL, NULL),
+                           net_is_ack_class(MSG_DB_MOVED_ANSWER));
+  atomic_store_explicit((_Atomic(int) *)arg, queued ? 1 : 2,
+                        memory_order_release);
+  ring_release(r);
+  return NULL;
+}
+
+static void case_m(void) {
+  _Atomic(int) queued = 0;
+  pthread_t t;
+  pthread_create(&t, NULL, answer_sender, &queued);
+  /* A send that spins goes on until the gate closes. */
+  const uint64_t end = now_ns() + 3ull * 1000000000ull;
+  while (atomic_load_explicit(&queued, memory_order_acquire) == 0 &&
+         now_ns() < end) {
+    sleep_ms(1);
+  }
+  const int got = atomic_load_explicit(&queued, memory_order_acquire);
+  arts_net_close_gate();
+  pthread_join(t, NULL);
+  if (got != 1) {
+    FAIL("(m) the answer for a moved EDT's block spins behind a ring full of "
+         "data\n");
+  }
+  if (net_is_ack_class(MSG_DB_MOVED)) {
+    FAIL("(m) the taker's message to the home is of the answers' class\n");
+  }
+  gate_open();
+}
+
 /* ---- (p) ----------------------------------------------------------------- */
 
 static void asked_reset(void) {
@@ -546,6 +588,7 @@ int main(void) {
   case_b(3);
   case_b(15);
   case_c();
+  case_m();
   case_p();
   if (!case_f()) {
     /* The sender is still in the spin: end without exit handlers. */

@@ -4,8 +4,9 @@
  * engine's, the route table's and the destroy round's own sources.
  *
  * A message, a home-rank acquire or a home-rank destroy that finds no live
- * block at the block's home enters the engine as one of four kinds (a packet,
- * a read, an acquire, a destroy) and parks on its name's route slot.  The
+ * block at the block's home enters the engine as one of five kinds (a packet,
+ * a read, an acquire, a destroy, the landing of a block an offered EDT writes)
+ * and parks on its name's route slot.  The
  * engine runs a parked node exactly once, on the block the slot holds when the
  * node is taken, while that block is live: installed, its home stored and
  * tagged with its name, the engine's pin held across the run.  A node that
@@ -504,6 +505,8 @@ static const char *kind_name(ooo_kind_t k) {
     return "acquire";
   case OOO_DB_DESTROY:
     return "destroy";
+  case OOO_DB_MOVE_LAND:
+    return "landing of an offered block";
   default:
     return "a kind of no data block";
   }
@@ -1093,6 +1096,7 @@ static int node_new(int name, ooo_kind_t kind, enum on_run on_run) {
   switch (kind) {
   case OOO_DB_PACKET:
   case OOO_DB_READ:
+  case OOO_DB_MOVE_LAND:
     n->args.pk.header.message_type =
         kind == OOO_DB_READ ? MSG_DB_INV_REQUEST : MSG_DB_GRANT_REQUEST;
     n->args.pk.header.size = sizeof(struct kinds_packet);
@@ -1133,6 +1137,7 @@ static unsigned int payload_id(struct arts_ooo_payload_s *p) {
   switch (p->kind) {
   case OOO_DB_PACKET:
   case OOO_DB_READ:
+  case OOO_DB_MOVE_LAND:
     return ((const struct kinds_packet *)a)->id;
   case OOO_DB_ACQUIRE:
     return ((const struct arts_ooo_args_db_acquire_s *)a)->slot;
@@ -1342,6 +1347,9 @@ void arts_handler_db_packet(void *item, void *args) {
 }
 void arts_handler_db_read(void *item, void *args) {
   kinds_ran(item, OOO_DB_READ, ((const struct kinds_packet *)args)->id);
+}
+void arts_handler_db_move_land(void *item, void *args) {
+  kinds_ran(item, OOO_DB_MOVE_LAND, ((const struct kinds_packet *)args)->id);
 }
 void arts_db_acquire_refire(void *item, void *args) {
   kinds_ran(item, OOO_DB_ACQUIRE,
@@ -1663,14 +1671,15 @@ static void compare(void) {
 #endif
 #ifdef ARTS_DEBUG_INJECTION
   /* The debug read of the parked nodes agrees, kind by kind. */
-  static const ooo_kind_t kinds[4] = {OOO_DB_PACKET, OOO_DB_READ,
-                                      OOO_DB_ACQUIRE, OOO_DB_DESTROY};
+  static const ooo_kind_t kinds[5] = {OOO_DB_PACKET, OOO_DB_READ,
+                                      OOO_DB_ACQUIRE, OOO_DB_DESTROY,
+                                      OOO_DB_MOVE_LAND};
   for (int i = 0; i < M.nnames; i++) {
     const struct m_name *N = &M.names[i];
     if (!N->published) {
       continue;
     }
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 5; k++) {
       unsigned int want = 0u;
       for (int j = 0; j < M.nnodes; j++) {
         const struct m_node *n = &M.nodes[j];
@@ -2124,11 +2133,12 @@ static void body_install_order(struct lane *l, int nl, const int *seq,
 }
 
 static void scenario_install_order(void) {
-  static const ooo_kind_t kinds[4] = {OOO_DB_PACKET, OOO_DB_READ,
-                                      OOO_DB_ACQUIRE, OOO_DB_DESTROY};
+  static const ooo_kind_t kinds[5] = {OOO_DB_PACKET, OOO_DB_READ,
+                                      OOO_DB_ACQUIRE, OOO_DB_DESTROY,
+                                      OOO_DB_MOVE_LAND};
   g_scenario = "one parker against an install";
   actors_start();
-  for (int k = 0; k < 4; k++) {
+  for (int k = 0; k < 5; k++) {
     struct order_tally c = {kinds[k], 0u, 0u, 0u};
     struct lane l[2] = {{P1, PARKER4, 4, job_send},
                         {INST, INSTALLER4, 4, job_arrive}};

@@ -109,7 +109,9 @@ Scheduling
        in progress, if there is one, and then takes the EDTs that name it and
        its own deque again.  A GPU build adds its GPU loops at ``3``-``5``,
        which look for a GPU EDT and then do as ``0``.  An index the build
-       does not have is refused at load.
+       does not have is refused at load.  Each loop takes work from the deques
+       of its own rank alone: an EDT in a deque is run by a worker of that
+       rank unless ``edt_steal`` gives it to another rank.
    * - ``worker_init_deque_size``
      - 4096
      - Initial size of each worker's Chase-Lev deque, at least 1; ``0`` is
@@ -136,16 +138,92 @@ Scheduling
        hint or ``ARTS_HINT_ANY_RANK``) is placed by its creating node's
        rotation over the ranks, in which each rank's share is its share of the
        run's workers (:doc:`../programming_model/edt`); from that depth on it
-       stays on its creating rank.  An EDT's depth is its level in the creation
-       tree: the main EDT's is 0, and every other EDT's is its creator's plus
-       one, or its creator's own when its hint sets
-       ``same_depth``; the hint's rank never changes it.  ``0``
-       keeps every such EDT on its creating rank; the default is above every
-       depth, so every such EDT takes the rotation.
+       is placed on its creating rank.  An EDT's depth is its level in the
+       creation tree: the main EDT's is 0, and every other EDT's is its
+       creator's plus one, or its creator's own when its hint sets
+       ``same_depth``; the hint's rank never changes it.  ``0`` places every
+       such EDT on its creating rank; the default is above every depth, so
+       every such EDT takes the rotation.
        The OCR shim's ``ocrEdtCreate`` with no affinity hint is such a
        creation, and an OCR program's main EDT is one level below the
        runtime's, so a bound acts one level shallower on an OCR program than
        on a native one.
+
+       This key and ``edt_steal`` work together.  With ``edt_steal`` set, the
+       rank an EDT is placed on is where it is first queued, and an idle rank
+       may take it from there.  A shallow bound spreads only the first levels of
+       the creation tree over the ranks and leaves the rest of the balance to
+       stealing.  With no bound every such EDT takes the rotation, and each one
+       that it places on another rank costs a creation across ranks.
+   * - ``edt_steal``
+     - 0
+     - ``1``: a rank with an idle worker asks the other ranks, one at a time
+       and with one ask out, for EDTs that wait in their deques with every data
+       block acquired, and a rank asked gives those that would start sooner on
+       the rank that asks.  An EDT runs then on the rank that asked, wherever it
+       was first queued.  The same value on every rank, as for the two keys
+       below; a rank that is asked while its own key is ``0`` ends the run.  Off
+       by default.
+
+       The rank asked gives an EDT only if it expects the EDT to start sooner
+       on the rank that asks than where it is.  It holds the time the EDT would
+       still wait for a worker where it is against the time a move takes.  The
+       first it observes itself, from how long an EDT at the old end of its
+       deques has lately waited; the second the asking rank measures on its
+       latest moves and says in its ask.  Both are measured while the program
+       runs: nothing is declared and no key sets them.  A gift ends at the first
+       EDT not worth its move.  A measured move that let nothing go is measured
+       again from time to time with one EDT; that it was the move which held the
+       EDT back is not asked: a rank with an idle worker of its own refuses too.
+
+       A rank gives nothing while one of its own workers is idle.  A gift is at
+       most half of the EDTs that wait, and at least one, and at most 32; with
+       EDTs that hold no data block and are short beside a move it may be
+       larger than what was asked for.  The first ask of a rank to another one
+       only measures the way and gets nothing.
+
+       An EDT moves with the data blocks it has acquired: it keeps every hold
+       it has and acquires nothing again.  An EDT stays where it is if its hint
+       names a worker, if it was created under a reserved GUID, if it is
+       ``main_edt`` or a GPU EDT, or if it was moved before; while such an EDT
+       is at the old end of a deque, none behind it is given.  An EDT that is
+       taken and cannot go at that moment stays on its rank: one that writes a
+       data block which another EDT of its rank also holds for writing, or one
+       too large for any gift.  One that only finds no room left in a gift ends
+       it and may go with a later one.  An EDT with more than 256 dependence
+       slots stays.
+
+       Under ``EXCL`` an EDT that holds a data block stays on its rank.  This
+       is unfinished work and no rule of the protocol: moving an EDT with the
+       blocks it holds is not implemented for the two ``EXCL`` cells yet, so
+       there ``edt_steal`` gives only EDTs that hold no block.
+
+       A send that fails because the other rank has ended is no warning in the
+       log with this key set; a loss that no end explains ends the run as
+       without it.
+   * - ``edt_steal_wait_factor``
+     - 2
+     - An EDT is given to another rank only if it would wait here at least this
+       many times as long as the move takes.  2: an EDT goes when its stay is
+       at least twice its move; 1: as soon as the move pays.  The factor holds
+       for the EDTs that were asked for, not for further ones without data
+       blocks that join a gift.  A whole number from 1 to 64; a fraction is
+       refused.  Unused without ``edt_steal``.
+   * - ``edt_steal_patience``
+     - 1
+     - How long a rank with an idle worker waits before it asks another rank for
+       EDTs, in long task bodies of its own, one of which is taken for at least
+       64 us, and for at least 1 ms until the rank knows how long its bodies
+       are.  A worker that has just ended an EDT given by another rank does not
+       wait. With 0 no worker does. Once every other rank was asked in turn and
+       gave nothing the rank pauses, whatever this key says, for longer each
+       time, up to 10 ms, until one gives. With 1 or more the wait starts at
+       that number and adapts: it doubles, to at most 8, or goes from none to
+       1, when an EDT that another rank had created here became ready and found
+       no free worker while a given EDT ran; and it halves, down to none, after
+       a given EDT that met no such case and left its worker with nothing to
+       run. A whole number from 0 to 64; a fraction is refused. Unused without
+       ``edt_steal``.
 
 GPU Support
 -----------

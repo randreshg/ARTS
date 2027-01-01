@@ -106,6 +106,8 @@ static void (*g_qstep_hook)(int step);
 #define ARTS_EDT_QUEUE_RANK_END() (g_rank_end)
 #include "edt_queue.c"
 #include "transport/dispatcher.c"
+
+#include "move_stubs.h"
 #include "utils/shared.c"
 
 #include <malloc.h>
@@ -372,6 +374,7 @@ UNREACHED(void arts_handler_db_name_batch(
     const struct arts_msg_name_batch_packet_s *p))
 UNREACHED(void arts_handler_time_sync_request(void *p))
 UNREACHED(void arts_handler_time_sync_response(void *p))
+UNREACHED(void arts_steal_receive(const struct arts_msg_header_s *p))
 UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
                                                const void *a, uint32_t n))
 UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t g))
@@ -426,6 +429,8 @@ static int64_t refs(arts_shared_ptr_t h) { return arts_shared_debug_refs(h); }
 static uint64_t credit(void) {
   return atomic_load_explicit(&g_db->cache.home_pub_txid, memory_order_relaxed);
 }
+/* The word with the right, which stays at the last release, and n holds. */
+#define HELD(n) (ARTS_GRANT_OWN | (unsigned int)(n))
 static unsigned int wc(void) {
   return atomic_load_explicit(&g_db->cache.writer_count, memory_order_relaxed);
 }
@@ -462,7 +467,7 @@ static struct arts_edt_s *make_edt(int i) {
 }
 
 /* The block held for writing on this rank, which is not its home, by `holds`
- * EDTs: the right's count and one per hold.  The slot holds the hold's
+ * EDTs: the right and one count a hold.  The slot holds the hold's
  * buffer with a count of its own; the test's own counts stand for those a run
  * holds: on the descriptor, its install's; on the buffer, the hold's; on each
  * EDT, its install's and the runnable phase's. */
@@ -476,7 +481,7 @@ static void make_block(unsigned int holds, uint64_t start_credit) {
   g_db->self_cb = arts_shared_make(g_db, db_deleter);
   arts_shared_set_tag(g_db->self_cb, (uint64_t)GUID_X);
   g_db_deleted = 0;
-  atomic_store_explicit(&g_db->cache.writer_count, 1u + holds,
+  atomic_store_explicit(&g_db->cache.writer_count, HELD(holds),
                         memory_order_relaxed);
   g_buf = make_buffer(buf_deleter, 0xA0u);
   g_buf_deleted = 0;
@@ -1155,7 +1160,7 @@ static void credit_ack_after(void) {
   struct arts_cut_s *r = last_record(0);
   g_watch[0] = r;
   expect_record(0, r, true);
-  CHECK(version() == 2u && wc() == 2u);
+  CHECK(version() == 2u && wc() == HELD(1u));
   CHECK(g_nmsg == 2 && g_msg[0].kind == M_PUT && g_msg[1].kind == M_COMMIT);
   CHECK(g_msg[0].txid == T_START && g_msg[0].addr == CRED_ADDR &&
         g_msg[0].key == CRED_KEY);
@@ -1188,10 +1193,10 @@ static void credit_ack_after(void) {
   CHECK(g_nmsg == 2 && credit() == T_ACK1 && flight() == 0u);
   CHECK(due(r) == 0u && done(r));
   CHECK(r->q.held.pin == NULL && r->q.held.source == NULL);
-  CHECK(wc() == 1u);
+  CHECK(wc() == HELD(0u));
   CHECK(g_op[0].stamp == 1u && !g_op[0].at_call && g_op[0].current == NULL &&
-        g_op[0].done[0] == 1u && g_op[0].wc == 1u && g_op[0].db_refs == 1 &&
-        g_op[0].credit == T_ACK1);
+        g_op[0].done[0] == 1u && g_op[0].wc == HELD(0u) &&
+        g_op[0].db_refs == 1 && g_op[0].credit == T_ACK1);
   /* The END claim passed the runnable phase's count to the queue, whose
    * FINAL put-down on this call dropped it. */
   CHECK(refs(g_edt[0]->self_cb) == 1 && g_edt_freed[0] == 0);
@@ -1226,7 +1231,7 @@ static void credit_ack_inside(void) {
   CHECK(g_nmsg == 2 && g_msg[1].kind == M_COMMIT && g_msg[1].top_due == 3u);
   STEPS("PALD");
   CHECK(due(r) == 0u && done(r) && credit() == T_ACK1 && flight() == 0u);
-  CHECK(wc() == 1u && r->q.held.pin == NULL);
+  CHECK(wc() == HELD(0u) && r->q.held.pin == NULL);
   CHECK(live() == 0u && refs(g_db->self_cb) == 1);
   g_watch[0] = r;
   issue_sync(0, 0);
@@ -1294,10 +1299,10 @@ static void cts_after_ack_after(void) {
   CHECK(credit() == 0u);
   hand_ack1(2u, T_ACK1, r);
   STEPS("PALD");
-  CHECK(due(r) == 0u && done(r) && credit() == T_ACK1 && wc() == 1u);
+  CHECK(due(r) == 0u && done(r) && credit() == T_ACK1 && wc() == HELD(0u));
   CHECK(r->q.held.source == NULL && r->q.held.pin == NULL);
   CHECK(g_op[0].stamp == 1u && !g_op[0].at_call && g_op[0].done[0] == 1u &&
-        g_op[0].wc == 1u);
+        g_op[0].wc == HELD(0u));
   /* The hold's and the PUT's. */
   CHECK(refs(g_buf->cb) == 2 && puts_pending(g_buf) == 1);
   CHECK(live() == 0u);
@@ -1331,7 +1336,7 @@ static void cts_inside_ack_after(void) {
   CHECK(due(r) == 2u && cts(r) == 0u && !done(r));
   issue_sync(0, 0);
   hand_ack1(2u, T_ACK1, r);
-  CHECK(done(r) && credit() == T_ACK1 && wc() == 1u);
+  CHECK(done(r) && credit() == T_ACK1 && wc() == HELD(0u));
   CHECK(g_op[0].stamp == 1u && !g_op[0].at_call && g_op[0].done[0] == 1u);
   complete_puts();
   end_edt(0, false);
@@ -1356,7 +1361,7 @@ static void cts_after_ack_inside(void) {
   CHECK(g_nmsg == 3);
   expect_cleared(1, r, 3);
   STEPS("PALD");
-  CHECK(due(r) == 0u && done(r) && credit() == T_ACK1 && wc() == 1u);
+  CHECK(due(r) == 0u && done(r) && credit() == T_ACK1 && wc() == HELD(0u));
   CHECK(g_op[0].stamp == 1u && !g_op[0].at_call && g_op[0].done[0] == 1u &&
         g_op[0].current == NULL);
   CHECK(live() == 0u);
@@ -1379,7 +1384,7 @@ static void both_inside(void) {
   CHECK(g_inside_rec == r && g_nmsg == 3);
   expect_cleared(1, r, 3);
   CHECK(g_msg[2].top_due == 3u);
-  CHECK(due(r) == 0u && done(r) && live() == 0u && wc() == 1u);
+  CHECK(due(r) == 0u && done(r) && live() == 0u && wc() == HELD(0u));
   g_watch[0] = r;
   issue_sync(0, 0);
   CHECK(g_op[0].stamp == 1u && g_op[0].at_call);
@@ -1438,7 +1443,7 @@ static void two_edts_one_ack(void) {
   STEPS("PPALLD");
   CHECK(g_q5_checks == 3);
   CHECK(g_edt_freed[0] == 1 && g_edt_freed[1] == 1);
-  CHECK(wc() == 1u && credit() == T_ACK1 && flight() == 0u);
+  CHECK(wc() == HELD(0u) && credit() == T_ACK1 && flight() == 0u);
   CHECK(g_op[0].stamp != 0u && g_op[1].stamp != 0u);
   CHECK(!g_op[0].at_call && !g_op[1].at_call);
   CHECK(g_op[0].done[0] == 1u && g_op[1].done[1] == 1u);
@@ -1487,9 +1492,9 @@ static void join_at_look(void) {
   CHECK(g_msg[2].txid == T_ACK1 && g_msg[3].txid == T_ACK1 &&
         g_msg[3].version == 3u);
   CHECK(due(r0) == 0u && done(r0) && g_op[0].stamp == 1u);
-  CHECK(flight() == ARTS_PUB_FLYING && credit() == 0u && wc() == 2u);
+  CHECK(flight() == ARTS_PUB_FLYING && credit() == 0u && wc() == HELD(1u));
   hand_ack1(3u, T_ACK2, r1);
-  CHECK(done(r1) && wc() == 1u && credit() == T_ACK2);
+  CHECK(done(r1) && wc() == HELD(0u) && credit() == T_ACK2);
   complete_puts();
   end_edt(0, false);
   end_edt(1, false);
@@ -1551,11 +1556,12 @@ static void covered_then_claims(void) {
    * taken; after the drop the gate's alone. */
   CHECK(g_msg[3].top_due == 2u && due(e) == 1u);
   CHECK(e->q.gate.version == 3u && flight() == ARTS_PUB_FLYING);
-  CHECK(wc() == 2u);
+  CHECK(wc() == HELD(1u));
   issue_sync(0, 0);
   CHECK(g_op[0].stamp == 0u);
   hand_ack1(3u, T_ACK2, e);
-  CHECK(done(e) && wc() == 1u && g_op[0].stamp == 1u && g_op[0].wc == 1u);
+  CHECK(done(e) && wc() == HELD(0u) && g_op[0].stamp == 1u &&
+        g_op[0].wc == HELD(0u));
   complete_puts();
   end_edt(0, false);
   end_edt(1, false);
@@ -1595,14 +1601,14 @@ static void joiner_relaunch(void) {
   CHECK(g_msg[2].stamp == 0u && g_msg[3].stamp == 0u);
   CHECK(!g_msg[3].top_is_gate);
   CHECK(done(e) && !done(f) && due(f) == 1u);
-  CHECK(g_op[0].stamp == 1u && g_op[1].stamp == 0u && g_op[0].wc == 2u);
+  CHECK(g_op[0].stamp == 1u && g_op[1].stamp == 0u && g_op[0].wc == HELD(1u));
   CHECK(flight() == ARTS_PUB_FLYING && credit() == 0u);
   CHECK(atomic_load_explicit(&g_db->cache.pub_parked, memory_order_relaxed) ==
         &f->q.waiter.link);
   hand_ack1(3u, T_ACK2, f);
   STEPS("PPALRALD");
-  CHECK(done(f) && wc() == 1u && credit() == T_ACK2);
-  CHECK(g_op[1].stamp == 2u && g_op[1].done[1] == 1u && g_op[1].wc == 1u);
+  CHECK(done(f) && wc() == HELD(0u) && credit() == T_ACK2);
+  CHECK(g_op[1].stamp == 2u && g_op[1].done[1] == 1u && g_op[1].wc == HELD(0u));
   complete_puts();
   end_edt(0, false);
   end_edt(1, false);
@@ -1643,9 +1649,9 @@ static void joiner_relaunch_acked_inside(void) {
    * the word; E's after the first handler's relaunch report. */
   CHECK(done(e) && done(f));
   CHECK(g_op[1].stamp == 1u && g_op[1].done[1] == 1u && g_op[1].done[0] == 0u &&
-        g_op[1].wc == 2u);
-  CHECK(g_op[0].stamp == 2u && g_op[0].done[0] == 1u && g_op[0].wc == 1u);
-  CHECK(flight() == 0u && credit() == T_ACK2 && wc() == 1u);
+        g_op[1].wc == HELD(1u));
+  CHECK(g_op[0].stamp == 2u && g_op[0].done[0] == 1u && g_op[0].wc == HELD(0u));
+  CHECK(flight() == 0u && credit() == T_ACK2 && wc() == HELD(0u));
   CHECK(refs(g_db->self_cb) == 1);
   complete_puts();
   end_edt(0, false);
@@ -1695,14 +1701,14 @@ static void edge_of(enum half h) {
   struct arts_cut_s *r = last_record(0);
   g_watch[0] = r;
   expect_record(0, r, edge);
-  CHECK(wc() == 2u && version() == 2u);
+  CHECK(wc() == HELD(1u) && version() == 2u);
   /* A created hold's write half loads the slot for its bump and lets it go
    * after: the hold's and the PUT's. */
   CHECK(refs(g_buf->cb) == 2);
   issue_sync(0, 0);
   hand_ack1(2u, T_ACK1, r);
   CHECK(done(r) && g_op[0].stamp == 1u);
-  CHECK(wc() == (edge ? 1u : 2u) && g_op[0].wc == wc());
+  CHECK(wc() == HELD(edge ? 0u : 1u) && g_op[0].wc == wc());
   complete_puts();
   end_edt(0, false);
   finish();
@@ -1711,8 +1717,8 @@ static void edge_of(enum half h) {
 /* ---- the edge's ship at the zero count ---- */
 
 /* The revocation: the home's GRANT_INVALIDATE naming the next owner, through
- * its handler's body, which publishes the target and withdraws the right's
- * count; the next owner advertised no landing. */
+ * its handler's body, which publishes the target and withdraws the
+ * right; the next owner advertised no landing. */
 static void revoke_right(void) {
   struct arts_db_grant_invalidate_args_s a;
   memset(&a, 0, sizeof(a));
@@ -1736,8 +1742,8 @@ static void at_ship(int i) {
   CHECK(g_msg[i].token == 0x7700u);
 }
 
-/* A revocation handled after the frame's drop withdraws the right's count:
- * the hold's remains.  The acknowledgement lands the flight, takes the
+/* A revocation handled after the frame's drop withdraws the right: the
+ * hold's count remains.  The acknowledgement lands the flight, takes the
  * record's units, and the last runs the edge, which takes the count to zero
  * and ships the right to the next owner on the handler's call; then the
  * record closes and the EDT's parked operation runs, after the ship. */
@@ -1763,8 +1769,8 @@ static void edge_ships(void) {
   finish();
 }
 
-/* A revocation after the acknowledgement: the record's edge left the right's
- * count, so the revocation's own withdrawal reaches the zero edge and ships
+/* A revocation after the acknowledgement: the record's edge left the right
+ * alone, so the revocation's own withdrawal reaches the zero edge and ships
  * on its call. */
 static void revocation_after(void) {
   begin("a revocation after the acknowledgement ships on its own call");
@@ -1773,7 +1779,7 @@ static void revocation_after(void) {
   struct arts_cut_s *r = last_record(0);
   g_watch[0] = r;
   hand_ack1(2u, T_ACK1, r);
-  CHECK(done(r) && wc() == 1u && count_msg(M_GRANT) == 0);
+  CHECK(done(r) && wc() == HELD(0u) && count_msg(M_GRANT) == 0);
   revoke_right();
   CHECK(count_msg(M_GRANT) == 1 && wc() == 0u);
   complete_puts();
@@ -1826,11 +1832,11 @@ static void second_by_handler(void) {
   struct arts_cut_s *second = (struct arts_cut_s *)g_msg[3].top;
   g_watch[1] = second;
   expect_second_claims(first, second, T_ACK1);
-  CHECK(wc() == 2u && g_op[0].stamp == 0u && live() == 2u);
+  CHECK(wc() == HELD(1u) && g_op[0].stamp == 0u && live() == 2u);
   hand_ack1(3u, T_ACK2, second);
-  CHECK(done(second) && wc() == 1u && credit() == T_ACK2);
-  CHECK(g_op[0].stamp == 2u && g_op[0].done[1] == 1u && g_op[0].wc == 1u &&
-        g_op[0].current == NULL);
+  CHECK(done(second) && wc() == HELD(0u) && credit() == T_ACK2);
+  CHECK(g_op[0].stamp == 2u && g_op[0].done[1] == 1u &&
+        g_op[0].wc == HELD(0u) && g_op[0].current == NULL);
   CHECK(live() == 0u);
   complete_puts();
   end_edt(0, false);
@@ -1877,10 +1883,10 @@ static void second_by_producer(void) {
   expect_second_claims(first, second, T_ACK1);
   CHECK(g_op[0].stamp == 0u && g_op[1].stamp == 0u && live() == 3u);
   hand_ack1(3u, T_ACK2, second);
-  CHECK(done(second) && wc() == 1u);
+  CHECK(done(second) && wc() == HELD(0u));
   CHECK(g_op[0].stamp == 2u && g_op[1].stamp == 3u);
   for (int k = 0; k < 2; k++) {
-    CHECK(!g_op[k].at_call && g_op[k].done[1] == 1u && g_op[k].wc == 1u &&
+    CHECK(!g_op[k].at_call && g_op[k].done[1] == 1u && g_op[k].wc == HELD(0u) &&
           g_op[k].current == NULL);
   }
   CHECK(live() == 0u);
@@ -2022,15 +2028,22 @@ static void no_record(void) {
   arts_global_rank_id = HOME;
   release_by(0);
   arts_global_rank_id = RELEASER;
-  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == 1u && version() == 2u);
+  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == HELD(0u) &&
+        version() == 2u);
+  /* The right with no writer is no hold: neither call sends or drops. */
+  publish_by(0);
+  release_by(0);
+  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == HELD(0u) &&
+        version() == 2u);
   /* A block with no bytes: the slot empty. */
   arts_shared_ptr_t old = arts_shared_slot_exchange(&g_db->cache.buffer, NULL);
   arts_current_edt = g_edt[0];
-  atomic_store_explicit(&g_db->cache.writer_count, 2u, memory_order_relaxed);
+  atomic_store_explicit(&g_db->cache.writer_count, HELD(1u),
+                        memory_order_relaxed);
   arts_db_release_created(&g_db->cache);
-  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == 1u);
+  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == HELD(0u));
   arts_db_publish_created(&g_db->cache);
-  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == 1u);
+  CHECK(g_nmsg == 0 && g_edt[0]->q == NULL && wc() == HELD(0u));
   arts_shared_slot_store(&g_db->cache.buffer, old);
   /* No hold: the word holds nothing. */
   atomic_store_explicit(&g_db->cache.writer_count, 0u, memory_order_relaxed);

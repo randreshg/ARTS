@@ -38,6 +38,7 @@
 ******************************************************************************/
 #include "arts/coherence/buffer.h"    /* the teardown's landing count */
 #include "arts/coherence/coherence.h" /* the teardown's quiescence walk */
+#include "arts/coherence/move.h"      /* what a move the end cut leaves */
 #include "arts/runtime_state.h"
 #include "arts/system/schedfuzz.h"
 #include "arts/utils/malloc.h"
@@ -121,7 +122,8 @@ void arts_runtime_node_init(struct arts_config_s *config) {
       "ARTS_REQUEST_DELAY_MS",    "ARTS_NET_RDZV_CUT",
       "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD",
       "ARTS_DB_CREATE_HOLD",      "ARTS_DB_CREATE_RETURN_HOLD",
-      "ARTS_DB_NAME_BATCH_HOLD",  "ARTS_CAPTURE_START_HOLD_MS"};
+      "ARTS_DB_NAME_BATCH_HOLD",  "ARTS_EDT_STEAL_ASK_HOLD",
+      "ARTS_EDT_STEAL_GIFT_HOLD", "ARTS_CAPTURE_START_HOLD_MS"};
   for (size_t i = 0; i < sizeof(hook_vars) / sizeof(hook_vars[0]); i++) {
     const char *v = getenv(hook_vars[i]);
     if (v != NULL && v[0] != '\0') {
@@ -198,7 +200,8 @@ void arts_runtime_node_init(struct arts_config_s *config) {
         "ARTS_REQUEST_DELAY_MS",    "ARTS_NET_RDZV_CUT",
         "ARTS_NET_REFUSE_EP_CLOSE", "ARTS_CACHE_DESTROY_ACK_HOLD",
         "ARTS_DB_CREATE_HOLD",      "ARTS_DB_CREATE_RETURN_HOLD",
-        "ARTS_DB_NAME_BATCH_HOLD"};
+        "ARTS_DB_NAME_BATCH_HOLD",  "ARTS_EDT_STEAL_ASK_HOLD",
+        "ARTS_EDT_STEAL_GIFT_HOLD"};
     for (size_t i = 0;
          i < sizeof(fabric_hook_vars) / sizeof(fabric_hook_vars[0]); i++) {
       const char *v = getenv(fabric_hook_vars[i]);
@@ -653,6 +656,10 @@ arts_runtime_global_cleanup(const struct arts_teardown_exempt_s *exempt,
     ended = arts_db_descriptors_ended();
 #endif
     size_t discarded = arts_net_reclaim();
+    if (writes_shut_out) {
+      /* The landings of a moving EDT's blocks that no bytes reached. */
+      arts_move_landings_discard();
+    }
 #ifdef ARTS_DEBUG_DB_QUARANTINE
     ended = arts_db_descriptors_ended() - ended;
 #endif
@@ -904,6 +911,10 @@ static unsigned int arts_runtime_delete_deques(void) {
     abandoned +=
         arts_count_abandoned_named_edts(&arts_node_info.worker_queue[w]);
   }
+  /* An EDT given to this rank and not installed is on no other rank; one this
+   * rank offered and has not given is in no deque. */
+  abandoned += arts_steal_discard();
+  abandoned += arts_move_discard();
   arts_free(arts_node_info.worker_queue);
   arts_node_info.worker_queue = NULL;
   arts_steal_node_free();
@@ -958,11 +969,13 @@ static void runtime_exempt_caller(struct runtime_exempt_build_s *b,
     b->edts[b->ex.edt_count++] = edt;
     if (edt->dep_acq != NULL) {
       /* A slot holds its pin until its release, which a release in the body
-       * marks by clearing the slot; the pin of a value slot is none. */
+       * marks by clearing the slot; a value slot has none, and neither has one
+       * with a copy of its own. */
       const arts_edt_dep_t *depv =
           (const arts_edt_dep_t *)arts_get_depv((void *)edt);
       for (uint32_t i = 0; i < edt->depc; i++) {
-        arts_shared_ptr_t pin = edt->dep_acq[i].pin;
+        const struct arts_dep_acq_s *rec = &edt->dep_acq[i];
+        arts_shared_ptr_t pin = rec->own_copy ? NULL : rec->pin;
         if (arts_db_mode_names_block(depv[i].mode) && pin) {
           runtime_exempt_db(b, (const struct arts_db_s *)arts_shared_get(pin));
         }
@@ -1056,6 +1069,8 @@ int arts_runtime_loop() {
              arts_thread_info.thread_id, arts_thread_info.role);
   switch (arts_thread_info.role) {
   case ARTS_ROLE_PROGRESS: {
+    const bool steals =
+        arts_node_info.edt_steal && arts_thread_info.group_pos == 0u;
     uint64_t probe_ns = 0;
     while (
         atomic_load_explicit(&arts_thread_info.alive, memory_order_acquire)) {
@@ -1068,7 +1083,11 @@ int arts_runtime_loop() {
        * pause hint instead of sleeping — a sleeping poll would put a fixed
        * per-hop latency floor under every message an idle rank receives,
        * which multiplies across latency-bound message chains. */
-      if (!arts_net_progress()) {
+      const bool progressed = arts_net_progress();
+      if (steals) {
+        arts_steal_step();
+      }
+      if (!progressed) {
         arts_runtime_idle_pause();
       }
       /* Peer-liveness probe: the fabric is connectionless, so a peer that

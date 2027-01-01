@@ -256,6 +256,7 @@ void arts_handler_db_packet(void *i, void *a) { unexpected(i, a); }
 void arts_handler_db_read(void *i, void *a) { unexpected(i, a); }
 void arts_db_acquire_refire(void *i, void *a) { unexpected(i, a); }
 void arts_handler_db_destroy(void *i, void *a) { unexpected(i, a); }
+void arts_handler_db_move_land(void *i, void *a) { unexpected(i, a); }
 void arts_db_read_gone(const struct arts_msg_header_s *packet) {
   unexpected(NULL, (void *)packet);
 }

@@ -263,6 +263,13 @@ bool arts_db_destroy_retire(struct arts_db_s *db) {
   arts_route_item_t *slot = (arts_route_item_t *)arts_shared_home(cb);
   bool live = arts_shared_tag(cb) == (uint64_t)db->cache.db_guid &&
               (slot == NULL || arts_shared_slot_holds(&slot->value, cb));
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_RETENTION_RETAIN)
+  /* An order is out only for a request, and a request only for writers whose
+   * releases a legal destroy follows. */
+  assert(atomic_load_explicit(&db->kept_order, memory_order_relaxed) == NULL &&
+         "a home retires with an order kept");
+#endif
   /* Relaxed: every reader loads the tag after the acquire that pinned the
    * control block, and either value it reads is one the protocol copes
    * with. */

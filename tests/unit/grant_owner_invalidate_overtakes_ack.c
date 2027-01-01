@@ -10,7 +10,7 @@
  *
  * This drives the owner side's handlers (coherence/grant_owner.c, with the
  * RETAIN count-dropping edges of coherence/grant_retain.c) on one thread with
- * the wire stubbed: the install's word (sentinel + drain guard + marker), then
+ * the wire stubbed: the install's word (the right + drain guard + marker), then
  * the INVALIDATE, then a CONFIRM_ACK with no piggyback, with no drained writer
  * and with several, each released after the ack; and the control order, the
  * ack before the INVALIDATE.  Each must ship exactly once, to the INVALIDATE's
@@ -47,6 +47,10 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
 }
 #ifdef ARTS_DEBUG_INJECTION
 void arts_sched_fuzz_point(void) {}
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 #endif
 #if ARTS_DB_CENSUS
 ARTS_THREAD_LOCAL uint8_t arts_db_census_serve;
@@ -62,7 +66,9 @@ ARTS_THREAD_LOCAL uint8_t arts_db_census_serve;
 UNREACHED(void arts_db_rdzv_discard_landing(uint64_t t, uint64_t s, uint64_t c))
 UNREACHED(void arts_send_db_grant_confirm(struct arts_db_s *db, uint64_t h))
 UNREACHED(arts_shared_ptr_t arts_shared_copy(arts_shared_ptr_t b))
-UNREACHED(void arts_send_db_grant_invalidate(
+UNREACHED(void arts_db_grant_wake_own(struct arts_db_cache_s *c,
+                                      const struct arts_rdzv_landing_s *l))
+UNREACHED(bool arts_send_db_grant_invalidate(
     struct arts_db_s *db, unsigned int o, unsigned int n,
     const struct arts_rdzv_landing_s *r, uint64_t h, uint64_t t))
 UNREACHED(void arts_db_grant_holder_left(struct arts_db_s *db,
@@ -126,8 +132,9 @@ static int scenario(int invalidate_first, unsigned int drained) {
   db->self_cb = g_cb;
   g_releases = 0;
   c->incoming_new_owner = ARTS_NO_PENDING_OWNER;
-  /* The install: sentinel + drain guard, unconfirmed. */
-  atomic_init(&c->writer_count, 2u + ARTS_GRANT_UNCONFIRMED);
+  /* The install: the right + drain guard, unconfirmed. */
+  atomic_init(&c->writer_count,
+              ARTS_GRANT_SEED_HOLDING + ARTS_GRANT_UNCONFIRMED);
   g_drained = drained;
   g_ships = 0;
   g_ship_to = g_ship_word = ~0u;

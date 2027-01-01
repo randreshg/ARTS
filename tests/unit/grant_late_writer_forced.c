@@ -28,13 +28,13 @@
  * Pass: every hold opened on its condition (a hold that ends by its bound
  * fails the run, as does a first REFUSED of X off the launcher's worker);
  * rank 1 recorded exactly the steps REFUSED (W2, on the launcher's worker),
- * REFUSED (W1), UNSERVED, ASKED, TAKEN (1), SERVED (1) on X; rank 0 none but,
- * where a rank hands the right back at its idle edge (PURGE), the one
- * ACCEPTED of rank 1's hand-back; W2 read the marker shipped from rank 0 and
- * wrote Y; rank 0's verifier reads X's count of 2, the marker and Y's
- * word.  The registration adds each rank's
- * write requests from its counter record where the tree captures them, and
- * the teardown walk's markers.
+ * REFUSED (W1), UNSERVED, ASKED, TAKEN (1), SERVED (1) on X; rank 0 one: NOTED,
+ * its own home's order for rank 1, or, where a rank hands the right back at its
+ * idle edge (PURGE), the ACCEPTED of rank 1's hand-back; W2 read the marker
+ * shipped from rank 0 and wrote Y; rank 0's verifier reads X's count of 2, the
+ * marker and Y's word.  The registration adds each rank's write requests from
+ * its counter record where the tree captures them, and the teardown walk's
+ * markers.
  *
  * GRANT_LATE_WRITER_HOLD_MS bounds each hold and wait.
  */
@@ -104,6 +104,9 @@ static _Atomic(int) g_launcher_set;
 static _Atomic(int) g_w1_wrote, g_w2_wrote;
 
 static void step_hook(arts_guid_t db, unsigned int step, uint64_t value) {
+  if (step == ARTS_DB_GRANT_STEP_REMOTE_FRONT) {
+    return; /* the home's look before a grant to another rank */
+  }
   arts_guid_t x = atomic_load_explicit(&g_x, memory_order_acquire);
   if (x == NULL_GUID || db != x) {
     return;
@@ -328,19 +331,20 @@ static void verify_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   const uint64_t *xv = (const uint64_t *)depv[0].ptr;
   const uint64_t *yv = (const uint64_t *)depv[2].ptr;
-  /* Rank 0's steps on X: none, but under PURGE the acceptance of rank 1's
-   * hand-back, which completed before rank 1's last release did. */
-#ifdef ARTS_RETENTION_PURGE
+  /* Rank 0's steps on X: the home's order to hand X on to rank 1, or under
+   * PURGE the acceptance of rank 1's hand-back, which completed before rank
+   * 1's last release did. */
   const unsigned int want0 = 1u;
+#ifdef ARTS_RETENTION_PURGE
+  const unsigned int step0 = ARTS_DB_GRANT_STEP_ACCEPTED;
 #else
-  const unsigned int want0 = 0u;
+  const unsigned int step0 = ARTS_DB_GRANT_STEP_NOTED;
 #endif
   unsigned int n0 = atomic_load_explicit(&g_nsteps, memory_order_acquire);
   bool steps0 = n0 == want0;
   for (unsigned int k = 0; steps0 && k < want0; k++) {
     steps0 = atomic_load_explicit(&g_logged[k], memory_order_acquire) &&
-             atomic_load_explicit(&g_step[k], memory_order_relaxed) ==
-                 ARTS_DB_GRANT_STEP_ACCEPTED;
+             atomic_load_explicit(&g_step[k], memory_order_relaxed) == step0;
   }
   bool ok = xv != NULL && yv != NULL && xv[0] == MARKER && xv[1] == 2u &&
             *yv == Y_WORD && steps0;
@@ -352,7 +356,7 @@ static void verify_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
            xv != NULL && xv[0] == MARKER ? "kept" : "lost",
            xv != NULL ? (unsigned long long)xv[1] : 0ull,
            yv != NULL && *yv == Y_WORD ? "written" : "not written", n0, want0,
-           want0 != 0u ? ", ACCEPTED" : "");
+           step0 == ARTS_DB_GRANT_STEP_ACCEPTED ? ", ACCEPTED" : ", NOTED");
     arts_test_fail();
   }
 }

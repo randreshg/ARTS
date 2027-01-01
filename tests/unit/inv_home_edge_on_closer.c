@@ -14,7 +14,7 @@
  * the home's round has a target; in a round of the worker kind no other rank
  * holds one.  A writer E on rank 0 writes words of its own, readies W1, a
  * writer on rank 1, and waits until W1's write request waits at the home
- * (where the home revokes the right, its own sentinel withdrawn for rank 1;
+ * (where the home revokes the right, its own withdrawn for rank 1;
  * where the right comes back to the home, the request queued there and the
  * handler that queued it returned, so its claim of the home's serving baton,
  * the edge's only other claimant while E holds, is put down), then releases
@@ -92,7 +92,7 @@ static uint64_t tag(uint64_t r, unsigned int word) {
 #ifdef ARTS_RETENTION_PURGE
 #define WC_WAITING ARTS_GRANT_SEED_HOLDING
 #else
-#define WC_WAITING 1u /* the sentinel withdrawn for the requester */
+#define WC_WAITING 1u /* the right withdrawn for the requester */
 #endif
 #define WC_SERVED 0u
 

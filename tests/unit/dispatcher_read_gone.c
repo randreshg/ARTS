@@ -35,6 +35,8 @@
  */
 #include "transport/dispatcher.c"
 
+#include "move_stubs.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -227,6 +229,7 @@ UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
                                                const void *a, uint32_t s))
 UNREACHED(void arts_handler_time_sync_request(void *p))
 UNREACHED(void arts_handler_time_sync_response(void *p))
+UNREACHED(void arts_steal_receive(const struct arts_msg_header_s *p))
 UNREACHED(void arts_handler_db_create(
     const struct arts_msg_db_create_packet_s *p))
 UNREACHED(void arts_handler_db_create_return(
@@ -242,11 +245,19 @@ UNREACHED(void arts_handler_db_cache_destroy_ack(
     const struct arts_db_cache_destroy_args_s *a))
 UNREACHED(void arts_handler_db_grant_request(void *i, void *a))
 UNREACHED(void arts_handler_db_grant_response(void *p, size_t s))
+#ifdef ARTS_DEBUG_INJECTION
+UNREACHED(void *arts_malloc(size_t n))
+UNREACHED(void arts_free(void *p))
+#endif
 #ifdef ARTS_RETENTION_PURGE
 UNREACHED(void arts_handler_db_grant_return(void *i, void *a))
 #else
 UNREACHED(void arts_handler_db_grant_confirm(
     const struct arts_msg_grant_confirm_packet_s *p))
+UNREACHED(void arts_handler_db_order_back(
+    const struct arts_msg_order_back_packet_s *p))
+UNREACHED(
+    void arts_handler_db_turn_over(const struct arts_msg_turn_over_packet_s *p))
 UNREACHED(void arts_handler_db_grant_invalidate(void *i, void *a))
 #endif
 #ifdef ARTS_READ_SOURCE_OWNER

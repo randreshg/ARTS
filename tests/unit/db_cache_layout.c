@@ -72,14 +72,21 @@
  *      lock-free stack head wholly in the home region, before the destroy
  *      roster.  Where the cache carries the census flag of its last install
  *      and no GPU staging state, the cache is 224 bytes, the descriptor 384
- *      and bounced lies at 344.
+ *      (448 with the registry's back-pointer in its destroy round) and
+ *      bounced lies at 344.
  *  13. (VAL and INV where the home revokes) The holder word's encoding.
- *      Under INV with the OWNER read source rw_holder, 32 bits, is
- *      [number:15 | rank:16]: a word made from a rank and a number gives
- *      both back, a rank fills its field without reaching the number's, the
- *      number is taken modulo 2^15, and a word made with number 0 is the
- *      rank itself, which a descriptor starts with.  On every other such
- *      cell the word is the rank and the number reads 0.
+ *      rw_holder, 32 bits, is [number:15 | rank:16]: a word made from a rank
+ *      and a number gives both back, a rank fills its field without reaching
+ *      the number's, the number is taken modulo 2^15, and a word made with
+ *      number 0 is the rank itself, which a descriptor starts with; a tenure
+ *      is newer than another by serial comparison, across the wrap too.  The
+ *      cache's tenure fills a hole (INV's after incoming_new_owner, VAL's
+ *      after writer_count) and costs no byte, and the home's slot of a
+ *      returned order lies past the cache-only stub.
+ *  14. (VAL and INV where the right goes home with each turn) The cache's mark
+ *      of a right that came with an EDT, right_moved, lies in the hole after
+ *      credit_owed, which ends at req_state (VAL) or pub_flight (INV), and
+ *      costs no byte.
  *
  * The descriptors have ONE definition per cell.  Their atomic members are
  * spelled _Atomic(T), which a C++ translation unit (the CUDA sources, and
@@ -240,6 +247,7 @@ static void print_fingerprint(void) {
 #endif
 #ifndef ARTS_RETENTION_PURGE
   MEMBER(cache_t, incoming_new_owner);
+  MEMBER(cache_t, tenure);
   MEMBER(cache_t, incoming_new_owner_rdzv);
   MEMBER(cache_t, incoming_new_owner_have);
   MEMBER(cache_t, incoming_new_owner_token);
@@ -253,6 +261,9 @@ static void print_fingerprint(void) {
   MEMBER(cache_t, home_pub_addr);
   MEMBER(cache_t, home_pub_rkey);
   MEMBER(cache_t, home_pub_txid);
+#endif
+#ifdef ARTS_RETENTION_PURGE
+  MEMBER(cache_t, right_moved);
 #endif
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
@@ -335,6 +346,7 @@ static void print_fingerprint(void) {
 #ifndef ARTS_RETENTION_PURGE
   MEMBER(db_t, rw_holder);
   MEMBER(db_t, pending_install_owner);
+  MEMBER(db_t, kept_order);
 #else
   MEMBER(db_t, pending_return_from);
   MEMBER(db_t, pending_return_cut);
@@ -765,14 +777,19 @@ int main(void) {
     rc = 1;
   }
 #if ARTS_DB_CENSUS && !defined(ARTS_GPU_LAYOUT)
+#ifdef ARTS_RETIRED_HOME_REGISTRY
+#define DB_BYTES 448u
+#else
+#define DB_BYTES 384u
+#endif
   if (sizeof(struct arts_db_cache_s) != 224u ||
-      sizeof(struct arts_db_s) != 384u || off_bounced != 344u) {
+      sizeof(struct arts_db_s) != DB_BYTES || off_bounced != 344u) {
     (void)fprintf(stderr,
                   "FAIL db_cache_layout: the cache is %zu bytes, the "
-                  "descriptor %zu and bounced lies at %zu; expected 224, 384 "
+                  "descriptor %zu and bounced lies at %zu; expected 224, %u "
                   "and 344\n",
                   sizeof(struct arts_db_cache_s), sizeof(struct arts_db_s),
-                  off_bounced);
+                  off_bounced, DB_BYTES);
     rc = 1;
   }
 #endif
@@ -796,6 +813,24 @@ int main(void) {
   }
 #endif
 #if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_RETENTION_PURGE)
+  /* (14) the mark of a right that moved. */
+#ifdef ARTS_VALIDITY_VAL
+  const size_t after = offsetof(struct arts_db_cache_s, req_state);
+  const size_t align = __alignof__(((struct arts_db_cache_s *)0)->req_state);
+#else
+  const size_t after = offsetof(struct arts_db_cache_s, pub_flight);
+  const size_t align = __alignof__(((struct arts_db_cache_s *)0)->pub_flight);
+#endif
+  const size_t owed_end = offsetof(struct arts_db_cache_s, credit_owed) + 1u;
+  if (offsetof(struct arts_db_cache_s, right_moved) != owed_end ||
+      after != (owed_end + align - 1u) / align * align || after <= owed_end) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: right_moved is not in the "
+                          "hole after credit_owed\n");
+    rc = 1;
+  }
+#endif
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
     !defined(ARTS_RETENTION_PURGE)
   /* (13) the holder word. */
   if (sizeof(db.rw_holder) != sizeof(uint32_t)) {
@@ -803,7 +838,6 @@ int main(void) {
     rc = 1;
   }
   const unsigned int top_rank = (unsigned int)ARTS_RANK_LIMIT - 1u;
-#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
   if (arts_db_holder_word(top_rank, 0x7FFFu) !=
           (((unsigned int)0x7FFFu << 16) | top_rank) ||
       arts_db_holder_rank(arts_db_holder_word(top_rank, 0x7FFFu)) != top_rank ||
@@ -822,17 +856,36 @@ int main(void) {
                           "[number:15 | rank:16], its number modulo 2^15\n");
     rc = 1;
   }
-#else
-  if (arts_db_holder_word(top_rank, 0x7FFFu) != top_rank ||
-      arts_db_holder_word(top_rank, 0u) != top_rank ||
-      arts_db_holder_rank(top_rank) != top_rank ||
-      arts_db_holder_number(arts_db_holder_word(top_rank, 0x7FFFu)) != 0u ||
-      arts_db_holder_number(~0u) != 0u) {
-    (void)fprintf(stderr, "FAIL db_cache_layout: the holder word is not the "
-                          "holder's rank alone, its number 0\n");
+  if (!arts_tenure_newer(1u, 0u) || arts_tenure_newer(0u, 1u) ||
+      arts_tenure_newer(7u, 7u) || !arts_tenure_newer(0u, 0x7FFFu) ||
+      arts_tenure_newer(0x7FFFu, 0u) || !arts_tenure_newer(0x3FFFu, 0u) ||
+      arts_tenure_newer(0x4000u, 0u) || !arts_tenure_newer(2u, 0x7FFEu)) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: a tenure's number is not "
+                          "compared serially modulo 2^15\n");
     rc = 1;
   }
+  size_t off_tenure = offsetof(struct arts_db_cache_s, tenure);
+#ifdef ARTS_VALIDITY_VAL
+  size_t hole = offsetof(struct arts_db_cache_s, writer_count) +
+                sizeof(db.cache.writer_count);
+  size_t hole_end = offsetof(struct arts_db_cache_s, notice_home_token);
+#else
+  size_t hole = offsetof(struct arts_db_cache_s, incoming_new_owner) +
+                sizeof(db.cache.incoming_new_owner);
+  size_t hole_end = offsetof(struct arts_db_cache_s, incoming_new_owner_rdzv);
 #endif
+  if (off_tenure != hole || hole_end != hole + sizeof(db.cache.tenure)) {
+    (void)fprintf(stderr,
+                  "FAIL db_cache_layout: tenure at %zu does not fill "
+                  "the hole at %zu\n",
+                  off_tenure, hole);
+    rc = 1;
+  }
+  if (offsetof(struct arts_db_s, kept_order) < FIRST_HOME_ARM_OFF) {
+    (void)fprintf(stderr, "FAIL db_cache_layout: kept_order lies inside the "
+                          "cache-only stub\n");
+    rc = 1;
+  }
 #endif
 
   /* arts_db_of_cache round-trip (cache is first ⇒ same address; NULL-safe). */

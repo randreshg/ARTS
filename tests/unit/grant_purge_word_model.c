@@ -134,6 +134,16 @@ int main(void) {
   chk("own=1,count=0,!purgeable -> ILLEGAL", ARTS_GRANT_SEED_IDLE, false,
       ARTS_GRANT_SEED_IDLE, ARTS_GRANT_ACT_ILLEGAL);
 
+  /* Row: CLOSED — the one hold is in transit; it is released only once the
+   * word is open again, so the edge is refused and the word unchanged,
+   * whatever stands beside the bit. */
+  for (size_t i = 0; i < NCOUNTS; i++) {
+    unsigned int cur = ARTS_GRANT_OWN | ARTS_GRANT_CLOSED | COUNTS[i];
+    chk("closed,purgeable -> ILLEGAL", cur, true, cur, ARTS_GRANT_ACT_ILLEGAL);
+    chk("closed,!purgeable -> ILLEGAL", cur, false, cur,
+        ARTS_GRANT_ACT_ILLEGAL);
+  }
+
   /* Row: own==0 — nothing held, nothing owed: a double or spurious release
    * is a no-op regardless of whatever the count bits happen to hold, which
    * is exactly the defense the own-bit guard exists to provide. Swept across

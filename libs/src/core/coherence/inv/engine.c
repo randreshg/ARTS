@@ -16,7 +16,7 @@
  *   - a read request at the home: answered from the home's buffer (HOME) or
  *     forwarded to the holder (OWNER), which records the reader in its list.
  *
- * Write ownership is not here at all: it is the migrating sentinel grant
+ * Write ownership is not here at all: it is the migrating grant
  * (coherence/grant.c plus its read-source half), shared with VAL.
  *
  * Compiled only for ARTS_VALIDITY=INV.
@@ -177,6 +177,8 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   c->incoming_new_owner_have = ARTS_GRANT_VERSION_NONE;
   c->incoming_new_owner_token = 0u;
   c->incoming_new_owner_home_token = 0u;
+  /* The creator's tenure, the number the home names it with. */
+  atomic_store_explicit(&c->tenure, 0u, memory_order_relaxed);
 #endif
   /* INV's sharer plane carries no version ledger by construction; NULL selects
    * the shared transfer helper's empty-map branch. */

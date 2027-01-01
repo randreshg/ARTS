@@ -49,6 +49,22 @@ static void buffer_deleter(void *obj) {
   arts_regpool_free(obj);
 }
 
+#ifndef ARTS_CXL_DIRECT
+/* Memory drawn for a buffer of `db_size` payload bytes, NULL for none. */
+static struct arts_db_buffer_s *buf_sized(struct arts_db_buffer_s *b,
+                                          uint64_t db_size) {
+#if ARTS_DB_HELD_COUNTED
+  if (b != NULL) {
+    b->held_bytes = db_size;
+    b->held_class = ARTS_DB_HELD_NONE;
+  }
+#else
+  (void)db_size;
+#endif
+  return b;
+}
+#endif
+
 /* 64-byte aligned so buf->data (offset 64) lands on a cache-line boundary.
  * Drawn from the registered pool so every DB payload buffer falls inside a
  * slab that is (or will be) pinned and pre-registered with the fabric,
@@ -71,16 +87,9 @@ static struct arts_db_buffer_s *buf_alloc(uint64_t db_size) {
   }
   return b;
 #else
-  struct arts_db_buffer_s *b =
-      (struct arts_db_buffer_s *)arts_regpool_alloc_aligned(
-          sizeof(struct arts_db_buffer_s) + db_size, 64);
-#if ARTS_DB_HELD_COUNTED
-  if (b != NULL) {
-    b->held_bytes = db_size;
-    b->held_class = ARTS_DB_HELD_NONE;
-  }
-#endif
-  return b;
+  return buf_sized((struct arts_db_buffer_s *)arts_regpool_alloc_aligned(
+                       sizeof(struct arts_db_buffer_s) + db_size, 64),
+                   db_size);
 #endif
 }
 
@@ -389,7 +398,7 @@ int64_t arts_db_landings_outstanding(void) {
 }
 #endif
 
-#ifndef ARTS_VALIDITY_EXCL
+#ifndef ARTS_USE_CXL
 #ifdef ARTS_DEBUG_LANDING_BALANCE
 static inline void landing_count(int64_t d) {
   (void)atomic_fetch_add_explicit(&landings_out, d, memory_order_relaxed);
@@ -398,13 +407,9 @@ static inline void landing_count(int64_t d) {
 static inline void landing_count(int64_t d) { (void)d; }
 #endif
 
-struct arts_db_buffer_s *
-arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out) {
-  struct arts_db_buffer_s *b = buf_alloc(db_size);
-  if (b == NULL) {
-    ARTS_ERROR("coherence: rendezvous landing alloc failed (%llu bytes)",
-               (unsigned long long)db_size);
-  }
+/* The buffer just drawn is a landing from here on: its advertisement. */
+static void landing_advertise(struct arts_db_buffer_s *b, uint64_t db_size,
+                              struct arts_rdzv_landing_s *out) {
   if (!arts_net_rdzv_local(b->data, db_size, &out->addr, &out->key)) {
     /* The buffer lies in no fabric-registered slab, so no peer can PUT into
      * it.  One-sided bulk transfer requires the registered arena pool. */
@@ -413,9 +418,40 @@ arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out) {
                "(ARTS_MALLOC=mimalloc)");
   }
   out->txid = arts_net_rdzv_txid_next();
+#ifndef ARTS_VALIDITY_EXCL
   out->cookie = (uint64_t)(uintptr_t)b;
+#endif
   landing_count(1);
+}
+
+struct arts_db_buffer_s *
+arts_db_buf_landing_try(uint64_t db_size, struct arts_rdzv_landing_s *out) {
+  struct arts_db_buffer_s *b =
+      buf_sized((struct arts_db_buffer_s *)arts_regpool_try_alloc_aligned(
+                    sizeof(struct arts_db_buffer_s) + db_size, 64),
+                db_size);
+  if (b != NULL) {
+    landing_advertise(b, db_size, out);
+  }
   return b;
+}
+
+struct arts_db_buffer_s *
+arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out) {
+  struct arts_db_buffer_s *b = buf_alloc(db_size);
+  if (b == NULL) {
+    ARTS_ERROR("coherence: rendezvous landing alloc failed (%llu bytes)",
+               (unsigned long long)db_size);
+  }
+  landing_advertise(b, db_size, out);
+  return b;
+}
+
+arts_shared_ptr_t arts_db_buf_landing_own(struct arts_db_buffer_s *landing) {
+  landing_count(-1); /* from here on it is a buffer, not a landing */
+  atomic_init(&landing->version, 0);
+  landing->cb = arts_shared_make(landing, buffer_deleter);
+  return landing->cb;
 }
 
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) {
@@ -425,7 +461,9 @@ void arts_db_buf_landing_return(struct arts_db_buffer_s *b) {
   landing_count(-1);
   buffer_deleter(b);
 }
+#endif /* a fresh landing */
 
+#ifndef ARTS_VALIDITY_EXCL
 bool arts_db_buf_adopt_landing(struct arts_db_cache_s *cache, uint64_t version,
                                struct arts_db_buffer_s *landing,
                                uint64_t db_size) {
@@ -464,7 +502,7 @@ arts_db_buf_install_landed(struct arts_db_cache_s *cache, uint64_t new_version,
   arts_db_cache_learn_size(cache, db_size);
   return buf_publish(cache, landing, new_version);
 }
-#endif /* a fresh landing */
+#endif /* a fresh landing installed */
 
 void arts_db_buf_ref_release_cb(void *arg) {
   arts_shared_ptr_t h = (arts_shared_ptr_t)arg;

@@ -167,8 +167,8 @@ static int view_ok(const arts_edt_dep_t *d, arts_guid_t start, uint64_t off,
                    const char *who) {
   if (d->guid != start + (arts_guid_t)off || d->mode != mode) {
     FAIL("%s: slot holds word %lld mode %d, expected word %lld mode %d", who,
-         (long long)d->guid, (int)d->mode, (long long)(start + (arts_guid_t)off),
-         (int)mode);
+         (long long)d->guid, (int)d->mode,
+         (long long)(start + (arts_guid_t)off), (int)mode);
     return 0;
   }
   if (arts_db_start(d->guid) != start || arts_db_offset(d->guid) != off ||
@@ -235,9 +235,8 @@ static arts_guid_t stage(arts_edt_t f, unsigned rank, const uint64_t *pv,
   eh.auto_destroy = true;
   arts_guid_t e = arts_event_create(&eh);
   uint64_t kp[3] = {idx, step, (uint64_t)g};
-  arts_guid_t k = arts_edt_create(
-      k_edt, 3, kp, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t k = arts_edt_create(k_edt, 3, kp, 1, NULL,
+                                  &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(e, k, 0, DB_MODE_SCALAR);
   return arts_edt_create(f, NPV, pv, depc, NULL,
                          &(arts_edt_hint_t){.rank = rank,
@@ -333,10 +332,8 @@ static void two_layout(unsigned var, arts_db_access_mode_t mode[2],
                                                 {DB_MODE_RW, DB_MODE_RO},
                                                 {DB_MODE_RO, DB_MODE_RW},
                                                 {DB_MODE_RW, DB_MODE_RO}};
-  static const uint64_t o[4][2] = {{LO_OFF, HI_OFF},
-                                   {HI_OFF, LO_OFF},
-                                   {HI_OFF, LO_OFF},
-                                   {LO_OFF, HI_OFF}};
+  static const uint64_t o[4][2] = {
+      {LO_OFF, HI_OFF}, {HI_OFF, LO_OFF}, {HI_OFF, LO_OFF}, {LO_OFF, HI_OFF}};
   for (unsigned i = 0; i < 2u; i++) {
     mode[i] = m[var][i];
     off[i] = o[var][i];
@@ -370,8 +367,8 @@ static void two_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
   write_window((uint8_t *)depv[rw].ptr, o[rw]);
   /* One acquisition: the byte the RW pointer wrote is the byte the RO pointer
    * reads at the words' distance. */
-  const uint8_t *seen = (const uint8_t *)depv[ro].ptr +
-                        ((ptrdiff_t)o[rw] - (ptrdiff_t)o[ro]);
+  const uint8_t *seen =
+      (const uint8_t *)depv[ro].ptr + ((ptrdiff_t)o[rw] - (ptrdiff_t)o[ro]);
   for (uint64_t j = 0; j < WIN; j++) {
     if (seen[j] != pat_h(o[rw] + j)) {
       FAIL("two: the write through word start+%llu is not read through word "
@@ -444,8 +441,8 @@ static void far_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
   uint64_t off = rw ? FAR_RW_OFF : 0u;
   if (view_ok(&depv[0], g, off, rw ? DB_MODE_RW : DB_MODE_RO, HOLD_OFF,
               HOLD_OFF + WIN, "far reader")) {
-    (void)block_ok((const uint8_t *)depv[0].ptr - off, HOLD_OFF,
-                   HOLD_OFF + WIN, "far reader");
+    (void)block_ok((const uint8_t *)depv[0].ptr - off, HOLD_OFF, HOLD_OFF + WIN,
+                   "far reader");
   }
 }
 
@@ -466,10 +463,13 @@ static void spawn_far_and_wait(unsigned kind, arts_guid_t g, unsigned q,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   eh.auto_destroy = true;
   arts_guid_t e = arts_event_create(&eh);
-  arts_guid_t fl =
-      arts_edt_create(flag_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
-                                         .worker = ARTS_HINT_ANY_WORKER});
+  /* The flag is this rank's, waited for by this body: another worker of the
+   * rank sets it. */
+  arts_guid_t fl = arts_edt_create(
+      flag_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = arts_get_current_rank(),
+                         .worker = (arts_get_current_worker() + 1u) %
+                                   arts_get_workers_per_rank()});
   arts_add_dependence(e, fl, 0, DB_MODE_SCALAR);
   uint64_t pv[NPV] = {kind, (uint64_t)g, 0, 0, 0, 0, 0, 0};
   int rw = kind == K_DEP_REL || kind == K_CRE_REL;
@@ -539,8 +539,7 @@ static void dep_hold_edt(uint32_t paramc, const uint64_t *pv, uint32_t depc,
       return;
     }
   } else {
-    arts_db_access_mode_t want =
-        kind == K_DEP_DG ? DB_MODE_RO : DB_MODE_RW;
+    arts_db_access_mode_t want = kind == K_DEP_DG ? DB_MODE_RO : DB_MODE_RW;
     if (depv[0].guid != held.guid || depv[0].ptr != held.ptr ||
         depv[0].mode != want) {
       FAIL("%s by word start+%u left the slot as word %lld pointer %p mode "

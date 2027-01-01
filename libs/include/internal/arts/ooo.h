@@ -111,6 +111,9 @@ enum arts_ooo_kind {
   OOO_DB_ACQUIRE, /* → arts_db_acquire_refire: a home-rank acquire's slot */
   OOO_DB_DESTROY, /* → arts_handler_db_destroy: a home-rank destroy that held
                      nothing (struct arts_db_destroy_args_s) */
+  /* → arts_handler_db_move_land: the landing of a block an offered EDT writes
+   * (coherence/move.h); args: the address of its record */
+  OOO_DB_MOVE_LAND,
 
   OOO_KIND_COUNT /* sentinel — g_ooo_table size */
 };

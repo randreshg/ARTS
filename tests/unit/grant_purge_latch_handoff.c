@@ -106,6 +106,16 @@ void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *c) {
     atomic_fetch_add_explicit(&c->writer_count, 1u, memory_order_acq_rel);
   }
 }
+/* The tail's hold for the home's own request, by the writers' test. */
+bool arts_db_grant_take_hold(struct arts_db_cache_s *c, unsigned int *refused) {
+  unsigned int w = atomic_load_explicit(&c->writer_count, memory_order_acquire);
+  if (!arts_grant_joinable(w)) {
+    *refused = w;
+    return false;
+  }
+  atomic_fetch_add_explicit(&c->writer_count, 1u, memory_order_acq_rel);
+  return true;
+}
 void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int r) {
   (void)db;
   (void)r;

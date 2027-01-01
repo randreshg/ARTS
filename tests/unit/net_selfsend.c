@@ -16,10 +16,11 @@
  *      frees the bounce (net_tx_outstanding() returns to 0)
  *   3. 200 rapid sends -> all delivered
  *   4. the ack class (the transmit class with reserved retry-ring slots) is
- *      exactly the five answers a worker sleeps for, an EDT's queue waits
- *      behind or a release's registered continuation runs on, over every
- *      message type: a release's acknowledgement or landing and a refill's
- *      batch of names, and no answer nothing waits for
+ *      exactly the answers a worker sleeps for, an EDT's queue waits behind
+ *      or a release's registered continuation runs on, over every message
+ *      type: a release's acknowledgement or landing, a refill's batch of
+ *      names and the home's answer for a moved EDT's block, and neither an
+ *      answer nothing waits for nor one that a round counts
  *
  * Standalone: #includes net.c (its statics) and links the real regpool object
  * (registered memory for the bounce path) + libfabric; runtime externs are
@@ -74,6 +75,9 @@ static _Atomic(int) g_recv_count;
 static _Atomic(unsigned) g_last_len;
 static unsigned char g_last[8192];
 
+#ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_run_let_go(void) { return false; }
+#endif
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   unsigned len = (unsigned)packet->size;
   if (len <= sizeof(g_last)) {
@@ -109,51 +113,102 @@ static bool wait_for(int want) {
   return true;
 }
 
-/* The ack class holds exactly the answers a worker sleeps for, an EDT's
- * queue waits behind or a release's registered continuation runs on: a
- * release's acknowledgement or landing (VAL/INV publish, FLUSH, EXCL·PURGE's
- * release with no landing) and a refill's batch of names, which a create with
- * no name in hand sleeps for.  A create's credit answer is no member: it
- * gates nothing, so a create never waits for it and no queue parks behind it.
- * The set is checked over every message type, so a type added to the wire
- * enum is out of the class until this list names it. */
-static const char *ack_class_name(unsigned int t) {
-  switch (t) {
+/* What the ack class must say of a type: whether it is an answer a worker
+ * sleeps for, an EDT's queue waits behind or a release's registered
+ * continuation runs on.  A create's credit answer is none: it gates nothing, so
+ * a create never waits for it and no queue parks behind it.  A sharer's answer
+ * to an invalidation (MSG_DB_INV_INVALIDATE_ACK) is judged none too, though a
+ * queue can wait behind the round it counts toward: the class has the answers
+ * that end a wait themselves, not those a round counts.  Every member of the
+ * wire enum is judged here by name: a type added to the wire and not here does
+ * not compile, whatever the class says of it. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+static bool is_waited_for(enum arts_msg_type type) {
+  switch (type) {
   case MSG_DB_PUBLISH_ACK:
-    return "MSG_DB_PUBLISH_ACK";
   case MSG_DB_PUBLISH_CTS:
-    return "MSG_DB_PUBLISH_CTS";
   case MSG_DB_FLUSH_ACK:
-    return "MSG_DB_FLUSH_ACK";
   case MSG_DB_FLUSH_CTS:
-    return "MSG_DB_FLUSH_CTS";
   case MSG_DB_NAME_BATCH:
-    return "MSG_DB_NAME_BATCH";
+  case MSG_DB_MOVED_ANSWER:
+    return true;
+  case MSG_SHUTDOWN:
+  case MSG_EDT_SATISFY_SLOT:
+  case MSG_EVENT_SATISFY_SLOT:
+  case MSG_EVENT_ADD_DEPENDENCE:
+  case MSG_EDT_CREATE:
+  case MSG_EVENT_CREATE:
+  case MSG_TIME_SYNC_REQUEST:
+  case MSG_TIME_SYNC_RESPONSE:
+  case MSG_DB_GRANT_REQUEST:
+  case MSG_DB_GRANT_RESPONSE:
+  case MSG_DB_PUBLISH:
+  case MSG_DB_GRANT_INVALIDATE:
+  case MSG_DB_SNAPSHOT_REQUEST:
+  case MSG_DB_SNAPSHOT_RESPONSE:
+  case MSG_DB_CREATE:
+  case MSG_DB_DESTROY:
+  case MSG_DB_CACHE_DESTROY:
+  case MSG_EVENT_DESTROY:
+  case MSG_EDT_DESTROY:
+  case MSG_DB_SNAPSHOT_REDIRECT:
+  case MSG_DB_GRANT_CONFIRM:
+  case MSG_DB_GRANT_CONFIRM_ACK:
+  case MSG_DB_EXCL_REQUEST:
+  case MSG_DB_EXCL_GRANT:
+  case MSG_DB_EXCL_RELEASE:
+  case MSG_DB_EXCL_FORWARD:
+  case MSG_DB_EXCL_DELIVER:
+  case MSG_DB_EXCL_CONFIRM:
+  case MSG_DB_EXCL_RORET:
+  case MSG_DB_INV_REQUEST:
+  case MSG_DB_INV_DELIVER:
+  case MSG_DB_INV_INVALIDATE:
+  case MSG_DB_INV_INVALIDATE_ACK:
+  case MSG_DB_INV_REDIRECT:
   case MSG_DB_CREATE_RETURN:
-    return "MSG_DB_CREATE_RETURN";
-  default:
-    return "a message type";
+  case MSG_DB_EXCL_RECALL:
+  case MSG_DB_GRANT_RETURN:
+  case MSG_DB_FETCH_REQUEST:
+  case MSG_DB_FETCH_RESPONSE:
+  case MSG_DB_FLUSH_COMMIT:
+  case MSG_DB_FLUSH_ANNOUNCE:
+  case MSG_DB_CACHE_DESTROY_ACK:
+  case MSG_EVENT_TRY_DEPENDENCE:
+  case MSG_DB_GONE:
+  case MSG_DB_NAME_REFILL:
+  case MSG_EDT_STEAL_ASK:
+  case MSG_EDT_STEAL_GIVE:
+  case MSG_EDT_STEAL_NONE:
+  case MSG_DB_ORDER_BACK:
+  case MSG_DB_TURN_OVER:
+  case MSG_EDT_STEAL_OFFER:
+  case MSG_EDT_STEAL_TAKE:
+  case MSG_DB_MOVED:
+  case MSG_COUNT:
+    return false;
   }
+  return false;
 }
+#pragma GCC diagnostic pop
 
 static int check_ack_class(void) {
-  static const unsigned in_class[] = {MSG_DB_PUBLISH_ACK, MSG_DB_PUBLISH_CTS,
-                                      MSG_DB_FLUSH_ACK, MSG_DB_FLUSH_CTS,
-                                      MSG_DB_NAME_BATCH};
   int bad = 0;
-  for (unsigned t = 0; t < (unsigned)MSG_COUNT; t++) {
-    bool want = false;
-    for (unsigned i = 0; i < sizeof(in_class) / sizeof(in_class[0]); i++) {
-      want = want || in_class[i] == t;
-    }
+  unsigned int members = 0;
+  for (unsigned int t = 0; t < (unsigned int)MSG_COUNT; t++) {
+    const bool want = is_waited_for((enum arts_msg_type)t);
+    members += want ? 1u : 0u;
     if (net_is_ack_class(t) != want) {
-      fprintf(stderr, "FAIL net_selfsend: %s (type %u) is %s the ack class\n",
-              ack_class_name(t), t, want ? "missing from" : "in");
+      fprintf(stderr,
+              "FAIL net_selfsend: message type %u is %s the ack class\n", t,
+              want ? "missing from" : "in");
       ++bad;
     }
   }
   if (!bad) {
-    printf("PASS net_selfsend: the ack class is exactly the five answers\n");
+    printf("PASS net_selfsend: the ack class is exactly the %u answers\n",
+           members);
   }
   return bad;
 }

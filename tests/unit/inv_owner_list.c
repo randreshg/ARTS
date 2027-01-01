@@ -101,6 +101,7 @@ static void iol_queue_step(void *q, int step);
 #include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
+#include "coherence/grant_move.c"
 #include "coherence/grant_owner.c"
 #include "coherence/grant_queue.c"
 #include "coherence/grant_retain.c"
@@ -115,6 +116,9 @@ static void iol_queue_step(void *q, int step);
 #include "coherence/senders.c"
 #include "edt_queue.c"
 #include "transport/dispatcher.c"
+
+#define MOVE_STUBS_NO_ARM
+#include "move_stubs.h"
 #include "utils/shared.c"
 
 #include <malloc.h>
@@ -315,6 +319,9 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
   }
   return p;
 }
+void *arts_regpool_try_alloc_aligned(size_t size, size_t align) {
+  return arts_regpool_alloc_aligned(size, align);
+}
 void arts_regpool_free(void *p) {
   g_bufs_live--;
   free(p);
@@ -374,6 +381,25 @@ UNREACHED(void arts_handler_db_name_batch(
     const struct arts_msg_name_batch_packet_s *p))
 UNREACHED(void arts_handler_time_sync_request(void *p))
 UNREACHED(void arts_handler_time_sync_response(void *p))
+UNREACHED(void arts_steal_receive(const struct arts_msg_header_s *p))
+UNREACHED(struct arts_db_buffer_s *arts_move_landing_draw(
+    uint64_t n, struct arts_msg_move_landing_s *out))
+#ifdef ARTS_DEBUG_INJECTION
+void (*arts_move_step_hook)(unsigned int, arts_guid_t, uint64_t);
+#endif
+/* What a move's install sends, and the home's answer: the scenario carries
+ * both. */
+static const struct arts_move_in_s *g_told;
+static unsigned int g_answered; /* the rank, plus one */
+void arts_move_tell_home(struct arts_move_in_s *in) { g_told = in; }
+void arts_move_answer(unsigned int rank, arts_guid_t db_guid, uint64_t in,
+                      const struct arts_msg_move_landing_s *credit) {
+  (void)db_guid;
+  (void)credit;
+  if (in == (uint64_t)(uintptr_t)g_told) {
+    g_answered = rank + 1u;
+  }
+}
 
 /* ---- the descriptors: one per rank that holds the block ---- */
 
@@ -1865,14 +1891,16 @@ static void round_queue_armed(void) {
   must(f->closed_at == 0u,
        "a release behind an armed round completed before that round's "
        "finish");
-  must(count_of(X) == 3u, "a count-dropping edge ran before its round");
+  must(count_of(X) == (ARTS_GRANT_OWN | 2u),
+       "a count-dropping edge ran before its round");
   pass(MSG_DB_INV_INVALIDATE, (int)X, (int)R);
   uint64_t t0 = g_clock;
   pass(MSG_DB_INV_INVALIDATE_ACK, (int)R, (int)X);
   must(e->closed_at > t0 && f->closed_at > e->closed_at,
        "the round's last ack did not close both releases, in the order "
        "their entries were taken");
-  must(round_word(X) == 0u && acks_out(X) == 0u && count_of(X) == 1u,
+  must(round_word(X) == 0u && acks_out(X) == 0u &&
+           count_of(X) == ARTS_GRANT_SEED_IDLE,
        "the round's hold was not released, or an edge is missing");
   done(r);
   finish();
@@ -2481,7 +2509,8 @@ static void round_meets_on_owner(void) {
   close_other(e, other);
   must(e->closed_at > g_second->closed_at,
        "the holder's own record did not close with its round");
-  must(round_word(X) == 0u && count_of(X) == 1u && g_nmsg == 0,
+  must(round_word(X) == 0u && count_of(X) == ARTS_GRANT_SEED_IDLE &&
+           g_nmsg == 0,
        "the round's hold was not released, an edge is missing, or a round "
        "with no copy to retire sent a message");
   finish();
@@ -2564,7 +2593,8 @@ static void nothing_to_retire_at(unsigned int nranks) {
   issue_half(w, false);
   must(w->edt.q == NULL && g_live_allocs == allocs &&
            g_steps[IOL_ROUND_CLAIMED] == 0 && round_word(X) == 0u &&
-           count_of(X) == 2u && version_of(X) == v0 + 1u && g_nmsg == 0,
+           count_of(X) == ARTS_GRANT_SEED_HOLDING && version_of(X) == v0 + 1u &&
+           g_nmsg == 0,
        "a publish with nothing to retire opened a record, made an entry, "
        "claimed the round, or did not bump the version");
   struct fedt *r = reader(R);
@@ -2591,7 +2621,7 @@ static void nothing_to_retire_at(unsigned int nranks) {
        "a publish with nothing to retire, its EDT's earlier record retired, "
        "opened a record");
   done(w);
-  must(w->closed_at != 0u && count_of(X) == 1u &&
+  must(w->closed_at != 0u && count_of(X) == ARTS_GRANT_SEED_IDLE &&
            g_steps[IOL_ROUND_CLAIMED] == 1 && g_steps[IOL_ROUND_PUSHED] == 0,
        "a release with nothing to retire opened a record, or its edge did "
        "not run in the call");
@@ -2649,6 +2679,44 @@ static void publish_behind_open_record(void) {
   finish();
 }
 
+/* The home's order for another rank meets a word whose one hold is in transit:
+ * it notes the next owner and takes the right off, and ships nothing.  A writer
+ * that comes meanwhile parks and asks nobody, the opening serves it on the word
+ * without the right, and the last of the two releases ships, once. */
+static void order_meets_closed_word(void) {
+  const unsigned int X = 1u, N = 2u;
+  begin("order_meets_closed_word", 3u, GUID_SIZED, SIZE);
+  block(X);
+  struct arts_db_cache_s *cache = &the(X)->db->cache;
+  must(arts_db_grant_close(cache), "a sole hold was not closed");
+  struct fedt *n = asks(N);
+  pass(MSG_DB_GRANT_INVALIDATE, HOME, (int)X);
+  must(count_of(X) == (1u | ARTS_GRANT_CLOSED) &&
+           cache->incoming_new_owner == N && g_steps[IOL_SHIPPED] == 0,
+       "an order on a closed word did not note its owner and leave the hold");
+  struct fedt *w = writer(X);
+  must(w->wakes == 0 && count_of(X) == (1u | ARTS_GRANT_CLOSED) &&
+           find(MSG_DB_GRANT_REQUEST, (int)X, HOME) < 0,
+       "a writer at the closed word ran, or asked");
+  struct ctx c = enter(X, NULL);
+  arts_db_grant_reopen(cache);
+  leave(c);
+  must(w->wakes == 1 && count_of(X) == 2u && g_steps[IOL_SHIPPED] == 0,
+       "the opening did not serve the parked writer on a word whose right is "
+       "promised");
+  creator_releases();
+  must(count_of(X) == 1u && g_steps[IOL_SHIPPED] == 0,
+       "the right was shipped from under a writer");
+  turn(w);
+  quiesce();
+  must(g_steps[IOL_SHIPPED] == 1 && count_of(X) == 0u,
+       "the last release did not ship the right once");
+  turn(n);
+  quiesce();
+  must(n->closed_at != 0u, "the new owner's release never closed");
+  finish();
+}
+
 #ifdef ARTS_DEBUG_INJECTION
 /* Between the read of the list and the read of the round word: the list was
  * empty since an armed round took its bits, and that round ends here, its
@@ -2674,7 +2742,7 @@ static void round_ends_in_the_decision(void) {
   g_fuzz_seam = round_ends;
   turn(f);
   must(g_fuzz_seam == NULL && g_hold->closed_at != 0u && f->edt.q == NULL &&
-           f->closed_at != 0u && count_of(X) == 1u,
+           f->closed_at != 0u && count_of(X) == ARTS_GRANT_SEED_IDLE,
        "a release that saw the round end after the empty list was not "
        "complete at its call");
   done(r);
@@ -2983,20 +3051,22 @@ static void one_rank(void) {
   arts_db_publish_created(&h->db->cache);
   leave(c);
   must(version_of(HOME) == v0 && g_hold->edt.q == NULL &&
-           count_of(HOME) == 2u,
+           count_of(HOME) == ARTS_GRANT_SEED_HOLDING,
        "a publish on a run of one rank changed the block's state");
   wrote(g_hold);
   done(g_hold);
   must(g_hold->closed_at != 0u && g_hold->edt.q == NULL &&
-           count_of(HOME) == 1u && version_of(HOME) == v0,
+           count_of(HOME) == ARTS_GRANT_SEED_IDLE && version_of(HOME) == v0,
        "a release on a run of one rank opened a record or bumped the version, "
        "or its edge did not run in the call");
   struct fedt *w = writer(HOME);
   struct fedt *r = reader(HOME);
-  must(w->wakes == 1 && r->wakes == 1 && count_of(HOME) == 2u,
+  must(w->wakes == 1 && r->wakes == 1 &&
+           count_of(HOME) == ARTS_GRANT_SEED_HOLDING,
        "the one rank's own grant did not serve its writer and its reader");
   turn(w);
-  must(w->closed_at != 0u && w->edt.q == NULL && count_of(HOME) == 1u,
+  must(w->closed_at != 0u && w->edt.q == NULL &&
+           count_of(HOME) == ARTS_GRANT_SEED_IDLE,
        "a second release on a run of one rank did not complete in its call");
   done(r);
   must(g_nmsg == 0 && g_steps[IOL_ROUND_CLAIMED] == 0 && round_word(HOME) == 0u,
@@ -3068,6 +3138,128 @@ static void trailer_words(void) {
   printf("ok   %s\n", g_scenario);
 }
 
+/* A move on 128 ranks, by hand but for the arm's own steps: the list travels in
+ * two words.  X, which gives, served readers in both words, the taker among
+ * them; one more read, of a rank in the second word, reaches X between the
+ * exchanges of the two (without the hooks: after both).  It finds no count, so
+ * it goes back whether or not the trailer has its bit; the home holds it for
+ * MOVED and sends it to the taker.  The taker's list has every reader and X,
+ * and not itself, and its EDT's round retires their copies. */
+static int g_crossing;
+static void read_crosses(void) { deliver(g_crossing); }
+static void moved_list(void) {
+  enum { X = 1, N = 70, R = 3, S = 100, Q = 120 };
+  begin("moved_list", 128u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  struct fedt *r[3];
+  const unsigned int who[3] = {N, R, S};
+  for (int i = 0; i < 3; i++) {
+    deliver(redirected(&r[i], who[i], X));
+    pass(MSG_DB_INV_DELIVER, X, (int)who[i]);
+  }
+  struct fedt *q;
+  g_crossing = redirected(&q, Q, X);
+  struct fedt *e = writer(X);
+  must(e->wakes == 1 && arts_db_grant_close(&the(X)->db->cache),
+       "the holder's sole writer did not run and close its word");
+
+  struct arts_msg_move_right_s right;
+  memset(&right, 0, sizeof(right));
+  uint64_t trailer[2] = {0u, 0u};
+  struct ctx c = enter(X, NULL);
+#ifdef ARTS_DEBUG_INJECTION
+  g_fuzz_seam = read_crosses;
+  const uint64_t crossed = bit(Q);
+#else
+  const uint64_t crossed = 0u;
+#endif
+  const uint64_t size = arts_db_move_give(the(X)->db, N, &right, trailer);
+  leave(c);
+#ifndef ARTS_DEBUG_INJECTION
+  read_crosses();
+#endif
+  must(size == sizeof(trailer) && arts_db_move_trailer_max() == size &&
+           right.flags == ARTS_MOVE_OWN && right.number == 1u,
+       "the give is not one rank word per 64 ranks with the next number");
+  must(trailer[0] == (bit(X) | bit(R)) &&
+           trailer[1] == (bit(N) | bit(S) | crossed),
+       "a word of the travelling list is not the giver's with the giver");
+  must(count_of(X) == 0u && served_word(X, 0u) == 0u &&
+           served_word(X, 1u) == (crossed != 0u ? 0u : bit(Q)),
+       "the give left the right, or a bit it took");
+  must(find(MSG_DB_INV_DELIVER, X, Q) < 0 && is_bounce(bounce_of(Q), Q, 0u),
+       "a read that met the emptied word was served, or not returned");
+
+  /* The EDT is on N from here. */
+  drop_slot(e);
+  e->rank = N;
+  e->wakes = 0;
+  struct arts_move_in_s in;
+  memset(&in, 0, sizeof(in));
+  in.mode = DB_MODE_RW;
+  in.giver = X;
+  in.db_guid = g_guid;
+  in.size = SIZE;
+  in.edt = &e->edt;
+  in.db = arts_shared_copy(the(N)->cb);
+  in.right = right;
+  in.right.trailer_size = (uint32_t)size;
+  in.trailer = arts_malloc(size);
+  memcpy(in.trailer, trailer, size);
+  g_told = NULL;
+  g_answered = 0u;
+  c = enter(N, NULL);
+  arts_db_move_install(&in);
+  leave(c);
+  must(g_told == &in &&
+           count_of(N) == (ARTS_GRANT_OWN | ARTS_GRANT_CLOSED | 1u),
+       "the taker's word is not the right and one hold, closed");
+  must(served_word(N, 0u) == trailer[0] &&
+           served_word(N, 1u) == (bit(S) | crossed),
+       "the taker's list is not the travelling one less itself");
+  deliver(bounce_of(Q));
+  must(held_count() == 1, "the home did not hold the returned read");
+
+  struct arts_msg_db_moved_packet_s moved;
+  memset(&moved, 0, sizeof(moved));
+  moved.header.rank = N;
+  moved.db_guid = g_guid;
+  moved.in = (uint64_t)(uintptr_t)&in;
+  moved.from = X;
+  moved.number = right.number;
+  c = enter(HOME, NULL);
+  arts_db_move_home(the(HOME)->db, &moved);
+  leave(c);
+  must(g_answered == N + 1u && holder_word() == hw(N, 1u) && held_count() == 0,
+       "the home did not name the taker, send the held read on and answer");
+  pass(MSG_DB_INV_REDIRECT, HOME, N);
+  pass(MSG_DB_INV_DELIVER, N, Q);
+  must(q->wakes == 1 && served_has(N, Q),
+       "the taker did not serve the read, or does not list its reader");
+  const struct arts_msg_move_landing_s none = {0u, 0u, 0u};
+  c = enter(N, NULL);
+  arts_db_move_answered(&in, &none);
+  arts_db_acquire_account(&e->edt);
+  leave(c);
+  must(count_of(N) == ARTS_GRANT_SEED_HOLDING, "the answer did not open the "
+                                               "word");
+  turn(e);
+  must(count_all(MSG_DB_INV_INVALIDATE) == 4 &&
+           find(MSG_DB_INV_INVALIDATE, N, X) >= 0 &&
+           find(MSG_DB_INV_INVALIDATE, N, R) >= 0 &&
+           find(MSG_DB_INV_INVALIDATE, N, S) >= 0 &&
+           find(MSG_DB_INV_INVALIDATE, N, Q) >= 0,
+       "the EDT's round did not target every reader and the giver");
+  quiesce();
+  must(e->closed_at != 0u, "the moved EDT's release never closed");
+  for (int i = 0; i < 3; i++) {
+    done(r[i]);
+  }
+  done(q);
+  finish();
+}
+
 /* The holder's number is 15 bits.  The word stands at number 0x7ffe: the
  * next CONFIRM stores 0x7fff, which a redirect carries and a bounce echoes
  * in bits 15..1 of its flags, and the home holds that bounce; the CONFIRM
@@ -3081,6 +3273,8 @@ static void number_wrap(void) {
   block(X);
   creator_releases();
   atomic_store_explicit(&the(HOME)->db->rw_holder, hw(X, 0x7ffeu),
+                        memory_order_relaxed);
+  atomic_store_explicit(&the(X)->db->cache.tenure, 0x7ffeu,
                         memory_order_relaxed);
   struct fedt *wn = asks(N);
   pass(MSG_DB_GRANT_INVALIDATE, HOME, (int)X);
@@ -3271,6 +3465,81 @@ static void walk_bounced(void) {
   done(r);
   finish();
 }
+
+/* A word closed by an EDT whose hold went into transit is opened or emptied
+ * before a quiescent end, so the walk reports one that rests closed, as it
+ * reports an order the home still keeps; after a
+ * shutdown that left work undone the message that opens it may have been cut,
+ * and it reports nothing. */
+static void walk_transit(void) {
+  const unsigned int X = 1u;
+  begin("walk_transit", 3u, GUID_SIZED, SIZE);
+  block(X);
+  must(arts_db_grant_close(&the(X)->db->cache), "a sole hold was not closed");
+  const char *out = walk(X, 0u);
+  must(strstr(out, "rests closed after a quiescent shutdown") != NULL,
+       "the walk did not report a closed word after a quiescent end");
+  out = walk(X, 1u);
+  must(strstr(out, "rests closed") == NULL &&
+           strstr(out, "QUIESCENCE-DEBUG: 0 violation(s)") != NULL,
+       "the walk reported a closed word after a shutdown that left work "
+       "undone");
+  struct ctx c = enter(X, NULL);
+  arts_db_grant_reopen(&the(X)->db->cache);
+  leave(c);
+  creator_releases();
+  /* An order that came back waits at the home for the holder's next name. */
+  struct arts_db_kept_order_s kept = {.new_owner = X, .number = 1u};
+  atomic_store_explicit(&the(HOME)->db->kept_order, &kept,
+                        memory_order_relaxed);
+  out = walk(HOME, 0u);
+  must(strstr(out, "home keeps an order returned under number 1") != NULL,
+       "the walk did not report a kept order whose holder's name moved on");
+  kept.number = 0u;
+  out = walk(HOME, 0u);
+  must(strstr(out, "home keeps an order") == NULL,
+       "the walk reported a kept order that waits for the holder's next name");
+  atomic_store_explicit(&the(HOME)->db->kept_order,
+                        (struct arts_db_kept_order_s *)NULL,
+                        memory_order_relaxed);
+  finish();
+}
+
+/* A home named the holder while its word holds nothing: explained only where
+ * the right left it with an EDT, in the tenure the name still has. */
+static void walk_right_left(void) {
+  begin("walk_right_left", 2u, GUID_SIZED, SIZE);
+  block(HOME);
+  struct arts_db_cache_s *cache = &the(HOME)->db->cache;
+  creator_releases();
+  atomic_store_explicit(&cache->writer_count, 0u, memory_order_relaxed);
+  const char *const lost = "is named the holder but its word holds nothing";
+  must(strstr(walk(HOME, 0u), lost) != NULL,
+       "the walk did not report a lost right");
+  atomic_store_explicit(&cache->tenure, ARTS_DB_TENURE_LEFT | 1u,
+                        memory_order_relaxed);
+  must(strstr(walk(HOME, 0u), lost) != NULL,
+       "the walk took an earlier tenure's move for this one's");
+  /* An order the home sent to itself and kept waits for the same news. */
+  struct arts_db_kept_order_s kept = {.new_owner = 1u, .number = 0u};
+  atomic_store_explicit(&the(HOME)->db->kept_order, &kept,
+                        memory_order_relaxed);
+  const char *const keeps = "home keeps an order returned under number 0";
+  must(strstr(walk(HOME, 0u), keeps) != NULL,
+       "the walk did not report an order kept where the right never left");
+  atomic_store_explicit(&cache->tenure, ARTS_DB_TENURE_LEFT,
+                        memory_order_relaxed);
+  const char *out = walk(HOME, 0u);
+  must(strstr(out, lost) == NULL && strstr(out, keeps) == NULL,
+       "the walk reported a right that left with an EDT, or its order");
+  atomic_store_explicit(&the(HOME)->db->kept_order,
+                        (struct arts_db_kept_order_s *)NULL,
+                        memory_order_relaxed);
+  atomic_store_explicit(&cache->tenure, 0u, memory_order_relaxed);
+  atomic_store_explicit(&cache->writer_count, ARTS_GRANT_SEED_IDLE,
+                        memory_order_relaxed);
+  finish();
+}
 #endif /* WALKS */
 
 /* ---- the scenarios, by name ---- */
@@ -3297,6 +3566,7 @@ static const struct {
     {"round_entry_order", round_entry_order},
     {"nothing_to_retire", nothing_to_retire},
     {"publish_behind_open_record", publish_behind_open_record},
+    {"order_meets_closed_word", order_meets_closed_word},
 #ifdef ARTS_DEBUG_INJECTION
     {"round_ends_in_the_decision", round_ends_in_the_decision},
     {"read_served_in_the_decision", read_served_in_the_decision},
@@ -3308,10 +3578,13 @@ static const struct {
     {"zero_size_migration", zero_size_migration},
     {"one_rank", one_rank},
     {"trailer_words", trailer_words},
+    {"moved_list", moved_list},
     {"number_wrap", number_wrap},
 #if WALKS
     {"walk_armed_round", walk_armed_round},
     {"walk_bounced", walk_bounced},
+    {"walk_transit", walk_transit},
+    {"walk_right_left", walk_right_left},
 #endif
 };
 #define NSCENARIOS ((int)(sizeof(g_scenarios) / sizeof(g_scenarios[0])))

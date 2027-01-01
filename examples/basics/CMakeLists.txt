@@ -42,6 +42,7 @@
 arts_example(NAME fib
     SOURCES fib.c
     ARGS_SMOKE 15
+    ARGS_STEAL 15
     PASS_REGEX "Fib 15: 610 time: "
     BLOCK_FREE)
 
@@ -49,6 +50,7 @@ arts_example(NAME fib
 arts_example(NAME fib_db
     SOURCES fib_db.c
     ARGS_SMOKE 15
+    ARGS_STEAL 15
     PASS_REGEX "Fib 15: 610 time: ")
 
 # The sum of the rank ids, n(n-1)/2 on n ranks: 0 on one, 1 on two, 6 on four.
@@ -65,4 +67,5 @@ endif()
 arts_example(NAME nqueens
     SOURCES nqueens.c
     ARGS_SMOKE 8
+    ARGS_STEAL 8
     PASS_REGEX "Result verified!")

@@ -60,8 +60,8 @@
 /// Arguments: READER_RANK (0 = the home, a home-local read; another rank = a
 /// read request to the home), ROUNDS, and the bound in milliseconds.
 
-#include "arts.h"
 #include "../test_failure_status.h"
+#include "arts.h"
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -130,10 +130,12 @@ static void start_round(const uint64_t *cfg, unsigned int r) {
   uint64_t p[P_HEAD + 1];
   fill(p, cfg, r);
   p[P_HEAD] = (uint64_t)cdone;
+  /* The creator waits for its rank's flag: it and the notifier that sets it
+   * name two workers of that rank. */
   arts_edt_create(creator_edt, P_HEAD + 1u, p, 0, NULL,
                   &(arts_edt_hint_t){.rank = CREATOR_RANK,
                                      .completion_event = cdone,
-                                     .worker = ARTS_HINT_ANY_WORKER});
+                                     .worker = 0});
 }
 
 /* depv: the ends of W and of the early reader, so every hold of the block is
@@ -185,9 +187,8 @@ static void after_creator_edt(uint32_t paramc, const uint64_t *paramv,
   unsigned int r = (unsigned int)paramv[P_ROUND];
   unsigned int reader = (unsigned int)paramv[P_READER];
   arts_guid_t b = (arts_guid_t)paramv[P_HEAD];
-  unsigned int writer_rank = (reader == 0u && arts_get_total_ranks() > 2u)
-                                 ? 2u
-                                 : HOME_RANK;
+  unsigned int writer_rank =
+      (reader == 0u && arts_get_total_ranks() > 2u) ? 2u : HOME_RANK;
 
   arts_guid_t r2done = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
   arts_guid_t wdone = arts_event_create(&ARTS_EVENT_HINT_LATCH(1));
@@ -234,8 +235,8 @@ static void reader_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 /* paramv: head, notify event. */
-static void notifier_edt(uint32_t paramc, const uint64_t *paramv,
-                         uint32_t depc, arts_edt_dep_t depv[]) {
+static void notifier_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
+                         arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
@@ -253,9 +254,9 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int reader = (unsigned int)paramv[P_READER];
 
   void *raw = NULL;
-  arts_guid_t b = arts_db_create(&raw, N_WORDS * sizeof(uint64_t), ARTS_DB,
-                                 ARTS_DB_PROP_NONE,
-                                 &(arts_db_hint_t){.rank = HOME_RANK});
+  arts_guid_t b =
+      arts_db_create(&raw, N_WORDS * sizeof(uint64_t), ARTS_DB,
+                     ARTS_DB_PROP_NONE, &(arts_db_hint_t){.rank = HOME_RANK});
   uint64_t *data = (uint64_t *)raw;
   for (unsigned int j = 0; j < N_WORDS; j++) {
     data[j] = word(r, 1u, j);
@@ -267,7 +268,9 @@ static void creator_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   p[P_HEAD] = (uint64_t)notify;
   arts_guid_t n = arts_edt_create(
       notifier_edt, P_HEAD + 1u, p, 1, NULL,
-      &(arts_edt_hint_t){.rank = CREATOR_RANK, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = CREATOR_RANK,
+                         .worker = (arts_get_current_worker() + 1u) %
+                                   arts_get_workers_per_rank()});
   arts_add_dependence(notify, n, 0, DB_MODE_SCALAR);
 
   /* The early reader's end: its hold is released there, and the block's

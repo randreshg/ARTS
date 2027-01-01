@@ -93,7 +93,8 @@ static _Atomic(uint64_t) g_base_ended;
 #if defined(ARTS_DEBUG_LANDING_BALANCE)
 static _Atomic(uint64_t) g_base_started;
 #endif
-#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) &&                                  \
+    defined(ARTS_DEBUG_LANDING_BALANCE)
 static _Atomic(uint64_t) g_base_issued;
 #endif
 
@@ -134,12 +135,17 @@ static void fail(const char *what, unsigned int s) {
   arts_test_fail();
 }
 
-/* An EDT in `group` (NULL_GUID: the creator's current group). */
+/* An EDT in `group` (NULL_GUID: the creator's current group).  Which rank does
+ * what is the scenario, and bodies read their rank's directory, route table and
+ * counts: the EDT names a worker, which keeps its body on `rank`. */
 static arts_guid_t edt_in(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           const uint64_t *paramv, uint32_t depc,
                           arts_guid_t completion_event, arts_guid_t group) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+  static _Atomic(unsigned int) turn;
   h.rank = rank;
+  h.worker = atomic_fetch_add_explicit(&turn, 1u, memory_order_relaxed) %
+             (arts_get_first_worker(rank + 1u) - arts_get_first_worker(rank));
   h.completion_event = completion_event;
   h.group = group;
   return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
@@ -426,7 +432,8 @@ static void baseline(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   atomic_store_explicit(&g_base_started, arts_db_destroy_rounds_started(),
                         memory_order_relaxed);
 #endif
-#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) &&                                  \
+    defined(ARTS_DEBUG_LANDING_BALANCE)
   atomic_store_explicit(&g_base_issued, arts_db_names_issued(),
                         memory_order_relaxed);
 #endif
@@ -607,8 +614,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     (void)edt_in(baseline, r, 0, NULL, 0, start, group);
   }
   for (unsigned int s = 0; s < ns; s++) {
-    uint64_t pv[4] = {s, (uint64_t)col, (uint64_t)destroyed,
-                      (uint64_t)created};
+    uint64_t pv[4] = {s, (uint64_t)col, (uint64_t)destroyed, (uint64_t)created};
     arts_guid_t c = edt_in(creator, scen_of(s, n).c, 4, pv, 1, created, group);
     arts_add_dependence(start, c, 0, DB_MODE_SCALAR);
   }

@@ -69,6 +69,9 @@ void arts_sched_fuzz_point(void) {}
 
 static _Atomic(int) g_recv_count;
 
+#ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_run_let_go(void) { return false; }
+#endif
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   (void)packet;
   atomic_fetch_add_explicit(&g_recv_count, 1, memory_order_acq_rel);

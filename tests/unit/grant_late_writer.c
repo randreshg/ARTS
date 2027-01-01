@@ -75,7 +75,7 @@
  *   rearm_under_piggyback  (RETAIN·OWNER) the CONFIRM_ACK names the next
  *                       owner, with a merged waiter or a late writer's serve
  *                       in its drain's re-arm window: every wake reads the
- *                       sentinel still on, the piggybacked revocation
+ *                       right still on, the piggybacked revocation
  *                       withdraws it after the drain, and one ship leaves at
  *                       the last release
  *   home_ships_on_tenure_count  (RETAIN·OWNER, the home) the home's request
@@ -99,7 +99,7 @@
  *                       hand-back is accepted and the tail's self front
  *                       drains, its re-arm window holding a late home
  *                       writer's whole acquire or a pushed waiter: the window
- *                       is the possession alone, every wake reads every hold,
+ *                       is under the tail's hold, every wake reads every hold,
  *                       and the tail rests with its baton down
  *
  * Every scenario checks the requests sent, each waiter woken once, the word
@@ -161,6 +161,7 @@ static void self_leave(void);
   } while (0)
 
 #include "coherence/coherence.c"
+
 #include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
@@ -171,6 +172,7 @@ static void self_leave(void);
 #include "coherence/rank_u64_map.c"
 #include "coherence/reader_pool.c"
 #include "coherence/senders.c"
+#include "move_stubs.h"
 #ifdef ARTS_READ_SOURCE_OWNER
 #include "coherence/grant_owner.c"
 #else
@@ -305,6 +307,10 @@ static void lw_fuzz_point(void) {
   }
 }
 #ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;
@@ -958,13 +964,8 @@ static bool tail_at_rest(void) {
   return rest;
 }
 
-/* The word holding the right and n holds: RETAIN's sentinel, PURGE's
- * possession. */
-#ifdef ARTS_RETENTION_PURGE
+/* The word holding the right and n holds. */
 #define HELD(n) (ARTS_GRANT_OWN | (unsigned int)(n))
-#else
-#define HELD(n) (1u + (unsigned int)(n))
-#endif
 
 /* The wake of EDT e read the word w. */
 static void wake_read(int e, unsigned int w, const char *what) {
@@ -1501,11 +1502,11 @@ static bool revoked_and_pushed_in_rearm_window(void) {
   if (!in_rearm_window()) {
     return false;
   }
-  expect(word() == 2u, "the CONFIRM_ACK's drain does not run under the "
-                       "sentinel and the guard alone");
+  expect(word() == HELD(1), "the CONFIRM_ACK's drain does not run under the "
+                            "right and the guard alone");
   revoked();
   expect(word() == 1u && leaves() == 0,
-         "the revocation took more than the sentinel");
+         "the revocation took more than the right");
   g_window_word = word();
   (void)pushed_waiter();
   return true;
@@ -1518,7 +1519,7 @@ static void rearm_under_revocation(void) {
   confirm_ack_at(0);
   expect(requests() == 1 && migrations() == 1u,
          "the re-arm asked for the waiter it found");
-  /* The guard and both waiters' holds, the sentinel withdrawn. */
+  /* The guard and both waiters' holds, the right withdrawn. */
   wake_read(0, g_window_word + 2u,
             "a wake read fewer holds than the drain's waiters");
   wake_read(1, g_window_word + 2u,
@@ -1676,11 +1677,11 @@ static void unconfirmed_claim_loses(void) {
                (g_wake[i].word & ARTS_GRANT_UNCONFIRMED) == 0u,
            "a waiter woke on an unconfirmed install");
   }
-  /* The late writer served itself on the sentinel and the guard; the drain
+  /* The late writer served itself on the right and the guard; the drain
    * then added its two waiters' holds. */
-  wake_read(2, 2u + 1u, "the late writer's wake did not read its hold");
-  wake_read(0, 2u + 3u, "a drain's wake read fewer holds than its waiters");
-  wake_read(1, 2u + 3u, "a drain's wake read fewer holds than its waiters");
+  wake_read(2, HELD(2), "the late writer's wake did not read its hold");
+  wake_read(0, HELD(4), "a drain's wake read fewer holds than its waiters");
+  wake_read(1, HELD(4), "a drain's wake read fewer holds than its waiters");
   expect(reuses() == 1u, "the late writer's serve did not count one local "
                          "reuse");
   expect(word() == HELD(3), "the word does not hold the three writers");
@@ -1718,7 +1719,8 @@ static void home_accept_race(void) {
          "the window between the re-test and the commit was not reached");
   expect(g_self_requests == 1 && requests() == 0 && migrations() == 1u,
          "the home's writer did not ask once, inline");
-  wake_read(0, HELD(1), "the home's writer woke on another word");
+  /* Its own hold and the tail's. */
+  wake_read(0, HELD(2), "the home's writer woke on another word");
   expect(g_at_delete.word == HELD(1),
          "the home did not hold its writer when the block went");
   expect(reuses() == 0u, "the home's writer counted a local reuse");
@@ -1855,8 +1857,8 @@ static void rearm_under_piggyback(bool tester) {
       tester ? late_writer_in_rearm_window : waiter_pushed_in_rearm_window;
   confirm_ack_piggyback(0);
   expect(requests() == 1 && migrations() == 1u, "a second request left");
-  /* Every wake read the sentinel and the guard still on the word: the
-   * piggybacked revocation withdraws the sentinel after the drain. */
+  /* Every wake read the right and the guard still on the word: the
+   * piggybacked revocation withdraws the right after the drain. */
   if (tester) {
     wake_read(1, g_window_word + 1u,
               "the late writer's wake did not read its hold");
@@ -1866,9 +1868,9 @@ static void rearm_under_piggyback(bool tester) {
   }
   wake_read(0, g_window_word + 2u,
             "a wake read fewer holds than the drain's waiters");
-  expect(g_window_word == 2u, "the drain's window is not under the sentinel "
-                              "and the guard alone");
-  /* The sentinel withdrawn and the guard removed: the two holds alone, the
+  expect(g_window_word == HELD(1), "the drain's window is not under the right "
+                                   "and the guard alone");
+  /* The right withdrawn and the guard removed: the two holds alone, the
    * next owner published, nothing shipped. */
   expect(word() == 2u && leaves() == 0 &&
              g_db->cache.incoming_new_owner == OTHER,
@@ -1903,6 +1905,7 @@ static void holder_ships(int nth) {
   m.hdr.rdzv_cookie = iv->new_owner_rdzv.cookie;
   m.hdr.token = iv->new_owner_token;
   m.hdr.home_token = iv->home_token;
+  m.hdr.number = iv->number + 1u;
   size_t size = grant_msg_trailer(&m, REQ);
   grant_expected();
   arts_handler_db_grant_response(&m, size);
@@ -1926,6 +1929,7 @@ static void other_confirms_inside_ship(void) {
   c.db_guid = r->db_guid;
   c.token = r->token;
   c.home_token = r->home_token;
+  c.number = r->number;
   arts_handler_db_grant_confirm(&c);
   expect(g_deleted == 0, "OTHER's CONFIRM dropped a count the tenure did "
                          "not take");
@@ -1944,7 +1948,7 @@ static bool other_asks_before_put_down(void) {
     return false;
   }
   release();
-  expect(word() == 1u, "the home's writer did not leave the sentinel alone");
+  expect(word() == HELD(0), "the home's writer did not leave the right alone");
   struct arts_db_grant_request_args_s a = {
       .requester = OTHER,
       .db_guid = g_db->cache.db_guid,
@@ -1987,8 +1991,8 @@ static void home_ships_on_tenure_count(void) {
              count_sent(MSG_DB_GRANT_CONFIRM_ACK) == 1 &&
              g_sent[sent_index(MSG_DB_GRANT_CONFIRM_ACK, 0)].rank == (int)OTHER,
          "the ship and OTHER's CONFIRM_ACK did not leave once each");
-  wake_read(0, 3u,
-            "the home's writer did not wake under the sentinel and the guard");
+  wake_read(0, HELD(2),
+            "the home's writer did not wake under the right and the guard");
   expect(g_at_delete.word == 0u, "the right did not leave the home");
   end_dropped(1);
 }
@@ -2023,10 +2027,10 @@ static void home_claimer_held(void) {
   hand_back_accepted();
   expect(requests() == 0 && migrations() == 1u && g_self_requests == 1,
          "a second request left");
-  /* The window is the possession alone; the late writer's wake read its
-   * hold, and the self front's drain then added its waiter's. */
-  expect(g_window_word == ARTS_GRANT_SEED_IDLE,
-         "the self front's window is not the home's possession alone");
+  /* The window is under the tail's hold; the late writer's wake read its
+   * own beside it, and the self front's drain then added its waiter's. */
+  expect(g_window_word == HELD(1),
+         "the self front's window is not under the tail's hold alone");
   wake_read(1, g_window_word + 1u,
             "the late writer's wake did not read its hold");
   wake_read(0, g_window_word + 2u, "the self front's wake read another word");
@@ -2048,9 +2052,9 @@ static void home_rearm_held(void) {
   hand_back_accepted();
   expect(requests() == 0 && migrations() == 1u && g_self_requests == 1,
          "the re-arm asked for the waiter it found");
-  expect(g_window_word == ARTS_GRANT_SEED_IDLE,
-         "the self front's window is not the home's possession alone");
-  /* The self front's drain adds a hold per waiter onto the possession. */
+  expect(g_window_word == HELD(1),
+         "the self front's window is not under the tail's hold alone");
+  /* The self front's drain adds a hold per waiter beside the tail's. */
   wake_read(0, g_window_word + 2u,
             "a wake read fewer holds than the self front's waiters");
   wake_read(1, g_window_word + 2u,
@@ -2087,7 +2091,8 @@ static void home_accept_after_push(void) {
   (void)writer();
   expect(g_self_requests == 1 && requests() == 0 && migrations() == 1u,
          "the home's writer did not ask once, inline");
-  wake_read(0, HELD(1), "the home's writer woke on another word");
+  /* Its own hold and the tail's. */
+  wake_read(0, HELD(2), "the home's writer woke on another word");
   /* The request's own claim then found the queue empty and put the baton
    * down. */
   expect(tail_at_rest(), "the home's tail does not rest with the baton down, "

@@ -151,10 +151,12 @@ EDT Lifecycle — Time
    * - ``TIME_EDT_SORT``
      - The part of ``TIME_EDT_READY`` that finds the slots of an EDT that
        name one block and orders the acquisitions the protocol takes in the
-       global order, once for each EDT that has slots.  The allocation that
-       holds the answer is not in it, nor the pass that sizes it for an EDT
-       of many slots.  For an EDT of a few slots the two clock reads cost
-       about what they measure, which is why it is a counter of its own.
+       global order, once for each EDT that has slots, and once more on the
+       rank such an EDT moves to, there outside ``TIME_EDT_READY``.  The
+       allocation that holds the answer is not in it, nor the pass that
+       sizes it for an EDT of many slots.  For an EDT of a few slots the two
+       clock reads cost about what they measure, which is why it is a counter
+       of its own.
 
 EDT Lifecycle — Count
 ~~~~~~~~~~~~~~~~~~~~~
@@ -171,7 +173,8 @@ EDT Lifecycle — Count
        that runs ``mainEdt``.
    * - ``NUM_EDT_ACQUIRE``
      - EDTs whose dependences and DB acquires all completed and that were
-       queued to run, counted on the EDT's rank.
+       queued to run, counted on the EDT's rank; one that moves to another
+       rank after that is counted once, on the rank it left.
    * - ``NUM_EDT_FINISH``
      - EDTs whose body returned, counted on the executing rank.  Includes
        the main EDT and the shim's trampoline, not an EDT destroyed before
@@ -189,6 +192,16 @@ EDT Lifecycle — Count
    * - ``NUM_EDT_SIGNAL_NULL_GUID``
      - The satisfactions ``NUM_EDT_SIGNAL`` counts whose data is
        ``NULL_GUID``.
+
+With the configuration key ``edt_steal`` set, an EDT may move to another rank
+after it became ready (:ref:`edt_moving`).  It acquires nothing again:
+``NUM_EDT_ACQUIRE``, ``NUM_DB_ACQUIRE_READ``, ``NUM_DB_ACQUIRE_WRITE``,
+``NUM_DB_ACQUIRE_LOCAL_HIT`` and ``NUM_DB_ACQUIRE_REMOTE`` count it once, on
+the rank it left.  ``TIME_EDT_SORT`` is taken again on the rank it moves to.  A
+member of a group that moves joins through a proxy latch on the rank it moves
+to, one more ``NUM_EVENT_CREATE``.  The asks, their answers and the other
+messages of a move are two-sided messages of the network counters, and the
+bytes of the blocks that move are datablock payloads.
 
 EDT Creation — Slots, Placement and Depth
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -395,7 +408,8 @@ answers ``ARTS_ACQUIRE_UNKNOWN`` and 0.  A slot whose acquisition the census
 does not count, one that acquired no block (``DB_MODE_SCALAR``, ``NULL_GUID``)
 among them, has no verdict either.  Slots of one EDT
 that name one block share one acquisition, and each reports it.  The hold of
-``arts_db_create`` has no slot.
+``arts_db_create`` has no slot.  No slot of an EDT that moved to another rank
+(``edt_steal``) has a verdict there.
 
 Marks
 ~~~~~
@@ -420,7 +434,9 @@ A reduction of rows read while threads run is not one cut.
 The call acts on the calling rank alone, since only the program's own graph
 says when one of its phases is over on a rank.  To mark a phase on every rank,
 create one EDT on each rank that makes the call once the phase's work is
-complete, and make the next phase depend on those EDTs.  An entry then holds:
+complete, and make the next phase depend on those EDTs (with ``edt_steal`` set
+each names a worker, so that it runs on the rank it is created for).  An entry
+then holds:
 
 - every count made by work that happens before the call, and none of the next
   phase: creations (``NUM_EDT_CREATE``, ``NUM_DB_CREATE``), acquisitions and
@@ -736,9 +752,9 @@ Event — Count
    * - Counter
      - Description
    * - ``NUM_EVENT_CREATE``
-     - Event creates issued on this rank, including the task-group
-       proxies the runtime makes on an EDT's home when the EDT's group is
-       homed elsewhere.
+     - Event creates issued on this rank, including the task-group proxies
+       the runtime makes on an EDT's home when the EDT's group is homed
+       elsewhere, and on the rank a member of a group moves to.
    * - ``NUM_EVENT_DESTROY``
      - Events retired on their home: an explicit destroy, an auto-destroy
        after firing, or a counted event's last bind.  Summed over the
@@ -853,6 +869,87 @@ to a later entry B
 holds to within the delay of a store, and a worker that was idle from ``A.t_end_mono_ns`` to
 ``B.t_mono_ns`` adds at least that much to ``TIME_WORKER_IDLE``.  Both rest
 on no entry having left a timer's open interval out (see Marks).
+
+EDT stealing between ranks
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``edt_steal=1`` a rank with an idle worker asks others for ready EDTs.
+Without it every counter of this table is 0.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Counter
+     - Description
+   * - ``NUM_EDT_STEAL_ASK``
+     - Asks this rank sent to another one for ready EDTs.
+   * - ``NUM_EDT_STEAL_GIFT``
+     - Gifts this rank sent, each the answer to one ask.
+   * - ``NUM_EDT_STEAL_GIVEN``
+     - EDTs in those gifts.
+   * - ``BYTES_EDT_STEAL_GIVEN``
+     - What went with those EDTs to the other rank: their images and the data
+       of the blocks they hold, each buffer once a gift. Two EDTs of a gift
+       that read one block hold one buffer or, where each acquisition has a
+       copy of its own, two. A block whose data the other rank has already
+       adds nothing.
+   * - ``NUM_EDT_STEAL_NONE_UNMEASURED``
+     - Asks answered with nothing though an EDT was queued, because the
+       asking rank did not know yet what a move takes: a rank's first ask of
+       another one.
+   * - ``NUM_EDT_STEAL_NONE_EMPTY``
+     - Asks answered with nothing because no EDT was queued.
+   * - ``NUM_EDT_STEAL_NONE_HELD``
+     - Asks answered with nothing because none of the EDTs looked at may
+       leave this rank as it is, or because the asking rank had no memory for
+       what the EDTs offered to it hold. Of each deque only the oldest EDT is
+       looked at, not those behind one that may not leave.
+   * - ``NUM_EDT_STEAL_NONE_SHORT``
+     - Asks answered with nothing because a move was not worth it, for
+       either of two causes: the EDT looked at was expected to wait here for
+       too short a time, or its move takes too long, counted
+       ``edt_steal_wait_factor`` times.
+   * - ``NUM_EDT_STEAL_HARM``
+     - Looks at the workers that found that an EDT which another rank created
+       had become ready with no free worker while a given EDT ran, at most
+       one a look for each given EDT: neither the number of EDTs that waited
+       so nor the times the rank's patience grew. Those that leave the
+       patience as it is, since ``edt_steal_patience`` is 0 or it has grown
+       to its most, are counted too.
+   * - ``NUM_EDT_STEAL_LATE``
+     - EDTs given to this rank that waited for a worker, with all they need,
+       for longer than one long body of this rank, as it was when the gift
+       arrived.
+   * - ``TIME_EDT_STEAL_WAIT_WORKER``
+     - The time EDTs given to this rank waited for a worker, with all they
+       need: from when each was queued until a worker took it.
+   * - ``TIME_EDT_STEAL_EXPECT_STAY``
+     - The time the given EDTs were expected to wait for a worker had they
+       stayed on this rank, as each was judged: how long EDTs at the old
+       ends of this rank's deques lately waited until a worker took them, or
+       half of the time that this one's deque has had no such take where
+       that is longer.
+   * - ``TIME_EDT_STEAL_EXPECT_MOVE``
+     - The time the moves of the given EDTs were expected to take, as each
+       was judged: what the asking rank measured of its last ones, or its
+       estimate where it goes by no measured time. Each EDT of a gift adds
+       the whole time of a move.
+
+An ask is counted on the rank that sends it.  The rank that answers counts the
+gifts, as each leaves, what went with them, the four reasons for nothing and
+the two expected times; ``NUM_EDT_STEAL_HARM``, ``NUM_EDT_STEAL_LATE`` and
+``TIME_EDT_STEAL_WAIT_WORKER`` are of the rank that gifts come to.  Each ask
+that a rank answers is in exactly one of five counters:
+
+.. code-block:: text
+
+   GIFT + NONE_UNMEASURED + NONE_EMPTY + NONE_HELD + NONE_SHORT  =  asks answered
+
+Summed over the ranks this falls short of ``NUM_EDT_STEAL_ASK`` by the asks
+that the end of the run left without an answer.  The two expected times are
+those of the test that let an EDT go; ``TIME_EDT_STEAL_EXPECT_STAY`` well above
+``TIME_EDT_STEAL_EXPECT_MOVE`` says that the gifts were expected to pay.
 
 Out-of-Order
 ~~~~~~~~~~~~

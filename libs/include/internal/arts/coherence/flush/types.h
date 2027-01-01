@@ -55,14 +55,16 @@ struct arts_db_cache_s {
    * stopped, to drop that count for an answer the end cut. */
   _Atomic(uint8_t) credit_owed;
   /* The home line's wire address, learned from the first response that
-   * names it (a fetch response or the create's credit answer), constant for
+   * names it (a fetch response, the create's credit answer or the answer for a
+   * moved EDT's block), constant for
    * the block's life.  flush_txid is the pairing id the home minted for this
    * rank's next PUT into the line: 0 = none, take the announce round.  A
    * write-back (a release's or a publish's) consumes it with one exchange;
    * the ACK refills it.  Whoever learns the line (a fetch response, the
    * create's credit answer) stores addr and rkey relaxed and then txid with
    * release, the credit answer by a compare-and-swap from 0 that never
-   * overwrites a refill; a write-back takes txid with an acquire exchange,
+   * overwrites a refill; the home's answer for a moved EDT's block does as the
+   * credit answer does; a write-back takes txid with an acquire exchange,
    * which orders the address and rkey it then loads relaxed.  The ACK's
    * refill of txid is a release store too.  The 0 the exchange leaves
    * publishes nothing: no reader acquires it, and the refill follows the
@@ -86,11 +88,11 @@ struct arts_db_s {
    * through it (arts_ooo_retire). */
   arts_shared_ptr_t self_cb;
   bool home_initialized;
-  /* Ranks that hold a stub for this block (fetched it, or were told the
-   * line's address at create): the destroy fan-out roster and nothing else.
-   * Bits are set from any handler or worker by a relaxed load and, when the
-   * bit is clear, a relaxed fetch_or, and read relaxed: only their own value
-   * is relied on. */
+  /* Ranks that hold a stub for this block (fetched it, were told the line's
+   * address at create, or were given an EDT that writes it): the destroy
+   * fan-out roster and nothing else. Bits are set from any handler or worker by
+   * a relaxed load and, when the bit is clear, a relaxed fetch_or, and read
+   * relaxed: only their own value is relied on. */
   _Atomic(unsigned long) *sharers;
   unsigned int sharer_words;
   /* The home's destroy round (types_common.h). */

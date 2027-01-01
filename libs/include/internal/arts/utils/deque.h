@@ -62,6 +62,28 @@ void *arts_deque_pop_back(struct arts_deque_s *deque);
  * and says neither that a pop will find an element nor that it will not.  What
  * the caller loads after the call it loads after the length. */
 uint64_t arts_deque_length(struct arts_deque_s *deque);
+/* At most what the deque held at some moment before the call returned, whatever
+ * moves meanwhile: an element taken while it is read makes it shorter, never
+ * longer. */
+uint64_t arts_deque_length_least(struct arts_deque_s *deque);
+
+/* A push that leaves a note with the element, for who looks at the old end.  An
+ * element pushed without one has the note of whatever lay in its slot before,
+ * so a deque whose notes are read takes no other push. */
+void arts_deque_push_front_noted(struct arts_deque_s *deque, void *item,
+                                 uint8_t note);
+
+/* Of the element at the old end: in *at its place, in *note its note.  False:
+ * there is none.  It may leave meanwhile; a take at `at` then fails. */
+bool arts_deque_peek_back(struct arts_deque_s *deque, uint64_t *at,
+                          uint8_t *note);
+
+/* As arts_deque_pop_back, but only the element whose place is `at`. */
+void *arts_deque_pop_back_at(struct arts_deque_s *deque, uint64_t at);
+
+/* How many elements left at the old end so far, or as the last one; the place
+ * of the next one there. */
+uint64_t arts_deque_left_back(struct arts_deque_s *deque);
 
 #ifdef __cplusplus
 }

@@ -41,7 +41,7 @@
  *   RO — served from the home (HOME read source puts current bytes there).  A
  *        rank holding a VALID copy short-circuits to a pure load; otherwise it
  *        joins or opens the single in-flight fetch.
- *   RW — the migrating sentinel grant, verbatim from the shared plane: bump
+ *   RW — the migrating grant, verbatim from the shared plane: bump
  *        the count if this rank already holds the grant, else park on
  *        pending_rw and let the coalescing flag decide who requests.
  */
@@ -170,7 +170,7 @@ void arts_handler_db_acquire(void *item, void *args) {
  * record runs the shared grant discipline as its continuation: the count is
  * dropped AFTER the round acks, so the 0-edge — and therefore any ownership
  * transfer — is ordered behind this release's round.  An INVALIDATE
- * arriving mid-round is harmless: it withdraws the sentinel and names the
+ * arriving mid-round is harmless: it withdraws the right and names the
  * next owner, but this releaser still holds its own count, so the ship
  * happens at its edge.  On the block's home rank a write half that claims
  * the flight and finds the round idle runs the round inside the call (one
@@ -223,9 +223,8 @@ static ARTS_ALWAYS_INLINE bool release_write_half(struct arts_db_cache_s *cache,
 void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
   (void)payload;
   /* Defensive: no local hold to drop means our acquire never bumped the grant;
-   * decrementing would underflow.  Which word states carry no hold is the
-   * retention's — possession alone is one of them under PURGE and not
-   * under RETAIN. */
+   * decrementing would underflow.  The right with no writer under it is no
+   * hold. */
   if (arts_db_grant_release_skip(cache)) {
     return;
   }

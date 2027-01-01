@@ -25,13 +25,15 @@
  * seeing the UNSERVED, satisfies an event whose EDT on rank 1 sets R1's flag;
  * R1 ends, and its release hands the right back, which the home accepts
  * (ACCEPTED).  W then commits on the word the acceptance set, ASKED, and its
- * request's tail serves its own waiter (TAKEN, chain 1); W's walk goes on to Y,
+ * request's tail finds it at the queue's front (OWN_FRONT) and serves its own
+ * waiter (TAKEN, chain 1); W's walk goes on to Y,
  * a fast-path turn, and W runs.
  *
  * Pass: every hold opened on its condition (a hold that ends by its bound
  * fails the run, as does a first UNSERVED of X on rank 0 off the launcher's
  * worker); rank 0 recorded exactly REFUSED and UNSERVED (the launcher's
- * worker), ACCEPTED, ASKED and TAKEN (1) (the launcher's worker) on X, and no
+ * worker), ACCEPTED, ASKED, OWN_FRONT and TAKEN (1) (the launcher's worker) on
+ * X, and no
  * SERVED; rank 1 exactly REFUSED, UNSERVED, ASKED and TAKEN (1); W read the
  * word R1 wrote; rank 0's verifier reads R1's word, W's count and Y's word.
  * The registration adds each rank's write requests from its counter record
@@ -123,6 +125,9 @@ static bool acceptance_over(void) {
 }
 
 static void step_hook(arts_guid_t db, unsigned int step, uint64_t value) {
+  if (step == ARTS_DB_GRANT_STEP_REMOTE_FRONT) {
+    return; /* the home's look before a grant to another rank */
+  }
   arts_guid_t x = atomic_load_explicit(&g_x, memory_order_acquire);
   if (x == NULL_GUID || db != x) {
     return;
@@ -209,19 +214,19 @@ static bool steps_are(unsigned int n, const unsigned int *want,
 }
 
 /* Rank 0: REFUSED and UNSERVED on the launcher's worker, ACCEPTED on the
- * thread that took the hand-back, ASKED and TAKEN (1) on the launcher's
- * worker, the request's tail running inline there; no SERVED. */
-#define HOME_STEPS 5u
+ * thread that took the hand-back, ASKED, OWN_FRONT and TAKEN (1) on the
+ * launcher's worker, the request's tail running inline there; no SERVED. */
+#define HOME_STEPS 6u
 static bool home_steps(void) {
   static const unsigned int want[HOME_STEPS] = {
-      ARTS_DB_GRANT_STEP_REFUSED, ARTS_DB_GRANT_STEP_UNSERVED,
-      ARTS_DB_GRANT_STEP_ACCEPTED, ARTS_DB_GRANT_STEP_ASKED,
-      ARTS_DB_GRANT_STEP_TAKEN};
-  static const uint64_t value[HOME_STEPS] = {0u, 0u, 0u, 0u, 1u};
-  static const int by_launcher[HOME_STEPS] = {1, 1, 0, 1, 1};
+      ARTS_DB_GRANT_STEP_REFUSED,   ARTS_DB_GRANT_STEP_UNSERVED,
+      ARTS_DB_GRANT_STEP_ACCEPTED,  ARTS_DB_GRANT_STEP_ASKED,
+      ARTS_DB_GRANT_STEP_OWN_FRONT, ARTS_DB_GRANT_STEP_TAKEN};
+  static const uint64_t value[HOME_STEPS] = {0u, 0u, 0u, 0u, 0u, 1u};
+  static const int by_launcher[HOME_STEPS] = {1, 1, 0, 1, 1, 1};
   return steps_are(HOME_STEPS, want, value, by_launcher,
                    "REFUSED(launcher) UNSERVED(launcher) ACCEPTED "
-                   "ASKED(launcher) TAKEN(1,launcher)");
+                   "ASKED(launcher) OWN_FRONT(launcher) TAKEN(1,launcher)");
 }
 
 /* Rank 1: R1's REFUSED, UNSERVED and ASKED, its grant's TAKEN (1). */
@@ -263,8 +268,9 @@ static void w_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     *yv = Y_WORD;
   }
   if (order) {
-    printf(NAME " rank 0: REFUSED UNSERVED ACCEPTED ASKED TAKEN (1), no "
-                "SERVED\n");
+    printf(NAME
+           " rank 0: REFUSED UNSERVED ACCEPTED ASKED OWN_FRONT TAKEN (1), no "
+           "SERVED\n");
   }
 }
 

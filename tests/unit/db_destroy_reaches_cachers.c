@@ -63,13 +63,13 @@
 #include <string.h>
 #include <time.h>
 
+#include "../test_failure_status.h"
 #include "arts.h"
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/coherence.h"
 #include "arts/db.h"
 #include "arts/gas/db_names.h"
 #include "arts/gas/route_table.h"
-#include "../test_failure_status.h"
 
 #ifdef ARTS_DEBUG_LANDING_BALANCE
 #define LANDINGS_OUT() arts_db_landings_outstanding()
@@ -86,7 +86,8 @@ static bool g_miss;
  * each ordered before the destroy of its block. */
 static _Atomic(uint64_t) g_expected;
 
-#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) &&                                  \
+    defined(ARTS_DEBUG_LANDING_BALANCE)
 static _Atomic(uint64_t) g_base_issued;
 #endif
 
@@ -121,6 +122,20 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           arts_guid_t completion_event) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
+  h.completion_event = completion_event;
+  return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
+}
+
+/* An EDT that reads or writes its rank's memory, or whose rank's descriptors
+ * the run judges: it names a worker, which keeps its body on `rank`. */
+static arts_guid_t edt_kept(arts_edt_t fn, unsigned int rank, uint32_t paramc,
+                            const uint64_t *paramv, uint32_t depc,
+                            arts_guid_t completion_event) {
+  static _Atomic(unsigned int) turn;
+  arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
+  h.rank = rank;
+  h.worker = atomic_fetch_add_explicit(&turn, 1u, memory_order_relaxed) %
+             (arts_get_first_worker(rank + 1u) - arts_get_first_worker(rank));
   h.completion_event = completion_event;
   return arts_edt_create(fn, paramc, paramv, depc, NULL, &h);
 }
@@ -175,8 +190,7 @@ static void retire_own(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   arts_guid_t g = (arts_guid_t)paramv[0];
   arts_shared_ptr_t h = arts_route_table_lookup_db(g);
-  if (arts_shared_get(h) == NULL ||
-      !arts_route_table_set_destroyed_if(g, h)) {
+  if (arts_shared_get(h) == NULL || !arts_route_table_set_destroyed_if(g, h)) {
     arts_printf("FAIL: db_destroy_reaches_cachers rank %u had no descriptor of "
                 "block %lu to retire\n",
                 arts_get_current_rank(), (unsigned long)g);
@@ -230,21 +244,22 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         continue;
       }
       uint64_t rpv[1] = {(uint64_t)g};
-      arts_guid_t rt = edt_on(retire_own, r, 1, rpv, 1, gate);
+      arts_guid_t rt = edt_kept(retire_own, r, 1, rpv, 1, gate);
       arts_add_dependence(readers, rt, 0, DB_MODE_SCALAR);
     }
   }
   arts_add_dependence(gate, d, 0, DB_MODE_SCALAR);
   arts_guid_t counted = latch_on(here, 1);
   uint64_t cpv[2] = {(uint64_t)g, id};
-  (void)edt_on(count_home, home, 2, cpv, 0, counted);
+  (void)edt_kept(count_home, home, 2, cpv, 0, counted);
   arts_add_dependence(counted, d, 1, DB_MODE_SCALAR);
 
   arts_guid_t prev = NULL_GUID;
   for (unsigned int k = 1; k < n; k++) {
     unsigned int r = (here + k) % n;
     arts_guid_t done = latch_on(r, 1);
-    arts_guid_t w = edt_on(user, r, 3, upv, prev == NULL_GUID ? 1u : 2u, done);
+    arts_guid_t w =
+        edt_kept(user, r, 3, upv, prev == NULL_GUID ? 1u : 2u, done);
     arts_add_dependence(g, w, 0, DB_MODE_RW);
     if (prev != NULL_GUID) {
       arts_add_dependence(prev, w, 1, DB_MODE_SCALAR);
@@ -253,7 +268,7 @@ static void maker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   for (unsigned int k = 1; k < n; k++) {
     unsigned int r = (here + k) % n;
-    arts_guid_t rd = edt_on(user, r, 3, upv, 2, readers);
+    arts_guid_t rd = edt_kept(user, r, 3, upv, 2, readers);
     arts_add_dependence(g, rd, 0, DB_MODE_RO);
     arts_add_dependence(prev, rd, 1, DB_MODE_SCALAR);
   }
@@ -357,7 +372,8 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 #endif
   if (live == 0u && out == 0 && open == 0 && ended == blocks) {
-#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) &&                                  \
+    defined(ARTS_DEBUG_LANDING_BALANCE)
     /* Every round ended, and each handed its name back before it ended. */
     uint64_t issued = arts_db_names_issued();
     uint64_t base = atomic_load_explicit(&g_base_issued, memory_order_relaxed);
@@ -385,10 +401,11 @@ static void poller(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_event_satisfy((arts_guid_t)paramv[1], NULL_GUID);
     return;
   }
-  (void)edt_on(poller, arts_get_current_rank(), 3, pv, 0, NULL_GUID);
+  (void)edt_kept(poller, arts_get_current_rank(), 3, pv, 0, NULL_GUID);
 }
 
-#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) &&                                  \
+    defined(ARTS_DEBUG_LANDING_BALANCE)
 /* runs on every rank, before any block */
 static void baseline(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                      arts_edt_dep_t depv[]) {
@@ -422,11 +439,11 @@ static void settle(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   unsigned int n = arts_get_total_ranks();
   arts_guid_t done = latch_on(0u, (int32_t)n);
-  arts_guid_t f = edt_on(finish, 0u, 0, NULL, 1, NULL_GUID);
+  arts_guid_t f = edt_kept(finish, 0u, 0, NULL, 1, NULL_GUID);
   arts_add_dependence(done, f, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
     uint64_t pv[3] = {(uint64_t)now_ms(), (uint64_t)done, 0u};
-    (void)edt_on(poller, r, 3, pv, 0, NULL_GUID);
+    (void)edt_kept(poller, r, 3, pv, 0, NULL_GUID);
   }
 }
 
@@ -441,10 +458,10 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t all = latch_on(0u, (int32_t)(2u * g_blocks));
   if (round + 1u < g_rounds) {
     uint64_t npv[1] = {round + 1u};
-    arts_guid_t nx = edt_on(round_edt, 0u, 1, npv, 1, NULL_GUID);
+    arts_guid_t nx = edt_kept(round_edt, 0u, 1, npv, 1, NULL_GUID);
     arts_add_dependence(all, nx, 0, DB_MODE_SCALAR);
   } else {
-    arts_guid_t t = edt_on(settle, 0u, 0, NULL, 1, NULL_GUID);
+    arts_guid_t t = edt_kept(settle, 0u, 0, NULL, 1, NULL_GUID);
     arts_add_dependence(all, t, 0, DB_MODE_SCALAR);
   }
   for (unsigned int b = 0; b < g_blocks; b++) {
@@ -480,20 +497,19 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t pv[1] = {0u};
-#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) && defined(ARTS_DEBUG_LANDING_BALANCE)
+#if defined(ARTS_DEBUG_DB_NAME_QUARANTINE) &&                                  \
+    defined(ARTS_DEBUG_LANDING_BALANCE)
   /* Each rank reads its count of names issued before the first block. */
   unsigned int n = arts_get_total_ranks();
   arts_guid_t start = latch_on(0u, (int32_t)n);
-  arts_guid_t first = edt_on(round_edt, 0u, 1, pv, 1, NULL_GUID);
+  arts_guid_t first = edt_kept(round_edt, 0u, 1, pv, 1, NULL_GUID);
   arts_add_dependence(start, first, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < n; r++) {
-    (void)edt_on(baseline, r, 0, NULL, 0, start);
+    (void)edt_kept(baseline, r, 0, NULL, 0, start);
   }
 #else
-  (void)edt_on(round_edt, 0u, 1, pv, 0, NULL_GUID);
+  (void)edt_kept(round_edt, 0u, 1, pv, 0, NULL_GUID);
 #endif
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

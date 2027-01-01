@@ -216,8 +216,8 @@ static void probe_step(const uint64_t *paramv) {
     uint64_t params[2] = {(uint64_t)r, (uint64_t)total};
     arts_guid_t p = arts_edt_create(
         rank_probe_edt, 2, params, 1, NULL,
-        &(arts_edt_hint_t){
-            .rank = r, .group = group, .worker = ARTS_HINT_ANY_WORKER});
+        /* The probe is of rank r's process: a named worker keeps it there. */
+        &(arts_edt_hint_t){.rank = r, .group = group, .worker = 0});
     arts_add_dependence(db, p, 0, DB_MODE_RW);
     uint64_t next[2] = {(uint64_t)r + 1u, (uint64_t)db};
     n = arts_edt_create(

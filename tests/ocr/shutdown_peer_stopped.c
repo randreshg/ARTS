@@ -24,6 +24,7 @@
 
 #define PER_SENDER 20000u
 
+/* Each EDT's rank is its part in the end: every one names a worker. */
 void sender(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
             arts_edt_dep_t depv[]) {
   (void)paramc;
@@ -57,7 +58,9 @@ void relay(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t p[2] = {paramv[0], k};
     arts_edt_create(
         sender, 2, p, 0, NULL,
-        &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+        &(arts_edt_hint_t){.rank = 1,
+                           .worker = k % (arts_get_first_worker(1u + 1u) -
+                                          arts_get_first_worker(1u))});
   }
   arts_printf("FLOODING\n");
 }
@@ -71,13 +74,12 @@ void ready_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depc;
   (void)depv;
   uint32_t senders = arts_get_workers_per_rank();
-  arts_guid_t s = arts_edt_create(
-      sink, 0, NULL, senders * PER_SENDER + 1u, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t s =
+      arts_edt_create(sink, 0, NULL, senders * PER_SENDER + 1u, NULL,
+                      &(arts_edt_hint_t){.rank = 0, .worker = 0});
   uint64_t p[1] = {(uint64_t)s};
-  arts_edt_create(
-      relay, 1, p, 0, NULL,
-      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(relay, 1, p, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 1, .worker = 0});
 }
 
 void pid_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -104,14 +106,12 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   arts_guid_t all = arts_event_create(&ARTS_EVENT_HINT_LATCH(total));
   arts_guid_t ready = arts_edt_create(
-      ready_edt, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+      ready_edt, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0, .worker = 0});
   arts_add_dependence(all, ready, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < total; r++) {
     uint64_t latch = (uint64_t)all;
-    arts_edt_create(
-        pid_edt, 1, &latch, 0, NULL,
-        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
+    arts_edt_create(pid_edt, 1, &latch, 0, NULL,
+                    &(arts_edt_hint_t){.rank = r, .worker = 0});
   }
 }
 

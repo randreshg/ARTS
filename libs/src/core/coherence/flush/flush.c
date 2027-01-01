@@ -19,6 +19,7 @@
 #include "arts/coherence/census.h"
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/handlers.h"
+#include "arts/coherence/move.h"
 #include "arts/counter/Preamble.h"
 #include "arts/db.h"
 #include "arts/edt.h"
@@ -687,6 +688,118 @@ void arts_handler_db_flush_cts(const struct arts_db_flush_cts_args_s *a) {
     arts_edt_queue_continue(cut, write_back_cleared);
   }
 }
+
+/* A moving EDT's block (move.h).
+ * No right exists here and no word names a holder: the program lets no two
+ * write holds of a block overlap, so nothing is closed, and the taker's part of
+ * the block is E's private copy, or the line itself where the taker is the
+ * home. The home learns one thing, that the taker has the block, for the
+ * destroy's roster; its answer brings the credit of the first write-back.  The
+ * EDT's write-backs, release and destroy of the block wait behind that answer,
+ * so the roster is complete before a destroy that follows them can arrive. */
+
+bool arts_db_move_look(struct arts_db_cache_s *cache,
+                       arts_db_access_mode_t mode) {
+  (void)cache;
+  (void)mode;
+  return true;
+}
+
+bool arts_db_move_close(struct arts_db_cache_s *cache) {
+  (void)cache;
+  return true;
+}
+
+void arts_db_move_undo(struct arts_db_cache_s *cache) { (void)cache; }
+
+uint32_t arts_db_move_trailer_max(void) { return 0; }
+
+/* A write acquisition not yet begun holds what the line holds, so on the home
+ * it goes on in the line; a read keeps the bytes it held, which the line may
+ * have lost since. */
+bool arts_db_move_needs_bytes(const struct arts_db_s *db,
+                              arts_db_access_mode_t mode) {
+  return mode != DB_MODE_RW || db == NULL || !is_home(&db->cache);
+}
+
+struct arts_db_buffer_s *
+arts_db_move_land(struct arts_db_s *db, uint64_t size,
+                  struct arts_msg_move_landing_s *out) {
+  (void)db;
+  return arts_move_landing_draw(size, out);
+}
+
+uint64_t arts_db_move_give(struct arts_db_s *db, unsigned int taker,
+                           struct arts_msg_move_right_s *r, void *trailer) {
+  (void)db;
+  (void)taker;
+  (void)r;
+  (void)trailer;
+  return 0;
+}
+
+void arts_db_move_install(struct arts_move_in_s *in) {
+  struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(in->db);
+  struct arts_db_cache_s *cache = &db->cache;
+  /* A write-back moves as many bytes as the cache says the block has. */
+  arts_db_cache_learn_size(cache, in->right.length);
+  arts_shared_ptr_t held = NULL;
+  if (in->landing != NULL) {
+    held = arts_db_buf_landing_own(in->landing);
+    in->landing = NULL;
+  } else if (is_home(cache)) {
+    (void)arts_db_buf_ensure(
+        cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
+    held = arts_db_buf_acquire(cache);
+  }
+  struct arts_db_buffer_s *buf =
+      (struct arts_db_buffer_s *)arts_shared_get(held);
+  struct arts_dep_acq_s *rec = &in->edt->dep_acq[in->slot];
+  rec->subtype = ARTS_DB;
+  rec->ptr = buf != NULL ? buf->data : NULL;
+  rec->pin = in->db;
+  in->db = NULL;
+  arts_move_tell_home(in);
+}
+
+void arts_db_move_home(struct arts_db_s *db,
+                       const struct arts_msg_db_moved_packet_s *p) {
+  const unsigned int taker = p->header.rank;
+  const arts_guid_t db_guid = db->cache.db_guid;
+  ARTS_MOVE_STEP(MOVED_IN, db_guid, taker);
+  sharers_mark(db, taker);
+  ARTS_MOVE_STEP(NAMED, db_guid, taker);
+  /* No expectation is registered for the credit until its commit arrives, so an
+   * unused one is a burned counter value. */
+  struct arts_msg_move_landing_s credit = {0, 0, 0};
+  uint64_t addr = 0;
+  uint64_t key = 0;
+  if (taker != arts_global_rank_id &&
+      line_credential(&db->cache, &addr, &key)) {
+    credit.addr = addr;
+    credit.key = key;
+    credit.txid = arts_net_rdzv_txid_next();
+  }
+  arts_move_answer(taker, db_guid, p->in, &credit);
+}
+
+/* The credit goes into an empty place alone: one that another acquisition of
+ * this rank brought may already pair with a write-back under way. */
+void arts_db_move_answered(struct arts_move_in_s *in,
+                           const struct arts_msg_move_landing_s *credit) {
+  struct arts_db_cache_s *cache =
+      &((struct arts_db_s *)arts_shared_get(in->edt->dep_acq[in->slot].pin))
+           ->cache;
+  learn_line(cache, credit->addr, credit->key, 0);
+  if (credit->txid != 0) {
+    uint64_t none = 0;
+    (void)atomic_compare_exchange_strong_explicit(
+        &cache->flush_txid, &none, credit->txid, memory_order_release,
+        memory_order_relaxed);
+  }
+}
+
+bool arts_db_move_gates(void) { return false; }
 
 /* ===== create leaves ===================================================== */
 

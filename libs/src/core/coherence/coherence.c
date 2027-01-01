@@ -53,6 +53,7 @@
 #include "arts/coherence/coherence.h"
 #include "arts/coherence/directory.h"
 #include "arts/coherence/handlers.h"
+#include "arts/coherence/move.h"
 #include "arts/counter/Preamble.h"
 #include "arts/cxl/store.h"
 #include "arts/db.h"
@@ -1277,6 +1278,23 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
     }
   }
   bool walk_quiescent = (ab_queued | ab_ooo | ab_admitted | ab_ops) == 0u;
+  /* A block awaited is an installed EDT's, which it keeps from its end.  An
+   * offer whose gift had not come waits for nothing here: its giver has the
+   * EDTs. */
+  const unsigned int moves = walk_quiescent ? arts_move_waits() : 0u;
+  if (moves != 0u) {
+    ARTS_DEBUG("QUIESCENCE-DEBUG: %u block(s) of moved EDTs still awaited "
+               "after a quiescent shutdown",
+               moves);
+    viol++;
+  }
+  const unsigned int forgotten = arts_move_forgotten();
+  if (forgotten != 0u) {
+    ARTS_DEBUG("QUIESCENCE-DEBUG: %u block(s) offered to this rank belong to "
+               "no offer and no EDT",
+               forgotten);
+    viol++;
+  }
   /* Blocks the exempt EDTs hold, which the walk judges as after a shutdown
    * that left work undone: their holds are never released. */
   unsigned int caller_held = 0;
@@ -1546,10 +1564,37 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
            * is put down; with no round open, naming this rank as the holder
            * while the word possesses nothing is a lost hand-over, and every
            * later requester queues behind a server with nothing to serve. */
-          if (!baton && named && !ARTS_GRANT_OWN_OF(hw)) {
+          const unsigned int name =
+              atomic_load_explicit(&db->rw_holder, memory_order_relaxed);
+          const unsigned int tenure =
+              atomic_load_explicit(&c->tenure, memory_order_relaxed);
+          /* Unless the right left this rank with an EDT and the end cut the
+           * news: the taker's own walk, or this rank's count of what it gave,
+           * judges the EDT. */
+          const bool gave = (tenure & ARTS_DB_TENURE_LEFT) != 0u &&
+                            (tenure & ARTS_DB_HOLDER_NUMBER_MASK) ==
+                                arts_db_holder_number(name);
+          if (!baton && named && !ARTS_GRANT_OWN_OF(hw) && !gave) {
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu home is named the holder "
                        "but its word holds nothing (word=%u)",
                        (unsigned long)c->db_guid, hw);
+            viol++;
+          }
+          /* A kept order waits for the home to be told of the holder that took
+           * the right from the rank that returned it.  The end can cut that
+           * news between two other ranks and leave this one quiescent, so an
+           * order is explained while the name is still the one it was sent
+           * under; one whose name has moved on was missed by the drain of
+           * whoever wrote it, and where the name is this rank's own, the right
+           * left here or the order was wrongly refused. */
+          const struct arts_db_kept_order_s *kept =
+              atomic_load_explicit(&db->kept_order, memory_order_relaxed);
+          if (kept != NULL && (kept->number != arts_db_holder_number(name) ||
+                               (named && !gave))) {
+            ARTS_DEBUG(
+                "QUIESCENCE-DEBUG: guid %lu home keeps an order returned "
+                "under number %u, and its holder word reads %x",
+                (unsigned long)c->db_guid, kept->number, name);
             viol++;
           }
 #endif
@@ -1579,6 +1624,14 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
             ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu rests with %u unreleased "
                        "hold(s) after a quiescent shutdown (word=%u)",
                        (unsigned long)c->db_guid, ARTS_GRANT_COUNT_OF(w), w);
+            viol++;
+          }
+          /* Whoever closed the word opens it again or empties it, by the
+           * home's answer at the latest. */
+          if (quiescent && (w & ARTS_GRANT_CLOSED) != 0u) {
+            ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu rests closed after a "
+                       "quiescent shutdown (word=%x)",
+                       (unsigned long)c->db_guid, w);
             viol++;
           }
 #ifndef ARTS_READ_SOURCE_OWNER

@@ -159,6 +159,7 @@ void arts_handler_db_packet(void *i, void *a) { recorder(i, a); }
 void arts_handler_db_read(void *i, void *a) { recorder(i, a); }
 void arts_db_acquire_refire(void *i, void *a) { recorder(i, a); }
 void arts_handler_db_destroy(void *i, void *a) { recorder(i, a); }
+void arts_handler_db_move_land(void *i, void *a) { recorder(i, a); }
 void arts_db_read_gone(const struct arts_msg_header_s *packet) { (void)packet; }
 #ifdef ARTS_DEBUG_INJECTION
 arts_route_item_t *arts_route_table_debug_slot(arts_guid_t key) {

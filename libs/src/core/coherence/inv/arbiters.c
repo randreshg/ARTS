@@ -16,7 +16,7 @@
  * All are identical under either read source; under OWNER the round takes
  * its list's words whole, with no keep and no exemption, and does not call
  * the snapshot helpers.  None knows about ownership:
- * write ownership is the migrating sentinel grant (coherence/grant.c), which
+ * write ownership is the migrating grant (coherence/grant.c), which
  * lives in its own counter rather than in either word, so no decider carries
  * the write right or a writer count (the reader word's rw is the axis of
  * this rank's write request, not the right).

@@ -28,7 +28,7 @@
  *     writer on D's rank then takes the turn back by self-migration while D
  *     still reads.
  *   VAL, INV: (g) the grant word holds no write hold once the downgrade
- *     returns and the install's drain guard is gone (back to the sentinel
+ *     returns and the install's drain guard is gone (back to the right alone
  *     under RETAIN; under PURGE handed back off the home, kept on it with no
  *     request waiting); (h) off the home,
  *     a writer on the home ordered after the hand-off writes B, a reader on

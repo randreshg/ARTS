@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * The OWNER read source's half of the migrating sentinel grant.
+ * The OWNER read source's half of the migrating grant.
  *
- * coherence/grant.c holds what every grant-bearing arm shares (the sentinel,
+ * coherence/grant.c holds what every grant-bearing arm shares (the word,
  * the home FIFO, the transfer baton, the owner->owner ship).  This TU holds
  * what the OWNER read source decides on top of it: a new owner installs but may
  * NOT run until the home confirms the directory flip (CONFIRM -> CONFIRM_ACK).
@@ -44,6 +44,7 @@
 #include "arts/runtime_types.h"
 #include "arts/system/print.h"
 #include "arts/system/threads.h"
+#include "arts/transport/dispatcher.h"
 #include "arts/transport/net.h"
 #include "arts/transport/protocol.h"
 #include "arts/utils/malloc.h"
@@ -58,6 +59,7 @@ struct owner_response_landed_ctx_s {
   uint64_t version;
   uint64_t data_size;
   uint64_t home_token; /* the transfer's, for the CONFIRM */
+  unsigned int number; /* the tenure the grant opens */
 #ifdef OWNER_TRAILER_WORDS
   unsigned int ntrailer;
   uint64_t trailer[]; /* the packet's trailer words, copied */
@@ -65,10 +67,11 @@ struct owner_response_landed_ctx_s {
 };
 #ifdef OWNER_TRAILER_WORDS
 static void owner_response_commit(struct arts_db_s *db, uint64_t home_token,
-                                  const uint64_t *trailer,
+                                  unsigned int number, const uint64_t *trailer,
                                   unsigned int ntrailer);
 #else
-static void owner_response_commit(struct arts_db_s *db, uint64_t home_token);
+static void owner_response_commit(struct arts_db_s *db, uint64_t home_token,
+                                  unsigned int number);
 #endif
 static void owner_response_landed_cb(void *arg);
 static void owner_response_landed_discard(void *arg);
@@ -174,6 +177,7 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
     ctx->version = hdr->version;
     ctx->data_size = hdr->data_size;
     ctx->home_token = hdr->home_token;
+    ctx->number = hdr->number;
     arts_net_rdzv_expect(hdr->rdzv_txid, hdr->data_size,
                          owner_response_landed_cb,
                          owner_response_landed_discard, ctx);
@@ -206,34 +210,56 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
     for (unsigned int i = 0; i < hdr->trailer_count; i++) {
       trailer[i] = words[i].bits;
     }
-    owner_response_commit(db, hdr->home_token, trailer, hdr->trailer_count);
+    owner_response_commit(db, hdr->home_token, hdr->number, trailer,
+                          hdr->trailer_count);
   }
 #else
-  owner_response_commit(db, hdr->home_token);
+  owner_response_commit(db, hdr->home_token, hdr->number);
 #endif
   arts_db_census_served(census);
 }
+
+#ifdef OWNER_TRAILER_WORDS
+void arts_db_grant_list_join(struct arts_db_cache_s *cache,
+                             const uint64_t *words, unsigned int n) {
+  /* A fetch_or of each word: a reader this rank served under an earlier tenure,
+   * whose bit a later round has not taken, keeps it.  Then this rank's own bit,
+   * which the list carries when this rank held the grant before, goes: no round
+   * of this rank names it. */
+  for (unsigned int i = 0; i < n; i++) {
+    (void)atomic_fetch_or_explicit(&cache->served.words[i], words[i],
+                                   memory_order_acq_rel);
+  }
+  (void)atomic_fetch_and_explicit(
+      &cache->served.words[arts_global_rank_id / 64u],
+      ~((uint64_t)1 << (arts_global_rank_id % 64u)), memory_order_acq_rel);
+}
+#endif
 
 /* Post-install tail of the GRANT_RESPONSE handler — everything that must
  * run only once the transferred bytes are in place.  It runs under the write
  * request's count and closes nothing: the CONFIRM_ACK this CONFIRM asks for
  * does, inline in the send on the home rank, so the send is its last access.
- * home_token is the transfer's, which the CONFIRM answers; under INV the
- * trailer is the old owner's list with the old owner, ntrailer words. */
+ * home_token is the transfer's, which the CONFIRM answers, number the tenure
+ * the grant opens; under INV the trailer is the old owner's list with the old
+ * owner, ntrailer words. */
 #ifdef OWNER_TRAILER_WORDS
 static void owner_response_commit(struct arts_db_s *db, uint64_t home_token,
-                                  const uint64_t *trailer,
+                                  unsigned int number, const uint64_t *trailer,
                                   unsigned int ntrailer) {
 #else
-static void owner_response_commit(struct arts_db_s *db, uint64_t home_token) {
+static void owner_response_commit(struct arts_db_s *db, uint64_t home_token,
+                                  unsigned int number) {
 #endif
   struct arts_db_cache_s *cache = &db->cache;
+  /* Published by the install. */
+  atomic_store_explicit(&cache->tenure, number, memory_order_relaxed);
 
   /* Install the grant and gate it in ONE atomic publication:
-   *   +1  ownership sentinel — this rank holds the grant;
+   *   ARTS_GRANT_OWN — this rank holds the grant;
    *   +1  transient DRAIN GUARD, released by the CONFIRM_ACK handler;
    *   ARTS_GRANT_UNCONFIRMED — the home has not flipped rw_holder to us yet,
-   *       so this rank holds the data and the sentinel for accounting but no
+   *       so this rank holds the data and the right for accounting but no
    *       RW EDT may run: its stores would be observable while the directory
    *       still names the previous owner, and under VAL a reader registered in
    *       that window is redirected to that rank's retained, now stale copy
@@ -245,14 +271,15 @@ static void owner_response_commit(struct arts_db_s *db, uint64_t home_token) {
    * word says "runnable" while the confirmation says otherwise, and no pair of
    * loads a lose-and-regain round trip can slip between.
    *
-   * The jump also never passes through a value a racing INVALIDATE(-1) could
-   * catch at 0: with the marker set the word cannot be exactly 0 at all, and
+   * The jump also never passes through a value a racing INVALIDATE could
+   * leave at 0: with the marker set the word cannot be exactly 0 at all, and
    * after CONFIRM_ACK clears it the guard still holds the count off the zero
    * edge across the drain, which counts every parked writer before waking
    * any, so the transfer cannot ship before they are counted and scheduled.
-   * An absolute swap would clobber such a decrement and lose the transfer
+   * An absolute swap would clobber such a withdrawal and lose the transfer
    * (distributed hang). */
-  atomic_fetch_add_explicit(&cache->writer_count, 2u + ARTS_GRANT_UNCONFIRMED,
+  atomic_fetch_add_explicit(&cache->writer_count,
+                            ARTS_GRANT_SEED_HOLDING + ARTS_GRANT_UNCONFIRMED,
                             memory_order_acq_rel);
 #if ARTS_DB_CENSUS
   cache->census_install_remote = arts_db_census_serving_remote();
@@ -265,19 +292,9 @@ static void owner_response_commit(struct arts_db_s *db, uint64_t home_token) {
    * the cover takes is ordered after a write these bytes lack. */
   arts_db_grant_cover(cache);
 #ifdef OWNER_TRAILER_WORDS
-  /* The old owner's list joins this rank's, by a fetch_or of each word: a
-   * reader this rank served under an earlier tenure, whose bit a later
-   * round has not taken, keeps it.  Then this rank's own bit, which the
-   * trailer carries when this rank held the grant before, goes: no round of
-   * this rank names it.  Both before the CONFIRM, whose answer wakes the
-   * first writer, and so the first release, whose round reads the list. */
-  for (unsigned int i = 0; i < ntrailer; i++) {
-    (void)atomic_fetch_or_explicit(&cache->served.words[i], trailer[i],
-                                   memory_order_acq_rel);
-  }
-  (void)atomic_fetch_and_explicit(
-      &cache->served.words[arts_global_rank_id / 64u],
-      ~((uint64_t)1 << (arts_global_rank_id % 64u)), memory_order_acq_rel);
+  /* Before the CONFIRM, whose answer wakes the first writer, and so the first
+   * release, whose round reads the list. */
+  arts_db_grant_list_join(cache, trailer, ntrailer);
 #endif
 
   /* RW drain is DEFERRED to the CONFIRM_ACK handler (home has not flipped
@@ -314,13 +331,15 @@ static void owner_response_landed_cb(void *arg) {
 #ifdef OWNER_TRAILER_WORDS
   /* A one-sided payload comes from another rank. */
   uint8_t census = arts_db_census_serving(true);
-  owner_response_commit(db, home_token, ctx->trailer, ctx->ntrailer);
+  owner_response_commit(db, home_token, ctx->number, ctx->trailer,
+                        ctx->ntrailer);
   arts_free(ctx);
 #else
+  unsigned int number = ctx->number;
   arts_free(ctx);
   /* A one-sided payload comes from another rank. */
   uint8_t census = arts_db_census_serving(true);
-  owner_response_commit(db, home_token);
+  owner_response_commit(db, home_token, number);
 #endif
   arts_db_census_served(census);
 }
@@ -353,31 +372,29 @@ void arts_handler_db_grant_confirm(
   }
   struct arts_db_cache_s *cache = &db->cache;
 
-  /* Publish the new rw_holder (visible to the read redirect path), its
-   * number advanced where the word carries one, in one store. */
+  /* Name the new holder, with its tenure's number (visible to the read
+   * redirect path). */
   unsigned int new_owner =
       atomic_load_explicit(&db->pending_install_owner, memory_order_relaxed);
-  unsigned int was = atomic_load_explicit(&db->rw_holder, memory_order_acquire);
-  unsigned int prev_holder = arts_db_holder_rank(was);
-  atomic_store_explicit(
-      &db->rw_holder,
-      arts_db_holder_word(new_owner, arts_db_holder_number(was) + 1u),
-      memory_order_release);
+  unsigned int prev_holder = arts_db_holder_rank(
+      atomic_load_explicit(&db->rw_holder, memory_order_acquire));
+  (void)arts_db_holder_confirm(db, new_owner, p->number);
   /* Protocol seam: the ex-holder's tenure ended.  What that means for its
    * retained copy and for the reads held for this CONFIRM is the protocol's
    * question, not the read source's; it runs before the CONFIRM_ACK and the
    * baton's step below, this frame's last accesses. */
   arts_db_grant_holder_left(db, prev_holder);
+  assert(atomic_load_explicit(&db->kept_order, memory_order_relaxed) == NULL &&
+         "a CONFIRM is the end of the one order that is out");
 
   /* The directory now names the new owner: tell it to run its gated RW EDTs.
    * If a next requester is linked, the round advances in the SAME message —
-   * the CONFIRM_ACK piggybacks the next transfer target, and the new owner's
-   * handler applies the INVALIDATE effect (publish incoming_new_owner +
-   * withdraw the sentinel) itself.  With none the ack carries
-   * ARTS_NO_PENDING_OWNER and the baton holder's step below decides; a
+   * the CONFIRM_ACK piggybacks the next transfer's order, and the new owner's
+   * handler carries it out itself (arts_db_grant_order).  With none the ack
+   * carries ARTS_NO_PENDING_OWNER and the baton holder's step below decides; a
    * requester that claims after this look gets a standalone INVALIDATE,
    * which can overtake the ack and is absorbed by the unconfirmed marker
-   * (arts_handler_db_grant_invalidate).  This handler inherits the hold, so
+   * (arts_db_grant_order).  This handler inherits the hold, so
    * it reads the claim count before it looks. */
   uint64_t seen = atomic_load_explicit(&db->grant_baton, memory_order_acquire);
   unsigned int piggyback = ARTS_NO_PENDING_OWNER;
@@ -389,8 +406,6 @@ void arts_handler_db_grant_confirm(
     if (arts_home_grantreq_queue_pop_linked(&db->pending_rw, &next_owner,
                                             &piggyback_rdzv, &piggyback_have,
                                             &piggyback_token)) {
-      assert(next_owner != new_owner &&
-             "the home never revokes the new owner in favour of itself");
       atomic_store_explicit(&db->pending_install_owner, next_owner,
                             memory_order_relaxed);
       piggyback = next_owner;
@@ -409,7 +424,7 @@ void arts_handler_db_grant_confirm(
          "a CONFIRM comes from the new owner the round named");
   arts_send_db_grant_confirm_ack(db, new_owner, p->token, piggyback,
                                  &piggyback_rdzv, piggyback_have,
-                                 piggyback_token);
+                                 piggyback_token, p->number);
   if (piggyback != ARTS_NO_PENDING_OWNER) {
     /* Round advanced via the merged ack; the baton stays held until the new
      * owner releases (transfer-commit), as in the standalone-INVALIDATE case.
@@ -440,7 +455,7 @@ static bool install_was_remote(const struct arts_db_cache_s *cache) {
  * Home has flipped rw_holder to this rank; it is now safe for this rank's RW
  * EDTs to run and make their writes observable. Clear ARTS_GRANT_UNCONFIRMED
  * from the count, drain the RW waiters deferred at TRANSFER (which closes the
- * request), apply the piggybacked invalidate effect (if the round advanced —
+ * request), carry out the piggybacked order (if the round advanced —
  * see arts_handler_db_grant_confirm), remove the drain guard (the relocated
  * 0-edge ship-check), and drop the request's count last.
  *
@@ -449,8 +464,7 @@ static bool install_was_remote(const struct arts_db_cache_s *cache) {
  * INVALIDATE into this message removes the reorder for a round that advances
  * at the CONFIRM: both effects happen here, in a fixed order, under the drain
  * guard.  A standalone INVALIDATE sent after a plain ack can still overtake
- * it, and the unconfirmed marker absorbs it
- * (arts_handler_db_grant_invalidate).
+ * it, and the unconfirmed marker absorbs it (arts_db_grant_order).
  */
 void arts_handler_db_grant_confirm_ack(
     struct arts_msg_grant_confirm_ack_packet_s *p) {
@@ -467,7 +481,7 @@ void arts_handler_db_grant_confirm_ack(
    * already owns becomes runnable and fresh RW acquires may take the fast
    * path.  Clearing the marker is an atomic SUB of ARTS_GRANT_UNCONFIRMED, not
    * a masking store: it is exact mod 2^32 whatever the low bits hold and it
-   * commutes with any concurrent ±1, so the count underneath survives
+   * commutes with any concurrent step of the bits below it, which survive
    * untouched. */
   atomic_fetch_sub_explicit(&cache->writer_count, ARTS_GRANT_UNCONFIRMED,
                             memory_order_acq_rel);
@@ -479,107 +493,50 @@ void arts_handler_db_grant_confirm_ack(
   arts_db_drain_pending_rw_after_grant(cache);
   arts_db_census_served(census);
 
-  /* Piggybacked INVALIDATE effect (merged from the former standalone
-   * GRANT_INVALIDATE).  Mirror the INVALIDATE handler's discipline: publish
-   * the transfer target BEFORE withdrawing the sentinel (the publish-before-sub
-   * is the dedup against a concurrent release_rw that observes the 0-edge).
-   * Do NOT ship on this sub's edge: the drain guard (+1) is still held, so the
-   * count is >= 1 here and the 0-crossing is deferred to the guard-removal
-   * below — exactly the invariant the held guard always provided. */
+  /* The piggybacked order.  It ships nothing here: the drain guard (+1) is
+   * still held, so the zero edge is deferred to the guard-removal below. */
   if (p->new_owner_rank != ARTS_NO_PENDING_OWNER) {
-    cache->incoming_new_owner_rdzv.addr = p->new_owner_rdzv.addr;
-    cache->incoming_new_owner_rdzv.key = p->new_owner_rdzv.key;
-    cache->incoming_new_owner_rdzv.txid = p->new_owner_rdzv.txid;
-    cache->incoming_new_owner_rdzv.cookie = p->new_owner_rdzv.cookie;
-    cache->incoming_new_owner_have = p->new_owner_have;
-    cache->incoming_new_owner_token = p->new_owner_token;
-    cache->incoming_new_owner_home_token = p->home_token;
-    cache->incoming_new_owner = p->new_owner_rank;
-    /* sentinel withdrawal */
-    atomic_fetch_sub_explicit(&cache->writer_count, 1u, memory_order_acq_rel);
+    struct arts_db_grant_invalidate_args_s order = {
+        .db_guid = p->db_guid,
+        .new_owner_rank = p->new_owner_rank,
+        .new_owner_rdzv = {.addr = p->new_owner_rdzv.addr,
+                           .key = p->new_owner_rdzv.key,
+                           .txid = p->new_owner_rdzv.txid,
+                           .cookie = p->new_owner_rdzv.cookie},
+        .new_owner_have = p->new_owner_have,
+        .new_owner_token = p->new_owner_token,
+        .home_token = p->home_token,
+        .number = p->number,
+    };
+    arts_db_grant_order(db, &order);
   }
 
   /* Remove the drain guard held across the CONFIRM→CONFIRM_ACK round trip. If
-   * the round advanced (sentinel withdrawn above) and that drives the count to
+   * the round advanced (the right withdrawn above) and that leaves the word at
    * 0 with no local writer remaining, we are the unique actor that ships
    * GRANT_RESPONSE to the next owner.  Otherwise this rank retains
    * ownership and its drained EDTs ship on their own release 0-edge. */
-  if (atomic_fetch_sub_explicit(&cache->writer_count, 1u,
-                                memory_order_acq_rel) == 1u &&
-      cache->incoming_new_owner != ARTS_NO_PENDING_OWNER) {
+  unsigned int was =
+      atomic_fetch_sub_explicit(&cache->writer_count, 1u, memory_order_acq_rel);
+  assert(ARTS_GRANT_COUNT_OF(was) != 0u && (was & ARTS_GRANT_CLOSED) == 0u &&
+         "a drop takes a counted hold off an open word");
+  if (was == 1u && cache->incoming_new_owner != ARTS_NO_PENDING_OWNER) {
     arts_db_grant_ship_pending(cache);
   }
   arts_db_axis_drop(db, 1u);
 }
 
-/* ===== OWNER GRANT_INVALIDATE handler (pure body) =================== */
-
-/* Pure (item, args) body.  The invalidate target is always the rw_holder,
- * whose CACHE the requester installs before it ever sends GRANT_REQUEST (the
- * creator: before its create leaves for the home), so the wire dispatcher's
- * resolution and the self-send find it; a cache destroyed outside the
- * contract ends the run on either path.  cache is the FIRST member of
- * arts_db_s (offset 0), so the item_v handed in IS the cache.
- *
- * When this INVALIDATE arrives the ownership sentinel (+1) is already
- * installed: the post-install rw_holder flip is CONFIRM-driven, so home names
- * a rank as holder only after its GRANT install, and targets it only after
- * that — GRANT(+sentinel) precedes INVALIDATE(-1), they never reorder.  Once
- * confirmed, the decrement that drives the count from positive to EXACTLY 0
- * ships the owner->owner transfer.
- *
- * It can land inside the unconfirmed window, though: a requester that claims
- * the home's baton after the CONFIRM's look gets a standalone INVALIDATE,
- * which nothing orders after the CONFIRM_ACK.  The marker then makes the word
- * negative and the -1 cannot produce 0, so no transfer is shipped early; the
- * guard removal at CONFIRM_ACK owns the edge and reads the target published
- * here, before this decrement. */
-void arts_handler_db_grant_invalidate(void *item_v, void *args_v) {
-  struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_db_grant_invalidate_args_s *a =
-      (struct arts_db_grant_invalidate_args_s *)args_v;
-  /* Sentinel withdrawal (writer_count -= 1).  The home's baton sends AT MOST
-   * ONE GRANT_INVALIDATE to this rank per transfer round, after
-   * rw_holder has been advanced to a rank that already holds the sentinel (+1).
-   * The decrement that drives writer_count to 0 is the unique actor that
-   * performs the ownership transfer; while local writers are still active
-   * (rest > 0) the last release_rw drives it instead.
-   *
-   * OWNER: publish the transfer target BEFORE withdrawing the sentinel.  This
-   * ordering is the dedup (no separate transfer_pending flag): a concurrent
-   * release_rw that observes rest==0 is guaranteed to see incoming_new_owner
-   * already published, so exactly one of {this handler, the last releaser}
-   * ships.  Only one GRANT_INVALIDATE is in flight per round (home baton
-   * gate), so there is no concurrent writer to incoming_new_owner. */
-  cache->incoming_new_owner_rdzv = a->new_owner_rdzv;
-  cache->incoming_new_owner_have = a->new_owner_have;
-  cache->incoming_new_owner_token = a->new_owner_token;
-  cache->incoming_new_owner_home_token = a->home_token;
-  cache->incoming_new_owner = a->new_owner_rank;
-  /* Ship ONLY on the exact 0 edge (see the handler header). */
-  int rest = (int)(atomic_fetch_sub_explicit(&cache->writer_count, 1u,
-                                             memory_order_acq_rel) -
-                   1u);
-  if (rest != 0) {
-    /* Local writers still active — the last release_rw, seeing rest==0 with
-     * incoming_new_owner already published, ships instead. */
-    return;
-  }
-  /* rest == 0: we are the unique transfer actor. */
-  arts_db_grant_ship_pending(cache);
-}
-
 /* ===== OWNER wire senders =================================================
- * The GRANT_RESPONSE wire sender, the owner→owner ship and the CONFIRM
- * sender are shared (coherence/grant.c); only the OWNER-only CONFIRM_ACK sender
- * is here.  The versioned-snapshot redirect, handler and sender, is VAL's
- * (coherence/val/owner.c). */
+ * The GRANT_RESPONSE wire sender, the owner→owner ship, the order and the
+ * CONFIRM sender are shared (coherence/grant.c, grant_retain.c); only the
+ * OWNER-only CONFIRM_ACK sender is here.  The versioned-snapshot redirect,
+ * handler and sender, is VAL's (coherence/val/owner.c). */
 
 void arts_send_db_grant_confirm_ack(
     struct arts_db_s *db, unsigned int new_owner_rank, uint64_t new_owner_token,
     unsigned int piggyback_new_owner,
     const struct arts_rdzv_landing_s *piggyback_rdzv, uint64_t piggyback_have,
-    uint64_t piggyback_token) {
+    uint64_t piggyback_token, unsigned int piggyback_number) {
   arts_guid_t db_guid = db->cache.db_guid;
   struct arts_msg_grant_confirm_ack_packet_s p;
   arts_fill_packet_header(&p.header, sizeof(p), MSG_DB_GRANT_CONFIRM_ACK);
@@ -599,7 +556,12 @@ void arts_send_db_grant_confirm_ack(
   p.new_owner_token = piggyback_token;
   p.home_token =
       piggyback_new_owner != ARTS_NO_PENDING_OWNER ? arts_db_token(db) : 0u;
+  p.number =
+      piggyback_new_owner != ARTS_NO_PENDING_OWNER ? piggyback_number : 0u;
   if (new_owner_rank == arts_global_rank_id) {
+    if (arts_dispatch_put_aside(&p.header)) {
+      return;
+    }
     /* Self-send: the answer, as on the wire, on the descriptor the token
      * names (the home's, this rank's one descriptor of the block), with the
      * packet so the piggybacked invalidate effect (if any) is applied. */
@@ -608,4 +570,3 @@ void arts_send_db_grant_confirm_ack(
   }
   arts_transport_send_async((int)new_owner_rank, (char *)&p, sizeof(p));
 }
-

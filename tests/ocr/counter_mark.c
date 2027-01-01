@@ -106,13 +106,21 @@ static arts_guid_t latch(void) {
   return arts_event_create(&h);
 }
 
-static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint64_t p0,
-                          uint64_t p1, uint32_t depc, arts_guid_t done) {
+/* The record counts by rank, so each EDT names a worker of its rank. */
+static arts_guid_t edt_on_worker(arts_edt_t fn, unsigned int rank,
+                                 unsigned int worker, uint64_t p0, uint64_t p1,
+                                 uint32_t depc, arts_guid_t done) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
+  h.worker = worker;
   h.completion_event = done;
   uint64_t pv[2] = {p0, p1};
   return arts_edt_create(fn, 2, pv, depc, NULL, &h);
+}
+
+static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint64_t p0,
+                          uint64_t p1, uint32_t depc, arts_guid_t done) {
+  return edt_on_worker(fn, rank, 0u, p0, p1, depc, done);
 }
 
 /* Creates `after` behind one phase: its two readers of `blocks` and its two
@@ -176,7 +184,8 @@ static void pair(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t e = edt_on(end_step, 0u, 0u, 0u, 1, NULL_GUID);
   arts_add_dependence(both, e, 0, DB_MODE_SCALAR);
   for (unsigned int m = 0; m < 2u; m++) {
-    e = edt_on(pair_marker, 0u, 3u, 0u, 1, both);
+    /* The pair's bodies wait for each other: two workers. */
+    e = edt_on_worker(pair_marker, 0u, m, 3u, 0u, 1, both);
     arts_add_dependence(go, e, 0, DB_MODE_SCALAR);
   }
   (void)edt_on(nothing, 0u, 0u, 0u, 0, go);

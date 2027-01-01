@@ -188,7 +188,11 @@ endif()
 # only members that resolve something already undefined.
 if(MERGE_LTO_COMMAND_FILE)
     include("${MERGE_LTO_COMMAND_FILE}")
-    execute_process(COMMAND ${MERGE_LTO_COMMAND}
+    set(_refused_file "${MERGE_ARCHIVE}.not_inlined")
+    file(REMOVE "${_refused_file}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C
+                            ${MERGE_LTO_COMMAND}
+                            "-fopt-info-inline-missed=${_refused_file}"
                             -flto=auto -flinker-output=nolto-rel
                             -r -nostdlib -o "${_merged_obj}"
                             -Wl,--whole-archive "${_work}" -Wl,--no-whole-archive
@@ -198,6 +202,22 @@ if(MERGE_LTO_COMMAND_FILE)
     endif()
     if(_err)
         message(WARNING "MergeStaticArchives: optimising partial link: ${_err}")
+    endif()
+    # A call refused because the unit has used up its allowance of growth: from
+    # there on what is inlined turns on the size of unrelated code.
+    if(EXISTS "${_refused_file}")
+        file(STRINGS "${_refused_file}" _refused
+             REGEX "inline-unit-growth limit reached")
+        list(LENGTH _refused _refused_count)
+        if(_refused_count GREATER 0)
+            list(GET _refused 0 _refused_first)
+            message(FATAL_ERROR
+                "MergeStaticArchives: the library has outgrown "
+                "--param=large-unit-insns (libs/src/CMakeLists.txt): "
+                "${_refused_count} calls are not inlined for the unit's size, "
+                "the first: ${_refused_first}")
+        endif()
+        file(REMOVE "${_refused_file}")
     endif()
     _merge_defined_globals(_kept "${_merged_obj}")
     set(_lost "")

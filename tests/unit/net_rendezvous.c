@@ -71,6 +71,9 @@ void arts_sched_fuzz_point(void) {}
 #endif
 
 /* ---- dispatch stub (no fi_send messages are exercised here) --------------- */
+#ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_run_let_go(void) { return false; }
+#endif
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   (void)packet;
 }

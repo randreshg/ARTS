@@ -87,11 +87,17 @@ the EDT, so the block reads the same on every rank.
 
 **Work on every rank is one EDT per rank.**  ``main_edt`` creates one EDT
 per rank as members of a task group, and wires the group's latch to a
-continuation on rank 0 (see :doc:`/programming_model/task_groups`).  A
-per-rank EDT may leave state in its rank's memory for later EDTs on that
-rank; each such word has one writer, that rank's EDT, and the group and
-message delivery order every later reader after it.  What other ranks need
-travels as parameters or data blocks.
+continuation created for rank 0 (see :doc:`/programming_model/task_groups`).
+A body that reads or writes its process's memory, or takes the current rank as
+its identity, names a worker beside its rank, so that it runs on that rank
+also with the configuration key ``edt_steal`` set (:ref:`edt_moving`).  One
+whose state is all in its parameters, blocks and events needs nothing, except
+where it names in ``group`` a latch whose GUID came to it as a parameter, in a
+slot or from memory (:doc:`/programming_model/task_groups`).  A per-rank EDT
+that names a worker may leave state in its rank's memory for later EDTs on
+that rank, which name one too.  Each such word has one writer, that rank's
+EDT, and the group and message delivery order every later reader after it.
+What other ranks need travels as parameters or data blocks.
 
 .. code-block:: c
 
@@ -99,7 +105,7 @@ travels as parameters or data blocks.
    for (unsigned int r = 0; r < arts_get_total_ranks(); r++) {
        arts_edt_create(init_rank, n, words, 0, NULL,
                        &(arts_edt_hint_t){.rank = r,
-                                          .worker = ARTS_HINT_ANY_WORKER,
+                                          .worker = 0,
                                           .group = done});
    }
    arts_guid_t cont = arts_edt_create(
@@ -125,8 +131,9 @@ and finds the block's name in its slot (see :ref:`names-shared-across-ranks`).
    uint64_t p[1] = {range};
    /* ... pass p to the per-rank EDTs ... */
 
-   /* in the EDT on rank r: create its event and its block, fill and release
-      the block, then satisfy the event with the block's name */
+   /* in the EDT on rank r, which names a worker: create its event and its
+      block, fill and release the block, then satisfy the event with the
+      block's name */
    unsigned int r = arts_get_current_rank();
    arts_event_hint_t eh = ARTS_EVENT_HINT_DEFAULTS;
    eh.guid = arts_guid_from_index((arts_guid_t)paramv[0], r);

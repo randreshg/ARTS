@@ -308,6 +308,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = arts_get_total_ranks() - 1;
+  h.worker = 0; /* the body judges the rank it runs on */
   h.group = unpacked;
   for (unsigned int k = 0; k < NLISTS; k++) {
     uint64_t *block = pack(&lists[k]);
@@ -324,6 +325,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy_slot(unpacked, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

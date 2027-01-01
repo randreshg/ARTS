@@ -189,6 +189,8 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   c->incoming_new_owner_have = ARTS_GRANT_VERSION_NONE;
   c->incoming_new_owner_token = 0u;
   c->incoming_new_owner_home_token = 0u;
+  /* The creator's tenure, the number the home names it with. */
+  atomic_store_explicit(&c->tenure, 0u, memory_order_relaxed);
   arts_db_cache_common_init(c, db_guid, db_size, kind, creator_rank);
 }
 
@@ -220,6 +222,8 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
     arts_rank_bitset_set(&db->cached_ranks, rw_holder);
   }
   atomic_store_explicit(&db->pending_install_owner, 0u, memory_order_relaxed);
+  atomic_store_explicit(&db->kept_order, (struct arts_db_kept_order_s *)NULL,
+                        memory_order_relaxed);
 }
 
 void arts_db_home_teardown(struct arts_db_s *db) {
@@ -227,6 +231,10 @@ void arts_db_home_teardown(struct arts_db_s *db) {
     return;
   }
   arts_home_grantreq_queue_destroy(&db->pending_rw);
+  /* Outside the destroy contract an order can still be kept here.  Relaxed:
+   * the descriptor's last-reference decrement orders this after every
+   * access. */
+  arts_free(atomic_load_explicit(&db->kept_order, memory_order_relaxed));
   arts_rank_bitset_destroy(&db->cached_ranks);
   /* No free: home fields are inlined in the arts_db_s. */
 }

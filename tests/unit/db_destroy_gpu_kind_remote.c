@@ -28,10 +28,10 @@
 #include <string.h>
 #include <time.h>
 
+#include "../test_failure_status.h"
 #include "arts.h"
 #include "arts/gas/db_names.h"
 #include "arts/gas/route_table.h"
-#include "../test_failure_status.h"
 
 #define SETTLE_MS 20000L
 
@@ -50,6 +50,7 @@ static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t paramc,
                           const uint64_t *paramv) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
+  h.worker = 0; /* a body reads, or destroys from, the rank it was sent to */
   return arts_edt_create(fn, paramc, paramv, 0, NULL, &h);
 }
 
@@ -145,6 +146,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)edt_on(destroyer, (home + 1u) % arts_get_total_ranks(), 2, pv);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

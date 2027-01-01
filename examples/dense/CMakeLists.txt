@@ -49,4 +49,5 @@ arts_example(NAME tiled_matmul
 arts_example(NAME cholesky
     SOURCES cholesky.c
     ARGS_SMOKE --ds 160 --ts 20
+    ARGS_STEAL --ds 640 --ts 20
     PASS_REGEX "rel_err=[^ ]+ PASS")

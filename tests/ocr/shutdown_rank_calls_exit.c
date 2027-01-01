@@ -32,9 +32,8 @@ void ready_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  arts_edt_create(
-      exit_edt, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(exit_edt, 0, NULL, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 1, .worker = 0});
 }
 
 void pid_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -61,9 +60,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_add_dependence(all, ready, 0, DB_MODE_SCALAR);
   for (unsigned int r = 0; r < total; r++) {
     uint64_t latch = (uint64_t)all;
-    arts_edt_create(
-        pid_edt, 1, &latch, 0, NULL,
-        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
+    arts_edt_create(pid_edt, 1, &latch, 0, NULL,
+                    &(arts_edt_hint_t){.rank = r, .worker = 0});
   }
 }
 

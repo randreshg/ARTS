@@ -282,14 +282,16 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        ``ARTS_DEBUG_TEARDOWN``, and an injection tree without it refuses the
        variable),
        ``ARTS_CACHE_DESTROY_ACK_HOLD=1``, ``ARTS_DB_CREATE_HOLD=1``,
-       ``ARTS_DB_CREATE_RETURN_HOLD=1`` and ``ARTS_DB_NAME_BATCH_HOLD=1``
+       ``ARTS_DB_CREATE_RETURN_HOLD=1``, ``ARTS_DB_NAME_BATCH_HOLD=1``,
+       ``ARTS_EDT_STEAL_ASK_HOLD=1`` and ``ARTS_EDT_STEAL_GIFT_HOLD=1``
        (each rank copies and holds every message of one kind it would send
        until a test opens that rank's hold of the kind, which sends the held
        messages in the order they were held and lets every later one leave at
        once; the kinds are the answers to a data block's destroy notice, the
        messages of the creates homed on another rank, the credit answers a
-       home sends such a create, and the batches of names a home sends in
-       answer to a rank's request; a rank's teardown, in a tree built with
+       home sends such a create, the batches of names a home sends in answer
+       to a rank's request, and, with ``edt_steal=1``, a rank's asks for ready
+       EDTs and the gifts that answer them; a rank's teardown, in a tree built with
        ``ARTS_DEBUG_TEARDOWN``, frees, unsent, the messages its holds still
        have, and without it they stay to the process exit; any other
        non-empty value is refused),

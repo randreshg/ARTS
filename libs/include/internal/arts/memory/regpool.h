@@ -264,6 +264,9 @@ bool arts_regpool_unregister(void);
  * the allocator error report, and after the pool's it is refused as a fatal
  * error. */
 void *arts_regpool_alloc_aligned(size_t size, size_t align);
+/* The same for a caller that can do without: NULL where no slab can be grown
+ * for the request, which arts_regpool_alloc_aligned ends the run for. */
+void *arts_regpool_try_alloc_aligned(size_t size, size_t align);
 
 /* Return a pointer previously obtained from arts_regpool_alloc_aligned.  The
  * caller must have finished with the memory, transport operations against it

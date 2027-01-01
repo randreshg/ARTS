@@ -145,7 +145,7 @@ void done_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
               arts_edt_dep_t depv[]);
 
 /* ========================================================================= */
-/*  done_edt  (always runs on node 0)                                        */
+/*  done_edt  (runs on node 0: it names a worker there)                      */
 /*                                                                           */
 /*  paramv[0] = expected score (verify_score from params)                    */
 /*  paramv[1] = params DB, paramv[2] = done event                            */
@@ -282,9 +282,8 @@ void sw_tile_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* Bottom-right corner */
   if (br_corner_event != NULL_GUID) {
     int32_t *br_corner_data;
-    br_corner_guid =
-        arts_db_create((void **)&br_corner_data, sizeof(int32_t),
-                       ARTS_DB, 0, &(arts_db_hint_t){.rank = cur});
+    br_corner_guid = arts_db_create((void **)&br_corner_data, sizeof(int32_t),
+                                    ARTS_DB, 0, &(arts_db_hint_t){.rank = cur});
     br_corner_data[0] = Mref(eff_h, eff_w);
     arts_db_release(br_corner_guid); // Pattern A
     arts_event_satisfy_slot(br_corner_event, br_corner_guid,
@@ -308,8 +307,8 @@ void sw_tile_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (br_row_event != NULL_GUID) {
     int32_t *br_row_data;
     br_row_guid =
-        arts_db_create((void **)&br_row_data, sizeof(int32_t) * tile_w,
-                       ARTS_DB, 0, &(arts_db_hint_t){.rank = cur});
+        arts_db_create((void **)&br_row_data, sizeof(int32_t) * tile_w, ARTS_DB,
+                       0, &(arts_db_hint_t){.rank = cur});
     for (int c = 0; c < eff_w; ++c)
       br_row_data[c] = Mref(eff_h, c + 1);
     for (int c = eff_w; c < tile_w; ++c)
@@ -327,8 +326,8 @@ void sw_tile_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   if (i == n_tiles_h && j == n_tiles_w && done_guid != NULL_GUID) {
     int32_t *score_data;
     arts_guid_t score_db_guid =
-        arts_db_create((void **)&score_data, sizeof(int32_t), ARTS_DB,
-                       0, &(arts_db_hint_t){.rank = cur});
+        arts_db_create((void **)&score_data, sizeof(int32_t), ARTS_DB, 0,
+                       &(arts_db_hint_t){.rank = cur});
     score_data[0] = final_score;
     arts_db_release(score_db_guid); // Pattern A
     arts_event_satisfy_slot(done_guid, score_db_guid,
@@ -444,9 +443,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   int s2_words = (s2_len + 7) / 8;
   size_t params_bytes = ((size_t)PARAMS_HDR_WORDS + s1_words + s2_words) * 8;
   int64_t *params;
-  arts_guid_t params_guid =
-      arts_db_create((void **)&params, params_bytes, ARTS_DB,
-                     0, &(arts_db_hint_t){.rank = 0});
+  arts_guid_t params_guid = arts_db_create(
+      (void **)&params, params_bytes, ARTS_DB, 0, &(arts_db_hint_t){.rank = 0});
   memset(params, 0, params_bytes);
   params[0] = tile_w;
   params[1] = tile_h;
@@ -486,9 +484,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                       (uint64_t)done_guid,    (uint64_t)ev_rc,
                       (uint64_t)ev_brow,      (uint64_t)ev_bcorner,
                       (uint64_t)nev};
+    /* The event arrays are this rank's memory: done_edt names a worker, which
+     * keeps it here. */
     arts_guid_t done_e = arts_edt_create(
-        done_edt, 7, dp, 1, NULL,
-        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+        done_edt, 7, dp, 1, NULL, &(arts_edt_hint_t){.rank = 0, .worker = 0});
     arts_add_dependence(done_guid, done_e, 0, DB_MODE_RO);
   }
 
@@ -504,8 +503,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       arts_guid_t my_bcorner_ev =
           (i < n_tiles_h && j < n_tiles_w) ? ev_bcorner[idx_self] : NULL_GUID;
       int is_last = (i == n_tiles_h && j == n_tiles_w);
-      uint64_t p[6] = {(uint64_t)i, (uint64_t)j, (uint64_t)my_rc_ev,
-                       (uint64_t)my_brow_ev, (uint64_t)my_bcorner_ev,
+      uint64_t p[6] = {(uint64_t)i,
+                       (uint64_t)j,
+                       (uint64_t)my_rc_ev,
+                       (uint64_t)my_brow_ev,
+                       (uint64_t)my_bcorner_ev,
                        (uint64_t)(is_last ? done_guid : NULL_GUID)};
       arts_guid_t e = arts_edt_create(
           sw_tile_edt, 6, p, 4, NULL,
@@ -528,9 +530,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* (0,0) bottom-right corner = 0 */
   {
     int32_t *p0;
-    arts_guid_t g0 =
-        arts_db_create((void **)&p0, sizeof(int32_t), ARTS_DB,
-                       0, &(arts_db_hint_t){.rank = 0});
+    arts_guid_t g0 = arts_db_create((void **)&p0, sizeof(int32_t), ARTS_DB, 0,
+                                    &(arts_db_hint_t){.rank = 0});
     p0[0] = 0;
     arts_db_release(g0); // Pattern A
     arts_event_satisfy_slot(ev_bcorner[0], g0, ARTS_EVENT_LATCH_DECR_SLOT);
@@ -547,8 +548,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     /* bottom_row for (0,j): values GAP*(n) along string 1 */
     int32_t *brow;
     arts_guid_t g_brow =
-        arts_db_create((void **)&brow, sizeof(int32_t) * tile_w,
-                       ARTS_DB, 0, &(arts_db_hint_t){.rank = 0});
+        arts_db_create((void **)&brow, sizeof(int32_t) * tile_w, ARTS_DB, 0,
+                       &(arts_db_hint_t){.rank = 0});
     for (int c = 0; c < eff_w; ++c)
       brow[c] = GAP_PENALTY * ((j - 1) * tile_w + c + 1);
     for (int c = eff_w; c < tile_w; ++c)
@@ -563,8 +564,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       continue;
     int32_t *bcor;
     arts_guid_t g_bcor =
-        arts_db_create((void **)&bcor, sizeof(int32_t), ARTS_DB,
-                       0, &(arts_db_hint_t){.rank = 0});
+        arts_db_create((void **)&bcor, sizeof(int32_t), ARTS_DB, 0,
+                       &(arts_db_hint_t){.rank = 0});
     bcor[0] = GAP_PENALTY * ((j - 1) * tile_w + eff_w);
     arts_db_release(g_bcor); // Pattern A
     arts_event_satisfy_slot(ev_bcorner[0 * (n_tiles_w + 1) + j], g_bcor,
@@ -579,9 +580,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
         eff_h = rem;
     }
     int32_t *rc;
-    arts_guid_t g_rc =
-        arts_db_create((void **)&rc, sizeof(int32_t) * tile_h, ARTS_DB,
-                       0, &(arts_db_hint_t){.rank = 0});
+    arts_guid_t g_rc = arts_db_create((void **)&rc, sizeof(int32_t) * tile_h,
+                                      ARTS_DB, 0, &(arts_db_hint_t){.rank = 0});
     for (int r = 0; r < eff_h; ++r)
       rc[r] = GAP_PENALTY * ((i - 1) * tile_h + r + 1);
     for (int r = eff_h; r < tile_h; ++r)
@@ -597,8 +597,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       continue;
     int32_t *bcor;
     arts_guid_t g_bcor =
-        arts_db_create((void **)&bcor, sizeof(int32_t), ARTS_DB,
-                       0, &(arts_db_hint_t){.rank = 0});
+        arts_db_create((void **)&bcor, sizeof(int32_t), ARTS_DB, 0,
+                       &(arts_db_hint_t){.rank = 0});
     bcor[0] = GAP_PENALTY * ((i - 1) * tile_h + eff_h);
     arts_db_release(g_bcor); // Pattern A
     arts_event_satisfy_slot(ev_bcorner[i * (n_tiles_w + 1) + 0], g_bcor,

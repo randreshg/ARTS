@@ -148,14 +148,23 @@ struct arts_dep_acq_s {
    * from the descriptor its firing resolved, before the arm's handler can
    * publish the slot; an alias's by its owner's resolver.  Reaches the
    * resolver through the handler's publication of the waiter, the release
-   * through acquire_remaining's zero edge and the hand-off to the run. */
-  arts_shared_ptr_t pin;
+   * through acquire_remaining's zero edge and the hand-off to the run.  A slot
+   * with own_copy has no descriptor: the word is then the block's length. */
+  union {
+    arts_shared_ptr_t pin;
+    uint64_t own_length;
+  };
   /* The storage kind, an arts_db_types_t (arts_dep_subtype): written before
    * the handler, or by the alias fill; the release routes on it. */
   uint8_t subtype;
   /* An alias on another slot's acquisition (arts_dep_sort_and_classify),
    * decided before anything fires. */
   bool alias;
+  /* A read slot of an EDT that moved here (arts/coherence/move.h): it has a
+   * count on a buffer in no cache, which ptr alone names (NULL: no bytes), and
+   * no descriptor and no pin, but own_length.  Written with ptr, by the slot's
+   * one resolver; an alias's too. */
+  bool own_copy;
   /* Written by Debug builds only: the slot's one resolver exchanges it to 1,
    * and a second resolution aborts.  Relaxed: only its own value. */
   _Atomic(uint8_t) resolved;
@@ -268,12 +277,34 @@ static inline void arts_db_census_local_hit(struct arts_edt_s *edt,
   arts_dep_census_record(&edt->dep_acq[slot], ARTS_DB_SERVE_LOCAL);
 }
 
-/* Begin one EDT's acquire phase, once an EDT: allocate its acquire record,
- * classify its dependence vector and order its walk
- * (arts_dep_sort_and_classify).  Returns the number of slots that acquire. */
-uint32_t arts_db_acquire_prepare(struct arts_edt_s *edt);
+/* Begins the acquire phase, once an EDT, of one that arrives with what it
+ * holds: its acquire record, its dependence vector classified and its walk
+ * ordered (arts_dep_sort_and_classify), and acquire_remaining at its bias plus
+ * what the EDT waits for, which is returned: the slots that acquire, and
+ * `extra`. */
+uint32_t arts_db_acquire_prepare(struct arts_edt_s *edt, uint32_t extra);
 
 void arts_db_acquire_all(struct arts_edt_s *edt);
+
+/* The three steps of a moved EDT's slots (arts/coherence/move.h).
+ *   arts_dep_drop_storage, on the giver: the slot's counts on its buffer and on
+ *     its descriptor go, and the slot names nothing any more; the hold the
+ *     counts stood for has left with the EDT.
+ *   arts_dep_own_copy, on the taker: a read slot that owns an acquisition is
+ *     resolved onto a buffer of its own, whose count it takes (NULL: no bytes).
+ *   arts_dep_moved_in, on the taker: a written slot is, whose payload, kind and
+ *     pin its cell has written into the record, after
+ *     arts_dep_acq_resolve_once.
+ * The last two resolve the slot's aliases and account them all: the EDT is not
+ * the caller's after it. */
+void arts_dep_drop_storage(struct arts_edt_s *edt, uint32_t slot);
+void arts_dep_own_copy(struct arts_edt_s *edt, uint32_t slot,
+                       arts_shared_ptr_t own, uint64_t length);
+void arts_dep_moved_in(struct arts_edt_s *edt, uint32_t slot);
+
+/* This rank's descriptor of a block homed on another rank, pinned: the one
+ * installed, or the first-touch cache installed here. */
+arts_shared_ptr_t arts_db_first_touch(arts_guid_t db_guid);
 
 /* Whether a dep's acquisition is ordered by the EDT's serialized (RW-cursor)
  * walk: the arm's answer for its mode, whatever the block's storage kind (no

@@ -24,8 +24,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "arts.h"
 #include "../test_failure_status.h"
+#include "arts.h"
 
 #define BYTES 64u
 
@@ -44,6 +44,7 @@ static void must_not_run(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 static arts_guid_t edt_on(arts_edt_t fn, unsigned int rank, uint32_t depc) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
+  h.worker = 0; /* what each body shows is its rank's */
   return arts_edt_create(fn, 0, NULL, depc, NULL, &h);
 }
 
@@ -96,6 +97,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

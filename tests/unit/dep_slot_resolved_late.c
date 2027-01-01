@@ -65,7 +65,7 @@ static struct arts_edt_s *hand_edt(unsigned int acquire_remaining) {
   depv[0].guid = arts_db_name_make(1u, 1u, 42u);
   depv[0].ptr = NULL;
   depv[0].mode = DB_MODE_RO;
-  arts_db_acquire_prepare(edt);
+  (void)arts_db_acquire_prepare(edt, 0u);
   atomic_store_explicit(&edt->acquire_remaining, acquire_remaining,
                         memory_order_relaxed);
   return edt;

@@ -795,10 +795,12 @@ ranks of the run, the old owner's own rank added, since its copy is a sharer's
 from then on.  The new owner installs the grant, serves the readers parked on
 its fetch, merges the trailer into its own list (a node it already lists stays
 listed), takes its own rank out of the list and confirms the migration to the
-home.  The home advances the holder word's number, redirects the reads it
-holds to the new owner and answers the confirmation, and the new owner's
-writers run once that answer has arrived; the new owner's first round retires
-every copy on the merged list.
+home.  The grant and the confirmation carry the number of the new owner's
+tenure, one more than the old owner's.  The home writes the new owner and that
+number into its holder word, unless the word already names a newer tenure,
+redirects the reads it holds to the new owner and answers the confirmation, and
+the new owner's writers run once that answer has arrived; the new owner's first
+round retires every copy on the merged list.
 
 A read that the node cannot serve takes three messages, the node's request to
 the home, the home's redirect to the owner its holder word names (with the
@@ -816,7 +818,8 @@ the handler that held the read when the flip came in between).  What the home
 waits for is that confirmation, a message and its handler, and the shipment it
 confirms may be the one that brings the grant to the reading node itself.  The
 number is 15 bits wide: the design assumes that a returned read does not stay
-in flight across 32,768 migrations of its block.
+in flight across 32,768 migrations of its block, nor a confirmation across
+16,384.
 
 A reader on this cell is served by its node's own copy (a valid copy, or the
 write right held), by the arrival of the node's write permission while the
@@ -899,6 +902,9 @@ arrives while the node holds the turn joins it (a write grant covers reads);
 a reader whose read request was already out when the turn arrived joins it,
 the grant's arrival serving it (under ``RETAIN`` the arrival of the migration
 that makes the node the owner; see `Requests per node`_).
+With ``edt_steal`` an EDT that holds a block stays on its node in this
+protocol for now: moving it with its holds, as the other protocols do, is not
+implemented here yet.
 Priority between read and write grants is decided at the phase boundary, not
 on arrival, and the arm has two biases, the same under both retentions.  At
 the end of a write turn (the release that ends it under ``PURGE``, the
@@ -1041,10 +1047,11 @@ reader no free hit either — same-rank readers and writers of one block do
 not share bytes on a non-home rank, while on the home rank they all use the
 line in place, exactly as they would use a pool.
 
-The home keeps a sharer bitset — ranks that ever fetched the line or were
-told its credential — used only by destroy fan-out; it is lifecycle
-bookkeeping, not coherence state; the destroy's round holds the home's
-descriptor, and so its line, until every sharer notified has answered. FLUSH
+The home keeps a sharer bitset — ranks that ever fetched the line, were told
+its credential or were given an EDT that writes the block — used only by
+destroy fan-out; it is lifecycle bookkeeping, not coherence state; the
+destroy's round holds the home's descriptor, and so its line, until every
+sharer notified has answered. FLUSH
 also serves as the no-optimization baseline against the OCR-model protocols;
 it is a different mechanism from the CXL store described above, which lives
 entirely inside ``EXCL·PURGE·HOME`` and keeps that configuration's own state
@@ -1237,7 +1244,10 @@ reconciled?
 * **Node-exclusive serialization** (VAL, INV) — intra-node:
   concurrent hardware-coherent writes to a shared buffer; inter-node: the
   single-owner grant serializes writers one node at a time. Preserves the
-  OCR non-overlapping rule.
+  OCR non-overlapping rule. When an EDT that holds a write grant moves
+  (``edt_steal``), the grant moves with it: at every moment one node, or the
+  message that carries the EDT, has it, and until the home has been told no
+  EDT of either node takes the block for writing.
 * **Admission exclusion** (EXCL) — the lock never grants the write turn
   to two nodes at once; within the node that holds it, writers share the
   turn and their concurrent writes are hardware-coherent, as under

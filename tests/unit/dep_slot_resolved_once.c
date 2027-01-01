@@ -99,7 +99,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   /* What the walk and the firing frame do before the arm's handler can
    * publish the slot: begin the acquire phase, then store the subtype and
    * the descriptor pin in the slot's record. */
-  arts_db_acquire_prepare(edt);
+  (void)arts_db_acquire_prepare(edt, 0u);
   edt->dep_acq[0].subtype = ARTS_DB;
   edt->dep_acq[0].pin = arts_route_table_lookup_db(db);
   if (edt->dep_acq[0].pin == NULL) {

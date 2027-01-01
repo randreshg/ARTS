@@ -542,10 +542,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       &(arts_edt_hint_t){.rank = self, .worker = ARTS_HINT_ANY_WORKER});
   arts_event_add_dependence_to_edt(group, f, 0, DB_MODE_SCALAR);
   uint64_t g = (uint64_t)group;
-  arts_edt_create(run_shapes, 1, &g, 0, NULL,
-                  &(arts_edt_hint_t){.rank = self,
-                                     .completion_event = group,
-                                     .worker = ARTS_HINT_ANY_WORKER});
+  /* run_shapes names this rank's group in its hints, which only an EDT of this
+   * rank may: a named worker keeps it here. */
+  arts_edt_create(
+      run_shapes, 1, &g, 0, NULL,
+      &(arts_edt_hint_t){.rank = self, .completion_event = group, .worker = 0});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

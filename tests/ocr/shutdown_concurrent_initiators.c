@@ -43,10 +43,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                 200000000ULL;
   unsigned int ranks = arts_get_total_ranks();
   arts_printf("CONCURRENT_INITIATORS: %u ranks end at once\n", ranks);
+  /* Every rank ends at once: each initiator names a worker of its rank. */
   for (unsigned int r = 0; r < ranks; r++) {
-    arts_edt_create(
-        initiator, 1, &at, 0, NULL,
-        &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
+    arts_edt_create(initiator, 1, &at, 0, NULL,
+                    &(arts_edt_hint_t){.rank = r, .worker = 0});
   }
 }
 

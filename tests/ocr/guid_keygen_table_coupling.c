@@ -67,8 +67,9 @@
 
 #include "../test_failure_status.h"
 
-#define RESERVERS_PER_RANK 32 /* > workers so all worker threads participate   \
-                               */
+#define RESERVERS_PER_RANK                                                     \
+  32 /* > workers so all worker threads participate                            \
+      */
 #define GUIDS_PER_RESERVER 16
 #define TOTAL_PER_RANK (RESERVERS_PER_RANK * GUIDS_PER_RESERVER)
 
@@ -88,15 +89,16 @@ static unsigned int slot_home(unsigned int rank, unsigned int slot,
 }
 
 /// Reserver EDT: depv[0] is the per-rank collection DB (RW).  paramv[0] = base
-/// slot index into the array.  Reserves GUIDS_PER_RESERVER GUIDs and stores
-/// them contiguously starting at the base slot.
+/// slot index into the array, paramv[1] = the rank of the collection.  Reserves
+/// GUIDS_PER_RESERVER GUIDs and stores them contiguously starting at the base
+/// slot.
 static void reserver_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                          arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   unsigned int base = (unsigned int)paramv[0];
   uint64_t *slots = (uint64_t *)depv[0].ptr;
-  unsigned int me = arts_get_current_rank();
+  unsigned int me = (unsigned int)paramv[1];
   unsigned int nrank = arts_get_total_ranks();
   if (!slots) {
     return;
@@ -112,13 +114,13 @@ static void reserver_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 /// Checker EDT: depv[0] is the per-rank collection DB (RO).  Asserts every
 /// reserved GUID is non-NULL and globally unique on this rank, then hands the
 /// collection's name to the final checker as that rank's slot.  paramv: the
-/// final checker.
+/// final checker; paramv[1]: the rank of the collection.
 static void checker_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                         arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   const uint64_t *slots = (const uint64_t *)depv[0].ptr;
-  unsigned int me = arts_get_current_rank();
+  unsigned int me = (unsigned int)paramv[1];
   if (!slots) {
     arts_printf("  FAIL: rank %u checker got NULL collection\n", me);
     arts_test_fail();
@@ -220,13 +222,13 @@ static void final_checker_edt(uint32_t paramc, const uint64_t *paramv,
 
 /// Per-rank driver: builds this rank's collection DB, fans out reservers under
 /// an inner group, and chains a checker after they complete.  paramv[0]: the
-/// final checker.
+/// final checker; paramv[1]: the rank it drives.
 static void rank_driver_edt(uint32_t paramc, const uint64_t *paramv,
                             uint32_t depc, arts_edt_dep_t depv[]) {
   (void)paramc;
   (void)depc;
   (void)depv;
-  unsigned int me = arts_get_current_rank();
+  unsigned int me = (unsigned int)paramv[1];
 
   uint64_t *slots = NULL;
   arts_guid_t coll =
@@ -239,7 +241,7 @@ static void rank_driver_edt(uint32_t paramc, const uint64_t *paramv,
 
   /* Checker runs after all reservers (slot 1 = the inner group). */
   arts_guid_t checker = arts_edt_create(
-      checker_edt, 1, paramv, 2, NULL,
+      checker_edt, 2, paramv, 2, NULL,
       &(arts_edt_hint_t){.rank = me, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(coll, checker, 0, DB_MODE_RO);
 
@@ -250,9 +252,9 @@ static void rank_driver_edt(uint32_t paramc, const uint64_t *paramv,
 
   /* Fan out reservers inside the inner group, all on this rank. */
   for (unsigned int k = 0; k < RESERVERS_PER_RANK; k++) {
-    uint64_t base = (uint64_t)(k * GUIDS_PER_RESERVER);
+    uint64_t pv[2] = {(uint64_t)(k * GUIDS_PER_RESERVER), me};
     arts_guid_t r = arts_edt_create(
-        reserver_edt, 1, &base, 1, NULL,
+        reserver_edt, 2, pv, 1, NULL,
         &(arts_edt_hint_t){
             .rank = me, .group = inner, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(coll, r, 0, DB_MODE_RW);
@@ -276,12 +278,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t driver_param = (uint64_t)final_checker;
   for (unsigned int r = 0; r < nrank; r++) {
+    uint64_t dp[2] = {driver_param, r};
     arts_edt_create(
-        rank_driver_edt, 1, &driver_param, 0, NULL,
+        rank_driver_edt, 2, dp, 0, NULL,
         &(arts_edt_hint_t){.rank = r, .worker = ARTS_HINT_ANY_WORKER});
   }
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

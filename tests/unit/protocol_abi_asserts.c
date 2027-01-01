@@ -42,9 +42,10 @@
  * protocol.h §4 documents a pad-field invariant: "Pad-fields exist to keep the
  * trailing payload on an 8-byte boundary ... the payload starts at sizeof() —
  * that offset must be 8-aligned."  The payload-carrying structs are
- * GRANT_RESPONSE, PUBLISH, SNAPSHOT_RESPONSE, and — in EXCL builds —
- * EXCL_GRANT, EXCL_RELEASE, and (EXCL·RETAIN only) EXCL_DELIVER.  This TU
- * checks that sizeof() of each is a multiple of 8
+ * GRANT_RESPONSE, PUBLISH, SNAPSHOT_RESPONSE, the EDT_STEAL_OFFER, _TAKE and
+ * _GIVE of a moving EDT with the right a GIVE carries, and — in EXCL builds —
+ * EXCL_GRANT, EXCL_RELEASE, and (EXCL·RETAIN only) EXCL_DELIVER.
+ * This TU checks that sizeof() of each is a multiple of 8
  * at runtime (the invariant spans a pad field whose width is itself derived
  * from other fields, so it is not expressible as a single `_Static_assert`).
  * All payload-carrying structs currently HOLD the invariant — the check exists
@@ -144,8 +145,19 @@ _Static_assert(MSG_EVENT_TRY_DEPENDENCE == 46,
 _Static_assert(MSG_DB_GONE == 47, "ordinal MSG_DB_GONE drifted");
 _Static_assert(MSG_DB_NAME_REFILL == 48, "ordinal MSG_DB_NAME_REFILL drifted");
 _Static_assert(MSG_DB_NAME_BATCH == 49, "ordinal MSG_DB_NAME_BATCH drifted");
-_Static_assert(MSG_COUNT == 50,
-               "MSG_COUNT drifted (wire-compat: must be 50 in all configs)");
+_Static_assert(MSG_EDT_STEAL_ASK == 50, "ordinal MSG_EDT_STEAL_ASK drifted");
+_Static_assert(MSG_EDT_STEAL_GIVE == 51, "ordinal MSG_EDT_STEAL_GIVE drifted");
+_Static_assert(MSG_EDT_STEAL_NONE == 52, "ordinal MSG_EDT_STEAL_NONE drifted");
+_Static_assert(MSG_DB_ORDER_BACK == 53, "ordinal MSG_DB_ORDER_BACK drifted");
+_Static_assert(MSG_DB_TURN_OVER == 54, "ordinal MSG_DB_TURN_OVER drifted");
+_Static_assert(MSG_EDT_STEAL_OFFER == 55,
+               "ordinal MSG_EDT_STEAL_OFFER drifted");
+_Static_assert(MSG_EDT_STEAL_TAKE == 56, "ordinal MSG_EDT_STEAL_TAKE drifted");
+_Static_assert(MSG_DB_MOVED == 57, "ordinal MSG_DB_MOVED drifted");
+_Static_assert(MSG_DB_MOVED_ANSWER == 58,
+               "ordinal MSG_DB_MOVED_ANSWER drifted");
+_Static_assert(MSG_COUNT == 59,
+               "MSG_COUNT drifted (wire-compat: must be 59 in all configs)");
 
 /* ===== (1b) the bootstrap address frame is wire too, and its header
  * transfer's size is computed from offsetof(addr) on BOTH sides of the
@@ -208,6 +220,69 @@ _Static_assert(sizeof(struct arts_msg_time_sync_req_packet_s) == 24,
                "time_sync_req sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_time_sync_resp_packet_s) == 40,
                "time_sync_resp sizeof drifted");
+_Static_assert(sizeof(struct arts_msg_edt_steal_ask_packet_s) == 40,
+               "edt_steal_ask sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_ask_packet_s, want) == 16,
+               "edt_steal_ask want drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_ask_packet_s, move_ns) == 24,
+               "edt_steal_ask move_ns drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_ask_packet_s, alone) == 18,
+               "edt_steal_ask alone drifted");
+_Static_assert(sizeof(struct arts_msg_move_block_s) == 24,
+               "move_block sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_move_block_s, edt) == 16,
+               "move_block edt drifted");
+_Static_assert(sizeof(struct arts_msg_move_landing_s) == 24,
+               "move_landing sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_move_landing_s, txid) == 16,
+               "move_landing txid drifted");
+_Static_assert(sizeof(struct arts_msg_edt_steal_none_packet_s) == 24,
+               "edt_steal_none sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_none_packet_s, short_of) ==
+                   16,
+               "edt_steal_none short_of drifted");
+_Static_assert(sizeof(struct arts_msg_edt_steal_offer_packet_s) == 32,
+               "edt_steal_offer sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_offer_packet_s, edts) == 24,
+               "edt_steal_offer edts drifted");
+_Static_assert(sizeof(struct arts_msg_edt_steal_take_packet_s) == 40,
+               "edt_steal_take sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_take_packet_s, take) == 24,
+               "edt_steal_take take drifted");
+_Static_assert(sizeof(struct arts_msg_edt_steal_give_packet_s) == 32,
+               "edt_steal_give sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_give_packet_s, take) == 16,
+               "edt_steal_give take drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_give_packet_s, edts) == 24,
+               "edt_steal_give edts drifted");
+_Static_assert(offsetof(struct arts_msg_edt_steal_give_packet_s, blocks) == 28,
+               "edt_steal_give blocks drifted");
+_Static_assert(sizeof(struct arts_msg_move_right_s) == 136,
+               "move_right sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, length) == 8,
+               "move_right length drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, edt) == 48,
+               "move_right edt drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, slot) == 52,
+               "move_right slot drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, home) == 24,
+               "move_right home drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, mode) == 56,
+               "move_right mode drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, number) == 60,
+               "move_right number drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, next_landing) == 96,
+               "move_right next_landing drifted");
+_Static_assert(offsetof(struct arts_msg_move_right_s, trailer_size) == 128,
+               "move_right trailer_size drifted");
+_Static_assert(sizeof(struct arts_msg_db_moved_packet_s) == 40,
+               "db_moved sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_db_moved_packet_s, from) == 32,
+               "db_moved from drifted");
+_Static_assert(sizeof(struct arts_msg_db_moved_answer_packet_s) == 56,
+               "db_moved_answer sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_db_moved_answer_packet_s, credit) == 32,
+               "db_moved_answer credit drifted");
 /* GRANT_RESPONSE's count of the trailer that follows it, in every cell. */
 _Static_assert(offsetof(struct arts_msg_grant_response_packet_s,
                         trailer_count) == 32,
@@ -262,7 +337,29 @@ _Static_assert(offsetof(struct arts_msg_grant_confirm_ack_packet_s,
 _Static_assert(offsetof(struct arts_msg_grant_confirm_ack_packet_s,
                         home_token) == 88,
                "ownership_confirm_ack home_token drifted");
-_Static_assert(sizeof(struct arts_msg_grant_confirm_packet_s) == 40,
+_Static_assert(offsetof(struct arts_msg_grant_response_packet_s, number) == 36,
+               "ownership_response number drifted");
+_Static_assert(offsetof(struct arts_msg_grant_invalidate_packet_s, number) ==
+                   28,
+               "ownership_invalidate number drifted");
+_Static_assert(offsetof(struct arts_msg_grant_confirm_ack_packet_s, number) ==
+                   36,
+               "ownership_confirm_ack number drifted");
+_Static_assert(offsetof(struct arts_msg_grant_confirm_packet_s, number) == 40,
+               "ownership_confirm number drifted");
+_Static_assert(sizeof(struct arts_msg_order_back_packet_s) == 88,
+               "order_back sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_order_back_packet_s, number) == 28,
+               "order_back number drifted");
+_Static_assert(offsetof(struct arts_msg_order_back_packet_s, rdzv) == 32,
+               "order_back rdzv drifted");
+_Static_assert(offsetof(struct arts_msg_order_back_packet_s, home_token) == 80,
+               "order_back home_token drifted");
+_Static_assert(sizeof(struct arts_msg_turn_over_packet_s) == 32,
+               "turn_over sizeof drifted");
+_Static_assert(offsetof(struct arts_msg_turn_over_packet_s, home_token) == 24,
+               "turn_over home_token drifted");
+_Static_assert(sizeof(struct arts_msg_grant_confirm_packet_s) == 48,
                "ownership_confirm sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_grant_confirm_packet_s, token) == 24,
                "ownership_confirm token drifted");
@@ -654,11 +751,14 @@ struct payload_pkt {
 
 int main(void) {
   const struct payload_pkt pkts[] = {
-      {"GRANT_RESPONSE",
-       sizeof(struct arts_msg_grant_response_packet_s), 1},
+      {"GRANT_RESPONSE", sizeof(struct arts_msg_grant_response_packet_s), 1},
       {"PUBLISH", sizeof(struct arts_msg_publish_packet_s), 1},
       {"SNAPSHOT_RESPONSE", sizeof(struct arts_msg_snapshot_response_packet_s),
        1},
+      {"EDT_STEAL_OFFER", sizeof(struct arts_msg_edt_steal_offer_packet_s), 1},
+      {"EDT_STEAL_TAKE", sizeof(struct arts_msg_edt_steal_take_packet_s), 1},
+      {"EDT_STEAL_GIVE", sizeof(struct arts_msg_edt_steal_give_packet_s), 1},
+      {"MOVE_RIGHT", sizeof(struct arts_msg_move_right_s), 1},
 #ifdef ARTS_VALIDITY_EXCL
       {"EXCL_GRANT", sizeof(struct arts_msg_excl_grant_packet_s), 1},
       {"EXCL_RELEASE", sizeof(struct arts_msg_excl_release_packet_s), 1},

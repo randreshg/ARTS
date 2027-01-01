@@ -47,6 +47,7 @@
 
 #include "arts/edt_context.h" /* arts_current_edt + run-start/end ctx hooks */
 #include "arts/edt_queue.h"   /* each operation's admission */
+#include "arts/edt_steal.h"
 #include "arts/event.h"       /* arts_event_create_held, arts_event_*_on */
 #include "arts/gas/guid.h"
 #include "arts/gas/route_table.h"
@@ -145,6 +146,69 @@ void arts_edt_create_enter(const struct arts_msg_object_blob_packet_s *packet,
   if (args != inline_args) {
     arts_free(args);
   }
+}
+
+static_assert(sizeof(struct arts_edt_s) +
+                      (ARTS_EDT_GIFT_SLOTS_MAX *
+                       (sizeof(arts_edt_dep_t) +
+                        sizeof(struct arts_msg_move_right_s))) <=
+                  ARTS_NET_MSG_MAX / 2u,
+              "an EDT of the most slots a gift has fits a control message");
+
+/* Clears one member in an EDT's image, which may lie at any 8-byte bound and so
+ * is never accessed as the struct. */
+#define EDT_IMAGE_CLEAR(image, member)                                         \
+  memset((image) + offsetof(struct arts_edt_s, member), 0,                     \
+         sizeof(((const struct arts_edt_s *)0)->member))
+
+void arts_edt_image_compose(const struct arts_edt_s *edt, void *out) {
+  assert(edt->edt_type == ARTS_EDT_CPU && edt->worker == 0u);
+  assert((edt->move & (ARTS_EDT_MOVE_PINNED | ARTS_EDT_MOVE_GIVEN)) == 0u);
+  assert(edt->depc <= ARTS_EDT_GIFT_SLOTS_MAX);
+  assert(atomic_load_explicit(&edt->depc_needed, memory_order_relaxed) == 0u);
+  unsigned char *image = (unsigned char *)out;
+  memcpy(image, (const void *)edt, arts_edt_total_size(edt));
+  EDT_IMAGE_CLEAR(image, self_cb);
+  EDT_IMAGE_CLEAR(image, group_ref);
+  EDT_IMAGE_CLEAR(image, q);
+  EDT_IMAGE_CLEAR(image, dep_acq);
+  EDT_IMAGE_CLEAR(image, rw_sorted);
+  EDT_IMAGE_CLEAR(image, worker_link);
+  /* A slot that carries a pointer reads as resolved, and the taker would owe it
+   * nothing. */
+  unsigned char *dep = image + sizeof(struct arts_edt_s) +
+                       ((size_t)edt->paramc * sizeof(uint64_t));
+  for (uint32_t i = 0; i < edt->depc; i++) {
+    memset(dep + (i * sizeof(arts_edt_dep_t)) + offsetof(arts_edt_dep_t, ptr),
+           0, sizeof(((const arts_edt_dep_t *)0)->ptr));
+  }
+  image[offsetof(struct arts_edt_s, move)] =
+      (unsigned char)((edt->move | ARTS_EDT_MOVE_GIVEN) &
+                      ~(unsigned int)ARTS_EDT_MOVE_FROM_AWAY);
+}
+
+#ifndef NDEBUG
+/* Whether a slot of the EDT keeps a count here, which would never end. */
+static bool edt_slot_counts(const struct arts_edt_s *edt) {
+  for (uint32_t i = 0; edt->dep_acq != NULL && i < edt->depc; i++) {
+    const struct arts_dep_acq_s *rec = &edt->dep_acq[i];
+    if (rec->own_copy || rec->pin != NULL || rec->ptr != NULL) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif
+
+void arts_edt_give_up(struct arts_edt_s *edt) {
+  assert(!edt_slot_counts(edt) && edt->q == NULL);
+  assert((edt->move & (ARTS_EDT_MOVE_PINNED | ARTS_EDT_MOVE_GIVEN)) == 0u);
+  /* Read before the retire, as a run's end does: the reference it names is what
+   * keeps the EDT, and so the last thing dropped. */
+  arts_shared_ptr_t runnable = edt->self_cb;
+  arts_edt_delete(edt);
+  arts_net_held_edt_returned();
+  arts_shared_release(&runnable);
 }
 
 /* An EDT create's install or send, with what it needs at its turn: the built
@@ -727,7 +791,8 @@ void arts_edt_delete(struct arts_edt_s *edt) {
 /* The OoO body of OOO_EDT_DESTROY (g_ooo_table).  The EDT is installed and
  * held by its caller.  OCR restricts ocrEdtDestroy to
  * pre-runnable EDTs (depc_needed > 0); destroying a runnable/queued/running EDT
- * is UB and is skipped.  The retire names the EDT's own cb, so it fails when
+ * is UB: skipped where the EDT is, and parked under its GUID once it was given
+ * to another rank.  The retire names the EDT's own cb, so it fails when
  * the EDT's own completion retired it first.  A destroyed EDT never
  * completes, so the destroy that wins the retire sends the group DECR
  * its completion would have, through the group reference it borrows under
@@ -1078,6 +1143,85 @@ void arts_send_object_blob(unsigned int rank, arts_guid_t guid, void *ptr,
 void (*arts_edt_installed_hook)(struct arts_edt_s *edt) = NULL;
 #endif
 
+/* A fresh object of an EDT's image: its atomic members are initialized here,
+ * not inherited, and every word that carried an address of the rank that built
+ * the image starts empty.  The image's depc_needed bytes are the count of
+ * dependences its creation left open (the others are in its depv), 0 in a given
+ * EDT's; no satisfy reaches a creation's image before it ships, since they go
+ * to this home.  `behind`: the bytes the object has behind the image's, left
+ * unwritten. */
+static struct arts_edt_s *edt_from_image(const void *image, size_t size,
+                                         size_t behind) {
+  struct arts_edt_s *edt = (struct arts_edt_s *)arts_malloc_aligned(
+      size + behind, ARTS_CACHE_LINE_SIZE);
+  memcpy((void *)edt, image, size);
+  static_assert(sizeof(_Atomic(unsigned int)) == sizeof(unsigned int),
+                "an image's depc_needed reads as its value");
+  unsigned int owed;
+  memcpy(&owed, (const char *)image + offsetof(struct arts_edt_s, depc_needed),
+         sizeof(owed));
+  if (owed > edt->depc) {
+    ARTS_ERROR("EDT[Guid:%lu] image owes %u of %u dependence(s)",
+               (unsigned long)edt->guid, owed, edt->depc);
+  }
+  assert(edt->worker <= arts_node_info.worker_thread_count);
+  atomic_store_explicit(&edt->depc_needed, owed, memory_order_relaxed);
+  atomic_store_explicit(&edt->acquire_remaining, 0u, memory_order_relaxed);
+  atomic_store_explicit(&edt->worker_link.next, NULL, memory_order_relaxed);
+  edt->dep_acq = NULL;
+  edt->rw_sorted = NULL;
+  edt->self_cb = NULL;
+  edt->group_ref = NULL;
+  edt->q = NULL;
+  return edt;
+}
+
+/* A group homed on another rank is joined through a local LATCH proxy whose
+ * fire carries the DECR to it; one homed here is decremented directly by the
+ * EDT's completion, or by a destroy in its place.  Made once, while the EDT is
+ * private: a re-parked create keeps it, and keeps the proxy's handle, made with
+ * it, as its group reference. */
+static void edt_join_away(struct arts_edt_s *edt) {
+  if (edt->group == NULL_GUID ||
+      arts_guid_get_rank(edt->group) == arts_global_rank_id) {
+    return;
+  }
+  arts_event_hint_t proxy_hint = ARTS_EVENT_HINT_LATCH(1);
+  proxy_hint.auto_destroy = true;
+  arts_guid_t proxy = NULL_GUID;
+  arts_shared_ptr_t proxy_ref = arts_event_create_held(&proxy_hint, &proxy);
+  arts_event_add_dependence_on(proxy_ref, proxy, edt->group, ARTS_GUID_EVENT,
+                               ARTS_EVENT_LATCH_DECR_SLOT, DB_MODE_NULL);
+  edt->group = proxy;
+  assert(edt->group_ref == NULL);
+  edt->group_ref = proxy_ref;
+}
+
+struct arts_edt_s *arts_edt_arrive(const void *image, uint32_t size,
+                                   uint32_t extra) {
+  struct arts_edt_s *edt = edt_from_image(image, size, ARTS_STEAL_STAMPS_SIZE);
+  arts_steal_gift_arrives(edt);
+  const arts_guid_t guid = edt->guid;
+  assert(arts_edt_total_size(edt) == size);
+  assert((edt->move & (ARTS_EDT_MOVE_GIVEN | ARTS_EDT_MOVE_FROM_AWAY)) ==
+         ARTS_EDT_MOVE_GIVEN);
+  assert(atomic_load_explicit(&edt->depc_needed, memory_order_relaxed) == 0u);
+  edt_join_away(edt);
+  /* Before the install shows the EDT to another thread. */
+  const uint32_t owed = arts_db_acquire_prepare(edt, extra);
+  arts_shared_ptr_t cb = arts_route_table_make_handle(edt, guid, ARTS_GUID_EDT);
+  edt->self_cb = cb;
+  /* The runnable-phase reference, and the installer's own meanwhile. */
+  arts_shared_copy(cb);
+  if (!arts_route_table_install_reserved(cb, guid)) {
+    ARTS_ERROR("EDT[Guid:%lu] was given to rank %u, which has one already",
+               (unsigned long)guid, arts_global_rank_id);
+  }
+  ARTS_INFO("EDT[Guid:%lu] arrived on rank %u, %u account(s) owed", guid,
+            arts_global_rank_id, 1u + owed);
+  return edt;
+}
+
 /* g_ooo_table[OOO_EDT_CREATE]: the engine runs it while the GUID's slot is
  * empty, and `item_v` is that slot.  A local create hands over the EDT it
  * built, which is installed as is; a received blob is copied into a fresh
@@ -1109,52 +1253,12 @@ void arts_handler_edt_create(void *item_v, void *args_v) {
     memcpy(&guid,
            packet + offsetof(struct arts_msg_object_blob_packet_s, guid),
            sizeof(guid));
-    size_t size = a->size - sizeof(struct arts_msg_object_blob_packet_s);
-    edt = (struct arts_edt_s *)arts_malloc_aligned(size, ARTS_CACHE_LINE_SIZE);
-    memcpy(edt, packet + sizeof(struct arts_msg_object_blob_packet_s), size);
-    /* A fresh object built from an image: its atomic members are initialized
-     * here, not inherited.  The image's depc_needed bytes are the count of
-     * dependences its creation left open (the others are in its depv); no
-     * satisfy reaches an image before it ships, since they go to this home. */
-    static_assert(sizeof(_Atomic(unsigned int)) == sizeof(unsigned int),
-                  "an image's depc_needed reads as its value");
-    unsigned int owed;
-    memcpy(&owed,
-           packet + sizeof(struct arts_msg_object_blob_packet_s) +
-               offsetof(struct arts_edt_s, depc_needed),
-           sizeof(owed));
-    if (owed > edt->depc) {
-      ARTS_ERROR("EDT[Guid:%lu] image owes %u of %u dependence(s)",
-                 (unsigned long)guid, owed, edt->depc);
-    }
-    assert(edt->worker <= arts_node_info.worker_thread_count);
-    atomic_store_explicit(&edt->depc_needed, owed, memory_order_relaxed);
-    atomic_store_explicit(&edt->acquire_remaining, 0u, memory_order_relaxed);
-    atomic_store_explicit(&edt->worker_link.next, NULL, memory_order_relaxed);
-    /* Address-carrying words of the building rank start empty here. */
-    edt->dep_acq = NULL;
-    edt->rw_sorted = NULL;
-    edt->self_cb = NULL;
-    edt->group_ref = NULL;
-    edt->q = NULL;
+    edt =
+        edt_from_image(packet + sizeof(struct arts_msg_object_blob_packet_s),
+                       a->size - sizeof(struct arts_msg_object_blob_packet_s),
+                       0u);
   }
-  /* A group homed on another rank is joined through a local LATCH
-   * proxy whose fire carries the DECR to it; one homed here is decremented
-   * directly by the EDT's completion, or by a destroy in its place.  Made
-   * once, while the EDT is private: a re-parked create keeps it, and keeps
-   * the proxy's handle, made with it, as its group reference. */
-  if (edt->group != NULL_GUID &&
-      arts_guid_get_rank(edt->group) != arts_global_rank_id) {
-    arts_event_hint_t proxy_hint = ARTS_EVENT_HINT_LATCH(1);
-    proxy_hint.auto_destroy = true;
-    arts_guid_t proxy = NULL_GUID;
-    arts_shared_ptr_t proxy_ref = arts_event_create_held(&proxy_hint, &proxy);
-    arts_event_add_dependence_on(proxy_ref, proxy, edt->group, ARTS_GUID_EVENT,
-                                 ARTS_EVENT_LATCH_DECR_SLOT, DB_MODE_NULL);
-    edt->group = proxy;
-    assert(edt->group_ref == NULL);
-    edt->group_ref = proxy_ref;
-  }
+  edt_join_away(edt);
   /* Read while the EDT is still this body's alone: once installed, a
    * satisfier's decrement may have brought an EDT with open dependences to 0
    * on its own thread, and that satisfier readies it there. */

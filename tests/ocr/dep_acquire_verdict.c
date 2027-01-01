@@ -141,6 +141,7 @@ static arts_guid_t step_on(arts_edt_t fn, unsigned int rank, uint64_t p0,
                            uint64_t p1, uint32_t depc, arts_guid_t done) {
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.rank = rank;
+  h.worker = 0; /* the verdict wanted is that of this rank's acquisition */
   h.completion_event = done;
   uint64_t pv[2] = {p0, p1};
   return arts_edt_create(fn, 2, pv, depc, NULL, &h);

@@ -58,7 +58,7 @@
  *        a rank with neither a covering copy nor the write grant fetches: it
  *        joins or opens the single in-flight fetch, and the home redirects
  *        that fetch to the current holder.
- *   RW — the migrating sentinel grant, verbatim from the shared plane.
+ *   RW — the migrating grant, verbatim from the shared plane.
  */
 
 bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
@@ -66,9 +66,10 @@ bool arts_db_acquire_is_serialized(arts_db_access_mode_t mode) {
    * acquire-all issues it in the one global GUID order.  A read acquire
    * stays off that walk: it waits for messages in flight and their handlers
    * alone.  A holder serves it on any non-zero writer count and returns it
-   * to the home only after its own zero edge, and the home holds a returned
-   * read only for a CONFIRM whose shipment has already begun — never for an
-   * EDT's acquire, start or release. */
+   * to the home only after its own zero edge or after an EDT took the block
+   * along, and the home holds a returned read only for the CONFIRM of a
+   * shipment that has begun, or for the MOVED that follows a GIVE and its bytes
+   * alone — never for an EDT's acquire, start or release. */
   return mode == DB_MODE_RW;
 }
 
@@ -82,14 +83,15 @@ void arts_handler_db_acquire(void *item, void *args) {
   arts_db_access_mode_t mode = dep->mode;
 
   if (mode != DB_MODE_RO) {
-    /* RW: the shared grant.  A positive writer_count IS "this rank holds it",
-     * and an install whose directory flip the home has not yet published may
-     * NOT run: no writer of this rank runs before the CONFIRM_ACK, which the
-     * home sends after its flip and after the redirect of the reads it held
-     * for this transfer, and which follows this rank's merge of the grant's
-     * trailer.  So the first writer runs once the home sends readers here,
-     * and its release's round reads a list that names every copy an earlier
-     * holder served; a holder that shipped bounces another rank's read.
+    /* RW: the shared grant.  A positive writer_count says that this rank
+     * holds it, and an install whose directory flip the home has not yet
+     * published may NOT run: no writer of this rank runs before the
+     * CONFIRM_ACK, which the home sends after its flip and after the redirect
+     * of the reads it held for this transfer, and which follows this rank's
+     * merge of the grant's trailer.  So the first writer runs once the home
+     * sends readers here, and its release's round reads a list that names every
+     * copy an earlier holder served; a holder that shipped bounces another
+     * rank's read.
      *
      * Both facts live in the one word — ARTS_GRANT_UNCONFIRMED makes such an
      * install read back negative — so the fast path's CAS is the entire test
@@ -386,7 +388,7 @@ static void inv_home_drain(struct arts_db_s *db, unsigned int holder_word) {
  * ended since: the read goes on at once.  Otherwise the CONFIRM of the
  * bouncer's shipment, already under way, is still to come: the read is
  * pushed on `bounced`, and the word loaded again.  The push and the CONFIRM's
- * drain are acq_rel RMWs of the head, the flip's store comes before that
+ * drain are acq_rel RMWs of the head, the flip's CAS comes before that
  * drain and the re-load after the push, so either the drain takes the read,
  * or the push reads the drain and the re-load reads the flip, and this frame
  * drains the list itself. */
@@ -471,9 +473,8 @@ void arts_handler_db_inv_redirect(void *item_v, void *args_v) {
 }
 
 /* The CONFIRM's drain (handlers.h): the reads held for this tenure go to the
- * new holder, with the number the flip just stored.  Only a CONFIRM writes
- * rw_holder, and the next one follows this frame's CONFIRM_ACK, so the load
- * reads this frame's own flip.  The new owner's list already names `rank`,
+ * new holder, with its number.  The load reads this frame's own step on
+ * rw_holder or a newer holder's.  The new owner's list already names `rank`,
  * through the trailer it merged at its install. */
 void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int rank) {
   (void)rank;

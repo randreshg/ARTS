@@ -56,7 +56,10 @@ void holder(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   flockfile(stdout);
   arts_edt_create(
       end_edt, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+      /* Rank 1 ends the run while this body waits: another of its workers. */
+      &(arts_edt_hint_t){.rank = 1,
+                         .worker = (arts_get_current_worker() + 1u) %
+                                   arts_get_workers_per_rank()});
   while (access(path, F_OK) != 0) {
     struct timespec ms = {.tv_sec = 0, .tv_nsec = 1000000L};
     nanosleep(&ms, NULL);
@@ -75,9 +78,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_test_fail();
     arts_shutdown();
   }
-  arts_edt_create(
-      holder, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(holder, 0, NULL, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 1, .worker = 0});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

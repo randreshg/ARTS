@@ -63,9 +63,11 @@ if(ARTS_RUNTIME_LTO)
     # source file is far below that size, but the partial link makes the whole
     # library one unit above it: every call competes for one allowance, and
     # whether a hot call is inlined turns on the size of unrelated code.  The
-    # bound names a unit larger than the library, so each call is judged by its
-    # own cost, as within a file.
-    add_compile_options($<$<COMPILE_LANGUAGE:C>:--param=large-unit-insns=50000>)
+    # allowance is that share above this bound, and it has to hold the library
+    # with everything its calls inline, so each call is judged by its own cost,
+    # as within a file.  The partial link fails once it refuses a call for the
+    # allowance (cmake/MergeStaticArchives.cmake): raise the bound then.
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:--param=large-unit-insns=100000>)
     # The bytecode's section names carry a seed, random unless one is given:
     # the object's own path keeps an object a function of its inputs, as it is
     # without bytecode.
@@ -120,9 +122,9 @@ function(arts_grant_retention_tu out retention)
     arts_require_axis_value(arts_grant_retention_tu retention "${retention}"
                             retention PURGE RETAIN)
     if(retention STREQUAL "PURGE")
-        set(${out} coherence/grant_purge.c PARENT_SCOPE)
+        set(${out} coherence/grant_purge.c coherence/grant_move.c PARENT_SCOPE)
     else()
-        set(${out} coherence/grant_retain.c PARENT_SCOPE)
+        set(${out} coherence/grant_retain.c coherence/grant_move.c PARENT_SCOPE)
     endif()
 endfunction()
 

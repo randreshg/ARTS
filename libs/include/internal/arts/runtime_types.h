@@ -181,7 +181,9 @@ struct arts_edt_s {
                                       the stream orders after every read. */
   /* The EDT's queue (arts/edt_queue.h): NULL until its first cut, then the
    * block that holds its operations parked behind its open cuts, freed with
-   * the EDT.  Written only by the thread that runs the EDT's body and then
+   * the EDT.  Written by the frame that installs an EDT that moved here, before
+   * the EDT is queued, whose last account and push order it before the body;
+   * otherwise only by the thread that runs the EDT's body and then
    * its end, which reads it to ask each operation's admission; read also by
    * arts_edt_free, on the thread that drops the EDT's last count.  The write
    * is made before the END claim, whose put-down drops the runnable-phase
@@ -206,13 +208,20 @@ struct arts_edt_s {
   arts_shared_ptr_t self_cb;
   /* From here on the members fill the prefix's padding: 8 bytes, 2, 1, the
    * one that only some counter sets have, and 4. */
-  /* The EDT's place in its worker's queue (arts_worker_queue_t) while it is
-   * runnable and named a worker; unused in any other EDT and at any other
-   * time.  An EDT becomes runnable once, so it is linked at most once.  The
-   * queue's own order: written by the thread that makes the EDT runnable and
-   * by the next push, taken by the named worker, after whose pop no thread
-   * touches it. */
-  arts_lf_link_t worker_link;
+  union {
+    /* The EDT's place in its worker's queue (arts_worker_queue_t) while it is
+     * runnable and named a worker; unused in any other EDT and at any other
+     * time.  An EDT becomes runnable once, so it is linked at most once.  The
+     * queue's own order: written by the thread that makes the EDT runnable and
+     * by the next push, taken by the named worker, after whose pop no thread
+     * touches it. */
+    arts_lf_link_t worker_link;
+    /* Of a given EDT (ARTS_EDT_MOVE_GIVEN), which names no worker: when this
+     * rank asked for it, in ticks of ARTS_STEAL_TICK_NS.  Written by the frame
+     * that installs the EDT, before its last account; read by the thread that
+     * makes it runnable. */
+    uint32_t asked;
+  };
   /* The worker that runs the body, plus one; 0: any.  Written by the creating
    * thread before the install publishes the EDT, or carried in the image a
    * remote creation ships; constant from then on, and read by the thread that
@@ -220,7 +229,8 @@ struct arts_edt_s {
   uint16_t worker;
   /* ARTS_EDT_MOVE_* bits, all clear where the run moves no EDT between ranks
    * (arts_node_info.edt_steal).  Set by the creation, FROM_AWAY by the home
-   * when the image arrives; constant from the install on. */
+   * when the image arrives; a given EDT's image carries GIVEN and no FROM_AWAY.
+   * Constant from the install on. */
   uint8_t move;
 #if ARTS_IDLE_CAUSED
   /* What the EDT waited for last (arts/idle_cause.h): written once, by the

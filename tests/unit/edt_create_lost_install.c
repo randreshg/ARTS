@@ -19,6 +19,9 @@
  * Every scenario runs for a GUID of the creating rank and for one of another,
  * where the create's message, as it was sent, is taken by the home's receiving
  * entry and its body is the one that loses the slot.
+ * An EDT given to the other rank meets the first window there: it installs as
+ * given, once.  The second is no order of a legal run, since a rank is given an
+ * EDT once.
  * The installed EDT is the one that was created; its count of open slots
  * reaches zero once, on its last satisfy or, with none open, in the body that
  * installed it; it is made ready exactly then, once, and its slots hold the
@@ -115,6 +118,7 @@ UNREACHED(void arts_handler_event_destroy(void *i, void *a))
 UNREACHED(void arts_handler_db_packet(void *i, void *a))
 UNREACHED(void arts_handler_db_read(void *i, void *a))
 UNREACHED(void arts_handler_db_destroy(void *i, void *a))
+UNREACHED(void arts_handler_db_move_land(void *i, void *a))
 UNREACHED(void arts_db_acquire_refire(void *i, void *a))
 UNREACHED(void arts_db_read_gone(const struct arts_msg_header_s *packet))
 UNREACHED(bool arts_edt_queue_admits(struct arts_edt_queue_s *q,
@@ -137,6 +141,21 @@ UNREACHED(void arts_event_satisfy_slot_on(arts_shared_ptr_t h,
                                           arts_guid_t data_guid, uint32_t slot))
 UNREACHED(void arts_transport_send_async(int rank, char *message,
                                          unsigned int length))
+
+/* Called as an EDT is given up. */
+#ifdef ARTS_DEBUG_INJECTION
+void arts_net_held_edt_returned(void) {}
+#endif
+#if ARTS_STEAL_STAMPED
+void arts_steal_stamp_arrival(struct arts_edt_s *edt) { (void)edt; }
+#endif
+/* A given EDT's slots hold values alone. */
+uint32_t arts_db_acquire_prepare(struct arts_edt_s *edt, uint32_t extra) {
+  edt->rw_cursor = 0;
+  atomic_store_explicit(&edt->acquire_remaining, 1u + extra,
+                        memory_order_relaxed);
+  return extra;
+}
 
 /* The one message a scenario sends: the create's. */
 static struct arts_msg_object_blob_packet_s g_packet;
@@ -246,6 +265,30 @@ static void satisfy_open(arts_guid_t g) {
   arts_edt_satisfy_slot(g, 3, (arts_guid_t)10, DB_MODE_SCALAR);
 }
 
+/* The EDT made ready is the one created under `g`, its slots hold their words,
+ * and it was made ready once. */
+static void check_edt(const struct arts_edt_s *edt, arts_guid_t g) {
+  if (edt->guid != g || edt->func_ptr != body || edt->depc != DEPC) {
+    failf("the EDT made ready is not the one that was created");
+  }
+  const arts_edt_dep_t *have =
+      (const arts_edt_dep_t *)arts_get_depv((void *)edt);
+  for (uint32_t i = 0; i < DEPC; i++) {
+    if (have[i].guid != (arts_guid_t)(4u + 2u * i) || have[i].ptr != NULL ||
+        have[i].mode != DB_MODE_SCALAR) {
+      failf("a slot does not hold its word");
+    }
+  }
+}
+
+static void check_ready(arts_guid_t g) {
+  if (g_readied != 1u) {
+    failf(g_readied == 0u ? "the EDT was never made ready"
+                          : "the EDT was made ready twice");
+  }
+  check_edt(g_ready, g);
+}
+
 static void run(const char *name, enum window w, enum satisfies how,
                 unsigned int home) {
   g_scenario = name;
@@ -297,24 +340,78 @@ static void run(const char *name, enum window w, enum satisfies how,
     }
     satisfy_open(g);
   }
-  if (g_readied != 1u) {
-    failf(g_readied == 0u ? "the EDT was never made ready"
-                          : "the EDT was made ready twice");
-  }
-  if (g_ready->guid != g || g_ready->func_ptr != body ||
-      g_ready->depc != DEPC) {
-    failf("the EDT made ready is not the one that was created");
-  }
-  const arts_edt_dep_t *have = (const arts_edt_dep_t *)arts_get_depv(g_ready);
-  for (uint32_t i = 0; i < DEPC; i++) {
-    if (have[i].guid != (arts_guid_t)(4u + 2u * i) || have[i].ptr != NULL ||
-        have[i].mode != DB_MODE_SCALAR) {
-      failf("a slot does not hold its word");
-    }
-  }
+  check_ready(g);
   if (!retire(g, g_ready)) {
     failf("the EDT was not the slot's object");
   }
+  if (g_live != live) {
+    failf("the scenario left an allocation");
+  }
+  arts_global_rank_id = 0u;
+}
+
+/* An EDT of rank 0, ready there, is given to rank 1, where its first install
+ * loses the slot. */
+static void run_given(void) {
+  g_scenario = "given, moved";
+  const long live = g_live;
+  g_ready = NULL;
+  g_readied = 0u;
+  g_windows = 0u;
+  arts_edt_dep_t dep[DEPC];
+  for (uint32_t i = 0; i < DEPC; i++) {
+    dep[i] = (arts_edt_dep_t){.guid = (arts_guid_t)(4u + 2u * i),
+                              .mode = DB_MODE_SCALAR};
+  }
+  /* Created by an EDT, under no GUID of the program's: such an EDT may move. */
+  struct arts_edt_s *creator = (struct arts_edt_s *)arts_calloc_aligned(
+      1, sizeof(struct arts_edt_s), ARTS_CACHE_LINE_SIZE);
+  arts_current_edt = creator;
+  const arts_guid_t g = arts_edt_create(
+      body, 0, NULL, DEPC, dep,
+      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+  arts_current_edt = NULL;
+  arts_free(creator);
+  check_ready(g);
+  /* The reference an EDT is made ready with; the give-up drops it. */
+  (void)arts_shared_copy(g_ready->self_cb);
+  uint64_t image[512];
+  const uint32_t size = (uint32_t)arts_edt_total_size(g_ready);
+  if (size > sizeof(image)) {
+    failf("the image does not fit");
+  }
+  arts_edt_image_compose(g_ready, image);
+  arts_edt_give_up(g_ready);
+  g_readied = 0u;
+  if (g_live != live) {
+    failf("the giver kept an allocation");
+  }
+
+  arts_global_rank_id = 1u;
+  g_window = WIN_MOVED;
+  struct arts_edt_s *edt = arts_edt_arrive(image, size, 2u);
+  if (g_windows != 1u) {
+    failf("the install did not lose its slot");
+  }
+  if (g_readied != 0u) {
+    failf("the EDT was made ready, and it was already");
+  }
+  check_edt(edt, g);
+  if (arts_shared_home(edt->self_cb) == NULL) {
+    failf("the EDT is not installed");
+  }
+  if (atomic_load_explicit(&edt->acquire_remaining, memory_order_relaxed) !=
+      3u) {
+    failf("the EDT does not owe one account and two more");
+  }
+  if (edt->move != ARTS_EDT_MOVE_GIVEN) {
+    failf("the EDT does not say that it was given");
+  }
+  arts_shared_ptr_t runnable = edt->self_cb;
+  if (!retire(g, edt)) {
+    failf("the EDT was not the slot's object");
+  }
+  arts_shared_release(&runnable);
   if (g_live != live) {
     failf("the scenario left an allocation");
   }
@@ -336,6 +433,7 @@ int main(void) {
     run("filled, every slot given", WIN_FILLED, SAT_NONE_OPEN, home);
     run("filled, satisfies after", WIN_FILLED, SAT_AFTER, home);
   }
+  run_given();
   printf("PASS edt_create_lost_install\n");
   return 0;
 }

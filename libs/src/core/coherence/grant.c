@@ -1,21 +1,22 @@
 /* SPDX-License-Identifier: Apache-2.0
  *
- * The migrating sentinel grant — the ownership plane shared by every arm whose
+ * The migrating grant — the ownership plane shared by every arm whose
  * write right MOVES between owners rather than being arbitrated per acquire.
  *
- * The grant lives on writer_count.  Under RETAIN it is a per-rank sentinel: an
- * ownership install adds +1, and nothing withdraws it except an INVALIDATE.
+ * The grant lives on writer_count, as a bit beside the count of the writers
+ * inside (types_common.h).  Under RETAIN an ownership install sets it and
+ * nothing withdraws it except an INVALIDATE.
  * A grant therefore OUTLIVES the writer that opened it (sticky), and
  * consecutive local writers cost no wire traffic at all.  The home is a pure
  * directory: it queues requesters (pending_rw, Vyukov MPSC), admits one
  * transfer round at a time (grant_baton), and under RETAIN
  * names the holder a revocation targets (rw_holder).  Under RETAIN the
  * payload itself never routes through the home on a transfer — the
- * INVALIDATE carries the next owner, and whichever actor drives writer_count
- * to exactly 0 (the INVALIDATE handler, or the last release) ships owner ->
- * owner directly.  Under PURGE the grant is a possession bit beside the
- * count: the holder hands it back to the home at its own idle edge, and the
- * home grants it onward from there (coherence/grant_purge.c).
+ * INVALIDATE is the order to hand on to the next owner, and whichever actor
+ * drives writer_count to exactly 0 (the order's handler, or the last release)
+ * ships owner -> owner directly.  Under PURGE the holder hands the grant back
+ * to the home at its own idle edge, and the home grants it onward from there
+ * (coherence/grant_purge.c).
  *
  * Nothing here is protocol-specific: what a release does BESIDES decrementing
  * the count (publish the payload to home, run an invalidation round, both, or
@@ -58,6 +59,7 @@
 #include "arts/system/print.h" /* ARTS_ERROR */
 #include "arts/system/schedfuzz.h"
 #include "arts/system/threads.h"     /* arts_global_rank_id */
+#include "arts/transport/dispatcher.h" /* arts_dispatch_put_aside */
 #include "arts/transport/net.h"   /* arts_transport_send_async */
 #include "arts/transport/protocol.h" /* arts_fill_packet_header, MSG_* */
 #include "arts/utils/malloc.h" /* arts_malloc / arts_free (transfer ship) */
@@ -66,31 +68,31 @@
 /* The one write-turn test of every grant-bearing cell, shared by the fast
  * path and by the write axis's winner, which re-tests with it before it asks.
  * The CAS below is the WHOLE test, not a commit behind one.  writer_count
- * carries both facts a write turn needs — a positive count IS "this rank
- * holds the grant", and ARTS_GRANT_UNCONFIRMED makes an install whose
- * directory flip the home has not yet published read back negative — so a
- * hold is taken only if, AT THE INSTANT THE CAS COMMITS, the word is a
- * positive count.  Testing the two facts as separate loads cannot achieve
+ * carries every fact a write turn needs — that this rank holds the grant, that
+ * the home has published the directory flip, and that no hold is in transit —
+ * so a hold is taken only if, AT THE INSTANT THE CAS COMMITS, the word is
+ * joinable.  Testing the facts as separate loads cannot achieve
  * this: a grant lost and re-granted (unconfirmed) between them is
  * indistinguishable from one never lost, and the hold lands on an install
  * that may not run.  Here that interleaving changes the word, the CAS fails,
  * and the loop re-reads.  The predicate is a property of the VALUE, not of
  * its identity, so the value's reuse (ABA) is harmless.
  *
- * `(int)wc <= 0` therefore rejects two distinct states: 0 (no grant — never
- * held, or invalidated) and negative (held but unconfirmed, where a write
+ * It rejects three distinct states: 0 (no grant — never held, or
+ * invalidated); negative (held but unconfirmed, where a write
  * would be observable while the directory still names the previous holder:
  * under VAL a reader would be redirected to that rank's retained copy, now
  * stale; under INV the first writer must also follow the merge of the
  * grant's trailer and the home's redirect of the reads it held, inv/owner.c's
- * RW branch).  Returns whether the CAS took a hold (+1, the caller's from then
+ * RW branch); and closed (the block is leaving, or not yet here for others).
+ * Returns whether the CAS took a hold (+1, the caller's from then
  * on); on false *refused is the word it refused. */
-static bool arts_db_grant_take_hold(struct arts_db_cache_s *cache,
-                                    unsigned int *refused) {
+bool arts_db_grant_take_hold(struct arts_db_cache_s *cache,
+                             unsigned int *refused) {
   while (1) {
     unsigned int wc =
         atomic_load_explicit(&cache->writer_count, memory_order_acquire);
-    if ((int)wc <= 0) {
+    if (!arts_grant_joinable(wc)) {
       *refused = wc;
       return false;
     }
@@ -120,13 +122,13 @@ static void rw_wake_cb(const struct arts_db_rw_waiter_s *w, void *vctx) {
  * through to arts_db_acquire_remote_rw, which parks: a grant's drain wakes a
  * waiter pushed before its take or merges one its re-arm finds, and a waiter
  * whose own claim wins the write axis re-tests the word with the same test,
- * so a request is opened only on a word that is not positive. */
+ * so a request is opened only on a word without the right. */
 bool arts_db_acquire_rw_local_fast(struct arts_db_cache_s *cache,
                                    struct arts_edt_s *edt, unsigned int slot) {
   unsigned int wc = 0u;
   if (!arts_db_grant_take_hold(cache, &wc)) {
     arts_db_census_note_held(wc != 0u);
-    return false; /* no grant, or one not yet confirmed — go remote-RW. */
+    return false; /* no grant, or one no writer may join — go remote-RW. */
   }
   /* writer_count bumped; release_rw decrements the matching bump.
    * acquire_local may only come back NULL for a zero-size block:
@@ -169,27 +171,38 @@ arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
   ARTS_DB_GRANT_STEP(cache->db_guid, REFUSED, 0u);
   arts_pending_rw_queue_push(&cache->pending_rw, w);
   arts_sched_fuzz_point(); /* widen the push<->coalescing-flag-CAS window */
-  /* seq_cst fence: store->load pair with arts_db_grant_rearm (and this
-   * function's own give-back below), whose clear or give-back of the write
-   * axis is followed by a fence and a look at the stack.  Of the two fences
-   * in S, the later one's side sees the other's store: either this CAS reads
-   * the clear or the give-back, or that look sees this push. */
+  /* seq_cst fence: store->load pair with arts_db_grant_rearm and
+   * arts_db_grant_drive, whose clear or give-back of the write axis is
+   * followed by a fence and a look at the stack, and with
+   * arts_db_grant_reopen, whose opening of the word is.  Of the two fences
+   * in S, the later one's side sees the other's store: either the drive below
+   * reads the clear, the give-back or the opening, or that look sees this
+   * push. */
   atomic_thread_fence(memory_order_seq_cst);
+  arts_db_grant_drive(cache);
+  return ARTS_DB_ACQUIRE_PARK;
+}
 
-  /* Only the write axis's winner decides for the stack.  Winning the axis
-   * proves every earlier take already ran (a grant's drain takes before it
-   * clears, a re-arm's merge and an earlier winner's serve before they give
-   * the axis back, and this claim acquires that clear or give-back), so an
-   * empty stack means one of them served this waiter and nothing is owed.
-   * On a non-empty one the winner re-tests writer_count by the fast path's
-   * own test, with no census note: a positive word is a grant this rank
-   * holds, and the CAS that found it positive is the winner's hold, so the
-   * winner serves the waiters itself and asks nothing; only a word that is
-   * not positive opens a request.  Either way the axis then goes back down,
-   * and the stack is looked at once more behind a seq_cst fence: a waiter
-   * that pushed meanwhile and lost its CAS to this transient axis is then
-   * either seen here or wins the axis itself.  One request per grant, so
-   * this counts grants that had to move rather than waiters. */
+/* The caller parked a waiter, opened a closed word or emptied the word, and a
+ * seq_cst fence followed that write.
+ *
+ * Only the write axis's winner decides for the stack.  Winning the axis
+ * proves every earlier take already ran (a grant's drain takes before it
+ * clears, a re-arm's merge and an earlier winner's serve before they give
+ * the axis back, and this claim acquires that clear or give-back), so an
+ * empty stack means one of them served the waiter and nothing is owed.
+ * On a non-empty one the winner re-tests writer_count by the fast path's
+ * own test, with no census note: a joinable word is a grant this rank
+ * holds, and the CAS that found it so is the winner's hold, so the
+ * winner serves the waiters itself and asks nothing; only a word without the
+ * right opens a request.  A closed word does neither: the block is leaving
+ * or still arriving, and whoever opens or empties the word drives again.
+ * But for a request the axis then goes back down, and the stack is looked at
+ * once more behind a seq_cst fence: a waiter that pushed meanwhile and lost
+ * its CAS to this transient axis is then either seen here or wins the axis
+ * itself.  One request per grant, so this counts grants that had to move
+ * rather than waiters. */
+void arts_db_grant_drive(struct arts_db_cache_s *cache) {
   if (arts_db_rw_req_claim(cache)) {
     for (;;) {
       arts_sched_fuzz_point(); /* widen the flag-win<->pending-check window */
@@ -197,25 +210,41 @@ arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
         arts_sched_fuzz_point(); /* widen the pending-check<->re-test window */
         unsigned int refused = 0u;
         if (!arts_db_grant_take_hold(cache, &refused)) {
+          if ((refused & ARTS_GRANT_CLOSED) != 0u) {
+            ARTS_DB_GRANT_STEP(cache->db_guid, CLOSED, 0u);
+            arts_sched_fuzz_point(); /* widen the refusal<->give-back window */
+            arts_db_rw_req_giveback(cache);
+            /* seq_cst fence: store->load pair with arts_db_grant_reopen and
+             * whoever empties a closed word (the word written, fence, the
+             * drive's look and claim): either that claim reads this
+             * give-back, or the load below reads that word. */
+            atomic_thread_fence(memory_order_seq_cst);
+            arts_sched_fuzz_point(); /* widen the give-back<->re-read window */
+            if ((atomic_load_explicit(&cache->writer_count,
+                                      memory_order_acquire) &
+                 ARTS_GRANT_CLOSED) != 0u ||
+                !arts_pending_rw_queue_pending(&cache->pending_rw) ||
+                !arts_db_rw_req_claim(cache)) {
+              break;
+            }
+            continue;
+          }
           ARTS_DB_GRANT_STEP(cache->db_guid, UNSERVED, 0u);
           arts_sched_fuzz_point(); /* widen the re-test<->commit window */
           arts_db_rw_req_commit(cache);
-          /* While this rank held the axis open none of its requests was out,
-           * and this one has not left, so no install has reached the rank
-           * since the re-test: a rank that holds the write grant sends no
-           * write request.  The PURGE home is the exception: a hand-back's
-           * acceptance sets its possession whenever it lands, and its tail
-           * serves this request from its queue's front. */
-#ifdef ARTS_RETENTION_PURGE
-          assert((arts_guid_get_rank(cache->db_guid) == arts_global_rank_id ||
-                  (int)atomic_load_explicit(&cache->writer_count,
-                                            memory_order_acquire) <= 0) &&
+          /* Decided on a word without the right, which the re-test read: a
+           * right that was here before it is no excuse, however it came.  While
+           * this rank held the axis open none of its requests was out, and this
+           * one has not left, so no grant has reached it since: the right can
+           * be here only unasked, with an EDT that moved here or, on the PURGE
+           * home, by a hand-back's acceptance.  The request then keeps its turn
+           * at the home and is answered with nothing to move (RETAIN: by the
+           * holder, arts_db_grant_order; PURGE: by the home's tail). */
+          assert(refused == 0u &&
+                 ((int)atomic_load_explicit(&cache->writer_count,
+                                            memory_order_acquire) <= 0 ||
+                  arts_db_right_came_unasked(cache)) &&
                  "a rank that holds the write grant sends no write request");
-#else
-          assert((int)atomic_load_explicit(&cache->writer_count,
-                                           memory_order_acquire) <= 0 &&
-                 "a rank that holds the write grant sends no write request");
-#endif
           INCREMENT_NUM_GRANT_MIGRATE_BY(1);
           /* The write axis's count; the take rests on the install and the
            * destroy contract (coherence.h, "Orders"). */
@@ -249,7 +278,7 @@ arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
       arts_sched_fuzz_point(); /* widen the pending-check<->give-back window */
       arts_db_rw_req_giveback(cache);
       /* seq_cst fence: the give-back's side of the pair whose other side is
-       * a pusher's fence above. */
+       * a pusher's fence (arts_db_acquire_remote_rw). */
       atomic_thread_fence(memory_order_seq_cst);
       if (!arts_pending_rw_queue_pending(&cache->pending_rw) ||
           !arts_db_rw_req_claim(cache)) {
@@ -257,7 +286,78 @@ arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
       }
     }
   }
-  return ARTS_DB_ACQUIRE_PARK;
+}
+
+bool arts_db_grant_close(struct arts_db_cache_s *cache) {
+  /* From a sole word alone: every thread that adds a hold has one itself or
+   * takes it by a CAS from a joinable word, so none can be added behind it. */
+  unsigned int wc =
+      atomic_load_explicit(&cache->writer_count, memory_order_acquire);
+  do {
+    if (!arts_grant_sole(wc)) {
+      return false;
+    }
+  } while (!atomic_compare_exchange_strong_explicit(
+      &cache->writer_count, &wc, wc | ARTS_GRANT_CLOSED, memory_order_acq_rel,
+      memory_order_acquire));
+  return true;
+}
+
+void arts_db_grant_reopen(struct arts_db_cache_s *cache) {
+  unsigned int cur =
+      atomic_load_explicit(&cache->writer_count, memory_order_acquire);
+  unsigned int next;
+#ifndef ARTS_RETENTION_PURGE
+  bool own_turn;
+#endif
+  do {
+    assert((cur & ARTS_GRANT_CLOSED) != 0u && "only a closed word is opened");
+    next = cur & ~ARTS_GRANT_CLOSED;
+#ifndef ARTS_RETENTION_PURGE
+    /* A word without the right has an order noted, whose next owner this
+     * load acquired with it.  An order for this rank itself keeps the right
+     * here, in the step that opens, with a hold for this frame: a right that
+     * went with the last hold would be shipped to its own rank. */
+    own_turn = !ARTS_GRANT_OWN_OF(cur) &&
+               cache->incoming_new_owner == arts_global_rank_id;
+    if (own_turn) {
+      next = (next | ARTS_GRANT_OWN) + 1u;
+    }
+#endif
+  } while (!atomic_compare_exchange_strong_explicit(&cache->writer_count, &cur,
+                                                    next, memory_order_acq_rel,
+                                                    memory_order_acquire));
+#ifndef ARTS_RETENTION_PURGE
+  if (own_turn) {
+    struct arts_rdzv_landing_s landing = cache->incoming_new_owner_rdzv;
+    uint64_t home_token = cache->incoming_new_owner_home_token;
+    arts_db_grant_order_clear(cache);
+    /* The turn over takes every parked writer, whose axis is the request's,
+     * and its re-arm's fence pairs with a later pusher's. */
+    struct arts_db_s *db = arts_db_of_cache(cache);
+    arts_db_grant_wake_own(cache, &landing);
+    arts_send_db_turn_over(db, home_token);
+    arts_db_axis_drop(db, 1u); /* the request's count: the last access */
+    return;
+  }
+#endif
+  /* seq_cst fence: store->load pair with arts_db_acquire_remote_rw (push,
+   * fence, the drive's re-test) and with arts_db_grant_drive's refusal
+   * (give-back, fence, the word again): either that thread reads the word
+   * opened here, or the drive below finds its waiter and the axis free. */
+  atomic_thread_fence(memory_order_seq_cst);
+  arts_sched_fuzz_point(); /* widen the opening<->look window */
+  arts_db_grant_drive(cache);
+#ifdef ARTS_RETENTION_PURGE
+  arts_db_grant_opened(cache);
+#endif
+}
+
+bool arts_db_grant_release_skip(struct arts_db_cache_s *cache) {
+  /* Possession is no hold: a word that carries it with no writer under it has
+   * nothing to drop, and decrementing it would borrow the possession bit. */
+  return ARTS_GRANT_COUNT_OF(atomic_load_explicit(&cache->writer_count,
+                                                  memory_order_acquire)) == 0u;
 }
 
 /* VAL and INV define arts_handler_db_acquire once per read source: the
@@ -293,7 +393,7 @@ static arts_lf_link_t *grant_chain_join(arts_lf_link_t *front,
  * clear is followed by a seq_cst fence and one more look at the stack, and a
  * re-arm that wins the flag takes what it finds into the grant's chain: it
  * never asks, since the caller's own hold (the install's guard, the commit's
- * hold or the home's possession) keeps this rank's word positive across the
+ * hold or the home's tail's) keeps this rank's word positive across the
  * whole drain.  The flag goes back down and the look repeats behind the fence
  * until it finds the stack empty or loses the claim.  Returns the merged
  * chain. */
@@ -335,8 +435,8 @@ arts_lf_link_t *arts_db_grant_take_waiters(struct arts_db_cache_s *cache) {
 /* Each waiter of the merged chain takes one hold, all of them in one RMW
  * before any is woken: no waiter is runnable before its hold exists, and the
  * caller keeps a hold of its own across the walk (a commit's, the install
- * guard, or the home's possession), so no concurrent decrement reaches the
- * zero edge meanwhile. */
+ * guard, or the hold the home's tail took), so no concurrent decrement reaches
+ * the zero edge meanwhile. */
 void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *cache) {
   arts_lf_link_t *chain = arts_db_grant_take_waiters(cache);
   unsigned int n = arts_pending_rw_chain_count(chain);
@@ -347,9 +447,83 @@ void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *cache) {
   }
 }
 
+#ifndef ARTS_RETENTION_PURGE
+void arts_db_grant_wake_own(struct arts_db_cache_s *cache,
+                            const struct arts_rdzv_landing_s *landing) {
+  /* A request that is out always has writers parked on it, and nothing but
+   * its own answer takes them. */
+  arts_lf_link_t *chain = arts_db_grant_take_waiters(cache);
+  unsigned int n = arts_pending_rw_chain_count(chain);
+  assert(n >= 1u && "a request's answer finds the writers it was sent for");
+  if (landing->cookie != 0u) {
+    arts_db_buf_landing_return(
+        (struct arts_db_buffer_s *)(uintptr_t)landing->cookie);
+  }
+  (void)arts_db_buf_ensure(
+      cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
+  atomic_fetch_add_explicit(&cache->writer_count, n, memory_order_acq_rel);
+  uint8_t census = arts_db_census_serving(false);
+  arts_pending_rw_chain_wake(chain, rw_wake_cb, NULL);
+  arts_db_census_served(census);
+  INCREMENT_NUM_GRANT_LOCAL_REUSE_BY(n);
+  arts_db_grant_release_commit(cache); /* the frame's hold */
+}
+#endif
+
 #if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER) &&          \
     defined(ARTS_DEBUG_INJECTION)
 void (*arts_db_inv_list_step_hook)(arts_guid_t db, unsigned int step) = NULL;
+#endif
+
+#ifdef ARTS_READ_SOURCE_OWNER
+uint32_t arts_db_grant_trailer_max(void) {
+#ifdef ARTS_VALIDITY_INV
+  return ((arts_global_rank_count + 63u) / 64u) *
+         (uint32_t)sizeof(struct arts_msg_rank_word_s);
+#else
+  return (uint32_t)((sizeof(uint32_t) * 2) +
+                    ((size_t)arts_global_rank_count *
+                     sizeof(struct arts_msg_rank_version_pair_s)));
+#endif
+}
+
+uint32_t arts_db_grant_trailer_compose(struct arts_db_cache_s *cache,
+                                       const struct arts_db_buffer_s *buf,
+                                       void *out) {
+#ifdef ARTS_VALIDITY_INV
+  /* Every word is taken by an acq_rel exchange, none skipped on a zero load:
+   * the step that emptied the count came before, so of a holder's serve that
+   * sets a bit (its fetch_or, then its load of writer_count) and this
+   * exchange, the later reads the other, and either the trailer names the
+   * reader or the serve's load reads the count no older than that step and
+   * bounces the read.  This rank's own bit is added: its copy is a sharer's
+   * from here on, and the next owner's first round retires it. */
+  (void)buf;
+  struct arts_msg_rank_word_s *words = (struct arts_msg_rank_word_s *)out;
+  const unsigned int nwords = cache->served.nwords;
+  for (unsigned int i = 0; i < nwords; i++) {
+    words[i].bits = atomic_exchange_explicit(&cache->served.words[i], 0u,
+                                             memory_order_acq_rel);
+    arts_sched_fuzz_point(); /* widen the word<->word window */
+  }
+  words[arts_global_rank_id / 64u].bits |= (uint64_t)1
+                                           << (arts_global_rank_id % 64u);
+  return nwords * (uint32_t)sizeof(*words);
+#else
+  if (buf == NULL) {
+    memset(out, 0, sizeof(uint32_t) * 2);
+    return (uint32_t)(sizeof(uint32_t) * 2);
+  }
+  /* This (ex-)owner keeps its buffer, whose version was never "sent" by anyone:
+   * without its own entry the inherited ledger would re-ship a payload it
+   * already holds on its next read.  The slot CAS is safe against the redirect
+   * handler. */
+  arts_rank_u64_map_advance(
+      cache->cached_version, arts_global_rank_id,
+      atomic_load_explicit(&buf->version, memory_order_acquire));
+  return (uint32_t)arts_rank_u64_map_serialize(cache->cached_version, out);
+#endif
+}
 #endif
 
 /* ===== Shared owner→owner transfer ship (HOME + OWNER) =============
@@ -380,64 +554,25 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
   uint64_t db_size =
       atomic_load_explicit(&cache->db_size, memory_order_relaxed);
 
-#ifdef ARTS_READ_SOURCE_OWNER
-  /* Self-credit before the map migrates: this (ex-)owner keeps its buffer
-   * after the ship, and its self-produced version was never "sent" by anyone —
-   * without this entry the inherited ledger would re-ship a payload the
-   * ex-owner already holds on its next read.  The slot CAS is safe against the
-   * redirect handler. */
-  if (buf != NULL && cache->cached_version != NULL) {
-    arts_rank_u64_map_advance(cache->cached_version, arts_global_rank_id,
-                              version);
-  }
-#endif
-
-  /* No rank is granted the right it holds: a rank that holds the write grant
-   * sends no write request, so a RETAIN home never names the holder it
-   * revokes as the next owner, and a PURGE home serves its own request from
-   * its queue's front with nothing to ship. */
+  /* No rank is granted the right it holds: an order that names the holder
+   * itself ends as a turn over, noted or not (RETAIN), and a PURGE home serves
+   * its own request from its queue's front with nothing to ship. */
   assert(new_owner != arts_global_rank_id &&
          "a rank never grants itself the write right");
 
-#if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-  /* The list rides INLINE in the response packet.  Every word is taken by an
-   * acq_rel exchange, none skipped on a zero load: the ship's zero edge came
-   * before, so of a holder's serve that sets a bit (its fetch_or, then its
-   * load of writer_count) and this exchange, the later reads the other, and
-   * either the trailer names the reader or the serve's load reads the count
-   * no older than that edge and bounces the read.  This rank's own bit is
-   * added: its copy is a sharer's from here on, and the next owner's first
-   * round retires it. */
-  unsigned int nwords = cache->served.nwords;
-  size_t map_size = (size_t)nwords * sizeof(struct arts_msg_rank_word_s);
-  struct arts_msg_rank_word_s *map_buf =
-      (struct arts_msg_rank_word_s *)arts_malloc(map_size);
-  for (unsigned int i = 0; i < nwords; i++) {
-    map_buf[i].bits = atomic_exchange_explicit(&cache->served.words[i], 0u,
-                                               memory_order_acq_rel);
-  }
-  map_buf[arts_global_rank_id / 64u].bits |=
-      (uint64_t)1 << (arts_global_rank_id % 64u);
+  /* The trailer rides INLINE in the response packet (the control plane); only
+   * the buffer payload moves one-sided. */
+#ifdef ARTS_READ_SOURCE_OWNER
+  void *map_buf = arts_malloc(arts_db_grant_trailer_max());
+  size_t map_size = arts_db_grant_trailer_compose(cache, buf, map_buf);
+#ifdef ARTS_VALIDITY_INV
   ARTS_DB_INV_LIST_STEP(cache->db_guid, SHIPPED);
+#endif
 #else
-  /* Serialize the owner-side dedup map — small, and it rides INLINE in the
-   * response packet (the control plane); only the buffer payload moves
-   * one-sided.  An empty count-header is emitted when there is no map: the
-   * receiver requires exactly the count header and its entries after the
-   * packet header and refuses anything else. */
-  size_t map_max =
-      (sizeof(uint32_t) * 2) + ((size_t)arts_global_rank_count *
-                                sizeof(struct arts_msg_rank_version_pair_s));
-  void *map_buf = arts_malloc(map_max);
-  size_t map_size;
-  if (buf != NULL && cache->cached_version != NULL) {
-    map_size = arts_rank_u64_map_serialize(cache->cached_version, map_buf);
-  } else {
-    uint32_t *mp = (uint32_t *)map_buf;
-    mp[0] = 0u;
-    mp[1] = 0u;
-    map_size = sizeof(uint32_t) * 2;
-  }
+  /* No map: the receiver requires the count header all the same. */
+  size_t map_size = sizeof(uint32_t) * 2;
+  void *map_buf = arts_malloc(map_size);
+  memset(map_buf, 0, map_size);
 #endif
 
   /* data_size carries the DB's size ALWAYS (descriptor state — known even
@@ -453,13 +588,19 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
   hdr.db_guid = cache->db_guid;
   hdr.version = version;
 #if defined(ARTS_VALIDITY_INV) && defined(ARTS_READ_SOURCE_OWNER)
-  hdr.trailer_count = nwords;
+  hdr.trailer_count = cache->served.nwords;
 #else
-  hdr.trailer_count = (map_size >= sizeof(uint32_t) * 2)
-                          ? ((const uint32_t *)map_buf)[0]
-                          : 0u;
+  hdr.trailer_count = ((const uint32_t *)map_buf)[0];
 #endif
-  hdr.pad = 0;
+#ifndef ARTS_RETENTION_PURGE
+  /* The next tenure's number, written by the frame that brought the right
+   * here before its step on the word, which this frame's own step read. */
+  hdr.number =
+      (atomic_load_explicit(&cache->tenure, memory_order_relaxed) + 1u) &
+      ARTS_DB_HOLDER_NUMBER_MASK;
+#else
+  hdr.number = 0u;
+#endif
   hdr.token = token;
   hdr.home_token = home_token;
 
@@ -505,7 +646,7 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
 }
 
 /* Ship to the target a revocation round published on this cache, re-arming
- * the field to the sentinel BEFORE the send: the field's next publish is a
+ * the fields BEFORE the send: the field's next publish is a
  * later round's INVALIDATE to this rank, which the send can cause, and
  * clearing it up front leaves that fresh publish intact.  The field is the
  * channel only where the home revokes a holder (RETAIN); PURGE, whose grants
@@ -517,11 +658,7 @@ void arts_db_grant_ship_pending(struct arts_db_cache_s *cache) {
   uint64_t have = cache->incoming_new_owner_have;
   uint64_t token = cache->incoming_new_owner_token;
   uint64_t home_token = cache->incoming_new_owner_home_token;
-  cache->incoming_new_owner = ARTS_NO_PENDING_OWNER;
-  cache->incoming_new_owner_rdzv = ARTS_RDZV_NO_LANDING;
-  cache->incoming_new_owner_have = ARTS_GRANT_VERSION_NONE;
-  cache->incoming_new_owner_token = 0u;
-  cache->incoming_new_owner_home_token = 0u;
+  arts_db_grant_order_clear(cache);
   bool data_less = false;
 #ifdef ARTS_READ_SOURCE_OWNER
   /* The new owner's copy is current when it carries this buffer's version:
@@ -668,6 +805,9 @@ void arts_send_db_grant_request(struct arts_db_cache_s *cache) {
   p.rdzv.cookie = rdzv.cookie;
   p.token = arts_db_token(arts_db_of_cache(cache));
   if (home_rank == arts_global_rank_id) {
+    if (arts_dispatch_put_aside(&p.header)) {
+      return;
+    }
     /* Self-send: the requester's cache is the home's descriptor, on which the
      * request body runs, under a count of its own (coherence.h,
      * "Self-sends"). */
@@ -686,10 +826,12 @@ void arts_send_db_grant_request(struct arts_db_cache_s *cache) {
 }
 
 #ifndef ARTS_RETENTION_PURGE
-void arts_send_db_grant_invalidate(
-    struct arts_db_s *db, unsigned int owner_rank, unsigned int new_owner_rank,
+bool arts_send_db_grant_invalidate(
+    struct arts_db_s *db, unsigned int holder_word, unsigned int new_owner_rank,
     const struct arts_rdzv_landing_s *new_owner_rdzv, uint64_t new_owner_have,
     uint64_t new_owner_token) {
+  unsigned int owner_rank = arts_db_holder_rank(holder_word);
+  unsigned int number = arts_db_holder_number(holder_word);
   arts_guid_t db_guid = db->cache.db_guid;
   struct arts_rdzv_landing_s rdzv =
       (new_owner_rdzv != NULL) ? *new_owner_rdzv : ARTS_RDZV_NO_LANDING;
@@ -698,7 +840,7 @@ void arts_send_db_grant_invalidate(
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.new_owner_rank = new_owner_rank;
-  memset(p.pad, 0, sizeof(p.pad));
+  p.number = number;
   p.new_owner_rdzv.addr = rdzv.addr;
   p.new_owner_rdzv.key = rdzv.key;
   p.new_owner_rdzv.txid = rdzv.txid;
@@ -707,53 +849,32 @@ void arts_send_db_grant_invalidate(
   p.new_owner_token = new_owner_token;
   p.home_token = arts_db_token(db);
   if (owner_rank == arts_global_rank_id) {
-    /* Self-send: under both read sources the INVALIDATE handler runs
-     * inline, on the home's descriptor, which is the holder's cache.
-     *
-     * The home publishes the invalidate target (rw_holder) after that rank's
-     * cache install (the post-install CONFIRM owner-swap) or, for the
-     * creator, at the create's arrival, which follows the creator's install;
-     * an INVALIDATE serves a request that names the block, and the name
-     * reaches no requester before the create returned it to the creator,
-     * which installs first, so an INVALIDATE always targets an
-     * already-installed cache.
-     *
-     * Inline self-dispatch is safe in the new_owner==home self-CONFIRM chain:
-     * GRANT_RESPONSE installs a sentinel(+1)+guard(+1) on writer_count, then
-     * self-sends CONFIRM, whose drain loop self-sends THIS INVALIDATE inline.
-     * Because the guard +1 is still present at that point, this inline -1
-     * cannot drive writer_count to the 0-edge (writer_count >= 2 before it) —
-     * the commutative signed counter's unique 0-crossing remains the RESPONSE
-     * handler's guard-removal -1, which then ships exactly one owner→owner
-     * transfer. */
-    struct arts_db_grant_invalidate_args_s args = {
-        .db_guid = db_guid,
-        .new_owner_rank = new_owner_rank,
-        .new_owner_rdzv = rdzv,
-        .new_owner_have = new_owner_have,
-        .new_owner_token = new_owner_token,
-        .home_token = p.home_token,
-    };
-    /* The body borrows the caller's count (coherence.h, "Self-sends"): it
-     * drops no count, and its last access of the descriptor is the send of
-     * the ship its zero edge may make, to another rank.  Before that send no
-     * answer of this round exists, so the tenure and whatever count the
-     * caller runs under last at least that long; after it the new owner's
-     * CONFIRM may end the tenure on another thread, and no frame of this call
-     * chain touches the descriptor again (the one caller that does, a HOME
-     * commit's inline CONFIRM, runs this body while the install's guard keeps
-     * it off the zero edge). */
+    if (arts_dispatch_put_aside(&p.header)) {
+      return true;
+    }
+    /* A self-send: the caller carries the order out, on the home's descriptor,
+     * which is the holder's cache, under the count it runs under (coherence.h,
+     * "Self-sends").  Its last access of the descriptor on that count is one of
+     * three: the ship the zero edge may make, to another rank; the order kept
+     * in the home's slot, under a count of its own; or the baton's put-down.
+     * Before it no answer of this round exists, so the tenure and whatever
+     * count the caller runs under last at least that long; after it the tenure
+     * may be over, and no frame of this call chain touches the descriptor on
+     * its count again.  The one caller that does, a HOME commit's inline
+     * CONFIRM, runs the order while the install's guard is counted: the
+     * withdrawal cannot leave the word at 0, the guard's removal owns the zero
+     * edge, and no request of its rank is out. */
     arts_db_self_live(db, "MSG_DB_GRANT_INVALIDATE");
-    arts_handler_db_grant_invalidate(db, &args);
-    return;
+    return false;
   }
   arts_transport_send_async((int)owner_rank, (char *)&p, sizeof(p));
+  return true;
 }
 
-/* CONFIRM (new owner C → home A), both read sources.  The home flips
- * rw_holder and advances the next round; under OWNER its handler also replies
- * CONFIRM_ACK, echoing C's token, under HOME it does not.  The handler reads
- * the new owner from pending_install_owner. */
+/* CONFIRM (new owner C → home A), both read sources.  The home names C, with
+ * its tenure's number, and advances the next round; under OWNER its handler
+ * also replies CONFIRM_ACK, echoing C's token, under HOME it does not.  The
+ * handler reads the new owner from pending_install_owner. */
 void arts_send_db_grant_confirm(struct arts_db_s *db, uint64_t home_token) {
   arts_guid_t db_guid = db->cache.db_guid;
   unsigned int home_rank = arts_guid_get_rank(db_guid);
@@ -763,7 +884,14 @@ void arts_send_db_grant_confirm(struct arts_db_s *db, uint64_t home_token) {
   p.db_guid = db_guid;
   p.token = arts_db_token(db);
   p.home_token = home_token;
+  /* The install's hold keeps the right, and so the tenure, on this rank. */
+  p.number = atomic_load_explicit(&db->cache.tenure, memory_order_relaxed) &
+             ARTS_DB_HOLDER_NUMBER_MASK;
+  p.pad = 0u;
   if (home_rank == arts_global_rank_id) {
+    if (arts_dispatch_put_aside(&p.header)) {
+      return;
+    }
     /* The answer, as on the wire, on the home descriptor the token names,
      * under the tenure's count (coherence.h, "Self-sends").  Under OWNER
      * the CONFIRM_ACK it sends inline drops the write request's count the

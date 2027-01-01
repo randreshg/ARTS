@@ -157,6 +157,9 @@ static _Atomic(int) g_ordinary_seq;
 static _Atomic(int) g_answers_dispatched;
 static _Atomic(uint64_t) g_answer_token[ANSWERS_MAX];
 
+#ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_run_let_go(void) { return false; }
+#endif
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   int seq = atomic_fetch_add_explicit(&g_seq, 1, memory_order_relaxed) + 1;
   if (packet->message_type == MSG_DB_CACHE_DESTROY_ACK) {

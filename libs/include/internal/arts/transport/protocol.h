@@ -188,6 +188,28 @@ enum arts_msg_type {
   MSG_DB_NAME_REFILL,
   MSG_DB_NAME_BATCH,
 
+  /* EDT stealing (arts/edt_steal.h): an idle rank asks another for EDTs that
+   * are ready there, and is answered with one GIVE or one NONE. */
+  MSG_EDT_STEAL_ASK,
+  MSG_EDT_STEAL_GIVE, /* the EDTs, and the right to each block they write */
+  MSG_EDT_STEAL_NONE,
+
+  /* VAL and INV where the home revokes.  ORDER_BACK, a rank -> home: an order
+   * "hand the right on to X" met a rank without the right and comes back.
+   * TURN_OVER, holder -> home: the order named the holder's own rank, whose
+   * writers it woke; the round ends and nothing moved. */
+  MSG_DB_ORDER_BACK,
+  MSG_DB_TURN_OVER,
+
+  /* An EDT that moves with what it holds (arts/coherence/move.h).  OFFER,
+   * giver -> taker: the blocks that come; TAKE, back: a landing for each, or
+   * that the taker has no memory for them.  MOVED, taker -> a written block's
+   * home: the block's holder is now this rank; MOVED_ANSWER, back. */
+  MSG_EDT_STEAL_OFFER,
+  MSG_EDT_STEAL_TAKE,
+  MSG_DB_MOVED,
+  MSG_DB_MOVED_ANSWER,
+
   MSG_COUNT, /* sentinel — keep last: the number of message types */
 };
 
@@ -250,6 +272,122 @@ struct ARTS_PACKED arts_msg_event_satisfy_slot_packet_s {
   arts_guid_t event;
   arts_guid_t db;
   uint32_t slot;
+};
+
+/* An idle rank asks for up to `want` EDTs, or more where the bodies are
+ * short; where `alone` is not 0, for one and no more. */
+struct ARTS_PACKED arts_msg_edt_steal_ask_packet_s {
+  struct arts_msg_header_s header;
+  uint16_t want;
+  uint16_t alone;
+  uint32_t pad;
+  /* What the move of an EDT to the asker takes, ns, without blocks and with
+   * some; 0: unknown, so nothing is given. */
+  uint64_t move_ns[2];
+};
+
+/* `short_of`: an EDT waits too short a time for the move that the ask said, one
+ * without blocks or one with some; 0: none was held against it.  Where a worker
+ * of the rank asked is idle the time is 0, so that any move is too long: that
+ * too counts as a refusal. */
+enum { ARTS_MSG_STEAL_SHORT = 1, ARTS_MSG_STEAL_SHORT_BLOCKS = 2 };
+struct ARTS_PACKED arts_msg_edt_steal_none_packet_s {
+  struct arts_msg_header_s header;
+  uint32_t short_of;
+  uint32_t pad;
+};
+
+/* One block a moving EDT holds, by the slot that owns its acquisition.  `mode`
+ * is the slot's, and with ARTS_MOVE_SHARED `size` is no length but the place in
+ * the offer of an earlier read whose bytes these are. */
+struct ARTS_PACKED arts_msg_move_block_s {
+  arts_guid_t db;
+  uint64_t size; /* the block's bytes; 0: the slot has none */
+  uint32_t edt;  /* its place among the EDTs that go */
+  uint32_t mode; /* arts_db_access_mode_t, and ARTS_MOVE_SHARED */
+};
+#define ARTS_MOVE_SHARED 0x80000000u
+
+/* Where one block's bytes go; txid 0: none are to come. */
+struct ARTS_PACKED arts_msg_move_landing_s {
+  uint64_t addr;
+  uint64_t key;
+  uint64_t txid;
+};
+
+/* `blocks` arts_msg_move_block_s follow. */
+struct ARTS_PACKED arts_msg_edt_steal_offer_packet_s {
+  struct arts_msg_header_s header;
+  uint64_t offer; /* the giver's; TAKE returns it */
+  uint32_t edts;
+  uint32_t blocks;
+};
+
+/* `blocks` arts_msg_move_landing_s follow, in the offer's order.  take 0, with
+ * no block: the taker refuses the whole offer. */
+struct ARTS_PACKED arts_msg_edt_steal_take_packet_s {
+  struct arts_msg_header_s header;
+  uint64_t offer;
+  uint64_t take; /* the taker's; GIVE returns it */
+  uint32_t blocks;
+  uint32_t pad;
+};
+
+/* What the giver hands over of one block, by the slot that owns its
+ * acquisition; the cell's trailer follows, trailer_size bytes, a multiple of
+ * 8. */
+struct ARTS_PACKED arts_msg_move_right_s {
+  arts_guid_t db;
+  uint64_t length; /* the block's, whatever bytes its slot holds */
+  uint64_t version;
+  struct arts_msg_move_landing_s home; /* the turn's landing at the home */
+  uint32_t edt;  /* its place among the EDTs that follow */
+  uint32_t slot; /* the owner slot */
+  uint8_t mode;  /* the slot's, DB_MODE_RO or DB_MODE_RW */
+  uint8_t flags; /* ARTS_MOVE_OWN, _BYTES, _NEXT */
+  uint16_t pad;
+  uint32_t number; /* the taker's tenure */
+  /* With ARTS_MOVE_NEXT, the rank the right goes on to and its request's. */
+  uint32_t next;
+  uint32_t pad2;
+  uint64_t next_have;
+  uint64_t next_token;
+  uint64_t next_home_token;
+  uint64_t next_landing[4];
+  uint64_t trailer_size;
+};
+enum {
+  ARTS_MOVE_OWN = 1,   /* the right stays with the taker after the EDT */
+  ARTS_MOVE_BYTES = 2, /* the bytes come by a one-sided write */
+  ARTS_MOVE_NEXT = 4
+};
+
+/* `blocks` arts_msg_move_right_s follow, each with its trailer, then for each
+ * of `edts` EDTs a uint64_t size and that many bytes of its image, a multiple
+ * of 8.  After an OFFER the rights are in the offer's order; take 0: there was
+ * none, since no byte is to come. */
+struct ARTS_PACKED arts_msg_edt_steal_give_packet_s {
+  struct arts_msg_header_s header;
+  uint64_t take;
+  uint32_t edts;
+  uint32_t blocks;
+};
+
+/* The block of a written slot of a moved EDT is held by the sender. */
+struct ARTS_PACKED arts_msg_db_moved_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint64_t in;     /* the sender's record; the answer returns it */
+  uint32_t from;   /* the rank that gave it */
+  uint32_t number; /* the sender's tenure */
+};
+
+struct ARTS_PACKED arts_msg_db_moved_answer_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint64_t in;
+  struct arts_msg_move_landing_s credit; /* for the first write-back; txid 0:
+                                            none */
 };
 
 // Time synchronization packets for RTT-based clock sync
@@ -358,7 +496,8 @@ struct ARTS_PACKED arts_msg_grant_response_packet_s {
   uint64_t version;
   uint32_t trailer_count; /* the trailer's elements that follow the
                              header */
-  uint32_t pad;
+  uint32_t number;        /* the new owner's tenure (types_common.h); 0 where
+                             the home serves the grant itself */
   uint64_t data_size;   /* the DB's size (descriptor state, always set);
                            payload presence = rdzv_txid */
   uint64_t rdzv_txid;   /* write-completion pairing id (0 = no PUT) */
@@ -456,7 +595,7 @@ struct ARTS_PACKED arts_msg_grant_invalidate_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint32_t new_owner_rank;
-  uint8_t pad[4];
+  uint32_t number; /* the holder's tenure the home named when it sent this */
   /* The NEW owner's landing (from its queued GRANT_REQUEST), forwarded so
    * the current holder can PUT the transfer payload without a home
    * round-trip.  txid==0 = no payload moves to the new owner (a data-less
@@ -497,13 +636,12 @@ struct ARTS_PACKED arts_msg_grant_confirm_ack_packet_s {
   uint64_t token; /* C's request's, from its CONFIRM: the ack answers it */
 #endif
   /* The next transfer's target, when the CONFIRM found a request queued: the
-   * new owner's handler applies the INVALIDATE effect itself (publish
-   * incoming_new_owner, withdraw the sentinel), and that transfer sends no
-   * GRANT_INVALIDATE.  ARTS_NO_PENDING_OWNER ⇒ plain ack; the next transfer's
-   * GRANT_INVALIDATE may then be handled before this ack or after it.
-   * Mirrors GRANT_INVALIDATE's new_owner_rank field. */
+   * new owner's handler carries the INVALIDATE's order out itself, and that
+   * transfer sends no GRANT_INVALIDATE.  ARTS_NO_PENDING_OWNER ⇒ plain ack; the
+   * next transfer's GRANT_INVALIDATE may then be handled before this ack or
+   * after it.  Mirrors GRANT_INVALIDATE's new_owner_rank field. */
   uint32_t new_owner_rank;
-  uint8_t pad[4];
+  uint32_t number; /* C's tenure, the piggybacked order's; 0 on a plain ack */
   /* Piggybacked next-owner landing (mirrors GRANT_INVALIDATE's field). */
   struct arts_msg_rdzv_landing_s new_owner_rdzv;
   /* Piggybacked next owner's reported version (mirrors GRANT_INVALIDATE). */
@@ -690,8 +828,34 @@ struct ARTS_PACKED arts_msg_grant_confirm_packet_s {
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
   uint64_t token;
   uint64_t home_token; /* the transfer's, echoed from its GRANT_RESPONSE */
+  uint32_t number;     /* C's tenure, from the same message */
+  uint32_t pad;        /* written 0 */
 #endif
 };
+
+#if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
+/* ORDER_BACK — a GRANT_INVALIDATE's order, or a CONFIRM_ACK's, that met a rank
+ * without the write right, whole, with the number it was sent under; to the
+ * home descriptor home_token names. */
+struct ARTS_PACKED arts_msg_order_back_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint32_t new_owner;
+  uint32_t number;
+  struct arts_msg_rdzv_landing_s rdzv;
+  uint64_t have;
+  uint64_t token; /* the new owner's request's */
+  uint64_t home_token;
+};
+
+/* TURN_OVER — the round whose order named its own holder is over: nothing
+ * moved, and the home goes on to its next request. */
+struct ARTS_PACKED arts_msg_turn_over_packet_s {
+  struct arts_msg_header_s header;
+  arts_guid_t db_guid;
+  uint64_t home_token;
+};
+#endif
 
 /* The cells whose acquiring creator on another rank writes into a buffer the
  * block's home owns (VAL and INV under HOME, FLUSH, and EXCL·PURGE in rank

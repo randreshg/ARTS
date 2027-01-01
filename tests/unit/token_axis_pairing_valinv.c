@@ -292,7 +292,9 @@ static void self_leave(void);
   } while (0)
 
 #include "coherence/coherence.c"
+
 #include "coherence/cut.c"
+#include "move_stubs.h"
 /* The home's retire is seen at its entry (arts_db_destroy_retire, below). */
 #define arts_db_destroy_retire arts_db_destroy_retire_body
 bool arts_db_destroy_retire(struct arts_db_s *db);
@@ -516,6 +518,10 @@ static uint32_t tap_reader_alloc(struct arts_db_reader_pool_s *pool) {
 }
 #endif
 #ifdef ARTS_DEBUG_INJECTION
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;
@@ -2460,6 +2466,7 @@ static void tenure_beside_round(bool answers_first) {
   c.db_guid = GUID_SIZED;
   c.token = iv->new_owner_token;
   c.home_token = iv->home_token;
+  c.number = iv->number + 1u;
   arts_shared_ptr_t held = arts_shared_copy(g_db->self_cb);
   destroy_arrives();
   check_notices(g_db, 0, 2, (const unsigned int[]){REQ, OTHER},
@@ -2946,7 +2953,7 @@ static bool g_cover_seen;
 static void at_covered_wake(void) {
   unsigned int wc =
       atomic_load_explicit(&g_db->cache.writer_count, memory_order_acquire);
-  if (wc != 2u + ARTS_GRANT_UNCONFIRMED) {
+  if (wc != ARTS_GRANT_SEED_HOLDING + ARTS_GRANT_UNCONFIRMED) {
     fail("the cover served a reader before the install, or under an install "
          "that carries no confirmation still owed");
   }
@@ -2965,7 +2972,7 @@ static void at_confirm_send(void) {
   }
   unsigned int wc =
       atomic_load_explicit(&g_db->cache.writer_count, memory_order_acquire);
-  if (wc != 2u + ARTS_GRANT_UNCONFIRMED) {
+  if (wc != ARTS_GRANT_SEED_HOLDING + ARTS_GRANT_UNCONFIRMED) {
     fail("the CONFIRM left from a word that is not the unconfirmed install");
   }
   g_wakes_at_confirm = g_wakes;
@@ -4062,7 +4069,7 @@ static void read_in_unconfirmed_window(void) {
   if (g_wakes != 0 || woke_at(writer) >= 0) {
     fail("a writer ran under an install the home has not confirmed");
   }
-  if (wc != 2u + ARTS_GRANT_UNCONFIRMED || (int)wc > 0 ||
+  if (wc != ARTS_GRANT_SEED_HOLDING + ARTS_GRANT_UNCONFIRMED || (int)wc > 0 ||
       count_sent(MSG_DB_GRANT_CONFIRM) != 1 ||
       count_sent(MSG_DB_GRANT_CONFIRM_ACK) != 0) {
     fail("the install does not await its confirmation");
@@ -5198,7 +5205,7 @@ static void revoked_for_req(void) {
 /* The holder served REQ, then releases its hold: the round takes REQ out of
  * the list and sends it an INVALIDATE, and the release's record stays open,
  * pinning the descriptor, with its count-dropping edge not run.  A revocation
- * that arrives meanwhile withdraws the sentinel and ships nothing: the hold
+ * that arrives meanwhile withdraws the right and ships nothing: the hold
  * is still counted.  REQ's ack, the round's last, finishes the round: the
  * record closes, its continuation drops the hold, which is the zero edge, so
  * the grant ships to the rank the revocation named, after the round; the pin
@@ -5514,8 +5521,8 @@ static void miss_publish(void) {
 #ifndef ARTS_RETENTION_PURGE
 static void miss_grant_invalidate(void) {
   retire();
-  arts_send_db_grant_invalidate(g_db, HOME, REQ, NULL,
-                                ARTS_GRANT_VERSION_NONE, 0u);
+  (void)arts_send_db_grant_invalidate(g_db, arts_db_holder_word(HOME, 0u), REQ,
+                                      NULL, ARTS_GRANT_VERSION_NONE, 0u);
 }
 #endif
 #if defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_OWNER)

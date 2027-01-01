@@ -95,6 +95,7 @@ set(TEST_PROGRAMS
     db_first_touch_matrix
     db_held_bytes
     db_get_size
+    db_get_size_moved
 )
 
 # Test programs registered in the reference tree only.
@@ -481,6 +482,54 @@ else()
         CACHE INTERNAL "whether this tree registers multinode tests" FORCE)
 endif()
 
+# The programs whose tests name edt_steal=0, whatever the run's environment
+# holds: stealing, when on, gives a ready EDT that names no worker to another
+# rank, which changes what each of these judges.  A test of a program that only
+# needs some body to stay names a worker in that body's hint and is not here.
+# A name is a test program's source under tests/, a shim program's with its
+# ocr_shim_ prefix; each is matched whole, and covers every program built from
+# that source.
+function(arts_test_steal_off)
+    foreach(_p IN LISTS ARGN)
+        string(REGEX REPLACE "^ocr_shim_" "shim/" _source "${_p}")
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/${_p}.c" AND
+           NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ocr/${_p}.c" AND
+           NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_source}.c")
+            message(FATAL_ERROR "arts_test_steal_off: no test program ${_p}")
+        endif()
+        set_property(GLOBAL APPEND PROPERTY ARTS_TEST_STEAL_OFF ${_p})
+    endforeach()
+endfunction()
+
+# A forced protocol scenario: the case holds, parks or delays a step at one
+# rank and requires the others to meet it there.
+arts_test_steal_off(
+    create_credit_races create_waits_for_name db_destroy_ack_hold
+    db_destroy_during_install db_downgrade_word db_early_message_parks
+    db_message_after_round_parks db_name_class_exhausted
+    db_read_covered_then_destroyed db_read_in_destroy_window
+    db_read_while_write_waits db_rule_name_returned db_rule_name_second_life
+    edt_create_depv_order edt_queue_entries_parked grant_closed_word
+    grant_late_writer_forced grant_order_returns home_acquire_before_create
+    home_destroy_before_create inv_owner_crossing_read
+    shutdown_blocked_create_ends worker_idle_cause worker_idle_cause_install
+    # The creator waits in its body for an EDT that sets its process's flag,
+    # and no OCR hint can name a worker.
+    ocr_shim_finish_release)
+# An exact count, by rank, of messages, contacts, descriptors, names, bytes,
+# EDTs or time: an ask and its answer are messages and a contact, and a given
+# EDT is counted, holds and takes its time where it runs.
+arts_test_steal_off(
+    counter_exact counter_helper_thread db_first_touch_settles db_held_bytes
+    db_name_reuse_ring edt_create_counters edt_create_depv_counters
+    edt_phase_timers grant_one_request_per_grant rdzv_cut_teardown
+    shutdown_first_contact)
+# A first placement: the case judges the rank a creation names, or the runtime
+# picks, for an EDT that names no worker.
+arts_test_steal_off(
+    edt_named_worker edt_named_worker_paths rank_threads
+    route_fresh_path_taken ocr_shim_affinity_query)
+
 # arts_add_test(<name> [STATUS <n>] [RECORDS <n>]
 #               [RECORD_CHECK <script> [<arg>...]] COMMAND <program> [<arg>...])
 # RECORDS <n> requires one counter file per rank, n0.json ... n<n-1>.json, all
@@ -495,7 +544,13 @@ function(arts_add_test test_name)
         set(ARG_STATUS 0)
     endif()
     list(POP_FRONT ARG_COMMAND _program)
+    set(_names "${_program}")
     if(TARGET ${_program})
+        get_target_property(_sources ${_program} SOURCES)
+        foreach(_s IN LISTS _sources)
+            get_filename_component(_stem "${_s}" NAME_WE)
+            list(APPEND _names "${_stem}")
+        endforeach()
         set(_program $<TARGET_FILE:${_program}>)
     endif()
     set(_records "")
@@ -531,6 +586,13 @@ function(arts_add_test test_name)
     )
     set_tests_properties(${test_name} PROPERTIES ARTS_TEST_RUN TRUE
                          ARTS_TEST_STATUS ${ARG_STATUS})
+    get_property(_steal_off GLOBAL PROPERTY ARTS_TEST_STEAL_OFF)
+    foreach(_n IN LISTS _names)
+        if(_n IN_LIST _steal_off)
+            set_tests_properties(${test_name} PROPERTIES
+                ARTS_TEST_STEAL_OFF TRUE)
+        endif()
+    endforeach()
     # The first registration in a directory schedules its finalize for the
     # directory's end, so every test it registers, by any route, is covered.
     get_property(_scheduled DIRECTORY PROPERTY ARTS_TEST_FINALIZE_SCHEDULED)
@@ -923,6 +985,14 @@ function(arts_test_finalize)
             set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT
                 "counter_folder=${CMAKE_CURRENT_BINARY_DIR}/counters/${_t}")
         endif()
+        # After the test's own entries, so that it stands over them; a test
+        # that already removes the key from its environment has stated it.
+        get_test_property(${_t} ARTS_TEST_STEAL_OFF _steal_off)
+        get_test_property(${_t} ENVIRONMENT_MODIFICATION _modification)
+        if(_steal_off STREQUAL "TRUE" AND
+           NOT _modification MATCHES "(^|;)edt_steal=unset:")
+            set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT "edt_steal=0")
+        endif()
         get_test_property(${_t} WILL_FAIL _will_fail)
         if(_will_fail)
             message(FATAL_ERROR "${_t}: WILL_FAIL inverts every verdict, a "
@@ -1301,6 +1371,46 @@ if(ARTS_TEST_REFERENCE_TREE)
     unset(_text)
 endif()
 
+# db_get_size_moved: the same for an EDT that was given to another rank with
+# what it holds (tests/ocr/db_get_size_moved.c).  Each cell carries a block over
+# its own way; under EXCL an EDT that holds one stays.  Rank 0 has one worker,
+# which a body holds while the EDTs wait.  A Debug build refuses a word past a
+# block's length on the rank that the EDT was given to.
+if(NOT ARTS_VALIDITY STREQUAL "EXCL")
+    set(_cases sizes)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        list(APPEND _cases read write zero release)
+        set(_past_read "1000, past the block's 1000 bytes \\(arts_db_get_size")
+        set(_past_write "3001, past the block's 3001 bytes \\(arts_db_get_size")
+        set(_past_zero "1, past the block's 0 bytes \\(arts_db_get_size")
+        set(_past_release "1000, past the block's 1000 bytes \\(arts_db_release")
+    endif()
+    foreach(_v 2n_9w_1p 2n_8w_2p)
+        arts_test_cfg(_cfg ${_v})
+        foreach(_case IN LISTS _cases)
+            set(_t db_get_size_moved_${_case}_${_v})
+            set(_status 0)
+            set(_pass "PASS: db_get_size_moved")
+            set(_fail "FAIL:;QUIESCENCE-DEBUG:")
+            if(NOT _case STREQUAL "sizes")
+                set(_status 1)
+                set(_fail "FAIL:")
+                set(_pass "\\[1:[0-9]+\\] \\[ERROR\\] data block [0-9]+: word [0-9]+ names byte ${_past_${_case}}\\)")
+            endif()
+            arts_add_multinode_test(${_t} STATUS ${_status}
+                                    COMMAND db_get_size_moved ${_case})
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT 60
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg};edt_steal=1;edt_steal_wait_factor=1;edt_steal_patience=0;worker_threads=1"
+                PASS_REGULAR_EXPRESSION "${_pass}"
+                FAIL_REGULAR_EXPRESSION "${_fail}")
+        endforeach()
+    endforeach()
+    unset(_cases)
+endif()
+
 # edt_fanout_share: one fire readies 64 EDTs that hold blocks, through three
 # linked latches, fired by a worker and, on several ranks, by the thread that
 # handles the satisfy's message; every EDT runs once with its blocks.  Every
@@ -1474,6 +1584,57 @@ if(ARTS_TEST_REFERENCE_TREE)
     unset(_runs)
 endif()
 
+# edt_steal_records(<out> <ranks> [ALL] <rank>:<what>=<value>...) is the check of
+# the counters of EDT stealing in a run's rank files, or nothing where the tree
+# does not capture each of them.  <what>: a counter's name less NUM_EDT_STEAL_,
+# or TIME_EDT_STEAL_ for a time; BYTES is BYTES_EDT_STEAL_GIVEN.  <value>: as
+# record_values.cmake has it.  ALL: each counter not named for a rank is 0
+# there; in a run that names what was GIVEN, but for those that any gift may
+# add to: a HARM, a late EDT and the times.
+set(ARTS_EDT_STEAL_COUNTS ASK GIFT GIVEN BYTES NONE_UNMEASURED NONE_EMPTY
+    NONE_HELD NONE_SHORT HARM LATE WAIT_WORKER EXPECT_STAY EXPECT_MOVE)
+function(edt_steal_records out ranks)
+    cmake_parse_arguments(PARSE_ARGV 2 ER "ALL" "" "")
+    set(_names "")
+    foreach(_w IN LISTS ARTS_EDT_STEAL_COUNTS)
+        if(_w STREQUAL "BYTES")
+            set(_name_${_w} BYTES_EDT_STEAL_GIVEN)
+        elseif(_w MATCHES "^(WAIT|EXPECT)_")
+            set(_name_${_w} TIME_EDT_STEAL_${_w})
+        else()
+            set(_name_${_w} NUM_EDT_STEAL_${_w})
+        endif()
+        list(APPEND _names ${_name_${_w}})
+    endforeach()
+    set(${out} "" PARENT_SCOPE)
+    arts_counters_captured(_captured ${_names})
+    if(NOT _captured)
+        return()
+    endif()
+    set(_want "")
+    set(_named "")
+    foreach(_e IN LISTS ER_UNPARSED_ARGUMENTS)
+        string(REGEX MATCH "^([0-9]):([A-Z_]+)=(.+)$" _x "${_e}")
+        list(APPEND _named ${CMAKE_MATCH_1}:${CMAKE_MATCH_2})
+        list(APPEND _want
+             "${CMAKE_MATCH_1}:${_name_${CMAKE_MATCH_2}}=${CMAKE_MATCH_3}")
+    endforeach()
+    if(ER_ALL)
+        math(EXPR _last "${ranks} - 1")
+        foreach(_k RANGE ${_last})
+            foreach(_w IN LISTS ARTS_EDT_STEAL_COUNTS)
+                if(NOT "${_k}:${_w}" IN_LIST _named AND
+                   NOT ("${_named}" MATCHES ":GIVEN" AND
+                        _w MATCHES "^(HARM|LATE|WAIT_|EXPECT_)"))
+                    list(APPEND _want ${_k}:${_name_${_w}}=0)
+                endif()
+            endforeach()
+        endforeach()
+    endif()
+    set(${out} RECORDS ${ranks} RECORD_CHECK record_values.cmake ${_want}
+        PARENT_SCOPE)
+endfunction()
+
 # edt_move_flags: the byte an EDT's create sets (tests/unit/edt_move_flags.c),
 # with the key edt_steal set and unset on two ranks, and set on one, and the
 # refusal of a worker with no rank.  The hintless child must stay on its
@@ -1483,7 +1644,12 @@ if(ARTS_TEST_REFERENCE_TREE)
     foreach(_m on off)
         set(_name edt_move_flags_${_m}_2n_9w_1p)
         arts_test_cfg(_cfg 2n_9w_1p)
-        arts_add_multinode_test(${_name} COMMAND edt_move_flags ${_m} 2)
+        set(_records "")
+        if(_m STREQUAL "off")
+            edt_steal_records(_records 2 ALL)
+        endif()
+        arts_add_multinode_test(${_name} ${_records}
+                                COMMAND edt_move_flags ${_m} 2)
         arts_test_properties(${_name} PROPERTIES
             LABELS "multinode"
             TIMEOUT 60
@@ -1535,7 +1701,7 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
             set(_env "ARTS_CONFIG=${_cfg}")
         else()
             set(_m on)
-            set(_env "ARTS_CONFIG=${_cfg};edt_steal=1;worker_threads=1,2")
+            set(_env "ARTS_CONFIG=${_cfg};edt_steal=1;edt_steal_wait_factor=1;edt_steal_patience=1;worker_threads=1,2")
         endif()
         arts_add_multinode_test(${_t} COMMAND edt_steal_rows ${_m})
         arts_test_properties(${_t} PROPERTIES
@@ -1553,6 +1719,607 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
             arts_test_properties(${_t} APPEND PROPERTIES ENVIRONMENT_MODIFICATION
                 "TSAN_OPTIONS=path_list_append:history_size=64")
         endif()
+    endforeach()
+endif()
+
+# edt_steal_kinds: what the threads write about each kind of EDT, by the hint's
+# id, and what a reader makes of it (tests/unit/edt_steal_kinds.c).  No cell
+# compiles this.  off: with the key unset there is no table, and an id changes
+# nothing.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
+    add_arts_test(edt_steal_kinds)
+    set(_runs off:2n_9w_1p)
+    foreach(_m sums queue beyond looks pool none)
+        list(APPEND _runs ${_m}:2n_9w_1p ${_m}:2n_8w_2p)
+    endforeach()
+    foreach(_r IN LISTS _runs)
+        string(REPLACE ":" ";" _r "${_r}")
+        list(GET _r 0 _m)
+        list(GET _r 1 _v)
+        set(_t edt_steal_kinds_${_m}_${_v})
+        arts_test_cfg(_cfg ${_v})
+        set(_env "ARTS_CONFIG=${_cfg}")
+        if(NOT _m STREQUAL "off")
+            list(APPEND _env "edt_steal=1" "edt_steal_wait_factor=1"
+                 "edt_steal_patience=1" "worker_threads=1,2")
+        endif()
+        set(_limit 60)
+        if(_m STREQUAL "pool")
+            # Its own budget of 40 s, spent only on a host that stalls it.
+            set(_limit 90)
+        endif()
+        arts_add_multinode_test(${_t} COMMAND edt_steal_kinds ${_m})
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT ${_limit}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "PASS: edt_steal_kinds ${_m}"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+        if(_m STREQUAL "off")
+            arts_test_properties(${_t} PROPERTIES
+                ENVIRONMENT_MODIFICATION "edt_steal=unset:")
+        endif()
+        if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+            arts_test_properties(${_t} APPEND PROPERTIES ENVIRONMENT_MODIFICATION
+                "TSAN_OPTIONS=path_list_append:history_size=64")
+        endif()
+    endforeach()
+    unset(_runs)
+endif()
+
+# edt_steal: the messages of EDT stealing (tests/unit/edt_steal.c), which no
+# cell compiles differently.  ask: the named thread alone takes the asks, one a
+# pass.  kept: the end counts the EDTs of a gift that was not installed.
+# differs: a rank with the key unset refuses the messages of one with it set.
+# The others have rank 0 asked, each rank with one worker or as many as the mode
+# needs, which the test's bodies hold, so that nothing but the answer takes an
+# EDT; offer_out holds a gift that was offered, ask_crosses an ask.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
+    add_arts_test(edt_steal)
+    set(_runs differs:2n_9w_1p)
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        list(APPEND _runs kept:2n_9w_1p)
+    endif()
+    list(APPEND _runs ask:2n_9w_1p ask:2n_8w_2p ask:4n_4w_1p)
+    set(_givers give reason_move mean_unknown full full_bytes reason_empty reason_short
+        refuse_named refuse_reserved refuse_slots refuse_given refuse_masked
+        idle_broken never_idle stay_seen probe_clears probe_joins probe_out
+        probe_early probe_none probe_other kinds_back
+        factor_goes factor_stays default_goes default_stays once_goes
+        half ends_untaken grows grows_block
+        own own_after_serial
+        zero_pause to_zero nones harm harm_zero harm_own harm_named harm_short
+        harm_early harm_late halved late_looks offer_out
+        received_waits ask_crosses late late_none)
+    # An EDT of one parameter and no slot is 136 bytes.
+    set(_counts_give ALL 0:GIFT=2 0:GIVEN=3 0:BYTES=408 1:ASK=2)
+    set(_counts_reason_move ALL 0:NONE_UNMEASURED=1 1:ASK=1)
+    set(_counts_mean_unknown ALL 0:GIFT=1 0:GIVEN=1 0:BYTES=136 1:ASK=1)
+    foreach(_m reason_empty refuse_named)
+        set(_counts_${_m} ALL 0:NONE_EMPTY=1 1:ASK=1)
+    endforeach()
+    foreach(_m reason_short factor_stays default_stays)
+        set(_counts_${_m} ALL 0:NONE_SHORT=1 1:ASK=1)
+    endforeach()
+    foreach(_m refuse_reserved refuse_slots refuse_masked)
+        set(_counts_${_m} ALL 0:NONE_HELD=1 1:ASK=1)
+    endforeach()
+    set(_counts_refuse_given ALL 0:GIFT=1 0:GIVEN=1 0:BYTES=136 1:ASK=1
+        0:ASK=1 1:NONE_HELD=1)
+    # The gift of a probe counts as any.
+    set(_counts_probe_clears ALL 0:GIFT=2 0:GIVEN=3 0:BYTES=408
+        0:NONE_UNMEASURED=1 0:NONE_SHORT=1 1:ASK=4)
+    set(_counts_probe_joins ALL 0:GIFT=1 0:GIVEN=1 0:BYTES=136
+        0:NONE_UNMEASURED=1 0:NONE_SHORT=2 1:ASK=4)
+    foreach(_m harm harm_zero harm_named harm_short harm_early harm_late
+            halved harm_walk)
+        set(_counts_${_m} 1:HARM=1)
+    endforeach()
+    set(_counts_harm_own 1:HARM=0)
+    set(_counts_late ALL 0:GIFT=1 0:GIVEN=2 0:BYTES=272 1:ASK=1 1:LATE=1..2
+        1:WAIT_WORKER=20000000..60000000000)
+    set(_counts_late_none ALL 0:GIFT=1 0:GIVEN=2 0:BYTES=272 1:ASK=1 1:LATE=0
+        1:WAIT_WORKER=20000000..60000000000)
+    # The bytes are held for 200 ms, which is no part of it.
+    set(_counts_received_waits 1:HARM=0 1:WAIT_WORKER=0..199999999)
+    foreach(_m IN LISTS _givers)
+        list(APPEND _runs ${_m}:2n_9w_1p ${_m}:2n_8w_2p)
+    endforeach()
+    list(APPEND _givers own_wide idle_even harm_walk)
+    list(APPEND _runs own_wide:2n_9w_1p idle_even:4n_4w_1p
+         harm_walk:4n_4w_1p)
+    foreach(_r IN LISTS _runs)
+        string(REGEX MATCH "^([a-z_0]*):(([24])n_.*)$" _x "${_r}")
+        set(_m ${CMAKE_MATCH_1})
+        set(_v ${CMAKE_MATCH_2})
+        set(_n ${CMAKE_MATCH_3})
+        set(_t edt_steal_${_m}_${_v})
+        arts_test_cfg(_cfg ${_v})
+        set(_env "ARTS_CONFIG=${_cfg}" "edt_steal=1")
+        # Every mode names its keys, whatever the caller's environment has; the
+        # default_ modes have the wait factor taken out of it.
+        set(_factor 1)
+        set(_patience 1)
+        set(_status 0)
+        set(_pass "PASS: edt_steal ${_m}")
+        set(_fail "FAIL:")
+        set(_records "")
+        if(_m STREQUAL "ask" AND _n EQUAL 2)
+            edt_steal_records(_records 2 ALL 0:NONE_EMPTY=1 1:ASK=1)
+        elseif(_m STREQUAL "ask")
+            edt_steal_records(_records 4 ALL 0:NONE_EMPTY=2 1:ASK=1 2:ASK=1)
+        elseif(DEFINED _counts_${_m})
+            edt_steal_records(_records ${_n} ${_counts_${_m}})
+        endif()
+        # A given EDT acquires nothing again: it is counted on the rank it left.
+        # Rank 0 has 12 EDTs, main_edt, the four that wait and what they report
+        # among them, and creates 13; rank 1 has 4 and creates 3.
+        arts_counters_captured(_acquires NUM_EDT_ACQUIRE NUM_EDT_CREATE)
+        if(_m STREQUAL "give" AND _acquires AND _records)
+            list(APPEND _records 0:NUM_EDT_ACQUIRE=12 1:NUM_EDT_ACQUIRE=4
+                 0:NUM_EDT_CREATE=13 1:NUM_EDT_CREATE=3)
+        endif()
+        if(_m IN_LIST _givers)
+            set(_w 1)
+            if(_m MATCHES "^(own_wide|harm_named)$")
+                set(_w 1,3)
+            elseif(_m STREQUAL "harm_walk")
+                set(_w 1,2,1,1)
+            elseif(_m MATCHES
+                   "^(harm_early|halved|late_looks|to_zero|nones|offer_out|received_waits)$")
+                set(_w 1,2)
+            endif()
+            if(_m STREQUAL "offer_out")
+                list(APPEND _env "ARTS_EDT_STEAL_GIFT_HOLD=1")
+            elseif(_m STREQUAL "ask_crosses")
+                list(APPEND _env "ARTS_EDT_STEAL_ASK_HOLD=1")
+            elseif(_m MATCHES "^factor_")
+                set(_factor 2)
+            elseif(_m MATCHES "^(zero_pause|harm_zero)$")
+                set(_patience 0)
+            elseif(_m MATCHES "^(own_after_serial|late_looks)$")
+                # Three long bodies tell a long one from what it must not be.
+                set(_patience 3)
+            endif()
+            list(APPEND _env "worker_threads=${_w}")
+        endif()
+        list(APPEND _env "edt_steal_patience=${_patience}")
+        if(NOT _m MATCHES "^default_")
+            list(APPEND _env "edt_steal_wait_factor=${_factor}")
+        endif()
+        if(_m STREQUAL "kept")
+            set(_pass
+                "QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: queued_edts=3 ooo=0 ")
+            list(APPEND _fail "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])")
+        elseif(_m STREQUAL "differs")
+            set(_status 1)
+            set(_pass "edt_steal differs between ranks: rank 0 moves EDTs")
+        endif()
+        arts_add_multinode_test(${_t} STATUS ${_status} ${_records}
+                                COMMAND edt_steal ${_m})
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "${_fail}")
+        if(_m MATCHES "^default_")
+            arts_test_properties(${_t} PROPERTIES
+                ENVIRONMENT_MODIFICATION "edt_steal_wait_factor=unset:")
+        endif()
+    endforeach()
+    unset(_runs)
+    unset(_records)
+endif()
+
+# Whether an EDT that writes a block goes in this cell: for the tests of the
+# giver and of the move.
+if(ARTS_VALIDITY MATCHES "^(FLUSH|VAL|INV)$")
+    set(_steal_writes_go ON)
+else()
+    set(_steal_writes_go OFF)
+endif()
+
+# edt_steal_blocks: a ready EDT is asked for with the blocks it holds
+# (tests/unit/edt_steal_blocks.c).  Whether it may go is each arm's own answer:
+# every tree runs what goes in its cell, and an EDT
+# without blocks in all of them.  A rank has one worker, which the test's body
+# holds.  The block's home is the rank asked, the asker, or of four ranks a
+# third.  Two unordered writers of one block are no program of the CDAG.
+if(ARTS_DEBUG_INJECTION)
+    add_arts_test(edt_steal_blocks)
+    set(_modes none values)
+    if(NOT ARTS_VALIDITY STREQUAL "EXCL")
+        list(APPEND _modes reads reads_two reads_one mixed refused dear)
+    endif()
+    if(_steal_writes_go)
+        target_compile_definitions(edt_steal_blocks PRIVATE EDT_STEAL_WRITES_GO)
+        list(APPEND _modes alone two_slots writes_two)
+        if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
+            list(APPEND _modes held)
+        endif()
+    else()
+        # By the runtime's own answer.
+        list(APPEND _modes alone)
+    endif()
+    set(_runs "")
+    foreach(_m IN LISTS _modes)
+        list(APPEND _runs ${_m}:0:2n_9w_1p ${_m}:0:2n_8w_2p)
+        if(NOT _m MATCHES "^(none|values)$")
+            list(APPEND _runs ${_m}:1:2n_9w_1p ${_m}:2:4n_4w_1p)
+        endif()
+    endforeach()
+    foreach(_r IN LISTS _runs)
+        string(REPLACE ":" ";" _r "${_r}")
+        list(GET _r 0 _m)
+        list(GET _r 1 _h)
+        list(GET _r 2 _v)
+        set(_t edt_steal_blocks_${_m}_h${_h}_${_v})
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(${_t} COMMAND edt_steal_blocks ${_m} ${_h})
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};edt_steal=1;edt_steal_wait_factor=1;edt_steal_patience=1;worker_threads=1"
+            PASS_REGULAR_EXPRESSION "PASS: edt_steal_blocks ${_m} ${_h}"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    unset(_runs)
+    unset(_modes)
+endif()
+
+# edt_steal_ends: a run ends while an EDT is on its way to another rank, or after
+# many went (tests/unit/edt_steal_ends.c).  blocks runs in every cell, which
+# answers for itself what its EDTs may hold; the modes that end within the move
+# of a written block where one goes; the others are no cell's.  The walk's line
+# of each rank says what was left: an EDT offered is on its giver, one in a gift
+# on neither rank until the asker's list has it, one installed on the asker.
+if(ARTS_DEBUG_INJECTION AND ARTS_DEBUG_TEARDOWN AND
+   ARTS_LOG_LEVEL GREATER_EQUAL 3)
+    add_arts_test(edt_steal_ends)
+    set(_modes blocks)
+    if(ARTS_TEST_REFERENCE_TREE)
+        list(APPEND _modes ask group group_auto)
+    endif()
+    if(NOT ARTS_VALIDITY STREQUAL "EXCL")
+        list(APPEND _modes inside)
+    endif()
+    if(_steal_writes_go)
+        list(APPEND _modes offer take mixed refused gift listed moved)
+    endif()
+    foreach(_m IN LISTS _modes)
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+            set(_env "ARTS_CONFIG=${_cfg}" "edt_steal=1"
+                "edt_steal_wait_factor=1" "edt_steal_patience=1"
+                "worker_threads=1")
+            set(_pass "PASS: edt_steal_ends ${_m}")
+            # A landing drawn on the asker is freed by the end, and a message
+            # that the end cuts is no warning.
+            set(_fail "FAIL" "landings out (-|[1-9])"
+                "\\[WARN\\] arts_net: cq error")
+            # What was left on the rank that has it; the other one has nothing.
+            set(_left "")
+            if(_m MATCHES "^(offer|take|refused)$")
+                set(_left "0:queued_edts=1 ooo=0 admitted_edts=1 queued_ops=0")
+            elseif(_m STREQUAL "mixed")
+                set(_left "0:queued_edts=3 ooo=0 admitted_edts=3 queued_ops=0")
+            elseif(_m STREQUAL "listed")
+                set(_left "1:queued_edts=1 ooo=0 admitted_edts=0 queued_ops=0")
+            elseif(_m STREQUAL "moved")
+                # The EDT waits for the home's answer, or its release does.
+                set(_left "1:queued_edts=0 ooo=0 admitted_edts=1 queued_ops=[0-9]+")
+            endif()
+            if(_left)
+                string(REGEX MATCH "^([01]):(.*)$" _x "${_left}")
+                math(EXPR _o "1 - ${CMAKE_MATCH_1}")
+                set(_pass "\\[${CMAKE_MATCH_1}:[0-9]+\\] \\[DEBUG\\] QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: ${CMAKE_MATCH_2}\\)")
+                list(APPEND _fail "\\[${_o}:[0-9]+\\] \\[DEBUG\\] QUIESCENCE-DEBUG:"
+                     "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+                     "teardown skipped: (origin|the node|[0-9]+ thread\\(s\\) (stopped mid-transition|still running))")
+            else()
+                list(APPEND _fail "QUIESCENCE-DEBUG:")
+            endif()
+            if(_m STREQUAL "ask")
+                list(APPEND _env "ARTS_EDT_STEAL_ASK_HOLD=1")
+            elseif(_m STREQUAL "gift")
+                list(APPEND _env "ARTS_EDT_STEAL_GIFT_HOLD=1")
+            endif()
+            set(_t edt_steal_end_${_m}_${_v})
+            arts_add_multinode_test(${_t} COMMAND edt_steal_ends ${_m})
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT 60
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "${_env}"
+                PASS_REGULAR_EXPRESSION "${_pass}"
+                FAIL_REGULAR_EXPRESSION "${_fail}")
+        endforeach()
+    endforeach()
+    unset(_modes)
+endif()
+
+# edt_move: an acquired EDT moves to another rank with what it holds
+# (tests/unit/edt_move.c).  Every cell answers for its blocks: what holds nothing
+# goes in all of them, a read block where a reader is counted nowhere, a written
+# one in all but EXCL.  What a run that ends within a move leaves, and the depth
+# of the stack, a gift's bounds and the hold of GIVE are no cell's, but for the
+# messages only a written block has.  A rank has one worker, so that a deque
+# holds what the test put there; right_here needs a second on rank 1.  With four
+# ranks a third is the home.
+if(ARTS_DEBUG_INJECTION)
+    add_arts_test(edt_move)
+    set(_two 2n_1w_1p 2n_1w_2p)
+    set(_all ${_two} 4n_1w_2p)
+    set(_runs "")
+    foreach(_v IN LISTS _two)
+        list(APPEND _runs none:${_v} held:${_v})
+    endforeach()
+    set(_modes "")
+    if(NOT ARTS_VALIDITY STREQUAL "EXCL")
+        list(APPEND _modes reads mixed no_bytes refused no_memory slots destroys
+             old_copy right_here late_bytes)
+        list(APPEND _runs both_ways:2n_1w_1p both_ways:2n_1w_2p
+             two_takers:4n_1w_2p)
+    endif()
+    set(_gated OFF)
+    if(_steal_writes_go)
+        if(NOT ARTS_VALIDITY STREQUAL "FLUSH" AND
+           ARTS_READ_SOURCE STREQUAL "OWNER")
+            set(_gated ON)
+        endif()
+    endif()
+    if(_steal_writes_go)
+        list(APPEND _modes many write create_late)
+        if(NOT _gated)
+            list(APPEND _modes queue credit destroy_after)
+        endif()
+    endif()
+    if(ARTS_TEST_REFERENCE_TREE)
+        list(APPEND _runs bounds:2n_1w_1p bounds:2n_1w_2p
+             gift_held:2n_1w_1p gift_held:2n_1w_2p)
+    endif()
+    foreach(_m IN LISTS _modes)
+        foreach(_v IN LISTS _all)
+            list(APPEND _runs ${_m}:${_v})
+        endforeach()
+    endforeach()
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        if(ARTS_TEST_REFERENCE_TREE)
+            list(APPEND _runs end_offered:2n_1w_1p end_taken:2n_1w_1p
+                 end_given:2n_1w_1p end_landing:2n_1w_1p)
+        endif()
+        if(_steal_writes_go)
+            list(APPEND _runs end_moved:2n_1w_1p end_pin:2n_1w_1p)
+        endif()
+    endif()
+    foreach(_r IN LISTS _runs)
+        string(REGEX MATCH "^([a-z_]*):(([24])n_1w_([12])p)$" _x "${_r}")
+        set(_m ${CMAKE_MATCH_1})
+        set(_v ${CMAKE_MATCH_2})
+        set(_n ${CMAKE_MATCH_3})
+        set(_p ${CMAKE_MATCH_4})
+        set(_t edt_move_${_m}_${_v})
+        set(_w 1)
+        if(_n EQUAL 4)
+            arts_test_cfg(_cfg 4n_4w_1p)
+        else()
+            arts_test_cfg(_cfg 2n_9w_1p)
+        endif()
+        if(_m STREQUAL "right_here")
+            set(_w "1,2")
+            if(_n EQUAL 4)
+                set(_w "1,2,1,1")
+            endif()
+        endif()
+        set(_env "ARTS_CONFIG=${_cfg}" "edt_steal=1" "worker_threads=${_w}"
+            "progress_threads=${_p}")
+        if(_m STREQUAL "create_late")
+            list(APPEND _env "ARTS_DB_CREATE_HOLD=1")
+        elseif(_m STREQUAL "gift_held")
+            list(APPEND _env "ARTS_EDT_STEAL_GIFT_HOLD=1")
+        endif()
+        set(_pass "PASS: edt_move ${_m}, ")
+        set(_fail "FAIL:" "QUIESCENCE-DEBUG:")
+        if(NOT (_gated AND _m STREQUAL "create_late"))
+            # There the offer's landing waits for a gift the test never sends.
+            list(APPEND _fail "LANDING-INFO:")
+        endif()
+        set(_left "QUIESCENCE-DEBUG: 0 violation\\(s\\) \\(shutdown left undone: ")
+        if(_m MATCHES "^end_")
+            set(_fail "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+                "landings out (-|[1-9])")
+            if(_m MATCHES "^end_(landing|pin)$")
+                set(_fail "FAIL:" "QUIESCENCE-DEBUG: ([2-9]|[1-9][0-9]) vio"
+                    "landings out (-|[1-9])")
+                set(_pass "QUIESCENCE-DEBUG: 1 block\\(s\\) offered to this rank belong to no offer and no EDT")
+            elseif(_m STREQUAL "end_given")
+                set(_pass "${_left}queued_edts=1 ooo=0 admitted_edts=0 queued_ops=0")
+            elseif(_m STREQUAL "end_moved" AND _gated)
+                set(_pass
+                    "${_left}queued_edts=0 ooo=0 admitted_edts=1 queued_ops=0")
+            elseif(_m STREQUAL "end_moved")
+                set(_pass
+                    "${_left}queued_edts=0 ooo=0 admitted_edts=1 queued_ops=[1-9]")
+            else()
+                set(_pass "${_left}queued_edts=1 ooo=0 admitted_edts=1 queued_ops=0")
+            endif()
+        endif()
+        arts_add_multinode_test(${_t} COMMAND edt_move ${_m} ${_n})
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT 90
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "${_env}"
+            PASS_REGULAR_EXPRESSION "${_pass}"
+            FAIL_REGULAR_EXPRESSION "${_fail}")
+    endforeach()
+    unset(_runs)
+    unset(_modes)
+    unset(_gated)
+endif()
+
+# edt_move_forced: an EDT moves with the block it writes, in VAL and INV, and each
+# message or thread that can cross the move is held until it does
+# (tests/unit/edt_move_forced.c).  Rank 0 gives, rank 1 drives; C and D
+# are the ranks of four.  `:<homes>` after a mode: the ranks that home the block,
+# all of the run's where it is absent.  A test is named after its configuration
+# file, whose thread counts its environment replaces: rank 0 has one worker, rank
+# 1 four, and every rank two progress threads.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
+    add_arts_test(edt_move_forced)
+    if(ARTS_RETENTION STREQUAL "PURGE")
+        # No order goes to a holder and no home names one.
+        set(_two writes joins held request_waits:0 asked_as_it_came parked_at_A
+            parked_at_B:0 two_blocks_undone:0 tail_refused:0 destroy_told
+            reply_late bad_trailer:0 bad_right:0 bad_word:0 publishes:0
+            late_credit:1 credit_kept:0 refused_parks:0 downgrades:0)
+        set(_four writes request_waits:2 parked_at_A parked_at_B:2 tail_closes:0
+            tail_meets_return:0 tail_after_open:1 publishes:2 downgrades:2 destroy_told:2
+            reply_late:2 late_credit:2 credit_kept:2)
+    else()
+        set(_two writes joins held asked_before yours_travels yours_noted:0
+            opens_under_note:0 asked_as_it_came parked_at_A
+            parked_at_B:0 two_blocks_undone destroy_told reply_late
+            bad_trailer:0 bad_word:0)
+        set(_four writes next_before next_between order_back:02 order_late
+            there_and_back chain noted_across yours_noted:2 opens_under_note:2
+            parked_at_A parked_at_B:2 two_blocks_undone downgrades:2
+            destroy_told:2 reply_late:2)
+        if(ARTS_READ_SOURCE STREQUAL "OWNER")
+            list(APPEND _two publishes create_held:1 refused_parks downgrades)
+            list(APPEND _four redirect_closed redirect_counted redirect_after
+                 publishes:2 create_held:2)
+            if(ARTS_VALIDITY STREQUAL "INV")
+                list(APPEND _four own_read_in_air:2 held_then_drained
+                     stale_then_named:12 redirect_marked)
+            else()
+                list(APPEND _four map_travels)
+            endif()
+        else()
+            # The home needs no landing, and its readers read the buffer that a
+            # write-back lands in.
+            list(APPEND _two publishes:0 confirm_overtaken late_credit:1
+                 credit_kept:0 refused_parks:0 downgrades:0)
+            list(APPEND _four publishes:2 confirm_overtaken:2 late_credit:2
+                 credit_kept:2)
+        endif()
+    endif()
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        list(APPEND _two end_given:0 end_moved:0)
+    endif()
+    set(_ms 20000)
+    set(_timeout 60)
+    if(NOT ARTS_DEBUG_SANITIZER STREQUAL "OFF")
+        set(_ms 60000)
+        set(_timeout 300)
+    endif()
+    foreach(_n 2 4)
+        if(_n EQUAL 2)
+            set(_modes ${_two})
+            set(_homes 01)
+            set(_w "1,4")
+            set(_v 2n_8w_2p)
+            arts_test_cfg(_cfg ${_v})
+        else()
+            set(_modes ${_four})
+            set(_homes 012)
+            set(_w "1,4,2,2")
+            set(_v 4n_4w_1p)
+            arts_test_cfg(_cfg ${_v})
+        endif()
+        foreach(_r IN LISTS _modes)
+            string(REGEX MATCH "^([a-zA-Z_]*):?([0-9]*)$" _x "${_r}")
+            set(_m ${CMAKE_MATCH_1})
+            set(_at "${CMAKE_MATCH_2}")
+            if(_at STREQUAL "")
+                set(_at ${_homes})
+            endif()
+            string(REGEX MATCHALL "[0-9]" _at "${_at}")
+            foreach(_h IN LISTS _at)
+                set(_t edt_move_forced_${_m}_h${_h}_${_v})
+                set(_env "ARTS_CONFIG=${_cfg}" "edt_steal=1"
+                    "worker_threads=${_w}" "progress_threads=2"
+                    "EDT_MOVE_WAIT_MS=${_ms}")
+                set(_fail "FAIL:" "QUIESCENCE-DEBUG:" "LANDING-INFO:")
+                if(_m STREQUAL "create_held")
+                    list(APPEND _env "ARTS_DB_CREATE_HOLD=1")
+                elseif(_m STREQUAL "late_credit")
+                    list(APPEND _env "ARTS_DB_CREATE_RETURN_HOLD=1")
+                elseif(_m MATCHES "^end_")
+                    set(_fail "FAIL:" "QUIESCENCE-DEBUG: ([1-9]|[^0-9 ])"
+                        "landings out (-|[1-9])")
+                endif()
+                set(_pass "PASS: edt_move_forced ${_m}")
+                set(_status "")
+                if(_m STREQUAL "bad_trailer")
+                    set(_pass "gives 1 blocks in [0-9]+ bytes, and right 0 or its trailer does not fit")
+                    set(_status STATUS 1)
+                    set(_fail "FAIL:")
+                elseif(_m STREQUAL "bad_right")
+                    set(_pass "came from rank 0 with a write right that this cell does not have")
+                    set(_status STATUS 1)
+                    set(_fail "FAIL:")
+                elseif(_m STREQUAL "bad_word")
+                    set(_pass "came from rank 0 with a write right to a rank whose grant word was")
+                    set(_status STATUS 1)
+                    set(_fail "FAIL:")
+                endif()
+                arts_add_multinode_test(${_t} ${_status}
+                                        COMMAND edt_move_forced ${_m} ${_h})
+                arts_test_properties(${_t} PROPERTIES
+                    LABELS "multinode"
+                    TIMEOUT ${_timeout}
+                    RESOURCE_LOCK "arts_runtime"
+                    ENVIRONMENT "${_env}"
+                    PASS_REGULAR_EXPRESSION "${_pass}"
+                    FAIL_REGULAR_EXPRESSION "${_fail}")
+            endforeach()
+        endforeach()
+    endforeach()
+    if(ARTS_READ_SOURCE STREQUAL "OWNER")
+        arts_add_test(edt_move_forced_map_max COMMAND edt_move_forced map_max 0)
+        arts_test_properties(edt_move_forced_map_max PROPERTIES
+            LABELS "single_node"
+            TIMEOUT 30
+            ENVIRONMENT "EDT_MOVE_WAIT_MS=1"
+            PASS_REGULAR_EXPRESSION "PASS: edt_move_forced map_max"
+            FAIL_REGULAR_EXPRESSION "FAIL:")
+    endif()
+    unset(_two)
+    unset(_four)
+    unset(_modes)
+endif()
+
+# edt_move_image: an EDT that holds no block leaves its rank as an image and runs
+# on another, or on one rank comes back (tests/unit/edt_move_image.c), which no
+# cell compiles differently.
+if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
+    add_arts_test(edt_move_image)
+    foreach(_t edt_move_image_1n_20w edt_move_image_2n_9w_1p)
+        if(_t MATCHES "_1n_20w$")
+            arts_test_cfg(_cfg 1n_20w)
+            set(_rounds 1)
+            set(_label single_node)
+            set(_w 1)
+            arts_add_test(${_t} COMMAND edt_move_image)
+        else()
+            arts_test_cfg(_cfg 2n_9w_1p)
+            set(_rounds 2)
+            set(_label multinode)
+            set(_w "1,9")
+            arts_add_multinode_test(${_t} COMMAND edt_move_image)
+        endif()
+        arts_test_properties(${_t} PROPERTIES
+            LABELS "${_label}"
+            TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};edt_steal=1;worker_threads=${_w}"
+            PASS_REGULAR_EXPRESSION "PASS: edt_move_image, ${_rounds} round"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
     endforeach()
 endif()
 
@@ -2090,7 +2857,8 @@ endif()
 # cell compiles the create path or the descriptor differently.  A variant sets
 # the key through its environment and passes the same value as the program's
 # argument; the unset variant removes it, so a value exported in the shell
-# cannot reach it.
+# cannot reach it.  Stealing is off: it may run an EDT on another rank than the
+# one it was placed on.
 if(ARTS_TEST_REFERENCE_TREE)
 arts_test_cfg(_cfg 1n_20w)
 arts_add_test(edt_spread_depth_1n_20w COMMAND edt_spread_depth unbounded)
@@ -2099,7 +2867,8 @@ arts_test_properties(edt_spread_depth_1n_20w PROPERTIES
     TIMEOUT 30
     RESOURCE_LOCK "arts_runtime"
     ENVIRONMENT "ARTS_CONFIG=${_cfg}"
-    ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:"
+    ENVIRONMENT_MODIFICATION
+        "nohint_edt_spread_depth=unset:;edt_steal=unset:"
     PASS_REGULAR_EXPRESSION "PASS: edt_spread_depth"
     FAIL_REGULAR_EXPRESSION "FAIL")
 foreach(_v 2n_9w_1p 4n_4w_1p)
@@ -2121,10 +2890,12 @@ foreach(_v 2n_9w_1p 4n_4w_1p)
             FAIL_REGULAR_EXPRESSION "FAIL")
         if(_d STREQUAL "unset")
             arts_test_properties(${_name} PROPERTIES
-                ENVIRONMENT_MODIFICATION "nohint_edt_spread_depth=unset:")
+                ENVIRONMENT_MODIFICATION
+                    "nohint_edt_spread_depth=unset:;edt_steal=unset:")
         else()
             arts_test_properties(${_name} APPEND PROPERTIES
-                ENVIRONMENT "nohint_edt_spread_depth=${_d}")
+                ENVIRONMENT "nohint_edt_spread_depth=${_d}"
+                ENVIRONMENT_MODIFICATION "edt_steal=unset:")
         endif()
     endforeach()
 endforeach()
@@ -2812,6 +3583,8 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT ARTS_DEBUG_INJECTION)
             ARTS_DB_CREATE_HOLD
             ARTS_DB_CREATE_RETURN_HOLD
             ARTS_DB_NAME_BATCH_HOLD
+            ARTS_EDT_STEAL_ASK_HOLD
+            ARTS_EDT_STEAL_GIFT_HOLD
             ARTS_CAPTURE_START_HOLD_MS)
         arts_add_test(injection_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
@@ -2930,7 +3703,9 @@ if(ARTS_DEBUG_INJECTION)
     foreach(_hold "ack_hold:ARTS_CACHE_DESTROY_ACK_HOLD"
             "create_hold:ARTS_DB_CREATE_HOLD"
             "create_return_hold:ARTS_DB_CREATE_RETURN_HOLD"
-            "name_batch_hold:ARTS_DB_NAME_BATCH_HOLD")
+            "name_batch_hold:ARTS_DB_NAME_BATCH_HOLD"
+            "edt_steal_ask_hold:ARTS_EDT_STEAL_ASK_HOLD"
+            "edt_steal_gift_hold:ARTS_EDT_STEAL_GIFT_HOLD")
         string(REGEX MATCH "^([^:]*):(.*)$" _m "${_hold}")
         set(_hname "${CMAKE_MATCH_1}")
         set(_hvar "${CMAKE_MATCH_2}")
@@ -2975,7 +3750,9 @@ if(ARTS_DEBUG_INJECTION)
             ARTS_CACHE_DESTROY_ACK_HOLD
             ARTS_DB_CREATE_HOLD
             ARTS_DB_CREATE_RETURN_HOLD
-            ARTS_DB_NAME_BATCH_HOLD)
+            ARTS_DB_NAME_BATCH_HOLD
+            ARTS_EDT_STEAL_ASK_HOLD
+            ARTS_EDT_STEAL_GIFT_HOLD)
         arts_add_test(injection_fabric_hook_refused_${_hook} STATUS 1
                       COMMAND term_shutdown)
         set_tests_properties(injection_fabric_hook_refused_${_hook} PROPERTIES
@@ -3221,6 +3998,101 @@ endif()
 # tree registers it.
 if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
     arts_grant_home_unit(grant_late_writer 30)
+endif()
+# The store-to-load pairs of a closed grant word, raced by two threads
+# through the compiled grant plane, with nothing between their steps: a writer
+# that met the closed word gives the write axis back and reads the word again
+# while another thread opens it, or empties it as the EDT that leaves with the
+# right does (RETAIN), and looks at the parked writers, and (the PURGE home) a
+# request is queued and the possession read while the right arrives and its last
+# hold's edge looks at the queue, or while it comes with an EDT and whoever opens
+# the word looks.  No writer and no request is left.  The control, the same
+# program without the fences, must lose some.  A sanitizer, which orders the
+# threads by itself, gets fewer rounds, and no control.
+if(ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV")
+    set(_gcl_targets grant_closed_word_loop)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "OFF")
+        list(APPEND _gcl_targets grant_closed_word_loop_nofence)
+    endif()
+    set(_gcl_modes loop)
+    set(_gcl_rounds 1000000)
+    if(NOT ARTS_DEBUG_SANITIZER STREQUAL "OFF")
+        set(_gcl_rounds 200000)
+    endif()
+    if(ARTS_RETENTION STREQUAL "PURGE")
+        list(APPEND _gcl_modes idle_edge opened)
+    else()
+        list(APPEND _gcl_modes give)
+    endif()
+    foreach(_t IN LISTS _gcl_targets)
+        add_executable(${_t} unit/grant_closed_word_loop.c)
+        target_include_directories(${_t} PRIVATE
+            ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
+            ${ARTS_BUILD_INTERNAL_INCLUDE_DIR}
+            ${CMAKE_SOURCE_DIR}/libs/src/core)
+        arts_apply_protocol(${_t} ${ARTS_VALIDITY}
+                            ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
+        target_link_libraries(${_t} PRIVATE Threads::Threads)
+        if(_t MATCHES "_nofence$")
+            target_compile_definitions(${_t} PRIVATE GRANT_LOOP_CONTROL)
+        endif()
+        foreach(_m IN LISTS _gcl_modes)
+            arts_add_test(${_t}_${_m} COMMAND ${_t} ${_m} ${_gcl_rounds})
+            set_tests_properties(${_t}_${_m} PROPERTIES
+                LABELS "single_node"
+                TIMEOUT 300
+                RESOURCE_LOCK "pure_unit_test"
+                PASS_REGULAR_EXPRESSION "PASS ${_t} ${_m}")
+        endforeach()
+    endforeach()
+    unset(_gcl_targets)
+    unset(_gcl_modes)
+    unset(_gcl_rounds)
+endif()
+# The home's name of the holder and its slot of a returned order, each raced
+# by two threads through the compiled retention half: an order stored while the
+# name moves is sent on by exactly one side, also where the name's own write
+# orders nothing (plain_name), and of two names written at once the newer one
+# stands.  On one thread, with the hooks: an order noted on a closed word that
+# changes before the order's step (note), and orders and turn overs that lead to
+# the next on the home itself, whose number the stack must not follow (chains).
+# Where the home gives orders (RETAIN).
+if((ARTS_VALIDITY STREQUAL "VAL" OR ARTS_VALIDITY STREQUAL "INV") AND
+   ARTS_RETENTION STREQUAL "RETAIN")
+    add_executable(grant_order_races unit/grant_order_races.c)
+    add_executable(grant_order_races_plain_name unit/grant_order_races.c)
+    target_compile_definitions(grant_order_races_plain_name PRIVATE
+                               GRANT_ORDER_PLAIN_NAME)
+    foreach(_t grant_order_races grant_order_races_plain_name)
+        target_include_directories(${_t} PRIVATE
+            ${ARTS_PUBLIC_INCLUDE_DIR} ${ARTS_INTERNAL_INCLUDE_DIR}
+            ${ARTS_BUILD_INTERNAL_INCLUDE_DIR}
+            ${CMAKE_SOURCE_DIR}/libs/src/core)
+        arts_apply_protocol(${_t} ${ARTS_VALIDITY}
+                            ${ARTS_RETENTION} ${ARTS_READ_SOURCE})
+        target_link_libraries(${_t} PRIVATE Threads::Threads)
+        set(_gor_modes slot name confirm)
+        if(ARTS_DEBUG_INJECTION)
+            list(APPEND _gor_modes note refused chains)
+        endif()
+        if(_t STREQUAL "grant_order_races_plain_name")
+            set(_gor_modes slot)
+        endif()
+        foreach(_m IN LISTS _gor_modes)
+            set(_gor_n 1000000)
+            if(_m STREQUAL "chains")
+                set(_gor_n 100000)
+            endif()
+            arts_add_test(${_t}_${_m} COMMAND ${_t} ${_m} ${_gor_n})
+            set_tests_properties(${_t}_${_m} PROPERTIES
+                LABELS "single_node"
+                TIMEOUT 120
+                RESOURCE_LOCK "pure_unit_test"
+                PASS_REGULAR_EXPRESSION "PASS ${_t} ${_m}")
+        endforeach()
+    endforeach()
+    unset(_gor_modes)
+    unset(_gor_n)
 endif()
 # The same accounting on EXCL, whose two axes share the cache word: the
 # retentions close them at different sites (PURGE's grant, RETAIN's
@@ -7331,6 +8203,113 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
     unset(_hk_fail)
 endif()
 
+# grant_closed_word: a block's grant word closed by hand by the EDT that
+# holds it, as an EDT's hold in transit to another rank closes it: the word's
+# values (rows), writers that park and ask nobody until it opens
+# (closed_parks), one held between its refusal and its give-back while it
+# opens (opens_between), the word emptied with two writers parked, whose one
+# request the home serves (emptied, two ranks), and the PURGE home's tail held
+# before its hold for the home's own request while the word is closed
+# (tail_holds, two ranks).  The word, the loop and the drains are the same
+# code in every VAL and INV cell but for the retention's edges and the read
+# source's install, so every VAL and INV tree with the hooks registers it.
+# Each wait is for a step, bounded by GRANT_CLOSED_WORD_HOLD_MS, which a
+# ThreadSanitizer tree scales with its TIMEOUT.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
+    add_arts_test(grant_closed_word)
+    set(_gc_hold_ms 20000)
+    set(_gc_timeout 60)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_gc_hold_ms 60000)
+        set(_gc_timeout 300)
+    endif()
+    set(_gc_fail "FAIL:")
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        set(_gc_fail "FAIL:;QUIESCENCE-DEBUG:")
+    endif()
+    set(_gc_modes rows closed_parks opens_between emptied)
+    if(ARTS_RETENTION STREQUAL "PURGE")
+        list(APPEND _gc_modes tail_holds)
+    endif()
+    foreach(_m IN LISTS _gc_modes)
+        set(_gc_variants 2n_9w_1p 2n_8w_2p)
+        if(NOT _m MATCHES "^(emptied|tail_holds)$")
+            list(PREPEND _gc_variants 1n_20w)
+        endif()
+        foreach(_v IN LISTS _gc_variants)
+            set(_t grant_closed_word_${_m}_${_v})
+            set(_label multinode)
+            if(_v STREQUAL "1n_20w")
+                set(_label single_node)
+                arts_add_test(${_t} COMMAND grant_closed_word ${_m})
+            else()
+                arts_add_multinode_test(${_t} COMMAND grant_closed_word ${_m})
+            endif()
+            arts_test_cfg(_cfg ${_v})
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "${_label}"
+                TIMEOUT ${_gc_timeout}
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT
+                    "ARTS_CONFIG=${_cfg};GRANT_CLOSED_WORD_HOLD_MS=${_gc_hold_ms}"
+                PASS_REGULAR_EXPRESSION "PASS: grant_closed_word ${_m}"
+                FAIL_REGULAR_EXPRESSION "${_gc_fail}")
+        endforeach()
+    endforeach()
+    unset(_gc_hold_ms)
+    unset(_gc_timeout)
+    unset(_gc_fail)
+    unset(_gc_modes)
+    unset(_gc_variants)
+endif()
+
+# grant_order_returns: how the home's order "hand the right on to X" ends
+# where the write right left its holder unasked, the move played by hand and
+# each order forced by holding a message (arts_dispatch_aside_hook) or a thread
+# at a grant step: an order that finds no right goes back and is kept or sent
+# on by the tenure's number, one that names its own holder ends as a turn over
+# (the modes: the head of the source).  RETAIN's cells of VAL and INV, whose
+# homes give orders, with the hooks; the modes whose giver, taker and waiting
+# writer can be three ranks run on four too.
+if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$" AND
+   ARTS_RETENTION STREQUAL "RETAIN")
+    add_arts_test(grant_order_returns)
+    set(_go_hold_ms 20000)
+    set(_go_timeout 60)
+    if(ARTS_DEBUG_SANITIZER STREQUAL "THREAD")
+        set(_go_hold_ms 60000)
+        set(_go_timeout 300)
+    endif()
+    set(_go_fail "FAIL:")
+    if(ARTS_DEBUG_TEARDOWN AND ARTS_LOG_LEVEL GREATER_EQUAL 3)
+        set(_go_fail "FAIL:;QUIESCENCE-DEBUG:")
+    endif()
+    foreach(_m refused later_order_at_once split_store there_and_back
+               yours_open yours_closed turn_over_trails asked_as_it_came)
+        set(_go_variants 2n_8w_2p)
+        if(_m MATCHES "^(refused|there_and_back|yours_open)$")
+            list(APPEND _go_variants 4n_4w_1p)
+        endif()
+        foreach(_v IN LISTS _go_variants)
+            set(_t grant_order_returns_${_m}_${_v})
+            arts_add_multinode_test(${_t} COMMAND grant_order_returns ${_m})
+            arts_test_cfg(_cfg ${_v})
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode"
+                TIMEOUT ${_go_timeout}
+                RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT
+                    "ARTS_CONFIG=${_cfg};GRANT_ORDER_HOLD_MS=${_go_hold_ms}"
+                PASS_REGULAR_EXPRESSION "PASS: grant_order_returns ${_m}"
+                FAIL_REGULAR_EXPRESSION "${_go_fail}")
+        endforeach()
+    endforeach()
+    unset(_go_hold_ms)
+    unset(_go_timeout)
+    unset(_go_fail)
+    unset(_go_variants)
+endif()
+
 # coherence_multi_writer_dist: write turns on many blocks from every rank at
 # once, half the blocks homed off rank 0 and half on every rank, and an exact
 # count per block read on rank 0.  At >=3 ranks a block homed on a non-zero
@@ -7841,10 +8820,11 @@ if(ARTS_TEST_REFERENCE_TREE)
 endif()
 
 # edt_steal_rules: the arithmetic of EDT stealing: the busy word, the mean and
-# the long body, the wait and the cost.
+# the long body, the wait and the cost, for the rank and by kind.
 if(ARTS_TEST_REFERENCE_TREE)
     add_pure_unit_src(edt_steal_rules
         SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/edt_steal_rules.c
+        LIBS $<$<NOT:$<PLATFORM_ID:Darwin>>:m>
         PASS_REGEX "PASS edt_steal_rules" TIMEOUT 60)
 endif()
 

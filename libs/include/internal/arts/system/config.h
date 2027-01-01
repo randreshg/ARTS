@@ -123,7 +123,8 @@ struct arts_config_s {
   unsigned int master_rank;
   unsigned int route_table_size;
   unsigned int nohint_edt_spread_depth;
-  /* EDT stealing between ranks; the two numbers lie in 1..64. */
+  /* EDT stealing between ranks; the factor lies in 1..64, the patience in
+   * 0..64. */
   bool edt_steal;
   unsigned int edt_steal_wait_factor;
   unsigned int edt_steal_patience;

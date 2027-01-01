@@ -146,11 +146,13 @@ static void d_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     atomic_store_explicit(&v[j], a_word(j), memory_order_relaxed);
   }
   unsigned int here = arts_get_current_rank();
-  arts_guid_t w1 =
-      arts_edt_create(w1_edt, 0, NULL, 1, NULL,
-                      &(arts_edt_hint_t){.rank = here,
-                                         .completion_event = done,
-                                         .worker = ARTS_HINT_ANY_WORKER});
+  /* W1 and D wait on each other's flag: two workers of D's rank. */
+  arts_guid_t w1 = arts_edt_create(
+      w1_edt, 0, NULL, 1, NULL,
+      &(arts_edt_hint_t){.rank = here,
+                         .completion_event = done,
+                         .worker = (arts_get_current_worker() + 1u) %
+                                   arts_get_workers_per_rank()});
   arts_add_dependence(db, w1, 0, DB_MODE_RW);
   if (!await_flag(&v[F_W1], "D")) {
     atomic_store_explicit(&g_d_flag, 1u, memory_order_release);
@@ -228,6 +230,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

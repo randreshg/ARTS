@@ -182,7 +182,7 @@ typedef enum {
  * creator-side ownership semantics.
  *
  *   ARTS_DB_PROP_NONE        — Standard: creator EDT auto-acquires RW
- *                              (writer_count starts at 2 = sentinel + creator).
+ *                              (the block starts held by its creator).
  *   ARTS_DB_PROP_NO_ACQUIRE  — Creator does NOT auto-acquire; the home rank
  *                              is the initial idle owner.  arts_db_create
  *                              returns *addr = NULL.  First consumer EDT
@@ -255,10 +255,14 @@ typedef enum {
 typedef struct {
   /** The rank the EDT is created on, where it is first queued: a rank of the
    *  run, or ARTS_HINT_CURRENT_RANK (the calling rank, the value of
-   *  ARTS_EDT_HINT_DEFAULTS).  ARTS_HINT_ANY_RANK names none, and the runtime
-   *  chooses it.  @c worker is the one field that fixes where the body runs.
-   *  With a reserved @c guid the rank is the GUID's and this field is
-   *  ignored. */
+   *  ARTS_EDT_HINT_DEFAULTS).  With the configuration key edt_steal set, an
+   *  EDT that is ready and waits for a worker may be run by another rank,
+   *  unless it names a worker or was created under a reserved GUID.  It moves
+   *  with the data blocks it has acquired: it keeps every hold, acquires
+   *  nothing again, and reads in a DB_MODE_RO block the bytes it held on the
+   *  rank it left.  ARTS_HINT_ANY_RANK names no rank, and the runtime chooses
+   *  it.  @c worker is the one field that fixes where the body runs.  With a
+   *  reserved @c guid the rank is the GUID's and this field is ignored. */
   unsigned int rank;
   /** The worker that runs the EDT's body, or ARTS_HINT_ANY_WORKER (the value
    *  of ARTS_EDT_HINT_DEFAULTS) for no preference.  0 is a worker: a hint
@@ -293,13 +297,19 @@ typedef struct {
    *  runnable and that returns to data that worker touched before, such as the
    *  successive parts of one thread of an SPMD region.  For tasks name none:
    *  the runtime balances them over the workers, which it cannot do for an EDT
-   *  that named one.  A GPU EDT is queued by its device, and names no
-   *  worker. */
+   *  that named one.  Where edt_steal is set, name a worker also for a body
+   *  that reads or writes its process's memory or takes the current rank as
+   *  its identity: without one it may run on another rank.  A GPU EDT is
+   *  queued by its device, and names no worker. */
   unsigned int worker;
   /** The EDT's kind, or 0 for none.  A program or its compiler that gives EDTs
-   *  one id promises that they are expected to take about the same time; the
-   *  runtime may use it to predict how long such an EDT runs.  It changes
-   *  nothing the program computes. */
+   *  one id promises that they are expected to take about the same time.  Where
+   *  the configuration key edt_steal is set, the ids 1 to 4,095 keep a few long
+   *  bodies of a rare kind from standing for how long this rank's bodies are,
+   *  which decides how long an idle worker waits before its rank asks another
+   *  one for EDTs, and nothing else; an EDT with a larger id is treated as one
+   *  without.  A program gives an id the same meaning on every rank.  It
+   *  changes nothing the program computes. */
   uint32_t id;
   /** The EDT's depth, its level in the creation tree, is its creator's instead
    *  of one more.  It changes the depth alone: the EDT is placed as without
@@ -323,10 +333,14 @@ typedef struct {
    *  its own hint names another.  The latch must be an event created on the
    *  creating rank with the default rank, which is installed here when its
    *  create returns, since only a local INCR is ordered before the member's
-   *  DECR.  Naming another rank's latch is undefined (a Debug build refuses
-   *  it), and so is a latch homed here whose create was made on another rank
-   *  (not refused: its install may not have reached this rank).  A member
-   *  that runs on another rank joins through a local proxy of the latch.
+   *  DECR.  An EDT that names in a hint a group that its own body neither
+   *  created nor got from its own call of @c arts_current_group() must itself
+   *  name a worker where edt_steal is set: run by another rank, it would name
+   *  another rank's latch.  Naming another rank's latch is undefined (a Debug
+   *  build refuses it), and so is a latch homed here whose create was made on
+   *  another rank (not refused: its install may not have reached this rank).
+   *  A member that runs on another rank joins through a local proxy of the
+   *  latch.
    *
    *  Opening a group: create the latch with count 1, the opener's own count
    *  (@c ARTS_EVENT_HINT_LATCH(1)); create the members with this field set;
@@ -931,9 +945,11 @@ typedef struct {
  * @c kind is also ARTS_ACQUIRE_UNKNOWN when no EDT runs on the calling
  * thread, when @p slot is not a slot of the running EDT, and for a slot whose
  * acquisition those counters do not count: one that acquired no block
- * (DB_MODE_SCALAR, NULL_GUID) among them.  Slots of one EDT that name
- * one block share one acquisition, and each of them reports it.  A block the
- * body holds by its own call (the hold of @c arts_db_create) has no slot.
+ * (DB_MODE_SCALAR, NULL_GUID) among them, and for every slot of an EDT that
+ * runs on another rank than the one that acquired its blocks (edt_steal).
+ * Slots of one EDT that name one block share one acquisition, and each of
+ * them reports it.  A block the body holds by its own call (the hold of
+ * @c arts_db_create) has no slot.
  *
  * @param slot A dependence slot of the running EDT.
  */
@@ -976,13 +992,14 @@ arts_dep_acquire_t arts_edt_dep_acquire(uint32_t slot);
  *
  * The call acts on the calling rank alone.  A program that wants a part of
  * its run on every rank creates, once that part's work is complete, one EDT
- * on each rank that makes the call, and makes what follows depend on them.
- * An entry then holds every count made by work that happens before its call
- * and none of the work that follows: creations, acquisitions with their
- * local or remote verdict, and completions are counted before the body they
- * belong to runs or before its completion is signalled.  What the runtime
- * counts after a completion was signalled or on a message's way may fall
- * into the next entry, for example: bytes and messages sent and received,
+ * on each rank that makes the call (with edt_steal set each names a worker,
+ * so that it runs on the rank it is created for), and makes what follows
+ * depend on them.  An entry then holds every count made by work that happens
+ * before its call and none of the work that follows: creations, acquisitions
+ * with their local or remote verdict, and completions are counted before the
+ * body they belong to runs or before its completion is signalled.  What the
+ * runtime counts after a completion was signalled or on a message's way may
+ * fall into the next entry, for example: bytes and messages sent and received,
  * invalidation rounds and their acknowledgements, the time of a payload's
  * transfer, the destruction of an event after it fired, and the time of the
  * satisfy and of the walk that made the calling EDT ready.
@@ -1004,16 +1021,15 @@ void arts_counter_mark(uint32_t mark);
  * table.
  *
  * A pre-runnable EDT (unsatisfied dependency slots remain) is detached and
- * never runs.  Calling this on an EDT that has already become runnable is a
- * safe no-op — that EDT runs to completion (it travels by a held reference, so
- * the route-slot detach cannot free it mid-flight).  The EDT's run state is
- * therefore NOT the constraint.
+ * never runs.  An EDT whose dependences are all satisfied must not be
+ * destroyed: it may already run, or be on another rank, and the call then has
+ * no EDT to act on.
  *
  * The caller MUST NOT access the EDT's GUID via arts_add_dependence,
  * arts_event_add_dependence_to_edt or arts_event_try_dependence_to_edt (as
  * destination) or arts_edt_satisfy* concurrently with, or after, the destroy:
- * using a destroyed GUID is undefined, and a satisfy racing the destroy is the
- * one genuinely unsafe interleaving.  In practice the safe pattern is to
+ * using a destroyed GUID is undefined, and so is a satisfy that races the
+ * destroy.  In practice the safe pattern is to
  * cancel a just-created EDT before wiring any dependence into it, which holds
  * only while a slot of it is not given: one whose creation gave every slot, as
  * one with no slot, is runnable at once and may have run.

@@ -45,6 +45,7 @@
 /* slot i = turn i's word; slot SLOTS = the atomic cross-check counter */
 #define DB_WORDS (SLOTS + 1)
 
+/* Rank 0's memory: round_edt, which reads it, names a worker there. */
 static arts_guid_t g_db;
 
 /* paramv = { round, turn }.  depv[0] = the block, RW. */
@@ -78,9 +79,9 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   unsigned int nranks = (unsigned int)paramv[1];
 
   if (round == ROUNDS) {
-    arts_guid_t v = arts_edt_create(
-        round_edt, 2, (uint64_t[]){ROUNDS + 1u, nranks}, 1, NULL,
-        &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t v =
+        arts_edt_create(round_edt, 2, (uint64_t[]){ROUNDS + 1u, nranks}, 1,
+                        NULL, &(arts_edt_hint_t){.rank = 0u, .worker = 0});
     arts_add_dependence(g_db, v, 0, DB_MODE_RO);
     return;
   }
@@ -88,7 +89,8 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     const uint64_t *p = (const uint64_t *)depv[0].ptr;
     unsigned int missing = 0;
     if (p == NULL) {
-      (void)fprintf(stderr, "FAIL: grant_purge_churn verifier got no storage\n");
+      (void)fprintf(stderr,
+                    "FAIL: grant_purge_churn verifier got no storage\n");
       arts_test_fail();
       arts_shutdown();
       return;
@@ -106,8 +108,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t counter = atomic_load_explicit(
         (const _Atomic(uint64_t) *)&p[SLOTS], memory_order_relaxed);
     if (counter != (uint64_t)SLOTS) {
-      (void)fprintf(stderr,
-                    "FAIL: grant_purge_churn counter=%llu want %u\n",
+      (void)fprintf(stderr, "FAIL: grant_purge_churn counter=%llu want %u\n",
                     (unsigned long long)counter, (unsigned)SLOTS);
     }
     if (missing != 0 || counter != (uint64_t)SLOTS) {
@@ -137,8 +138,7 @@ static void round_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
   uint64_t np[2] = {(uint64_t)(round + 1u), (uint64_t)nranks};
   arts_guid_t next = arts_edt_create(
-      round_edt, 2, np, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      round_edt, 2, np, 1, NULL, &(arts_edt_hint_t){.rank = 0u, .worker = 0});
   arts_add_dependence(group, next, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
@@ -164,11 +164,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 
   uint64_t rp[2] = {0u, (uint64_t)nranks};
   arts_guid_t first = arts_edt_create(
-      round_edt, 2, rp, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      round_edt, 2, rp, 0, NULL, &(arts_edt_hint_t){.rank = 0u, .worker = 0});
   (void)first;
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

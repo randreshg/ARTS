@@ -17,6 +17,10 @@
  * is out of range or duplicated => detected.  ASan additionally proves the
  * old segments are not used-after-free (they're freed only at delete).
  *
+ * Each element carries a note made from its index.  Every other stealer reads
+ * the note at the old end and then takes the element at that place alone: the
+ * note it read is that element's, whatever grew or moved in between.
+ *
  * To MAXIMIZE grow-under-steal: tiny initial capacity (1 -> grows on the very
  * first push), and the owner pushes in tight bursts (no self-pop) so the
  * deque fills and grows repeatedly while stealers hammer pop_back.
@@ -27,6 +31,7 @@
 #include "arts/utils/stdatomic_compat.h"
 #include <inttypes.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,12 +70,31 @@ static void record(void *o) {
   }
 }
 
+static inline uint8_t note_of(uint64_t v) { return (uint8_t)((v * 167u) >> 3); }
+
+static void *take_noted(void) {
+  uint64_t at;
+  uint8_t note;
+  if (!arts_deque_peek_back(g_deque, &at, &note)) {
+    return NULL;
+  }
+  void *o = arts_deque_pop_back_at(g_deque, at);
+  if (o != NULL && note != note_of(dec(o))) {
+    (void)fprintf(stderr,
+                  "FAIL deque_grow_during_steal: value %" PRIu64
+                  " under the note %u, its own is %u\n",
+                  dec(o), note, note_of(dec(o)));
+    abort();
+  }
+  return o;
+}
+
 static void *stealer(void *arg) {
-  (void)arg;
+  const bool noted = arg != NULL;
   while (!atomic_load_explicit(&g_start, memory_order_acquire)) {
   }
   for (;;) {
-    void *o = arts_deque_pop_back(g_deque);
+    void *o = noted ? take_noted() : arts_deque_pop_back(g_deque);
     if (o) {
       record(o);
       continue;
@@ -102,7 +126,7 @@ static void *owner(void *arg) {
    * grow path stressed against steals, not the last-element CAS (that is
    * covered by the last-element tie-break test). */
   for (uint64_t i = 0; i < NITEMS; i++) {
-    arts_deque_push_front(g_deque, enc(i), 0);
+    arts_deque_push_front_noted(g_deque, enc(i), note_of(i));
   }
   /* Owner reclaims any leftover from the front so the run terminates even if
    * stealers fall behind. */
@@ -130,7 +154,7 @@ int main(void) {
   pthread_t st[NSTEALERS];
   pthread_t ow;
   for (int i = 0; i < NSTEALERS; i++) {
-    pthread_create(&st[i], NULL, stealer, NULL);
+    pthread_create(&st[i], NULL, stealer, i % 2 == 0 ? g_deque : NULL);
   }
   pthread_create(&ow, NULL, owner, NULL);
   atomic_store_explicit(&g_start, 1, memory_order_release);

@@ -206,19 +206,32 @@ struct arts_db_buffer_s *arts_db_buf_install(struct arts_db_cache_s *cache,
  * arts_db_buf_landing_alloc becomes the installed buffer on {metadata,
  * write-completion} pairing via arts_db_buf_install_landed, so concurrent
  * readers of the old buffer keep a valid snapshot and neither end copies; a
- * publish instead lands in the home's stable buffer in place.  EXCL has no
- * fresh landing: each of its payloads lands in place, in a stable buffer. */
+ * publish instead lands in the home's stable buffer in place.  EXCL installs no
+ * fresh landing: each of its payloads lands in place, in a stable buffer.
+ *
+ * A block an EDT brings along when it moves (move.h) lands in a fresh landing
+ * in every cell but on the CXL store, and becomes a buffer in no cache by
+ * arts_db_buf_landing_own. */
 
 #ifdef ARTS_DEBUG_LANDING_BALANCE
 /* This rank's landings drawn and not yet returned, adopted or installed. */
 int64_t arts_db_landings_outstanding(void);
 #endif
 
-#ifndef ARTS_VALIDITY_EXCL
+#ifndef ARTS_USE_CXL
+/* arts_db_buf_landing_alloc for a caller that can do without: NULL when there
+ * is no memory for it. */
+struct arts_db_buffer_s *
+arts_db_buf_landing_try(uint64_t db_size, struct arts_rdzv_landing_s *out);
+/* A landing whose payload is in becomes a buffer in no slot, stamped version 0:
+ * the caller's one count on it, whose last drop returns it to the pool. */
+arts_shared_ptr_t arts_db_buf_landing_own(struct arts_db_buffer_s *landing);
+
 /* Allocate a fresh landing for `db_size` payload bytes and fill its wire
  * advertisement (addr per negotiated mr_mode, MR key, fresh txid, cookie =
- * the landing pointer).  Fails loudly if the buffer cannot be advertised
- * (payloads cannot move one-sided without a fabric-registered pool). */
+ * the landing pointer, where the cell's landing has one).  Fails loudly if the
+ * buffer cannot be advertised (payloads cannot move one-sided without a
+ * fabric-registered pool). */
 struct arts_db_buffer_s *
 arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out);
 
@@ -233,7 +246,9 @@ arts_db_buf_landing_alloc(uint64_t db_size, struct arts_rdzv_landing_s *out);
  * silence means "the sender had no bytes either", use
  * arts_db_buf_adopt_landing instead. */
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b);
+#endif
 
+#ifndef ARTS_VALIDITY_EXCL
 /* Make an unused landing this cache's buffer IF the cache has none, its bytes
  * unspecified and stamped `version`; return it otherwise.  Returns whether it
  * was adopted.
@@ -257,7 +272,7 @@ bool arts_db_buf_adopt_landing(struct arts_db_cache_s *cache, uint64_t version,
 struct arts_db_buffer_s *
 arts_db_buf_install_landed(struct arts_db_cache_s *cache, uint64_t new_version,
                            struct arts_db_buffer_s *landing, uint64_t db_size);
-#endif /* a fresh landing */
+#endif /* a fresh landing installed */
 
 /* One-shot completion callback releasing the strong buffer ref passed as arg —
  * the PUT source-lifetime gate (the ref keeps the source buffer's bytes valid

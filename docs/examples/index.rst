@@ -6,6 +6,11 @@ public ``arts.h`` (and, for the graph programs, ``arts/graph.h``) alone.  Each
 has a page here describing what it computes, how it is wired and how it is
 placed across ranks.
 
+When ``edt_steal`` is set, a body whose state is all in its parameters, data
+blocks and events may be run by another rank than the one its hint names; a
+body that needs its process's memory names a worker beside its rank, which
+keeps it there.
+
 Directories
 -----------
 

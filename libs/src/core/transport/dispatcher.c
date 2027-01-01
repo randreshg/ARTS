@@ -39,16 +39,22 @@
 #include "arts/transport/dispatcher.h"
 
 #include <assert.h>
+#ifdef ARTS_DEBUG_INJECTION
+#include <pthread.h>
+#include <string.h>
+#endif
 #include <unistd.h>
 
 #include "arts.h"
 #include "arts/coherence/census.h"
 #include "arts/coherence/coherence.h" /* arts_handler_db_grant_* bodies */
 #include "arts/coherence/handlers.h"
+#include "arts/coherence/move.h"
 #include "arts/counter/counter.h" /* arts_handler_time_sync_* */
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/edt_queue.h" /* a queued record's CTS unit */
+#include "arts/edt_steal.h"
 #include "arts/event.h"
 #include "arts/gas/route_table.h" /* the notice's lookup (CACHE_DESTROY) */
 #include "arts/memory/regpool.h" /* push-rendezvous landing alloc */
@@ -60,6 +66,7 @@
 #include "arts/transport/protocol.h"
 #include "arts/utils/malloc.h"
 #include "arts/utils/shared.h" /* arts_shared_get / arts_shared_release */
+#include "arts/utils/stdatomic_compat.h"
 
 /* What a read request or a hop of one names: its block, the rank whose
  * request it is, that request's token and the cookie of the landing it
@@ -213,6 +220,7 @@ void arts_db_packet_body(const struct arts_msg_header_s *packet,
         .new_owner_have = pack->new_owner_have,
         .new_owner_token = pack->new_owner_token,
         .home_token = pack->home_token,
+        .number = pack->number,
     };
     arts_handler_db_grant_invalidate(db, &args);
     break;
@@ -243,6 +251,10 @@ void arts_db_packet_body(const struct arts_msg_header_s *packet,
         .db_guid = pack->db_guid,
     };
     arts_handler_db_destroy(db, &args);
+    break;
+  }
+  case MSG_DB_MOVED: {
+    arts_db_move_home(db, (const struct arts_msg_db_moved_packet_s *)(packet));
     break;
   }
 #if defined(ARTS_VALIDITY_FLUSH)
@@ -470,7 +482,93 @@ static void db_packet_read(const struct arts_msg_header_s *packet) {
 }
 #endif
 
+static void dispatch_act(struct arts_msg_header_s *packet);
+
+#ifdef ARTS_DEBUG_INJECTION
+bool (*arts_dispatch_aside_hook)(const struct arts_msg_header_s *packet) = NULL;
+
+/* The messages put aside, in the order they were. */
+struct dispatch_aside_s {
+  struct dispatch_aside_s *next;
+  bool let_go;
+  _Alignas(16) char packet[];
+};
+static pthread_mutex_t g_aside_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct dispatch_aside_s *g_aside; /* under the mutex, every field */
+/* Whether a node may be let go: what a pass reads without the mutex. */
+static _Atomic(unsigned int) g_aside_let_go;
+
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  if (arts_dispatch_aside_hook == NULL) {
+    return false;
+  }
+  /* The hook under the mutex: who learns from it that a message was put aside
+   * then finds it in the list. */
+  pthread_mutex_lock(&g_aside_mutex);
+  bool aside = arts_dispatch_aside_hook(packet);
+  if (aside) {
+    struct dispatch_aside_s *n = (struct dispatch_aside_s *)arts_malloc(
+        sizeof(*n) + (size_t)packet->size);
+    n->next = NULL;
+    n->let_go = false;
+    memcpy(n->packet, packet, (size_t)packet->size);
+    struct dispatch_aside_s **at = &g_aside;
+    while (*at != NULL) {
+      at = &(*at)->next;
+    }
+    *at = n;
+  }
+  pthread_mutex_unlock(&g_aside_mutex);
+  return aside;
+}
+
+void arts_dispatch_let_go(unsigned int n) {
+  pthread_mutex_lock(&g_aside_mutex);
+  struct dispatch_aside_s *a = g_aside;
+  while (a != NULL && n-- != 0u) {
+    a = a->next;
+  }
+  if (a == NULL || a->let_go) {
+    ARTS_ERROR("no message put aside to let go");
+  }
+  a->let_go = true;
+  pthread_mutex_unlock(&g_aside_mutex);
+  atomic_fetch_add_explicit(&g_aside_let_go, 1u, memory_order_release);
+}
+
+bool arts_dispatch_run_let_go(void) {
+  /* One pass takes one message; its node stays, emptied, so that a later
+   * let-go counts it. */
+  unsigned int due =
+      atomic_load_explicit(&g_aside_let_go, memory_order_acquire);
+  if (due == 0u || !atomic_compare_exchange_strong_explicit(
+                       &g_aside_let_go, &due, due - 1u, memory_order_acq_rel,
+                       memory_order_relaxed)) {
+    return false;
+  }
+  pthread_mutex_lock(&g_aside_mutex);
+  struct dispatch_aside_s *a = g_aside;
+  while (!a->let_go || ((struct arts_msg_header_s *)a->packet)->size == 0u) {
+    a = a->next;
+  }
+  size_t size = (size_t)((struct arts_msg_header_s *)a->packet)->size;
+  void *packet = arts_malloc(size);
+  memcpy(packet, a->packet, size);
+  ((struct arts_msg_header_s *)a->packet)->size = 0u;
+  pthread_mutex_unlock(&g_aside_mutex);
+  dispatch_act((struct arts_msg_header_s *)packet);
+  arts_free(packet);
+  return true;
+}
+#endif
+
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
+  if (!arts_dispatch_put_aside(packet)) {
+    dispatch_act(packet);
+  }
+}
+
+static void dispatch_act(struct arts_msg_header_s *packet) {
   switch (packet->message_type) {
   case MSG_SHUTDOWN:
     /* Recognized by the reap that takes it in, and never dispatched. */
@@ -563,6 +661,30 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
   case MSG_TIME_SYNC_RESPONSE: {
     ARTS_DEBUG("Time Sync Response Received");
     arts_handler_time_sync_response(packet);
+    break;
+  }
+  case MSG_EDT_STEAL_ASK:
+  case MSG_EDT_STEAL_GIVE:
+  case MSG_EDT_STEAL_NONE:
+  case MSG_EDT_STEAL_OFFER:
+  case MSG_EDT_STEAL_TAKE: {
+    arts_steal_receive(packet);
+    break;
+  }
+  /* A moved EDT's written block, at its home, which may not have it yet: the
+   * create of a holder that gave the block away can still be on its way. */
+  case MSG_DB_MOVED: {
+    ARTS_DEBUG("Coh MOVED Received");
+    db_packet_resolved(
+        packet, ((const struct arts_msg_db_moved_packet_s *)(packet))->db_guid,
+        "MSG_DB_MOVED");
+    break;
+  }
+  /* The answer, for the record its token names. */
+  case MSG_DB_MOVED_ANSWER: {
+    ARTS_DEBUG("Coh MOVED_ANSWER Received");
+    arts_move_answer_arrived(
+        (const struct arts_msg_db_moved_answer_packet_s *)(packet));
     break;
   }
   /* ===== coherence wire-message dispatch =============
@@ -1115,6 +1237,32 @@ void arts_transport_dispatch_packet(struct arts_msg_header_s *packet) {
     break;
   }
 #endif /* GRANT_CONFIRM model dispatch */
+  /* ORDER_BACK and TURN_OVER: how an order ends at the home without a
+   * transfer, where the home gives orders (VAL and INV under RETAIN).  Each
+   * acts on the home descriptor its home token names. */
+#if (defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)) &&              \
+    defined(ARTS_RETENTION_RETAIN)
+  case MSG_DB_ORDER_BACK: {
+    ARTS_DEBUG("Coh ORDER_BACK Received");
+    arts_handler_db_order_back(
+        (const struct arts_msg_order_back_packet_s *)(packet));
+    break;
+  }
+  case MSG_DB_TURN_OVER: {
+    ARTS_DEBUG("Coh TURN_OVER Received");
+    arts_handler_db_turn_over(
+        (const struct arts_msg_turn_over_packet_s *)(packet));
+    break;
+  }
+#else
+  case MSG_DB_ORDER_BACK:
+  case MSG_DB_TURN_OVER: {
+    ARTS_ERROR("this build received a returned order's message (type %u) from "
+               "rank %u — its homes give no order; binary mode mismatch?",
+               packet->message_type, packet->rank);
+    break;
+  }
+#endif
   /* EXCL has its own REQUEST wire (both retentions) and retention-specific
    * grant/release messages.  In an EXCL build each shared grant, snapshot
    * and publish case above is a refusal (guarded there). */

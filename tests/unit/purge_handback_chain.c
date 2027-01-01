@@ -106,6 +106,8 @@ static void qstep(struct arts_edt_queue_s *q, int step);
 #define ARTS_EDT_QUEUE_RANK_END() (g_rank_end)
 #include "edt_queue.c"
 #include "transport/dispatcher.c"
+
+#include "move_stubs.h"
 #include "utils/shared.c"
 
 #include <malloc.h>
@@ -365,6 +367,7 @@ UNREACHED(void arts_handler_db_name_batch(
     const struct arts_msg_name_batch_packet_s *p))
 UNREACHED(void arts_handler_time_sync_request(void *p))
 UNREACHED(void arts_handler_time_sync_response(void *p))
+UNREACHED(void arts_steal_receive(const struct arts_msg_header_s *p))
 UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
                                                const void *a, uint32_t n))
 UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t g))

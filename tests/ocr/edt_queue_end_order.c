@@ -190,21 +190,18 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t ch = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t ce = arts_event_create(&ch);
 
-  arts_guid_t gs = arts_edt_create(
-      g_body, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t gs = arts_edt_create(g_body, 0, NULL, 1, NULL,
+                                   &(arts_edt_hint_t){.rank = 0u, .worker = 0});
   arts_add_dependence(g, gs, 0, DB_MODE_SCALAR);
 
-  arts_guid_t f = arts_edt_create(
-      f_body, 0, NULL, 2, NULL,
-      &(arts_edt_hint_t){
-          .rank = 0u, .group = g, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t f =
+      arts_edt_create(f_body, 0, NULL, 2, NULL,
+                      &(arts_edt_hint_t){.rank = 0u, .group = g, .worker = 0});
   arts_add_dependence(a, f, 0, DB_MODE_RO);
 
-  arts_guid_t c = arts_edt_create(
-      c_body, 0, NULL, 4, NULL,
-      &(arts_edt_hint_t){
-          .rank = 0u, .group = g, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t c =
+      arts_edt_create(c_body, 0, NULL, 4, NULL,
+                      &(arts_edt_hint_t){.rank = 0u, .group = g, .worker = 0});
   arts_add_dependence(ce, c, 0, DB_MODE_RO);
   arts_add_dependence(z0, c, 1, DB_MODE_RO);
   arts_add_dependence(z1, c, 2, DB_MODE_RO);
@@ -231,10 +228,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_event_hint_t gh = ARTS_EVENT_HINT_LATCH(1);
   arts_guid_t g = arts_event_create(&gh);
   uint64_t sp = (uint64_t)g;
-  (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u,
-                                           .completion_event = g,
-                                           .worker = ARTS_HINT_ANY_WORKER});
+  /* setup_edt names this rank's group, and the clock and stamps are rank 0's:
+   * it and the EDTs that stamp name a worker. */
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = g, .worker = 0});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

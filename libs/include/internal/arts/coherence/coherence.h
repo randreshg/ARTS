@@ -624,7 +624,7 @@ extern void (*arts_db_inv_list_step_hook)(arts_guid_t db, unsigned int step);
 #endif
 /* The steps of a block's write axis on this rank, each reported by the
  * thread that takes it:
- *   REFUSED   the write acquire found no positive count and its waiter is
+ *   REFUSED   the write acquire found no word it may join and its waiter is
  *             not yet pushed (the acquiring thread, inside its walk)
  *   ASKED     the write axis's winner, its re-test refused, committed a
  *             request that has not left yet
@@ -640,7 +640,17 @@ extern void (*arts_db_inv_list_step_hook)(arts_guid_t db, unsigned int step);
  *             looks at its queue (the thread that consumed the latch: the
  *             hand-back's arrival or a holder of the serving baton, a
  *             progress thread or a home worker)
- * `value` is 0 but at TAKEN and SERVED. */
+ *   CLOSED    the write axis's winner, an acquire's or an opener's, met a
+ *             closed word in its re-test, before it gives the axis back
+ *   NOTED     (RETAIN) an order's next owner is stored on this rank and its
+ *             CAS of the word is still to come (`value`: the order's number)
+ *   KEPT      (RETAIN) the home stored an order that came back and has not
+ *             read the name again (`value`: its number)
+ *   OWN_FRONT (PURGE) the home's tail found the home's own request at its
+ *             queue's front and the right at the home, before it takes a hold
+ *   REMOTE_FRONT (PURGE) the same with another rank's request, before the tail
+ *             takes the right (`value`: the rank)
+ * `value` is 0 where none is named. */
 enum arts_db_grant_step_e {
   ARTS_DB_GRANT_STEP_REFUSED,
   ARTS_DB_GRANT_STEP_ASKED,
@@ -648,18 +658,26 @@ enum arts_db_grant_step_e {
   ARTS_DB_GRANT_STEP_SERVED,
   ARTS_DB_GRANT_STEP_UNSERVED,
   ARTS_DB_GRANT_STEP_ACCEPTED,
+  ARTS_DB_GRANT_STEP_CLOSED,
+  ARTS_DB_GRANT_STEP_OWN_FRONT,
+  ARTS_DB_GRANT_STEP_NOTED,
+  ARTS_DB_GRANT_STEP_KEPT,
+  ARTS_DB_GRANT_STEP_REMOTE_FRONT,
 };
 /* Called at each step with the block's GUID, holding no lock and no
  * completion-queue token.  NULL unless a test sets it, before the runtime
- * starts; it never calls the runtime.  It may hold its thread at REFUSED and
- * at UNSERVED alone, and whether that is safe is the caller's to establish:
- * a worker running an EDT body that readied the walk, at the walk's first
- * dependence, never a progress thread, never with an earlier dependence of
- * the walk held, never inside the PURGE home's tail.  At UNSERVED the rank's
- * write axis stays open while the thread is held, which blocks no thread: a
- * pusher whose claim meets the open axis parks and returns at once, no grant
- * can come while no request of the rank is out, and a hand-back's acceptance
- * never reads the axis. */
+ * starts; it never calls the runtime.  It may hold its thread at REFUSED, at
+ * UNSERVED, at CLOSED, at OWN_FRONT, at REMOTE_FRONT, at NOTED and at KEPT
+ * alone, and whether that is safe is the caller's to establish.  At the first
+ * three: a worker running an EDT body that readied the walk, at the walk's
+ * first dependence, never a progress thread, never with an earlier dependence
+ * of the walk held, never inside the PURGE home's tail.  At OWN_FRONT and
+ * REMOTE_FRONT the thread is that tail, held with its baton, and at NOTED and
+ * KEPT an order's handler: nothing the hold waits for may need it.  At UNSERVED
+ * and at CLOSED the rank's write axis stays open while the thread is held,
+ * which blocks no thread: a pusher whose claim meets the open axis parks and
+ * returns at once, no grant can come while no request of the rank is out, and a
+ * hand-back's acceptance never reads the axis. */
 extern void (*arts_db_grant_step_hook)(arts_guid_t db, unsigned int step,
                                        uint64_t value);
 #define ARTS_DB_GRANT_STEP(db, step, value)                                    \
@@ -1079,12 +1097,103 @@ void arts_db_create_retract_creator_copy(struct arts_db_s *db);
  * between HOME and OWNER, so it stays inline in each protocol's handler.
  *
  * arts_db_acquire_remote_rw: the remote-RW acquire path.  Pushes a
- * pending_rw waiter; the write axis's winner serves the stack under the grant
- * when its re-test finds this rank holding one, and otherwise sends the one
- * GRANT_REQUEST — returns PARK. */
+ * pending_rw waiter and drives the stack — returns PARK. */
 arts_db_acquire_result_t
 arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
                           unsigned int slot);
+
+/* The write turn's test and its hold in one CAS: false on a word no writer
+ * may join, which *refused then holds. */
+bool arts_db_grant_take_hold(struct arts_db_cache_s *cache,
+                             unsigned int *refused);
+/* Whether the right this rank has came without a request of its own: with an
+ * EDT that moved here, or, on the home of a cell whose grants come back
+ * unasked, by a hand-back.  Read after an acquire load of a word that shows the
+ * right, by a frame whose rank has no request out, so no grant can bring
+ * another. */
+static inline bool
+arts_db_right_came_unasked(const struct arts_db_cache_s *cache) {
+#ifdef ARTS_RETENTION_PURGE
+  return arts_guid_get_rank(cache->db_guid) == arts_global_rank_id ||
+         atomic_load_explicit(&cache->right_moved, memory_order_relaxed) != 0u;
+#else
+  return (atomic_load_explicit(&cache->tenure, memory_order_relaxed) &
+          ARTS_DB_TENURE_MOVED) != 0u;
+#endif
+}
+/* The defensive entry guard of a write release and of a publish: true when the
+ * word counts no writer, so there is nothing to drop. */
+bool arts_db_grant_release_skip(struct arts_db_cache_s *cache);
+/* The loop of the write axis's winner, alone: claims the axis and, while a
+ * writer is parked, serves the parked on a joinable word, sends the one
+ * GRANT_REQUEST on a word without the right, and on a closed one gives the axis
+ * back and asks nobody.  The caller's write that made it look (a push, an
+ * opening, an emptying of the word) is followed by a seq_cst fence before the
+ * call. */
+void arts_db_grant_drive(struct arts_db_cache_s *cache);
+/* The hold of the one EDT that holds the block here for writing goes into
+ * transit: one CAS from a sole word.  False: the word is as it was.  The
+ * closer opens the word again or empties it. */
+bool arts_db_grant_close(struct arts_db_cache_s *cache);
+/* Takes ARTS_GRANT_CLOSED off, fences, drives the parked: the undo on the
+ * rank that gives, the home's answer on the rank that takes.  Where an order
+ * noted on the closed word names this rank itself, the right stays, in the
+ * same step, and the rank's request is answered here (below). */
+void arts_db_grant_reopen(struct arts_db_cache_s *cache);
+#ifdef ARTS_RETENTION_PURGE
+/* The opening's part at the home: a look at the queued requests, behind the
+ * opening's fence (coherence/grant_purge.c). */
+void arts_db_grant_opened(struct arts_db_cache_s *cache);
+#endif
+#ifndef ARTS_RETENTION_PURGE
+#ifdef ARTS_READ_SOURCE_OWNER
+/* What goes with the right from this rank, by a ship or with an EDT, once the
+ * word is empty: INV's list of the ranks that have a copy, taken, with this
+ * rank added; VAL's version map, with `buf`'s version as this rank's, empty
+ * where `buf` is NULL.  Returns the bytes written at `out`, a multiple of 8, at
+ * most arts_db_grant_trailer_max(). */
+uint32_t arts_db_grant_trailer_max(void);
+uint32_t arts_db_grant_trailer_compose(struct arts_db_cache_s *cache,
+                                       const struct arts_db_buffer_s *buf,
+                                       void *out);
+#ifdef ARTS_VALIDITY_INV
+/* The list that came with the right, `n` words, joins this rank's.  After the
+ * install's step on the word, before the message whose answer lets the first
+ * writer begin. */
+void arts_db_grant_list_join(struct arts_db_cache_s *cache,
+                             const uint64_t *words, unsigned int n);
+#endif
+#endif
+/* This rank's own request came up at the home while the right is here: under
+ * a hold of the frame, which it drops, the request's writers are woken on it
+ * and its landing goes back.  The caller then ends the round and drops the
+ * request's count. */
+void arts_db_grant_wake_own(struct arts_db_cache_s *cache,
+                            const struct arts_rdzv_landing_s *landing);
+/* The home's order "hand the right on to X", standalone or on a CONFIRM_ACK.
+ * On a word with the right: X another rank, or the word closed: noted, the
+ * right goes with the last hold; X this rank: its writers are woken and the
+ * home is told that the round is over (TURN_OVER).  On a word without the
+ * right: back to the home.  On the home itself what follows from the order's
+ * end runs here too, in a loop. */
+struct arts_db_grant_invalidate_args_s;
+void arts_db_grant_order(struct arts_db_s *db,
+                         const struct arts_db_grant_invalidate_args_s *a);
+/* MOVED's write of the name: a CAS that keeps the newer number.  The two calls
+ * here are the name's writers after the init.  True: this call wrote it. */
+bool arts_db_holder_advance(struct arts_db_s *db, unsigned int rank,
+                            unsigned int number);
+/* A CONFIRM's write of the name: only over the number before its own, so that
+ * it can trail by any number of moves but whole turns of the number. */
+bool arts_db_holder_confirm(struct arts_db_s *db, unsigned int rank,
+                            unsigned int number);
+/* After MOVED's write of the name, whether or not this frame's was the newer:
+ * takes what is in the slot and sends it to the rank now named.  An order it
+ * sends can end the tenure, so the caller has a count of the descriptor besides
+ * the tenure's.  A CONFIRM has no such call: its message is itself the end of
+ * the one order that is out, so the slot is empty. */
+void arts_db_kept_order_drain(struct arts_db_s *db);
+#endif
 
 /* ===== Retention seams (coherence/grant_purge.c / grant_retain.c) =====
  * WHO initiates the grant's return is the retention's whole question, and
@@ -1101,25 +1210,23 @@ arts_db_acquire_remote_rw(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
  * count-dropping edges are the return itself.
  *
  * arrived:      home-side GRANT_REQUEST tail, with the requester queued.
- * advance:      the baton holder's next step (RETAIN only): revoke the
- *               current holder for the next linked requester, or put the
- *               baton down.  `seen` is the claim count the caller looked
+ * advance:      the baton holder's next step (RETAIN only): order the
+ *               current holder to hand on to the next linked requester, or put
+ *               the baton down.  `seen` is the claim count the caller looked
  *               behind: 1 for the claim that won it, and for a CONFIRM, which
  *               inherits the hold through the round's messages, a value it
  *               loaded with acquire before its own look; `looked` says the
  *               caller has just found no linked requester.  The put-down
  *               drops the tenure's count, so the caller touches nothing of
  *               the descriptor after this returns.
- * end_tenure:   a CONFIRM's step on a home retired meanwhile (RETAIN only):
- *               the baton goes down with nothing popped, and the tenure's
- *               count goes last.
- * release_skip: the defensive entry guard of release_rw and publish_rw
- *               (true = nothing to drop).
+ * end_tenure:   the step of a round's last message on a home retired meanwhile
+ *               (RETAIN only): the baton goes down with nothing popped, and
+ *               the tenure's count goes last.
  * release_commit: the count-dropping edge of a writer's own release; the
  *               install's own hold is closed by commit_drain / commit_finish
  *               below.
- * Every one of them but release_skip is called with the arm's own state
- * already settled: the release's publish has been acknowledged. */
+ * Every one of them is called with the arm's own state already settled: the
+ * release's publish has been acknowledged. */
 void arts_db_grant_request_arrived(struct arts_db_cache_s *cache,
                                    struct arts_db_s *db,
                                    unsigned int requester);
@@ -1128,7 +1235,6 @@ void arts_db_grant_advance(struct arts_db_cache_s *cache, struct arts_db_s *db,
                            bool looked, uint64_t seen);
 void arts_db_grant_end_tenure(struct arts_db_s *db);
 #endif
-bool arts_db_grant_release_skip(struct arts_db_cache_s *cache);
 void arts_db_grant_release_commit(struct arts_db_cache_s *cache);
 /* The install's drain, and what closes it.  Under RETAIN the commit keeps a
  * hold of its own across the walk and drops it at the end; under PURGE the
@@ -1209,9 +1315,8 @@ struct arts_db_grant_return_reply_s {
 void arts_db_grant_return_arrived(
     struct arts_db_s *db, unsigned int returner,
     const struct arts_db_grant_return_reply_s *reply);
-/* The install's possession-setting transition (sentinel + drain guard under
- * RETAIN; the possession bit and that same guard under PURGE).  Possession is
- * never set by an add: an add cannot state the precondition it depends on. */
+/* The install's possession-setting transition: the right and the drain guard
+ * in one step. */
 void arts_db_grant_install(struct arts_db_cache_s *cache);
 /* The cover: the readers parked on this rank's read request, served by the
  * write permission the caller just installed, from the copy that install put
@@ -1242,15 +1347,16 @@ void arts_db_grant_cover(struct arts_db_cache_s *cache);
 
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)
 /* arts_db_acquire_rw_local_fast: the case-2/6 RW local fast path.
- * CAS-increments writer_count "if positive"; on success resolves slot `slot`
+ * CAS-increments writer_count "if joinable"; on success resolves slot `slot`
  * of `edt` (acquire_local) and returns true.  The CAS is the whole admission
- * test, not a commit behind one: writer_count carries both "this rank holds
- * the grant" (positive) and "the home has published the directory flip"
- * (ARTS_GRANT_UNCONFIRMED clear), so callers must NOT pre-test either fact —
+ * test, not a commit behind one: writer_count carries "this rank holds
+ * the grant" (not 0), "the home has published the directory flip"
+ * (ARTS_GRANT_UNCONFIRMED clear) and "no hold is in transit"
+ * (ARTS_GRANT_CLOSED clear), so callers must NOT pre-test any of them —
  * a separate load cannot be atomic with the take, and a grant lost and
  * re-granted in between would read like one never lost.  Returns false for a
- * count of 0 (no grant) and for an unconfirmed hold alike, so the caller falls
- * through to arts_db_acquire_remote_rw, which parks. */
+ * count of 0 (no grant), an unconfirmed hold and a closed word alike, so the
+ * caller falls through to arts_db_acquire_remote_rw, which parks. */
 bool arts_db_acquire_rw_local_fast(struct arts_db_cache_s *cache,
                                    struct arts_edt_s *edt, unsigned int slot);
 

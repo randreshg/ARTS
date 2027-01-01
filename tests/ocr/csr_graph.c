@@ -569,7 +569,9 @@ void read_phase_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       }
     }
   }
+  /* These read this rank's g_dist: a named worker keeps them here. */
   arts_edt_hint_t here = ARTS_EDT_HINT_DEFAULTS;
+  here.worker = 0;
   arts_guid_t done =
       arts_edt_create(destroy_edt, 0, NULL, 1 + parts, NULL, &here);
   arts_add_dependence(readers, done, 0, DB_MODE_SCALAR);
@@ -650,17 +652,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t loaders = arts_event_create(&gh);
   arts_edt_hint_t h = ARTS_EDT_HINT_DEFAULTS;
   h.group = loaders;
+  h.worker = 0; /* a loader builds its rank's partitions */
   for (unsigned int r = 0; r < arts_get_total_ranks(); ++r) {
     h.rank = r;
     arts_edt_create(load_edt, NCASES * ARTS_BLOCK_DIST_PARAMC, dists, 0, NULL,
                     &h);
   }
   arts_edt_hint_t here = ARTS_EDT_HINT_DEFAULTS;
+  here.worker = 0;
   arts_guid_t next = arts_edt_create(read_phase_edt, 0, NULL, 1, NULL, &here);
   arts_add_dependence(loaders, next, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(loaders, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

@@ -57,6 +57,14 @@ the decrement either.  A member that runs on another rank joins through a
 proxy latch on its own rank, chained to the group's latch, and
 :c:func:`arts_current_group` in such a member names that local proxy.
 
+With the configuration key ``edt_steal`` set, a member may also move to
+another rank before it runs (:ref:`edt_moving`), and joins the group there
+through a proxy in the same way.  An EDT that names in ``group`` a latch that
+its own body neither created nor got from its own call of
+:c:func:`arts_current_group` then names a worker (``.worker``), so that it runs
+on the rank it was created for: run by another rank, it would name another
+rank's latch.
+
 Opening a Group
 ---------------
 

@@ -409,17 +409,17 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     p[1] = (uint64_t)tileSize;
     memcpy(&p[2], &expect_trace, sizeof(double));
     p[3] = (uint64_t)(uintptr_t)lkji;
-    arts_guid_t e = arts_edt_create(
-        wrap_up_edt, 4, p, (uint32_t)lowerN, NULL,
-        &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+    /* lkji is this rank's memory: wrap_up names a worker, which keeps it
+     * here. */
+    arts_guid_t e = arts_edt_create(wrap_up_edt, 4, p, (uint32_t)lowerN, NULL,
+                                    &(arts_edt_hint_t){.rank = 0, .worker = 0});
     int idx = 0;
     for (int i = 0; i < numTiles; ++i) {
       for (int j = 0; j <= i; ++j) {
-        /* Last generation for tile (i,j):
-         *   diagonal (i==j): seq_chol at k=i writes EV(i,i,i+1)  -> final_k = i+1
-         *   off-diagonal (i>j): trisolve at k=j writes EV(i,j,j+1) -> final_k = j+1
-         *     (update_nondiagonal runs at k=0..j-1, BEFORE trisolve at k=j,
-         *      so trisolve output is the final L tile for off-diagonal tiles) */
+        /* Last generation for tile (i,j): a diagonal one is written last by
+         * seq_chol at k = i, into EV(i,i,i+1); one below the diagonal by
+         * trisolve at k = j, into EV(i,j,j+1), after the update_nondiagonal
+         * steps k = 0..j-1.  Either way final_k = j+1. */
         int final_k = j + 1;
         arts_add_dependence(EV(i, j, final_k), e, (uint32_t)idx++, DB_MODE_RO);
       }
@@ -447,4 +447,3 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
 }
 
 int main(int argc, char *argv[]) { return arts_rt(argc, argv); }
-

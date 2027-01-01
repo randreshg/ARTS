@@ -147,9 +147,9 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
   arts_event_hint_t eh = ARTS_EVENT_HINT_LATCH(1);
   if (placement == P_LOCAL) {
     uint64_t zero = 0;
-    arts_guid_t w = arts_edt_create(
-        writer_edt, 1, &zero, 1, NULL,
-        &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t w =
+        arts_edt_create(writer_edt, 1, &zero, 1, NULL,
+                        &(arts_edt_hint_t){.rank = 0u, .worker = 1u});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
     last = LOCAL_ROUNDS;
   } else if (placement == P_REMOTE) {
@@ -175,9 +175,9 @@ static void downgrader_edt(uint32_t paramc, const uint64_t *paramv,
                                            .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(db, r, 0, DB_MODE_RO);
     uint64_t zero = 0;
-    arts_guid_t w = arts_edt_create(
-        writer_edt, 1, &zero, 2, NULL,
-        &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+    arts_guid_t w =
+        arts_edt_create(writer_edt, 1, &zero, 2, NULL,
+                        &(arts_edt_hint_t){.rank = 0u, .worker = 1u});
     arts_add_dependence(db, w, 0, DB_MODE_RW);
     arts_add_dependence(served, w, 1, DB_MODE_SCALAR);
     last = LOCAL_ROUNDS;
@@ -266,13 +266,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(group, fin, 0, DB_MODE_SCALAR);
   uint64_t dparam[3] = {placement, wait, (uint64_t)fin};
+  /* D waits for a writer of its rank: they name two workers. */
   arts_edt_create(downgrader_edt, 3, dparam, 0, NULL,
-                  &(arts_edt_hint_t){.rank = 0u,
-                                     .group = group,
-                                     .worker = ARTS_HINT_ANY_WORKER});
+                  &(arts_edt_hint_t){.rank = 0u, .group = group, .worker = 0});
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

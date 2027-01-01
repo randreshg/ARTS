@@ -160,6 +160,7 @@ static void shape_remote(uint64_t n, arts_edt_t body,
     arts_db_release(db);
     arts_edt_hint_t eh = ARTS_EDT_HINT_DEFAULTS;
     eh.rank = 1u;
+    eh.worker = 0; /* the units counted are rank 1's */
     uint64_t param = i;
     arts_guid_t edt = arts_edt_create(body, 1, &param, 1, NULL, &eh);
     if (edt == NULL_GUID) {
@@ -182,8 +183,8 @@ static void shape_rwremote(uint64_t n) {
 static void shape_rw(uint64_t n) {
   for (uint64_t i = 0; i < n; i++) {
     uint64_t *addr = NULL;
-    arts_guid_t db = arts_db_create((void **)&addr, 64, ARTS_DB,
-                                    ARTS_DB_PROP_NONE, NULL);
+    arts_guid_t db =
+        arts_db_create((void **)&addr, 64, ARTS_DB, ARTS_DB_PROP_NONE, NULL);
     if (db == NULL_GUID || addr == NULL) {
       printf("FAIL: route_budget rw: a block create failed\n");
       arts_test_fail();

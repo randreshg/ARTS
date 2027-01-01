@@ -54,6 +54,7 @@ static void creator(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_guid_t e = arts_event_create(&h);
     arts_edt_hint_t ch = ARTS_EDT_HINT_DEFAULTS;
     ch.rank = 0;
+    ch.worker = 0; /* counts in rank 0's g_fired */
     arts_guid_t c = arts_edt_create(consumer, 1, cpv, 1, NULL, &ch);
     arts_add_dependence(e, c, 0, DB_MODE_SCALAR);
   }
@@ -103,6 +104,7 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t done = arts_event_create(&lh);
   arts_edt_hint_t fh = ARTS_EDT_HINT_DEFAULTS;
   fh.rank = 0;
+  fh.worker = 0;
   arts_guid_t fin = arts_edt_create(finish, 0, NULL, 1, NULL, &fh);
   arts_add_dependence(done, fin, 0, DB_MODE_SCALAR);
   for (unsigned int w = 0; w < workers; w++) {
@@ -116,6 +118,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   }
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

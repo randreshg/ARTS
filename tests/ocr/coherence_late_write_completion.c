@@ -28,8 +28,8 @@
 
 #include <stdint.h>
 
-#include "arts.h"
 #include "../test_failure_status.h"
+#include "arts.h"
 
 #define BLOCKS 48u
 #define READERS 3u
@@ -98,8 +98,7 @@ static void finish(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  arts_printf("PASS: coherence_late_write_completion %u blocks\n",
-              BLOCKS);
+  arts_printf("PASS: coherence_late_write_completion %u blocks\n", BLOCKS);
   arts_shutdown();
 }
 
@@ -117,9 +116,9 @@ static void setup_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   for (uint64_t id = 0; id < BLOCKS; id++) {
     unsigned int home = (unsigned int)(id % n);
     uint64_t *d = NULL;
-    arts_guid_t db = arts_db_create((void **)&d, WORDS * sizeof(uint64_t),
-                                    ARTS_DB, ARTS_DB_PROP_NONE,
-                                    &(arts_db_hint_t){.rank = home});
+    arts_guid_t db =
+        arts_db_create((void **)&d, WORDS * sizeof(uint64_t), ARTS_DB,
+                       ARTS_DB_PROP_NONE, &(arts_db_hint_t){.rank = home});
     for (unsigned int w = 0; w < WORDS; w++) {
       d[w] = stamp(id, w, 1);
     }
@@ -177,12 +176,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
       &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
   arts_add_dependence(all, done, 0, DB_MODE_SCALAR);
   uint64_t sp = (uint64_t)all;
-  (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0,
-                                           .completion_event = all,
-                                           .worker = ARTS_HINT_ANY_WORKER});
+  /* setup_edt names a group of this rank in its hints: a named worker. */
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0, .completion_event = all, .worker = 0});
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

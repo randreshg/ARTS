@@ -43,9 +43,30 @@ extern "C" {
 #endif
 #include "arts/system/config.h"
 #include "arts/transport/protocol.h"
+#include <stdbool.h>
 
 /* Route a packet received from the wire to its handler. */
 void arts_transport_dispatch_packet(struct arts_msg_header_s *packet);
+#ifdef ARTS_DEBUG_INJECTION
+/* NULL unless a test sets it before the runtime starts.  Called before the
+ * dispatcher acts on a message, and before a message of the grant plane that a
+ * rank sends itself runs inline.  True: the message is put aside, whole, and
+ * arts_dispatch_let_go(n) hands the n-th one put aside on this rank (from 0)
+ * back, to be acted on by the first progress thread at its next pass, outside
+ * every other dispatch.  It runs under a lock of the list: it
+ * may act on a block's descriptor, and calls nothing that sends, dispatches or
+ * waits. */
+extern bool (*arts_dispatch_aside_hook)(const struct arts_msg_header_s *packet);
+void arts_dispatch_let_go(unsigned int n);
+/* Whether the message was put aside: its sender or the dispatcher then does
+ * nothing more with it. */
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet);
+/* The progress loop's step: acts on what was let go.  True if anything was. */
+bool arts_dispatch_run_let_go(void);
+#else
+#define arts_dispatch_put_aside(packet) ((void)(packet), false)
+#define arts_dispatch_run_let_go() false
+#endif
 #ifdef __cplusplus
 }
 #endif

@@ -82,6 +82,9 @@
 struct circular_array_s {
   struct circular_array_s *next; /* owner-only: the chain freed at delete */
   unsigned int size;
+  /* `size` of them, behind the slots, each with its slot's element: written and
+   * published as the slot is. */
+  _Atomic(uint8_t) *notes;
   /* Written by the owner, read by thieves; a slot carries no order of its own:
    * the release store of `bottom` (or of `active` for a grown array) that
    * follows its write publishes it. */
@@ -112,10 +115,14 @@ struct arts_deque_s {
 
 static inline struct circular_array_s *new_circular_array(unsigned int size) {
   /* calloc's zero fill is NULL in every slot. */
-  struct circular_array_s *array = (struct circular_array_s *)arts_calloc_aligned(
-      1, sizeof(struct circular_array_s) + (sizeof(_Atomic(void *)) * size),
-      64);
+  struct circular_array_s *array =
+      (struct circular_array_s *)arts_calloc_aligned(
+          1,
+          sizeof(struct circular_array_s) +
+              ((sizeof(_Atomic(void *)) + sizeof(_Atomic(uint8_t))) * size),
+          64);
   array->size = size;
+  array->notes = (_Atomic(uint8_t) *)(void *)&array->segment[size];
   array->next = NULL;
   return array;
 }
@@ -138,6 +145,10 @@ grow_circular_array(struct circular_array_s *array, uint64_t b, uint64_t t) {
   array->next = a;
   for (uint64_t i = t; i < b; i++) {
     put_circular_array(a, i, get_circular_array(array, i));
+    atomic_store_explicit(&a->notes[i % a->size],
+                          atomic_load_explicit(&array->notes[i % array->size],
+                                               memory_order_relaxed),
+                          memory_order_relaxed);
   }
   return a;
 }
@@ -164,9 +175,8 @@ void arts_deque_delete(struct arts_deque_s *deque) {
   arts_free(deque);
 }
 
-bool arts_deque_push_front(struct arts_deque_s *deque, void *item,
-                           unsigned int priority) {
-  (void)priority;
+static ARTS_ALWAYS_INLINE void deque_push(struct arts_deque_s *deque,
+                                          void *item, const uint8_t *note) {
   uint64_t b = atomic_load_explicit(&deque->bottom, memory_order_relaxed);
   struct circular_array_s *a =
       atomic_load_explicit(&deque->active, memory_order_relaxed);
@@ -183,9 +193,24 @@ bool arts_deque_push_front(struct arts_deque_s *deque, void *item,
       atomic_store_explicit(&deque->active, a, memory_order_release);
     }
   }
-  put_circular_array(a, b, item);
+  const uint64_t at = b % a->size;
+  atomic_store_explicit(&a->segment[at], item, memory_order_relaxed);
+  if (note != NULL) {
+    atomic_store_explicit(&a->notes[at], *note, memory_order_relaxed);
+  }
   atomic_store_explicit(&deque->bottom, b + 1, memory_order_release);
+}
+
+bool arts_deque_push_front(struct arts_deque_s *deque, void *item,
+                           unsigned int priority) {
+  (void)priority;
+  deque_push(deque, item, NULL);
   return true;
+}
+
+void arts_deque_push_front_noted(struct arts_deque_s *deque, void *item,
+                                 uint8_t note) {
+  deque_push(deque, item, &note);
 }
 
 void *arts_deque_pop_front(struct arts_deque_s *deque) {
@@ -195,8 +220,9 @@ void *arts_deque_pop_front(struct arts_deque_s *deque) {
   /* Every store of bottom releases: a thief synchronises with whichever one
    * it reads, not only through the release sequence of an earlier push. */
   atomic_store_explicit(&deque->bottom, b, memory_order_release);
-  /* Orders the store of bottom before the load of top; pairs with the fence
-   * in arts_deque_pop_back between its load of top and its load of bottom.
+  /* Orders the store of bottom before the load of top; pairs with the fences
+   * in arts_deque_pop_back and arts_deque_peek_back between the load of top and
+   * the load of bottom.
    * Of an owner and a thief racing for the last element, at least one sees
    * the other's claim. */
   atomic_thread_fence(memory_order_seq_cst);
@@ -220,13 +246,15 @@ void *arts_deque_pop_front(struct arts_deque_s *deque) {
   return o;
 }
 
-void *arts_deque_pop_back(struct arts_deque_s *deque) {
+/* The element at the old end, if its place is *at where that is given. */
+static ARTS_ALWAYS_INLINE void *deque_steal(struct arts_deque_s *deque,
+                                            const uint64_t *at) {
   uint64_t t = atomic_load_explicit(&deque->top, memory_order_acquire);
   /* Orders the load of top before the load of bottom; pairs with the fence
    * in arts_deque_pop_front between its store of bottom and its load of top. */
   atomic_thread_fence(memory_order_seq_cst);
   uint64_t b = atomic_load_explicit(&deque->bottom, memory_order_acquire);
-  if (t < b) {
+  if (t < b && (at == NULL || t == *at)) {
     struct circular_array_s *a =
         atomic_load_explicit(&deque->active, memory_order_acquire);
     void *o = get_circular_array(a, t);
@@ -241,11 +269,49 @@ void *arts_deque_pop_back(struct arts_deque_s *deque) {
   return NULL;
 }
 
+void *arts_deque_pop_back(struct arts_deque_s *deque) {
+  return deque_steal(deque, NULL);
+}
+
+void *arts_deque_pop_back_at(struct arts_deque_s *deque, uint64_t at) {
+  return deque_steal(deque, &at);
+}
+
+bool arts_deque_peek_back(struct arts_deque_s *deque, uint64_t *at,
+                          uint8_t *note) {
+  const uint64_t t = atomic_load_explicit(&deque->top, memory_order_acquire);
+  /* As in a take: pairs with the fence in arts_deque_pop_front between its
+   * store of bottom and its load of top, so the place read is not one that the
+   * owner has emptied already.  That the element is still there the take at its
+   * place decides. */
+  atomic_thread_fence(memory_order_seq_cst);
+  const uint64_t b = atomic_load_explicit(&deque->bottom, memory_order_acquire);
+  if (t >= b) {
+    return false;
+  }
+  struct circular_array_s *a =
+      atomic_load_explicit(&deque->active, memory_order_acquire);
+  *at = t;
+  *note = atomic_load_explicit(&a->notes[t % a->size], memory_order_relaxed);
+  return true;
+}
+
+uint64_t arts_deque_left_back(struct arts_deque_s *deque) {
+  return atomic_load_explicit(&deque->top, memory_order_relaxed);
+}
+
 uint64_t arts_deque_length(struct arts_deque_s *deque) {
   /* top first, so that what is taken and pushed in between adds to the length
    * and never hides an element.  No element is read through either word: the
    * acquires only keep the caller's later loads behind these. */
   const uint64_t t = atomic_load_explicit(&deque->top, memory_order_acquire);
   const uint64_t b = atomic_load_explicit(&deque->bottom, memory_order_acquire);
+  return b > t ? b - t : 0u;
+}
+
+uint64_t arts_deque_length_least(struct arts_deque_s *deque) {
+  /* bottom first: what is taken after it only shortens the length. */
+  const uint64_t b = atomic_load_explicit(&deque->bottom, memory_order_acquire);
+  const uint64_t t = atomic_load_explicit(&deque->top, memory_order_acquire);
   return b > t ? b - t : 0u;
 }

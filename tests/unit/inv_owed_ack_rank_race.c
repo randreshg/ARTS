@@ -16,6 +16,7 @@
  * to be the last.
  */
 #include "coherence/coherence.c"
+
 #include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
@@ -26,6 +27,7 @@
 #include "coherence/rank_u64_map.c"
 #include "coherence/reader_pool.c"
 #include "coherence/senders.c"
+#include "move_stubs.h"
 #ifdef ARTS_READ_SOURCE_OWNER
 #include "coherence/grant_owner.c"
 #else
@@ -127,6 +129,10 @@ unsigned int arts_guid_get_rank(arts_guid_t g) {
 }
 #ifdef ARTS_DEBUG_INJECTION
 void arts_sched_fuzz_point(void) {}
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;

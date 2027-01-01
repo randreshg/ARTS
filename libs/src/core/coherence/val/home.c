@@ -180,9 +180,8 @@ void arts_db_publish_created(struct arts_db_cache_s *cache) {
 
 void arts_db_release_rw(struct arts_db_cache_s *cache, void *payload) {
   /* Defensive: no local hold to drop means our acquire never bumped ownership;
-   * decrementing would underflow.  Which word states carry no hold is the
-   * retention's — possession alone is one of them under PURGE and not
-   * under RETAIN. */
+   * decrementing would underflow.  The right with no writer under it is no
+   * hold. */
   if (arts_db_grant_release_skip(cache)) {
     return;
   }
@@ -214,17 +213,18 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   arts_pending_rw_queue_init(&c->pending_rw);
 #ifndef ARTS_RETENTION_PURGE
   /* Target of the grant's next ship, published by each round's INVALIDATE
-   * before it withdraws the sentinel.  Starts at the sentinel: no transfer
+   * before it withdraws the right.  Starts at ARTS_NO_PENDING_OWNER: none
    * pending. */
   c->incoming_new_owner = ARTS_NO_PENDING_OWNER;
   c->incoming_new_owner_rdzv = ARTS_RDZV_NO_LANDING;
   c->incoming_new_owner_have = ARTS_GRANT_VERSION_NONE;
   c->incoming_new_owner_token = 0u;
   c->incoming_new_owner_home_token = 0u;
+  /* The creator's tenure, the number the home names it with. */
+  atomic_store_explicit(&c->tenure, 0u, memory_order_relaxed);
 #endif
   /* HOME has no owner-side dedup map (home serves RO via SNAPSHOT_REQUEST): the
-   * owner→owner transfer always ships an empty map.  NULL so the shared ship
-   * helper's map-build gate takes its empty-map branch. */
+   * owner→owner transfer always ships an empty map. */
   c->cached_version = NULL;
   arts_db_cache_common_init(c, db_guid, db_size, kind, creator_rank);
 }
@@ -261,6 +261,8 @@ void arts_db_home_init(struct arts_db_s *db, unsigned int rw_holder,
   }
 #ifndef ARTS_RETENTION_PURGE
   atomic_store_explicit(&db->pending_install_owner, 0u, memory_order_relaxed);
+  atomic_store_explicit(&db->kept_order, (struct arts_db_kept_order_s *)NULL,
+                        memory_order_relaxed);
 #endif
 #ifdef ARTS_RETENTION_PURGE
   atomic_store_explicit(&db->pending_return_from, ARTS_GRANT_NO_RETURNER,
@@ -273,6 +275,12 @@ void arts_db_home_teardown(struct arts_db_s *db) {
     return;
   }
   arts_home_grantreq_queue_destroy(&db->pending_rw);
+#ifndef ARTS_RETENTION_PURGE
+  /* Outside the destroy contract an order can still be kept here.  Relaxed:
+   * the descriptor's last-reference decrement orders this after every
+   * access. */
+  arts_free(atomic_load_explicit(&db->kept_order, memory_order_relaxed));
+#endif
   arts_rank_u64_map_destroy(db->cached_version);
   arts_rank_bitset_destroy(&db->cached_ranks);
   /* No free: home fields are inlined in the arts_db_s. */

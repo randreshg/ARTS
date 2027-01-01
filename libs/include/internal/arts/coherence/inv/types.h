@@ -288,16 +288,12 @@ struct arts_db_inv_round_s {
 
 /* ── per-rank DB cache ──────────────────────────────────────────────────── */
 /* The reader plane lives in cache_state (durable copies, one in-flight fetch,
- * one parked chain).  The writer plane is the migrating sentinel grant, held in
- * the fields shared with every other grant-bearing arm: writer_count carries
- * local writers plus a +1 sentinel while this rank holds the grant, so
- * writer_count > 0 IS "this rank may write".  Under RETAIN nothing withdraws
- * the sentinel except a GRANT_INVALIDATE, which is what makes the grant
- * sticky; under PURGE the holder gives it back at its own idle edge.  Under
- * OWNER the same word also carries ARTS_GRANT_UNCONFIRMED, so "may write"
- * additionally means the home has published the directory flip; the negative
- * value it produces is why the signed test is the predicate and not a
- * convenience.
+ * one parked chain).  The writer plane is the migrating grant, held in
+ * the fields shared with every other grant-bearing arm: writer_count is the
+ * grant word (types_common.h), and arts_grant_joinable on it IS "this rank
+ * may write".  Under RETAIN nothing withdraws the right except a
+ * GRANT_INVALIDATE, which is what makes the grant sticky; under PURGE the
+ * holder gives it back at its own idle edge.
  *
  * The version axis is the buffer's own version field, bumped by each write
  * half, a release's or a publish's, of a run of several ranks.
@@ -317,8 +313,8 @@ struct arts_db_cache_s {
    * (arts_db_acquire_remote_rw).  The CAS that sets owed carries
    * notice_home_token to the closing CAS that clears it. */
   _Atomic(uint64_t) cache_state;
-  /* Local writers + the ownership sentinel.  A CAS-loop "increment if > 0"
-   * is the whole RW fast path: > 0 means this rank holds the grant.  Every
+  /* The grant word.  A CAS-loop "increment if joinable"
+   * is the whole RW fast path.  Every
    * write after the cache is published is a read-modify-write: an install's
    * release carries the buffer and the learned size to the admission that
    * sees the right held, and a writer's acq_rel decrement carries its bytes
@@ -345,12 +341,17 @@ struct arts_db_cache_s {
   uint64_t owed_ack_token;
 #ifndef ARTS_RETENTION_PURGE
   /* Next transfer target, published by the INVALIDATE handler BEFORE it
-   * withdraws the sentinel.  ARTS_NO_PENDING_OWNER = none pending.  Publishing
+   * withdraws the right.  ARTS_NO_PENDING_OWNER = none pending.  Publishing
    * before the withdrawal is what makes a separate flag redundant: whichever
    * actor drives writer_count to exactly 0 reads this field and ships, and
    * that decrement reads the withdrawal's release sequence, so the field is
    * plain. */
   unsigned int incoming_new_owner;
+  /* The number of the tenure this rank holds the right in (types_common.h):
+   * written by the frame that brings the right before its read-modify-write of
+   * writer_count, read by the frame that sends the right on after its own.
+   * Relaxed: the word orders it. */
+  _Atomic(unsigned int) tenure;
   struct arts_rdzv_landing_s incoming_new_owner_rdzv;
   /* The version the pending new owner reported holding (its request's
    * have_version), published with the two fields above; the 0-edge actor
@@ -391,6 +392,14 @@ struct arts_db_cache_s {
    * descriptor, and the teardown's sweep reads it after every thread
    * stopped, to drop that count for an answer the end cut. */
   _Atomic(uint8_t) credit_owed;
+#ifdef ARTS_RETENTION_PURGE
+  /* Whether the right this rank has came with an EDT that moved here, for an
+   * assertion alone (arts_db_right_came_unasked), so written in a Debug build
+   * alone: by the frame that brings the right, before its read-modify-write of
+   * writer_count.  Relaxed: the word orders it.  In a hole: it costs no
+   * byte. */
+  _Atomic(uint8_t) right_moved;
+#endif
   /* Publish write-combining — the write-side twin of VAL's RO combining
    * window.  The flight word, its waiter stack, the parked uncovered
    * waiters and the publish credit follow VAL·HOME's layout protocol exactly
@@ -468,10 +477,9 @@ struct arts_db_s {
   /* ---- migrating write grant (home side; see coherence/grant.c) ---- */
 #ifndef ARTS_RETENTION_PURGE
   /* The holder a revocation targets; a home whose grants come back unasked
-   * revokes no one, and its own possession is its whole directory.  Stored
-   * release and loaded acquire under the baton; under OWNER the read
-   * requests' loads are outside it (directory.h), and the word also carries
-   * the holder's number (below). */
+   * revokes no one, and its own possession is its whole directory.  The word
+   * (types_common.h) is written by a CAS that keeps the newer tenure
+   * and loaded with acquire (directory.h). */
   _Atomic(unsigned int) rw_holder;
   /* The requester the round in flight transfers the grant to: relaxed,
    * ordered by the baton (directory.h). */
@@ -542,6 +550,15 @@ struct arts_db_s {
   struct arts_rank_bitset_s cached_ranks;
   /* The home's destroy round (types_common.h). */
   struct arts_db_destroy_round_s destroy_round;
+#ifndef ARTS_RETENTION_PURGE
+  /* An order that came back from a rank without the right, or NULL.  Its
+   * handler exchanges it in and then reads rw_holder; whoever writes rw_holder
+   * then exchanges it out, unconditionally: of the two exchanges the later
+   * reads the other, so either the writer takes the order or the handler reads
+   * the new name, and one of them sends it on.  A block has at most one order
+   * out, so the slot is empty at every store. */
+  _Atomic(struct arts_db_kept_order_s *) kept_order;
+#endif
 
 #ifdef ARTS_GPU_LAYOUT
   /* GPU staging state.  The lock exists only for an ARTS_DB_GPU block (NULL
@@ -555,49 +572,6 @@ struct arts_db_s {
   unsigned int time_stamp;       /* LC time stamp */
 #endif
 } ARTS_ALIGNED_MAX;
-
-#ifndef ARTS_RETENTION_PURGE
-/* ── the holder word's encoding (rw_holder) ─────────────────────────────── */
-/* A load of the word passes the value it read through arts_db_holder_rank
- * and arts_db_holder_number, and a store writes a word made by
- * arts_db_holder_word; each access states its own order (directory.h).
- * Under HOME the holder's rank is the whole word and the number reads 0.
- * Under OWNER the word is [number:15 | rank:16]: the number starts at 0 with
- * the descriptor and the CONFIRM's flip advances it, modulo 2^15; the home
- * sends it on a redirect and compares the whole word with the holder and the
- * number a bounce echoes, so a bounce sent in an earlier tenure of the same
- * holder is told apart.  It decides no copy's validity. */
-#ifdef ARTS_READ_SOURCE_OWNER
-#define ARTS_DB_HOLDER_RANK_BITS 16u
-#define ARTS_DB_HOLDER_NUMBER_MASK 0x7FFFu
-static_assert(ARTS_RANK_LIMIT < (1u << ARTS_DB_HOLDER_RANK_BITS),
-              "a rank fits the holder word's rank field");
-static inline unsigned int arts_db_holder_rank(unsigned int word) {
-  return word & ((1u << ARTS_DB_HOLDER_RANK_BITS) - 1u);
-}
-static inline unsigned int arts_db_holder_number(unsigned int word) {
-  return (word >> ARTS_DB_HOLDER_RANK_BITS) & ARTS_DB_HOLDER_NUMBER_MASK;
-}
-static inline unsigned int arts_db_holder_word(unsigned int rank,
-                                               unsigned int number) {
-  return ((number & ARTS_DB_HOLDER_NUMBER_MASK) << ARTS_DB_HOLDER_RANK_BITS) |
-         rank;
-}
-#else
-static inline unsigned int arts_db_holder_rank(unsigned int word) {
-  return word;
-}
-static inline unsigned int arts_db_holder_number(unsigned int word) {
-  (void)word;
-  return 0u;
-}
-static inline unsigned int arts_db_holder_word(unsigned int rank,
-                                               unsigned int number) {
-  (void)number;
-  return rank;
-}
-#endif
-#endif
 
 #ifdef ARTS_READ_SOURCE_OWNER
 /* A read held on the home's bounced list: who asked, where its answer lands

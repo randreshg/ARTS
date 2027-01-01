@@ -5,7 +5,7 @@
  * the releasing EDT's queue, each order forced on one thread.  The release
  * that takes the block's last write hold while another rank's write request
  * waits at the home serves that request at its count-dropping edge (where the
- * home revokes the right, the ship to the requester its sentinel's withdrawal
+ * home revokes the right, the ship to the requester the right's withdrawal
  * named; where the right comes back to the home, the idle edge's serve of the
  * queued request), and the edge is its record's continuation, run by the
  * thread that takes the record's last unit:
@@ -67,10 +67,12 @@ static void drive_began(void);
 #define INCREMENT_NUM_PUB_FLIGHT_BY(v) drive_began()
 
 #include "coherence/coherence.c"
+
 #include "coherence/cut.c"
 #include "coherence/destroy.c"
 #include "coherence/grant.c"
 #include "coherence/grant_home.c"
+#include "move_stubs.h"
 #ifdef ARTS_RETENTION_PURGE
 #include "coherence/grant_purge.c"
 #else
@@ -118,8 +120,8 @@ static void drive_began(void);
 #define WC_HOLDS(n) (ARTS_GRANT_OWN | (n))
 #else
 #define REVOKES 1
-/* The home's word with the sentinel withdrawn for the requester and n holds;
- * before the request, the sentinel is one more. */
+/* The home's word with the right withdrawn for the requester and n holds;
+ * before the request, ARTS_GRANT_OWN stands beside them. */
 #define WC_HOLDS(n) (n)
 #endif
 
@@ -249,6 +251,10 @@ bool arts_route_table_live(arts_shared_ptr_t h, arts_guid_t g) {
 }
 
 void arts_sched_fuzz_point(void) {}
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 bool arts_net_send_held_read(int rank, const char *message,
                              unsigned int length) {
   (void)rank;
@@ -497,6 +503,7 @@ static struct {
   uint64_t version;
   uint64_t round_token; /* an INVALIDATE's */
   uint64_t home_token;  /* a GRANT_RESPONSE's */
+  uint32_t number;      /* a GRANT_RESPONSE's */
   uint64_t token;
   uint64_t txid;
   uint64_t cookie;
@@ -597,6 +604,7 @@ void arts_transport_send_payload_async_free(int rank, char *message,
   int i = record(M_RESPONSE, (unsigned int)rank, p->db_guid);
   g_msg[i].version = p->version;
   g_msg[i].home_token = p->home_token;
+  g_msg[i].number = p->number;
   g_msg[i].token = p->token;
   g_msg[i].txid = p->rdzv_txid;
   g_msg[i].cookie = p->rdzv_cookie;
@@ -881,6 +889,7 @@ static void hand_confirm_on(arts_guid_t g) {
   p.db_guid = g;
   p.token = REQ_DB_TOKEN;
   p.home_token = g_msg[i].home_token;
+  p.number = g_msg[i].number;
   (void)as_handler(confirm_body, &p);
 }
 static void hand_confirm(void) { hand_confirm_on(GUID_X); }

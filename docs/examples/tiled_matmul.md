@@ -65,7 +65,8 @@ With `b = MATSIZE / TILE` (3 as built):
 ## Wiring
 
 - `init_block_mm`: `A` and `B` read-only on slots 0 and 1; its parameters are
-  the tile index, the latch and `finish_block_mm`.
+  the tile index, the latch, `finish_block_mm` and the two ranges of tile
+  events.
 - `multiply_mm`: its `A` and `B` tiles read-only on slots 0 and 1, wired by
   `main_edt` to the tile events (`arts_event_add_dependence_to_edt`), which
   the `init_block_mm` of the tile's index satisfies with the tile's name, and
@@ -106,11 +107,13 @@ and reads no value.
 
 ## Placement
 
-Every EDT is placed on rank 0 and every block is created by a task that runs
-there, so the whole program runs on rank 0; on more than one rank the other
-ranks run nothing. The matrix and tile GUIDs and the tile
-count live in process globals that only rank 0 sets, which holds because
-every EDT that reads them runs there.
+Every EDT is placed on rank 0 and every block is created with no hint by a
+task, so with `edt_steal` unset the whole program runs on rank 0; on more than
+one rank the other ranks run nothing. The names of the matrices and of the
+tile event ranges live in process globals that only rank 0 sets:
+`finish_block_mm`, which reads them, names a worker there, and every other EDT
+takes what it needs as parameters. The tile count is a compile-time
+constant.
 
 ## Sizing
 

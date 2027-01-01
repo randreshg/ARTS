@@ -1755,6 +1755,13 @@ static void regpool_direct_live_locked(size_t len) {
     g_direct_peak = g_direct_live;
 }
 
+/* A mapping counted live was not made.  The peak stays no less than what is
+ * live and than `peak`, the caller's earlier look; others' may be lost. */
+static void regpool_direct_unmade_locked(size_t len, size_t peak) {
+  g_direct_live -= len;
+  g_direct_peak = g_direct_live > peak ? g_direct_live : peak;
+}
+
 /* Claim the retired mapping that serves (len, align) best: of those at least
  * `len` long, at most a quarter longer and aligned at least as strictly, the
  * shortest, and among equal lengths one placed on `node`.  Caller holds
@@ -2781,6 +2788,7 @@ static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
   uint64_t rkey = 0;
 
   pthread_mutex_lock(&g_lock);
+  const size_t peak = g_direct_peak;
   regpool_slab_t *reused;
   /* Make room before mapping.  A range being torn down is mapped until its
    * teardown ends but already on its way out: retired ones are given back
@@ -2821,7 +2829,7 @@ static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
   }
   if (!mapped) {
     pthread_mutex_lock(&g_lock);
-    g_direct_live -= len;
+    regpool_direct_unmade_locked(len, peak);
     pthread_mutex_unlock(&g_lock);
     return NULL;
   }
@@ -2843,7 +2851,7 @@ static ARTS_ATTRIBUTE(__noinline__) void *regpool_alloc_direct(size_t size,
   if (s != NULL)
     regpool_count_mapped(s, interleaved);
   else
-    g_direct_live -= len;
+    regpool_direct_unmade_locked(len, peak);
   pthread_mutex_unlock(&g_lock);
   if (s == NULL) {
     if (regpool_mr_close(mr)) {
@@ -3795,7 +3803,7 @@ bool arts_regpool_grow(int numa_node) {
       /*carve=*/false, REGPOOL_GROW_OWN, &asks);
 }
 
-void *arts_regpool_alloc_aligned(size_t size, size_t align) {
+void *arts_regpool_try_alloc_aligned(size_t size, size_t align) {
   if (size == 0)
     return NULL;
   size_t slab = g_slab_bytes;
@@ -3819,17 +3827,8 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
   void *p = (size > direct_above || align > REGPOOL_MAX_ARENA_ALIGN)
                 ? regpool_alloc_direct(size, align, node)
                 : regpool_alloc_arena(size, align, node, &b);
-
-  /* Fail loudly: an allocation that could not be satisfied even after a grow
-   * cannot be papered over — the payload it would back has nowhere to live. */
-  if (p == NULL) {
-#if ARTS_REGPOOL_REPORTS
-    /* The pool's shape tells exhaustion from an allocator-path defect. */
-    arts_regpool_report(stderr);
-#endif
-    ARTS_ERROR("regpool: could not satisfy %zu-byte allocation (align %zu)",
-               size, align);
-  }
+  if (p == NULL)
+    return NULL;
 
   /* Confinement guard.  An external arena's contiguity is not contractually
    * guaranteed by the allocator, so a returned pointer that resolves to no
@@ -3838,6 +3837,21 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
   if (!regpool_in_slab(p, b))
     ARTS_ERROR("regpool: allocation %p (size %zu) escaped all registered slabs",
                p, size);
+  return p;
+}
+
+void *arts_regpool_alloc_aligned(size_t size, size_t align) {
+  void *p = arts_regpool_try_alloc_aligned(size, align);
+  /* Fail loudly: an allocation that could not be satisfied even after a grow
+   * cannot be papered over — the payload it would back has nowhere to live. */
+  if (p == NULL && size != 0 && g_slab_bytes != 0) {
+#if ARTS_REGPOOL_REPORTS
+    /* The pool's shape tells exhaustion from an allocator-path defect. */
+    arts_regpool_report(stderr);
+#endif
+    ARTS_ERROR("regpool: could not satisfy %zu-byte allocation (align %zu)",
+               size, align);
+  }
   return p;
 }
 
@@ -3977,6 +3991,9 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
     return NULL;
   }
   return p;
+}
+void *arts_regpool_try_alloc_aligned(size_t size, size_t align) {
+  return arts_regpool_alloc_aligned(size, align);
 }
 void arts_regpool_free(void *p) { free(p); }
 const arts_regpool_mr_t *arts_regpool_lookup(const void *p) {

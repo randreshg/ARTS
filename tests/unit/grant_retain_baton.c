@@ -93,6 +93,10 @@ void arts_sched_fuzz_point(void) {
     sched_yield();
   }
 }
+bool arts_dispatch_put_aside(const struct arts_msg_header_s *packet) {
+  (void)packet;
+  return false;
+}
 #endif
 unsigned int arts_guid_get_rank(arts_guid_t g) {
   (void)g;
@@ -115,6 +119,8 @@ void arts_db_grant_holder_left(struct arts_db_s *db, unsigned int r) {
     _exit(1);                                                                  \
   }
 UNREACHED(void arts_db_grant_ship_pending(struct arts_db_cache_s *c))
+UNREACHED(void arts_db_grant_wake_own(struct arts_db_cache_s *c,
+                                      const struct arts_rdzv_landing_s *l))
 UNREACHED(void arts_db_drain_pending_rw_after_grant(struct arts_db_cache_s *c))
 UNREACHED(void arts_db_grant_cover(struct arts_db_cache_s *c))
 UNREACHED(arts_shared_ptr_t arts_route_table_lookup_db(arts_guid_t g))
@@ -216,7 +222,7 @@ static void post_round(unsigned int target) {
   atomic_store_explicit(&g_round_posted, 1, memory_order_release);
 }
 
-void arts_send_db_grant_invalidate(struct arts_db_s *db, unsigned int current,
+bool arts_send_db_grant_invalidate(struct arts_db_s *db, unsigned int current,
                                    unsigned int new_owner,
                                    const struct arts_rdzv_landing_s *rdzv,
                                    uint64_t have, uint64_t token) {
@@ -224,11 +230,13 @@ void arts_send_db_grant_invalidate(struct arts_db_s *db, unsigned int current,
   (void)rdzv;
   (void)have;
   (void)token;
-  if (current != atomic_load_explicit(&g_named, memory_order_acquire)) {
+  if (arts_db_holder_rank(current) !=
+      atomic_load_explicit(&g_named, memory_order_acquire)) {
     fail("a revocation went to another rank than the holder word names");
   }
   popped(new_owner);
   post_round(new_owner);
+  return true;
 }
 
 /* The CONFIRM_ACK the OWNER handler sends the owner it confirmed; a
@@ -266,12 +274,17 @@ static void *confirm(void *arg) {
     unsigned int target = g_round_target;
     atomic_store_explicit(&g_round_out, 0, memory_order_release);
     atomic_store_explicit(&g_named, target, memory_order_release);
+    /* The new owner's tenure: one after the one the home knows. */
+    unsigned int number = arts_db_holder_number(atomic_load_explicit(
+                              &g_db->rw_holder, memory_order_relaxed)) +
+                          1u;
     if (g_owner_shape) {
       struct arts_msg_grant_confirm_packet_s cp;
       memset(&cp, 0, sizeof(cp));
       cp.header.rank = target;
       cp.db_guid = DB_GUID;
       cp.home_token = arts_db_token(g_db);
+      cp.number = number & ARTS_DB_HOLDER_NUMBER_MASK;
       arts_handler_db_grant_confirm(&cp);
       continue;
     }
@@ -281,8 +294,9 @@ static void *confirm(void *arg) {
     if (new_owner != target) {
       fail("the CONFIRM reads another round's target");
     }
-    atomic_store_explicit(&g_db->rw_holder, arts_db_holder_word(new_owner, 0u),
-                          memory_order_release);
+    if (!arts_db_holder_confirm(g_db, new_owner, number)) {
+      fail("a CONFIRM's name was refused");
+    }
     arts_db_grant_advance(
         cache, g_db, false,
         atomic_load_explicit(&g_db->grant_baton, memory_order_acquire));

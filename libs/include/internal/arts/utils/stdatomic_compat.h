@@ -24,8 +24,8 @@
  *     that moves through memory is an _Atomic(uintptr_t).
  *
  * Zero-filled storage (calloc, static) is a valid initial value for every
- * atomic object the runtime declares: each is a lock-free integer, bool or
- * pointer, or a 16-byte {pointer, integer} pair whose all-zero
+ * atomic object the runtime declares: each is a lock-free integer, double, bool
+ * or pointer, or a 16-byte {pointer, integer} pair, whose all-zero
  * representation is NULL/0.
  */
 

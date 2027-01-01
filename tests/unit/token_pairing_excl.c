@@ -244,7 +244,9 @@ static int g_destroy_site = -1;
 #endif
 
 #include "coherence/coherence.c"
+
 #include "coherence/cut.c"
+#include "move_stubs.h"
 /* The home's retire is seen at its entry (arts_db_destroy_retire, below). */
 #define arts_db_destroy_retire arts_db_destroy_retire_body
 bool arts_db_destroy_retire(struct arts_db_s *db);

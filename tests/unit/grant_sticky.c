@@ -10,24 +10,24 @@
  * silently.
  *
  * What is asserted, on the rank that holds the grant:
- *   1. while a writer holds it, writer_count >= 2 — its own hold plus the
- *      sentinel that IS the grant;
+ *   1. while a writer holds it, the word holds the right and its own
+ *      hold beside it;
  *   2. after every writer has released and no foreign rank has asked for it,
- *      writer_count == 1 — the sentinel alone. An implementation that gave
+ *      the word holds the right alone. An implementation that gave
  *      ownership back at the zero edge lands on 0 here, and the next local
  *      writer would have to re-acquire remotely.
  *
  * Single-rank by construction: with no other rank there is nothing that could
- * revoke the grant, so the sentinel's survival is attributable to stickiness
+ * revoke the grant, so the right's survival is attributable to stickiness
  * and to nothing else.
  *
- * EXCL states the same property in its own vocabulary. There is no sentinel
- * there; the write PERMISSION lives in cache_state's rw_st, and RETAIN means it
- * is relinquished only when another node asks — never merely because the local
- * writers finished. So the EXCL arm asserts rw_st == GRANT with wc == 0 after
- * every writer has released. An implementation that relinquished at the zero
- * edge (or that demoted unconditionally when driving the engine) lands on IDLE
- * here and every later local write pays a home round trip — RETAIN
+ * EXCL states the same property in its own vocabulary. There is no such
+ * word there; the write PERMISSION lives in cache_state's rw_st, and RETAIN
+ * means it is relinquished only when another node asks — never merely because
+ * the local writers finished. So the EXCL arm asserts rw_st == GRANT with wc ==
+ * 0 after every writer has released. An implementation that relinquished at the
+ * zero edge (or that demoted unconditionally when driving the engine) lands on
+ * IDLE here and every later local write pays a home round trip — RETAIN
  * silently degrades to PURGE while computing identical answers, which is
  * exactly the class of regression a value oracle cannot see. PURGE lands on
  * IDLE legitimately and is excluded.
@@ -68,8 +68,7 @@ static void excl_perm(arts_guid_t db, unsigned int *rw_st, unsigned int *wc) {
 }
 #else
 /* Read the grant word on this rank without disturbing it, as the two facts it
- * encodes.  How they share the word is the retention's, so the raw value
- * is not comparable across retentions and the accessors are. */
+ * encodes. */
 static void grant_state(arts_guid_t db, bool *own, unsigned int *count) {
   arts_shared_ptr_t h = arts_route_table_lookup_db(db);
   struct arts_db_s *d = (struct arts_db_s *)arts_shared_get(h);

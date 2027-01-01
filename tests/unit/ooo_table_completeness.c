@@ -58,6 +58,7 @@ MK_HANDLER(arts_handler_db_packet)
 MK_HANDLER(arts_handler_db_read)
 MK_HANDLER(arts_db_acquire_refire)
 MK_HANDLER(arts_handler_db_destroy)
+MK_HANDLER(arts_handler_db_move_land)
 
 /* route_table + allocator shims (ooo.c needs them at link time even though the
  * completeness test never reserves a slot or allocates a payload). */
@@ -134,6 +135,7 @@ static const struct expect_s g_expect[] = {
     E(OOO_DB_READ, arts_handler_db_read),
     E(OOO_DB_ACQUIRE, arts_db_acquire_refire),
     E(OOO_DB_DESTROY, arts_handler_db_destroy),
+    E(OOO_DB_MOVE_LAND, arts_handler_db_move_land),
 };
 
 #define N_EXPECT ((int)(sizeof(g_expect) / sizeof(g_expect[0])))

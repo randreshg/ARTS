@@ -334,8 +334,9 @@ static inline void *net_bounce(size_t size) {
 /* ACK-class messages must never be starved by data-send backpressure: each is
  * an answer a worker sleeps for, an EDT's queue waits behind or a release's
  * registered continuation runs on (a release's acknowledgement or landing, a
- * refill's batch of names), so it is often exactly what unblocks the peer
- * that would otherwise keep the ring full. */
+ * refill's batch of names, the home's answer for a moved EDT's block), so it is
+ * often exactly what unblocks the peer that would otherwise keep the ring
+ * full. */
 static inline bool net_is_ack_class(unsigned int msg_type) {
   switch (msg_type) {
   case MSG_DB_PUBLISH_ACK:
@@ -343,6 +344,7 @@ static inline bool net_is_ack_class(unsigned int msg_type) {
   case MSG_DB_FLUSH_ACK:
   case MSG_DB_FLUSH_CTS:
   case MSG_DB_NAME_BATCH:
+  case MSG_DB_MOVED_ANSWER:
     return true;
   default:
     return false;
@@ -698,7 +700,7 @@ struct net_held_s {
   _Atomic(struct net_held_s *) next;
   int rank;
   unsigned int length;
-  char message[]; /* the message's `length` bytes */
+  char message[]; /* the message's `length` bytes, its payload with it */
 };
 /* What a head holds from the open on: the address of no node, which no loop
  * over a detached stack reaches. */
@@ -730,6 +732,8 @@ enum {
   NET_HOLD_DB_CREATE,
   NET_HOLD_DB_CREATE_RETURN,
   NET_HOLD_DB_NAME_BATCH,
+  NET_HOLD_EDT_STEAL_ASK,
+  NET_HOLD_EDT_STEAL_GIFT,
   NET_HOLD_COUNT
 };
 static struct net_hold_s g_holds[NET_HOLD_COUNT] = {
@@ -745,6 +749,12 @@ static struct net_hold_s g_holds[NET_HOLD_COUNT] = {
     [NET_HOLD_DB_NAME_BATCH] = {.message_type = MSG_DB_NAME_BATCH,
                                 .variable = "ARTS_DB_NAME_BATCH_HOLD",
                                 .what = "batch(es)"},
+    [NET_HOLD_EDT_STEAL_ASK] = {.message_type = MSG_EDT_STEAL_ASK,
+                                .variable = "ARTS_EDT_STEAL_ASK_HOLD",
+                                .what = "ask(s)"},
+    [NET_HOLD_EDT_STEAL_GIFT] = {.message_type = MSG_EDT_STEAL_GIVE,
+                                 .variable = "ARTS_EDT_STEAL_GIFT_HOLD",
+                                 .what = "gift(s)"},
 };
 /* Whether any hold is on: one load on the send path of a run with none. */
 static bool g_hold_any;
@@ -770,17 +780,21 @@ static void net_hold_init(void) {
 /* True when the message was held, so its caller sends nothing; false for any
  * other message and once its hold is open. */
 static bool net_hold_push(struct net_hold_s *hold, int rank,
-                          const char *message, unsigned int length) {
+                          const char *message, unsigned int length,
+                          const char *payload, uint64_t size) {
   struct net_held_s *top =
       atomic_load_explicit(&hold->head, memory_order_relaxed);
   if (top == NET_HOLD_OPEN) {
     return false;
   }
-  struct net_held_s *h =
-      (struct net_held_s *)arts_malloc(sizeof(struct net_held_s) + length);
+  struct net_held_s *h = (struct net_held_s *)arts_malloc(
+      sizeof(struct net_held_s) + length + size);
   memcpy(h->message, message, length);
+  if (size != 0u) {
+    memcpy(h->message + length, payload, size);
+  }
   h->rank = rank;
-  h->length = length;
+  h->length = length + (unsigned int)size;
   do {
     atomic_store_explicit(&h->next, top, memory_order_relaxed);
     arts_sched_fuzz_point(); /* widen the read<->push window */
@@ -795,15 +809,19 @@ static bool net_hold_push(struct net_hold_s *hold, int rank,
   return false;
 }
 
+/* The message's type alone picks its hold, so a payload send of any type
+ * without one goes on.  A payload is held in the copy, as the one message it is
+ * on the wire; the caller's own then goes as it does at a send's completion. */
 static inline bool net_hold(int rank, const char *message, unsigned int length,
-                            const char *payload) {
-  if (!g_hold_any || payload != NULL) {
+                            const char *payload, uint64_t size) {
+  if (!g_hold_any) {
     return false;
   }
   unsigned int type = ((const struct arts_msg_header_s *)message)->message_type;
   for (unsigned int i = 0; i < NET_HOLD_COUNT; i++) {
     if (g_holds[i].message_type == type) {
-      return g_holds[i].on && net_hold_push(&g_holds[i], rank, message, length);
+      return g_holds[i].on &&
+             net_hold_push(&g_holds[i], rank, message, length, payload, size);
     }
   }
   return false;
@@ -866,6 +884,18 @@ uint64_t arts_net_db_name_batches_held(void) {
 void arts_net_db_name_batch_hold_open(void) {
   net_hold_open(NET_HOLD_DB_NAME_BATCH);
 }
+uint64_t arts_net_edt_steal_asks_held(void) {
+  return net_hold_count(NET_HOLD_EDT_STEAL_ASK);
+}
+void arts_net_edt_steal_ask_hold_open(void) {
+  net_hold_open(NET_HOLD_EDT_STEAL_ASK);
+}
+uint64_t arts_net_edt_steal_gifts_held(void) {
+  return net_hold_count(NET_HOLD_EDT_STEAL_GIFT);
+}
+void arts_net_edt_steal_gift_hold_open(void) {
+  net_hold_open(NET_HOLD_EDT_STEAL_GIFT);
+}
 
 /* Quiesce's turn, whatever its outcome: free the messages still held,
  * unsent. */
@@ -898,7 +928,7 @@ static void net_quiesce_held(void) {
 }
 #else
 #define net_hold_init() ((void)0)
-#define net_hold(rank, message, length, payload) false
+#define net_hold(rank, message, length, payload, size) false
 #define net_quiesce_held() ((void)0)
 #endif
 
@@ -918,7 +948,11 @@ void arts_net_send_core(int rank, char *message, unsigned int length,
     }
     return;
   }
-  if (net_hold(rank, message, length, payload)) {
+  if (net_hold(rank, message, length, payload != NULL ? payload + offset : NULL,
+               size)) {
+    if (free_method != NULL) {
+      free_method(payload);
+    }
     return;
   }
   /* A single message must fit one RX landing buffer.  Control-plane ceiling:
@@ -1792,7 +1826,9 @@ static uint64_t net_reap_cq_err(void) {
      * the expected residue — and a peer can be that far ahead of this rank,
      * so the first live error only starts the clock (net_live_cq_err_check).
      * That one is the warning; the rest, and every one past the end, are the
-     * residue's detail. */
+     * residue's detail.  With edt_steal set an idle rank sends until it hears
+     * of the end, so there it is the end's residue as a rule and no warning:
+     * the clock judges it all the same. */
     bool first_live = false;
     if (!arts_shutdown_taken() &&
         !atomic_load_explicit(&g_net.quiescing, memory_order_relaxed)) {
@@ -1805,7 +1841,7 @@ static uint64_t net_reap_cq_err(void) {
                  (unsigned long long)err.flags, err.err, err.prov_errno);
         atomic_store_explicit(&g_net.live_cq_err_ns, net_now_ns(),
                               memory_order_release);
-        first_live = true;
+        first_live = !arts_node_info.edt_steal;
       }
     }
     if (first_live) {
@@ -2333,6 +2369,7 @@ bool arts_net_progress(void) {
    * receives, which multiplies across latency-bound message chains). */
   net_live_cq_err_check();
   bool did = net_reap_and_dispatch();
+  did |= arts_dispatch_run_let_go();
   net_release_held();
   did |= net_drain_all_rings();
   return did;

@@ -952,7 +952,7 @@ static const struct arts_config_entry_s config_entries[] = {
     {"edt_steal", CONFIG_BOOL, OFF(edt_steal), "0", NULL},
     {"edt_steal_wait_factor", CONFIG_UINT, OFF(edt_steal_wait_factor), "2",
      NULL},
-    {"edt_steal_patience", CONFIG_UINT, OFF(edt_steal_patience), "3", NULL},
+    {"edt_steal_patience", CONFIG_UINT, OFF(edt_steal_patience), "1", NULL},
     /* --- GPU --- */
     {"gpu", CONFIG_UINT, OFF(gpu), "0", NULL},
     {"gpu_locality", CONFIG_UINT, OFF(gpu_locality), "0", NULL},
@@ -1560,8 +1560,8 @@ static void config_compute_derived(struct arts_config_s *config) {
     ARTS_ERROR("edt_steal_wait_factor=%u is out of range 1..64",
                config->edt_steal_wait_factor);
   }
-  if (config->edt_steal_patience < 1 || config->edt_steal_patience > 64) {
-    ARTS_ERROR("edt_steal_patience=%u is out of range 1..64",
+  if (config->edt_steal_patience > 64) {
+    ARTS_ERROR("edt_steal_patience=%u is out of range 0..64",
                config->edt_steal_patience);
   }
 

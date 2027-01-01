@@ -12,8 +12,10 @@
  * other member's and the mapping is placed there; and when the set is one node
  * that is full the mapping is placed on another node rather than refused.  A
  * small request aligned past what an arena honours takes a mapping of its own
- * too.  The two legs with a full node are driven by the pool's injected
- * exhaustion and run only where ARTS_DEBUG_INJECTION compiles it.
+ * too.  A size nothing can map is answered NULL by the pool's trying entry and
+ * leaves the pool as it was.  The two legs with a full node are driven by the
+ * pool's injected exhaustion and run only where ARTS_DEBUG_INJECTION compiles
+ * it.
  *
  * Whitebox unit test: no ARTS runtime, no ports, no config.  The machine is
  * declared (regpool_numa_sim.h): two nodes, each with room for every mapping
@@ -196,10 +198,28 @@ int main(void) {
   assert(live == 1);
   assert(retired == 0);
   assert_spread(arts_regpool_lookup(other));
+
+  /* A size no address space has: NULL, nothing counted, and the pool serves on.
+   * The bound is the one of what was mapped, not of what was asked for: the
+   * retired one is given back for the next as before. */
+  void *none = arts_regpool_try_alloc_aligned((size_t)1 << 47, 64);
+  assert(none == NULL);
+  direct_counts(&live, &retired);
+  assert(live == 1);
+  assert(retired == 0);
+  arts_regpool_free(other);
+  unsigned char *after =
+      (unsigned char *)arts_regpool_try_alloc_aligned(big + 2 * SLAB_BYTES, 64);
+  assert(after != NULL);
+  after[0] = 0x5A;
+  after[big + 2 * SLAB_BYTES - 1] = 0x5A;
+  direct_counts(&live, &retired);
+  assert(live == 1);
+  assert(retired == 0);
   assert(regpool_sim_all_policies_ok());
   assert(regpool_sim_all_moves_ok());
   assert(regpool_sim_consulted());
-  arts_regpool_free(other);
+  arts_regpool_free(after);
   arts_regpool_cleanup();
 
 #ifdef ARTS_DEBUG_INJECTION

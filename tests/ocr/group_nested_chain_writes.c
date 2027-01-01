@@ -158,12 +158,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   og.auto_destroy = true;
   arts_guid_t G = arts_event_create(&og);
   uint64_t sp = (uint64_t)G;
-  (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0,
-                                           .completion_event = G,
-                                           .worker = ARTS_HINT_ANY_WORKER});
+  /* setup_edt names G in a hint, which an EDT may do only on G's creating
+   * rank: a named worker keeps it here. */
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0, .completion_event = G, .worker = 0});
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

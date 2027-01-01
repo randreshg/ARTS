@@ -237,12 +237,10 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   uint64_t sp = (uint64_t)group;
-  (void)arts_edt_create(setup_edt, 1, &sp, 0, NULL,
-                        &(arts_edt_hint_t){.rank = 0u,
-                                           .completion_event = group,
-                                           .worker = ARTS_HINT_ANY_WORKER});
+  /* setup_edt names a group of this rank in its hints: a named worker. */
+  (void)arts_edt_create(
+      setup_edt, 1, &sp, 0, NULL,
+      &(arts_edt_hint_t){.rank = 0u, .completion_event = group, .worker = 0});
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

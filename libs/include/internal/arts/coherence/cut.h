@@ -50,6 +50,10 @@ enum arts_cut_site_e {
   /* An EDT's wait for a mark of its rank (db_sync.h): the mark's end takes its
    * unit, and held.pin is the wait's count on the mark. */
   ARTS_CUT_SYNC_MARK,
+  /* A block a moved EDT writes: its one unit is the answer of the block's home,
+   * which then knows this rank.  Opened before the EDT is queued, by the frame
+   * that installs it. */
+  ARTS_CUT_MOVED,
 };
 
 /* What a queued publish record of a release owes the home of the write

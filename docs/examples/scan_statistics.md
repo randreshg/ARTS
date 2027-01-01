@@ -64,10 +64,11 @@ On `N` ranks, with `n₀` vertices that have no neighbour:
 
 `visit_source` takes a start value on slot 0 and its vertex's partition on
 slot 1, RO. `visit_one_hop_neighbor_on_rank` takes a source-information
-block on slot 0 and its rank's partition on slot 1, both RO. A partition
+block on slot 0 and a partition on slot 1, both RO. A partition
 reaches its slot through a dependence on the partition's event.
-`visit_one_hop_neighbor_on_rank` sends its count to slot `r` (its rank) of
-the vertex's `find_intersection`, which takes the vertex's degree as a
+`visit_one_hop_neighbor_on_rank` takes its partition's index `r` as a
+parameter and sends its count to slot `r` of the vertex's
+`find_intersection`, which takes the vertex's degree as a
 parameter. Each `find_intersection`, and `visit_source` for a vertex with no
 neighbour, sends the statistic to `max_reducer`'s slot of that vertex. Every
 block is created, filled and released by one EDT before it is wired RO to
@@ -111,7 +112,9 @@ vertex's rank and `visit_one_hop_neighbor_on_rank` `r` on rank `r`, so every
 partition read is local. A vertex's `N` source-information blocks are
 created on its rank, `N − 1` of them read elsewhere; each count is created
 on the intersecting rank and read on the vertex's; every statistic travels
-to rank 0, where `main_continue` and `max_reducer` run.
+to rank 0, where `main_continue` and `max_reducer` run. `init_node`,
+`main_continue` and `max_reducer` use their rank's memory and name a
+worker.
 
 ## Sizing
 

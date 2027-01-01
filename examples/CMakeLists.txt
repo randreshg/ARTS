@@ -73,15 +73,23 @@ endfunction()
 # SMOKE_DEFINES, a smaller instance of the same program, <stem>_example_smoke,
 # compiled with those definitions.  Its output must match PASS_REGEX;
 # PASS_REGEX_SINGLE, when given, replaces it for the single-node test.  A
-# timeout reaps a run that hangs and judges nothing else, so it stands far
-# from the duration of a healthy run, which in a Debug tree is set by the
-# program's log and by whatever else the host runs: both default to 60 s, and
-# a ThreadSanitizer tree takes the TSAN_TIMEOUT_* budgets, by default three
-# times the plain ones.
+# Given ARGS_STEAL, the reference tree registers the four-rank run once more, as
+# example_<stem>_steal_4n_4w_1p, with EDT stealing on at its most eager (factor
+# 1, patience 0): an example gives the same answer on whichever rank an EDT
+# that names no worker runs.  ARGS_STEAL is an input on which a rank has ready
+# EDTs waiting while another is idle, so that EDTs can be given; whether one
+# was, which the timing of the run decides, the test does not say.
+# PASS_REGEX_STEAL is what that input prints.  An example whose EDTs never
+# wait, name a worker or write their blocks gives none, and takes no
+# ARGS_STEAL.  A timeout reaps a run that hangs and judges nothing else, so it
+# stands far from the duration of a healthy run, which in a Debug tree is set
+# by the program's log and by whatever else the host runs: both default to 60
+# s, and a ThreadSanitizer tree takes the TSAN_TIMEOUT_* budgets, by default
+# three times the plain ones.
 function(arts_example)
     cmake_parse_arguments(EX "BLOCK_FREE"
-        "NAME;PASS_REGEX;PASS_REGEX_SINGLE;TIMEOUT_SINGLE;TIMEOUT_MULTI;TSAN_TIMEOUT_SINGLE;TSAN_TIMEOUT_MULTI"
-        "SOURCES;ARGS_SMOKE;SMOKE_DEFINES" ${ARGN})
+        "NAME;PASS_REGEX;PASS_REGEX_SINGLE;PASS_REGEX_STEAL;TIMEOUT_SINGLE;TIMEOUT_MULTI;TSAN_TIMEOUT_SINGLE;TSAN_TIMEOUT_MULTI"
+        "SOURCES;ARGS_SMOKE;ARGS_STEAL;SMOKE_DEFINES" ${ARGN})
     if(EX_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "arts_example(${EX_NAME}): unexpected arguments '${EX_UNPARSED_ARGUMENTS}'")
     endif()
@@ -156,6 +164,22 @@ function(arts_example)
             PASS_REGULAR_EXPRESSION "${EX_PASS_REGEX}")
         list(APPEND _tests ${_registered}_${_v})
     endforeach()
+    if(EX_ARGS_STEAL AND ARTS_TEST_REFERENCE_TREE)
+        set(_steal example_${EX_NAME}_steal_4n_4w_1p)
+        arts_test_cfg(_cfg 4n_4w_1p)
+        if(NOT EX_PASS_REGEX_STEAL)
+            set(EX_PASS_REGEX_STEAL "${EX_PASS_REGEX}")
+        endif()
+        arts_add_multinode_test(${_steal} COMMAND ${_registered} ${EX_ARGS_STEAL})
+        arts_test_properties(${_steal} PROPERTIES
+            LABELS "multinode"
+            TIMEOUT ${EX_TIMEOUT_MULTI}
+            RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT
+            "ARTS_CONFIG=${_cfg};edt_steal=1;edt_steal_wait_factor=1;edt_steal_patience=0"
+            PASS_REGULAR_EXPRESSION "${EX_PASS_REGEX_STEAL}")
+        list(APPEND _tests ${_steal})
+    endif()
     arts_test_properties(${_tests} APPEND PROPERTIES LABELS examples)
 endfunction()
 

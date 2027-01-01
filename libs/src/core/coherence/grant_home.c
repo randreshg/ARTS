@@ -27,6 +27,7 @@
  * their own between the ex-holder's last round and the new owner's first:
  * OWNER (its gated CONFIRM) and PURGE (the hand-back).
  */
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -54,9 +55,16 @@
  * that must run only once the transferred bytes are in place.  It runs under
  * the count of the write request the grant answers; its drain closes that
  * request, and the count goes last.  home_token is the transfer's, which the
- * CONFIRM answers. */
-static void home_response_commit(struct arts_db_s *db, uint64_t home_token) {
+ * CONFIRM answers; number the tenure this grant opens. */
+static void home_response_commit(struct arts_db_s *db, uint64_t home_token,
+                                 unsigned int number) {
   struct arts_db_cache_s *cache = &db->cache;
+#ifndef ARTS_RETENTION_PURGE
+  /* Published by the install. */
+  atomic_store_explicit(&cache->tenure, number, memory_order_relaxed);
+#else
+  (void)number;
+#endif
 
   /* Possession + drain guard in one transition: the guard keeps a hold on the
    * word across the drains below so nothing can reach the zero edge mid-drain
@@ -106,6 +114,7 @@ struct home_response_landed_ctx_s {
   uint64_t version;
   uint64_t data_size;
   uint64_t home_token; /* the transfer's, for the CONFIRM */
+  unsigned int number;
 };
 
 static void home_response_landed_cb(void *arg) {
@@ -123,10 +132,11 @@ static void home_response_landed_cb(void *arg) {
   arts_db_buf_install_landed(&db->cache, ctx->version, ctx->landing,
                              ctx->data_size);
   uint64_t home_token = ctx->home_token;
+  unsigned int number = ctx->number;
   arts_free(ctx);
   /* A one-sided payload comes from another rank. */
   uint8_t census = arts_db_census_serving(true);
-  home_response_commit(db, home_token); /* drops the count */
+  home_response_commit(db, home_token, number); /* drops the count */
   arts_db_census_served(census);
 }
 
@@ -192,6 +202,7 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
     ctx->version = hdr->version;
     ctx->data_size = hdr->data_size;
     ctx->home_token = hdr->home_token;
+    ctx->number = hdr->number;
     arts_net_rdzv_expect(hdr->rdzv_txid, hdr->data_size,
                          home_response_landed_cb, home_response_landed_discard,
                          ctx);
@@ -216,7 +227,8 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
         atomic_load_explicit(&cache->db_size, memory_order_relaxed));
   }
   uint8_t census = arts_db_census_serving_from(hdr->header.rank);
-  home_response_commit(db, hdr->home_token); /* drops the count */
+  home_response_commit(db, hdr->home_token, hdr->number); /* drops the
+                                                               count */
   arts_db_census_served(census);
 }
 
@@ -227,8 +239,8 @@ void arts_handler_db_grant_response(void *payload, size_t size) {
  * home token names, under the baton tenure's count.  The new owner's token
  * is unused here — the new owner is read from db->pending_install_owner
  * (stored by the baton holder).  HOME does NOT send CONFIRM_ACK (the new owner
- * already drained its writers at GRANT_RESPONSE); it only flips rw_holder +
- * advances the next round.  Nothing gates on this message, so it can trail
+ * already drained its writers at GRANT_RESPONSE); it only names the new holder
+ * and advances the next round.  Nothing gates on this message, so it can trail
  * the block's teardown, legally: the new owner's writers, drained before it
  * leaves, may run, release, and be followed by the destroy before it lands.
  * On a retired home it only ends the tenure. */
@@ -243,10 +255,13 @@ void arts_handler_db_grant_confirm(
 
   unsigned int new_owner =
       atomic_load_explicit(&db->pending_install_owner, memory_order_relaxed);
-  atomic_store_explicit(&db->rw_holder, arts_db_holder_word(new_owner, 0u),
-                        memory_order_release);
+  /* Nothing gates the new owner, so the right can have gone on, and the home
+   * been told so, before this message: the newer name then stays. */
+  (void)arts_db_holder_confirm(db, new_owner, p->number);
+  assert(atomic_load_explicit(&db->kept_order, memory_order_relaxed) == NULL &&
+         "a CONFIRM is the end of the one order that is out");
 
-  /* Advance the queue by revoking the new owner again, or put the baton
+  /* Advance the queue by an order to the holder now named, or put the baton
    * down.  This handler inherits the hold, so it reads the claim count before
    * it looks (the argument is evaluated before the call).  The tenure's count
    * may go inside, so nothing follows. */
@@ -255,56 +270,4 @@ void arts_handler_db_grant_confirm(
       atomic_load_explicit(&db->grant_baton, memory_order_acquire));
 }
 
-/* ===== HOME GRANT_INVALIDATE handler (pure body) =================== */
-
-/* Pure (cache, args) body.  item_v is the holder's db_s (cache is its FIRST
- * member, offset 0), held by the wire dispatcher's resolution or, on a
- * self-send, by the count its caller runs under (arts_db_self_live); the target
- * is rw_holder, which names the creator, installed before any rank can
- * request the block, or a rank flipped in at the post-install CONFIRM
- * owner-swap, so the cache is installed when INVALIDATE arrives and no
- * INVALIDATE can reach a rank ahead of the GRANT it revokes.
- * GRANT(+sentinel) strictly precedes INVALIDATE(-1); the install guard (+2)
- * keeps writer_count non-negative even if the next round's INVALIDATE lands
- * mid-install on another progress thread. */
-void arts_handler_db_grant_invalidate(void *item_v, void *args_v) {
-  struct arts_db_cache_s *cache = &((struct arts_db_s *)item_v)->cache;
-  struct arts_db_grant_invalidate_args_s *a =
-      (struct arts_db_grant_invalidate_args_s *)args_v;
-  /* Publish the transfer target BEFORE withdrawing the sentinel: whichever
-   * actor drives writer_count to 0 (this handler, or a concurrent last
-   * release_rw) then reads the same new_owner and ships the grant to it.  Same
-   * store-before-decrement discipline the OWNER arm uses for
-   * incoming_new_owner;
-   * the HOME INVALIDATE carries new_owner (home embeds the FIFO front),
-   * making the HOME and OWNER transfer paths structurally identical. */
-  cache->incoming_new_owner_rdzv = a->new_owner_rdzv;
-  cache->incoming_new_owner_have = a->new_owner_have;
-  cache->incoming_new_owner_token = a->new_owner_token;
-  cache->incoming_new_owner_home_token = a->home_token;
-  cache->incoming_new_owner = a->new_owner_rank;
-  /* Sentinel withdrawal (writer_count -= 1).  The home's baton sends AT MOST
-   * ONE GRANT_INVALIDATE to this rank per transfer round, after
-   * rw_holder has been advanced to a rank that already holds the sentinel (+1).
-   * The decrement that drives writer_count to 0 is the unique actor that
-   * performs the ownership transfer; while local writers are still active
-   * (rest > 0) the last release_rw drives it instead.
-   *
-   * writer_count is non-negative.  The post-install rw_holder flip means this
-   * notice targets a rank whose sentinel +1 is already installed (GRANT
-   * precedes INVALIDATE); the install guard (+2) holds the count >= 0 if the
-   * next round's INVALIDATE lands mid-install on another progress thread.  It
-   * bottoms out at exactly 0, so the (int) cast is defensive — only the
-   * decrement that drives writer_count from a positive value to exactly 0 owns
-   * the transfer. */
-  int rest = (int)(atomic_fetch_sub_explicit(&cache->writer_count, 1u,
-                                             memory_order_acq_rel) -
-                   1u);
-  if (rest == 0) {
-    /* The decrement that drives writer_count to exactly 0 is the unique actor
-     * that ships the owner→owner transfer to incoming_new_owner (published
-     * above, before the sentinel withdrawal). */
-    arts_db_grant_ship_pending(cache);
-  }
-}
 #endif /* !ARTS_RETENTION_PURGE */

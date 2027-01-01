@@ -183,6 +183,24 @@ extern "C" {
   X(TIME_WORKER_IDLE)                                                          \
   /* Num: scheduling */                                                        \
   X(NUM_STEAL_SUCCESS)                                                         \
+  /* Num/Bytes/Time: EDT stealing between ranks (edt_steal.h).  The asker's    \
+   * named thread counts its asks and the HARMs it saw; the giver's, each ask  \
+   * it answers, once, as a gift or under the reason of its NONE, and what a   \
+   * gift takes along, as it leaves.  LATE and WAIT_WORKER are of the EDTs     \
+   * given to this rank, on the row of the worker that runs each. */           \
+  X(NUM_EDT_STEAL_ASK)                                                         \
+  X(NUM_EDT_STEAL_GIFT)                                                        \
+  X(NUM_EDT_STEAL_GIVEN)                                                       \
+  X(BYTES_EDT_STEAL_GIVEN)                                                     \
+  X(NUM_EDT_STEAL_NONE_UNMEASURED)                                             \
+  X(NUM_EDT_STEAL_NONE_EMPTY)                                                  \
+  X(NUM_EDT_STEAL_NONE_HELD)                                                   \
+  X(NUM_EDT_STEAL_NONE_SHORT)                                                  \
+  X(NUM_EDT_STEAL_HARM)                                                        \
+  X(NUM_EDT_STEAL_LATE)                                                        \
+  X(TIME_EDT_STEAL_WAIT_WORKER)                                                \
+  X(TIME_EDT_STEAL_EXPECT_STAY)                                                \
+  X(TIME_EDT_STEAL_EXPECT_MOVE)                                                \
   /* Num: out-of-order */                                                      \
   X(NUM_OO_ENQUEUE)                                                            \
   /* Num: route table.  PROBE = one per key search (each retry pass counts)    \

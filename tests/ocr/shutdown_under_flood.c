@@ -32,6 +32,7 @@
 #define PER_SENDER 20000u
 #define FLOOD_MS 200
 
+/* Each EDT's rank is its part in the end: every one names a worker. */
 /// paramv = {sink, sender index}.
 void sender(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
             arts_edt_dep_t depv[]) {
@@ -80,7 +81,9 @@ void relay(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     uint64_t p[2] = {paramv[0], k};
     arts_edt_create(
         sender, 2, p, 0, NULL,
-        &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+        &(arts_edt_hint_t){.rank = 1,
+                           .worker = k % (arts_get_first_worker(1u + 1u) -
+                                          arts_get_first_worker(1u))});
   }
 }
 
@@ -93,16 +96,14 @@ void setup(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)depv;
   unsigned int here = arts_get_current_rank();
   uint32_t senders = arts_get_workers_per_rank();
-  arts_guid_t s = arts_edt_create(
-      sink, 0, NULL, senders * PER_SENDER + 1u, NULL,
-      &(arts_edt_hint_t){.rank = here, .worker = ARTS_HINT_ANY_WORKER});
+  arts_guid_t s =
+      arts_edt_create(sink, 0, NULL, senders * PER_SENDER + 1u, NULL,
+                      &(arts_edt_hint_t){.rank = here, .worker = 0});
   uint64_t p[1] = {(uint64_t)s};
-  arts_edt_create(
-      relay, 1, p, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
-  arts_edt_create(
-      initiator, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = here, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(relay, 1, p, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 0, .worker = 0});
+  arts_edt_create(initiator, 0, NULL, 0, NULL,
+                  &(arts_edt_hint_t){.rank = here, .worker = 0});
 }
 
 void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -117,9 +118,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_shutdown();
     return;
   }
-  arts_edt_create(
-      setup, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 2, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(setup, 0, NULL, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 2, .worker = 0});
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

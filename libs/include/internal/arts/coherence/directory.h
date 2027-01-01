@@ -45,8 +45,8 @@ extern "C" {
  * and since the grant plane's producers claim the baton only after their
  * link store, the holder's put-down either meets that claim and looks again,
  * or the producer's own claim finds the baton free; under PURGE a producer
- * that read possession clear claims nothing, and the accept that sets
- * possession again looks behind it.
+ * that read possession clear claims nothing, and whoever sets possession
+ * again, or opens the word it came closed in, looks behind it.
  *
  * Orders:
  *   tail  producers exchange it acq_rel: the release publishes the node's
@@ -161,10 +161,16 @@ bool arts_rank_u64_map_advance(struct arts_rank_to_u64_map_s *m,
  *     messages carry.  64 bits: a hold lasts as long as claims keep
  *     arriving.  Loads outside the baton (the quiescence walk, the teardown
  *     sweep) carry only its value.
- *   rw_holder  the write holder a revocation targets.  Stored with release
- *     under the baton, by the confirm that flips it; loaded with acquire
- *     under the baton.  Loads outside it (a read redirect, the quiescence
- *     walk) carry only its value.
+ *   rw_holder  the write holder a revocation targets, with its tenure's
+ *     number.  Written by an acq_rel CAS that keeps the newer number
+ *     (arts_db_holder_advance, arts_db_holder_confirm), whether or not its
+ *     writer has the baton;
+ *     loaded with acquire.
+ *   kept_order  the slot of an order that came back.  Both sides exchange it
+ *     (acq_rel): its handler stores the order and then loads rw_holder;
+ *     MOVED writes rw_holder and then takes what is in the slot.  A CONFIRM,
+ *     the other writer of rw_holder, ends the one order that is out, so it
+ *     finds the slot empty and does not touch it.
  *   pending_install_owner  the requester the round in flight transfers the
  *     grant to.  Stored by the baton holder when it pops that requester,
  *     loaded by the confirm that ends the round.  Both relaxed, ordered by

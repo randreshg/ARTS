@@ -54,7 +54,8 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t sentinel[1] = {42};
   arts_edt_create(
       remote_edt, 1, sentinel, 0, NULL,
-      &(arts_edt_hint_t){.rank = target, .worker = ARTS_HINT_ANY_WORKER});
+      &(arts_edt_hint_t){.rank = target,
+                         .worker = 0}); /* prints from rank target */
 }
 
 int main(int argc, char **argv) { return arts_rt(argc, argv); }

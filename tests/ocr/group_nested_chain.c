@@ -26,6 +26,7 @@
 #define M 8u
 #define J 16u
 
+/* Rank 0's memory: the bodies that use it name a worker there. */
 static _Atomic(uint64_t) g_marks;
 
 static void marker(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -43,9 +44,8 @@ static void leaf(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   (void)paramv;
   (void)depc;
   (void)depv;
-  (void)arts_edt_create(
-      marker, 0, NULL, 0, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+  (void)arts_edt_create(marker, 0, NULL, 0, NULL,
+                        &(arts_edt_hint_t){.rank = 0u, .worker = 0});
 }
 
 static void inner_opener(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
@@ -110,12 +110,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
                                              .worker = ARTS_HINT_ANY_WORKER});
   }
   arts_guid_t succ = arts_edt_create(
-      successor, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      successor, 0, NULL, 1, NULL, &(arts_edt_hint_t){.rank = 0u, .worker = 0});
   arts_add_dependence(p, succ, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(p, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

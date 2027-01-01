@@ -50,7 +50,11 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_guid_t g = arts_event_create(&gh);
   arts_guid_t succ = arts_edt_create(
       successor, 0, NULL, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0u, .worker = ARTS_HINT_ANY_WORKER});
+      /* It counts in this rank's g_runs while this body waits for it: another
+       * worker of the rank. */
+      &(arts_edt_hint_t){.rank = 0u,
+                         .worker = (arts_get_current_worker() + 1u) %
+                                   arts_get_workers_per_rank()});
   arts_add_dependence(g, succ, 0, DB_MODE_SCALAR);
   arts_event_satisfy_slot(g, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 
@@ -71,6 +75,4 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   arts_shutdown();
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

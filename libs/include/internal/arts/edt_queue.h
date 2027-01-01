@@ -4,11 +4,15 @@
  * the cut records themselves.
  *
  * An EDT's queue block is made by its producer (the thread that runs its body
- * and then its end) at the EDT's first cut and freed with the EDT.  Its entries
- * are one list in program order, appended by the producer alone: an OP, an
- * operation with its captured arguments, or a CUT, an operation's record
- * (struct arts_cut_s) awaiting its answers.  Each entry names the object its
- * operation acts on and is live until it is retired.
+ * and then its end) at the EDT's first cut and freed with the EDT.  An EDT that
+ * moved here has another producer first, the frame that installs it: that frame
+ * makes the block and appends the cuts the EDT begins with before the EDT is
+ * queued, and the last account of the EDT's acquire count and the push order
+ * all of it before the body.  Its entries are one list in program order,
+ * appended by the producer alone: an OP, an operation with its captured
+ * arguments, or a CUT, an operation's record (struct arts_cut_s) awaiting its
+ * answers.  Each entry names the object its operation acts on and is live until
+ * it is retired.
  *
  * The baton qw = [FINAL:1 | END:1 | CLAIMS:62]: CLAIMS 0 is free.  A claimant
  * publishes first (a link, a record's done, the end) and then claims with an

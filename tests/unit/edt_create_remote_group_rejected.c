@@ -66,12 +66,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   gh.auto_destroy = true;
   arts_guid_t group = arts_event_create(&gh);
   uint64_t param = (uint64_t)group;
-  arts_edt_create(
-      prober_edt, 1, &param, 0, NULL,
-      &(arts_edt_hint_t){.rank = 1, .worker = ARTS_HINT_ANY_WORKER});
+  arts_edt_create(prober_edt, 1, &param, 0, NULL,
+                  &(arts_edt_hint_t){.rank = 1, .worker = 0});
   arts_event_satisfy_slot(group, NULL_GUID, ARTS_EVENT_LATCH_DECR_SLOT);
 }
 
-int main(int argc, char **argv) {
-  return arts_rt(argc, argv);
-}
+int main(int argc, char **argv) { return arts_rt(argc, argv); }

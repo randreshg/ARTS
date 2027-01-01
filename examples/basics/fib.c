@@ -108,9 +108,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   uint64_t num = strtol(argv[1], NULL, 10);
+  /* fib_done reads start, which is rank 0's memory. */
   arts_guid_t done_guid = arts_edt_create(
-      fib_done, 1, &num, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+      fib_done, 1, &num, 1, NULL, &(arts_edt_hint_t){.rank = 0, .worker = 0});
   uint64_t args[3] = {(uint64_t)done_guid, 0, num};
   start = arts_get_time_stamp();
   arts_guid_t guid = arts_edt_create(

@@ -235,6 +235,9 @@ void *arts_regpool_alloc_aligned(size_t size, size_t align) {
     atomic_fetch_add_explicit(&g_pool_out, 1, memory_order_relaxed);
   return p;
 }
+void *arts_regpool_try_alloc_aligned(size_t size, size_t align) {
+  return arts_regpool_alloc_aligned(size, align);
+}
 void arts_regpool_free(void *p) {
   if (p != NULL)
     atomic_fetch_sub_explicit(&g_pool_out, 1, memory_order_relaxed);

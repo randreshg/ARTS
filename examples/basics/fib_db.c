@@ -116,14 +116,16 @@ void fib_fork(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     arts_db_release(n2_guid);
 
     // Create first child task with n-1
-    uint64_t args1[2] = {join_guid, 0}; // the join and the slot this child fills
+    uint64_t args1[2] = {join_guid,
+                         0}; // the join and the slot this child fills
     arts_guid_t fib1 = arts_edt_create(
         fib_fork, 2, args1, 1, NULL,
         &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
     arts_add_dependence(n1_guid, fib1, 0, DB_MODE_RO);
 
     // Create second child task with n-2
-    uint64_t args2[2] = {join_guid, 1}; // the join and the slot this child fills
+    uint64_t args2[2] = {join_guid,
+                         1}; // the join and the slot this child fills
     arts_guid_t fib2 = arts_edt_create(
         fib_fork, 2, args2, 1, NULL,
         &(arts_edt_hint_t){.rank = next, .worker = ARTS_HINT_ANY_WORKER});
@@ -163,9 +165,9 @@ void main_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
   uint64_t num = atoll(argv[1]);
 
   // Create the done EDT that will receive the final result
+  /* fib_done reads start, which is rank 0's memory. */
   arts_guid_t done_guid = arts_edt_create(
-      fib_done, 1, &num, 1, NULL,
-      &(arts_edt_hint_t){.rank = 0, .worker = ARTS_HINT_ANY_WORKER});
+      fib_done, 1, &num, 1, NULL, &(arts_edt_hint_t){.rank = 0, .worker = 0});
 
   // Create a DB for the input number
   int *num_ptr;
