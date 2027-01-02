@@ -227,8 +227,6 @@ UNREACHED(void arts_event_create_enter(
     const struct arts_msg_object_blob_packet_s *p, const void *e))
 UNREACHED(void arts_ooo_dispatch_or_defer_guid(arts_guid_t g, ooo_kind_t k,
                                                const void *a, uint32_t s))
-UNREACHED(void arts_handler_time_sync_request(void *p))
-UNREACHED(void arts_handler_time_sync_response(void *p))
 UNREACHED(void arts_steal_receive(const struct arts_msg_header_s *p))
 UNREACHED(void arts_handler_db_create(
     const struct arts_msg_db_create_packet_s *p))

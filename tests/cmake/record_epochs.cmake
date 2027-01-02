@@ -1,21 +1,17 @@
 # Checks the capture epochs of a PERIODIC counter in a run's rank files:
 #   cmake -DRECORD_DIR=<folder> -P record_epochs.cmake -- <NAME> <slack_ms>
 #         <late_first>
-# Rank 0's file reads clock_sync rtt, and every rank file that does reads the
-# one capture_epoch0_ns, the instant the run's epochs count from.  In each of
-# those files the history of counter NAME has an entry, its epochs rise and
-# start above 0, and its last epoch names an instant, capture_epoch0_ns plus
-# that many capture intervals, from one interval and slack_ms before the
-# rank's t0_synced_ns to slack_ms after it: the rank's last capture was due
-# within an interval of its shutdown point, and the slack is for a capture
-# thread that ran late.  In the file of a rank other than 0 the first epoch is
-# late_first or more: with late_first above 0 the run held those ranks
-# before their time-sync request, and a rank that numbered its epochs from its own start would
-# begin near 1 and end that hold short of its shutdown point.  A rank whose
-# time sync did not complete shares no clock with the others: it is named and
-# not judged, since a host too loaded to answer in the sync's wait is no
-# defect of the numbering.  Every check is made, and every failure named,
-# before it fails.
+# Every rank file reads the one capture_epoch0_ns, the instant the run's epochs
+# count from.  In each of them the history of counter NAME has an entry, its
+# epochs rise and start above 0, and its last epoch names an instant,
+# capture_epoch0_ns plus that many capture intervals, from one interval and
+# slack_ms before the rank's t0_synced_ns to slack_ms after it: the rank's last
+# capture was due within an interval of its shutdown point, and the slack is
+# for a capture thread that ran late.  In the file of a rank other than 0 the
+# first epoch is late_first or more: with late_first above 0 the run held those
+# ranks before their threads ran, and a rank that numbered its epochs from its
+# own start would begin near 1 and end that hold short of its shutdown point.
+# Every check is made, and every failure named, before it fails.
 if(NOT DEFINED RECORD_DIR)
     message(FATAL_ERROR "record_epochs: -DRECORD_DIR= is required")
 endif()
@@ -59,24 +55,8 @@ list(SORT _ranks COMPARE NATURAL)
 
 set(_bad "")
 set(_base "")
-set(_judged 0)
 foreach(_r IN LISTS _ranks)
     file(READ "${RECORD_DIR}/n${_r}.json" _json)
-    string(JSON _v_clock_sync ERROR_VARIABLE _err
-           GET "${_json}" metadata clock_sync)
-    if(_err)
-        list(APPEND _bad "n${_r}.json's metadata has no clock_sync")
-        continue()
-    endif()
-    if(NOT _v_clock_sync STREQUAL "rtt")
-        if(_r EQUAL 0)
-            list(APPEND _bad "rank 0's clock_sync is ${_v_clock_sync}")
-        else()
-            message(STATUS "record_epochs: rank ${_r} is not judged: its "
-                    "clock_sync is ${_v_clock_sync}")
-        endif()
-        continue()
-    endif()
     set(_meta_ok TRUE)
     foreach(_k capture_epoch0_ns t0_synced_ns captureInterval)
         string(JSON _v_${_k} ERROR_VARIABLE _err GET "${_json}" metadata ${_k})
@@ -88,7 +68,6 @@ foreach(_r IN LISTS _ranks)
     if(NOT _meta_ok)
         continue()
     endif()
-    math(EXPR _judged "${_judged} + 1")
     if(_base STREQUAL "")
         set(_base ${_v_capture_epoch0_ns})
         set(_base_rank ${_r})
@@ -148,5 +127,4 @@ if(_bad)
     list(JOIN _bad "; " _bad)
     message(FATAL_ERROR "record_epochs: ${_bad}")
 endif()
-message(STATUS "record_epochs: ${_judged} of ${_n} rank(s) judged; they "
-        "count their epochs from ${_base}")
+message(STATUS "record_epochs: ${_n} rank(s) count their epochs from ${_base}")

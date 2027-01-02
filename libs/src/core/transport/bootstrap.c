@@ -41,6 +41,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <poll.h>
 #include <stdint.h>
@@ -48,6 +49,8 @@
 #include <sys/socket.h>
 #include <time.h>
 
+#include "arts.h" /* arts_get_time_stamp */
+#include "arts/system/cluster_clock.h"
 #include "arts/system/identity.h" /* arts_global_rank_id / arts_global_rank_count */
 #include "arts/system/print.h"
 #include "arts/system/rank_threads.h"
@@ -79,6 +82,27 @@ static uint64_t exchange_now_ns(void) {
   struct timespec ts;
   (void)clock_gettime(CLOCK_MONOTONIC, &ts);
   return ((uint64_t)ts.tv_sec * 1000000000ull) + (uint64_t)ts.tv_nsec;
+}
+
+/* Waits until a connection has what its entry asks for or an end to show, or a
+ * signal came; false once the deadline has passed. */
+static bool exchange_poll(struct pollfd *pfd, unsigned int k,
+                          uint64_t deadline) {
+  const uint64_t now = exchange_now_ns();
+  if (now >= deadline) {
+    return false;
+  }
+  const uint64_t ms = (deadline - now + 999999u) / 1000000u;
+  if (poll(pfd, (nfds_t)k, ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms) < 0) {
+    if (errno != EINTR) {
+      ARTS_ERROR("poll in an exchange over the bootstrap mesh: %s",
+                 strerror(errno));
+    }
+    for (unsigned int i = 0; i < k; i++) {
+      pfd[i].revents = 0;
+    }
+  }
+  return true;
 }
 
 /* Reads what is left of the peer's frame, never a byte past it: the bytes
@@ -162,20 +186,11 @@ static void exchange_frames(const struct exchange_s *x) {
     if (k == 0) {
       break;
     }
-    const uint64_t now = exchange_now_ns();
-    if (now >= deadline) {
+    if (!exchange_poll(pfd, k, deadline)) {
       for (unsigned int p = 0; p < n; p++) {
         flagged[p] = peer[p].active && peer[p].got < x->bytes;
       }
       arts_mesh_fail(ARTS_MESH_PHASE_EXCHANGE, flagged);
-    }
-    const uint64_t ms = (deadline - now + 999999u) / 1000000u;
-    if (poll(pfd, (nfds_t)k, ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms) < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      ARTS_ERROR("poll in an exchange over the bootstrap mesh: %s",
-                 strerror(errno));
     }
     bool ended_any = false;
     memset(flagged, 0, n * sizeof(bool));
@@ -290,7 +305,7 @@ static void addr_frame_judge(const uint8_t *frame, unsigned int peer,
   }
 }
 
-uint64_t arts_net_exchange_addresses(uint64_t run_id) {
+struct arts_net_run_s arts_net_exchange_addresses(struct arts_net_run_s run) {
   const unsigned int n = arts_global_rank_count;
 
   /* Own address blob (fixed size within a homogeneous provider run). */
@@ -302,7 +317,7 @@ uint64_t arts_net_exchange_addresses(uint64_t run_id) {
   }
   own.rank = arts_global_rank_id;
   own.len = own_len;
-  own.run_id = run_id;
+  own.run = run;
 
   const size_t bytes = ADDR_FRAME_HEAD + own_len;
   uint8_t *frame = (uint8_t *)arts_calloc(n, bytes);
@@ -312,8 +327,7 @@ uint64_t arts_net_exchange_addresses(uint64_t run_id) {
                                        .head = ADDR_FRAME_HEAD,
                                        .judge = addr_frame_judge});
 
-  uint64_t run;
-  memcpy(&run, frame + offsetof(struct arts_net_addr_frame_s, run_id),
+  memcpy(&run, frame + offsetof(struct arts_net_addr_frame_s, run),
          sizeof(run));
   /* Insert the whole table in rank order so fi_addr_t == rank. */
   uint8_t *table = (uint8_t *)arts_calloc(n, own_len);
@@ -327,4 +341,161 @@ uint64_t arts_net_exchange_addresses(uint64_t run_id) {
   ARTS_INFO("arts_net: address exchange complete (%u ranks, %u-byte addrs)", n,
             own_len);
   return run;
+}
+
+/* A trip is its number in one byte, and rank 0's clock back: one send each
+ * way, since a second would wait until the first is acknowledged. */
+#define CLOCK_TRIPS 16u
+/* Ranks answered at a time.  A further one's request can come between
+ * another's arrival and its reading: an error of one sign, in every trip. */
+#define CLOCK_SERVED 8u
+
+/* A rank whose trips rank 0 is answering. */
+struct clock_asker_s {
+  unsigned int rank;
+  unsigned int trips;        /* answered whole */
+  uint64_t read;             /* rank 0's clock for the trip in progress */
+  struct exchange_peer_s to; /* .sent: that answer's bytes written */
+};
+
+/* Takes the rank's next request, or finishes its answer; true when the rank's
+ * end showed. */
+static bool clock_answer(struct clock_asker_s *a) {
+  if (a->to.sent == sizeof(a->read)) {
+    uint8_t trip;
+    const ssize_t r = recv(arts_socket_fd[a->rank], &trip, 1, MSG_DONTWAIT);
+    if (r != 1) {
+      return r == 0 ||
+             !(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK);
+    }
+    a->read = arts_get_time_stamp();
+    assert(trip == a->trips && "a rank asks for its trips in order");
+    a->to.sent = 0;
+  }
+  if (exchange_write(&a->to, a->rank, (const uint8_t *)&a->read,
+                     sizeof(a->read))) {
+    return true;
+  }
+  a->trips += a->to.sent == sizeof(a->read);
+  return false;
+}
+
+/* Rank 0's side: answers every other rank's trips, in rank order.  An end is
+ * judged only on a rank in service, which lacks an answer and so never
+ * armed. */
+static void clock_serve(void) {
+  const unsigned int n = arts_global_rank_count;
+  struct clock_asker_s asker[CLOCK_SERVED];
+  struct pollfd pfd[CLOCK_SERVED];
+  bool *flagged = (bool *)arts_calloc(n, sizeof(bool));
+  const uint64_t deadline = arts_startup_deadline_ns();
+  unsigned int next = 1;
+  unsigned int k = 0;
+  for (;;) {
+    if (arts_exit_began()) {
+      arts_exit(ARTS_MESH_EXIT_STATUS, ARTS_EXIT_RUNTIME_ERROR);
+    }
+    while (k < CLOCK_SERVED && next < n) {
+      asker[k++] = (struct clock_asker_s){
+          .rank = next++, .to = {.sent = sizeof(asker[0].read)}};
+    }
+    if (k == 0) {
+      break;
+    }
+    for (unsigned int i = 0; i < k; i++) {
+      const bool asked = asker[i].to.sent < sizeof(asker[i].read);
+      pfd[i] = (struct pollfd){
+          .fd = arts_socket_fd[asker[i].rank],
+          .events = (short)(POLLRDHUP | (asked ? POLLOUT : POLLIN))};
+    }
+    if (!exchange_poll(pfd, k, deadline)) {
+      for (unsigned int i = 0; i < k; i++) {
+        flagged[asker[i].rank] = true;
+      }
+      arts_mesh_fail(ARTS_MESH_PHASE_EXCHANGE, flagged);
+    }
+    bool ended_any = false;
+    unsigned int left = 0;
+    for (unsigned int i = 0; i < k; i++) {
+      const short re = pfd[i].revents;
+      if ((re & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) != 0 ||
+          (re != 0 && clock_answer(&asker[i]))) {
+        flagged[asker[i].rank] = true;
+        ended_any = true;
+      }
+      if (asker[i].trips < CLOCK_TRIPS) {
+        asker[left++] = asker[i];
+      }
+    }
+    k = left;
+    if (ended_any) {
+      arts_mesh_fail(ARTS_MESH_PHASE_HANGUP, flagged);
+    }
+  }
+  arts_free(flagged);
+}
+
+/* Moves the bytes to rank 0 or from it, whole. */
+static void clock_move(uint8_t *bytes, size_t count, short events) {
+  const uint64_t deadline = arts_startup_deadline_ns();
+  const int fd = arts_socket_fd[0];
+  size_t done = 0;
+  while (done < count) {
+    const ssize_t r =
+        events == POLLOUT
+            ? send(fd, bytes + done, count - done, MSG_NOSIGNAL | MSG_DONTWAIT)
+            : recv(fd, bytes + done, count - done, MSG_DONTWAIT);
+    if (r > 0) {
+      done += (size_t)r;
+      continue;
+    }
+    if (r < 0 && errno == EINTR) {
+      continue;
+    }
+    const bool ended = r == 0 || !(errno == EAGAIN || errno == EWOULDBLOCK);
+    if (arts_exit_began()) {
+      arts_exit(ARTS_MESH_EXIT_STATUS, ARTS_EXIT_RUNTIME_ERROR);
+    }
+    struct pollfd pfd = {.fd = fd, .events = events};
+    if (ended || !exchange_poll(&pfd, 1, deadline)) {
+      bool *flagged = (bool *)arts_calloc(arts_global_rank_count, sizeof(bool));
+      flagged[0] = true;
+      arts_mesh_fail(ended ? ARTS_MESH_PHASE_HANGUP : ARTS_MESH_PHASE_EXCHANGE,
+                     flagged);
+    }
+  }
+}
+
+void arts_mesh_measure_clock(bool one_clock) {
+  if (arts_global_rank_id == 0) {
+    clock_serve();
+    return;
+  }
+  /* Rank 0 read its clock between `sent` and `taken`, so the middle of the
+   * shortest trip errs by at most half of it. */
+  uint64_t shortest = UINT64_MAX;
+  int64_t ahead = 0;
+  for (uint8_t trip = 0; trip < CLOCK_TRIPS; trip++) {
+    uint64_t root;
+    const uint64_t sent = arts_get_time_stamp();
+    clock_move(&trip, sizeof(trip), POLLOUT);
+    clock_move((uint8_t *)&root, sizeof(root), POLLIN);
+    const uint64_t taken = arts_get_time_stamp();
+    if (taken - sent < shortest) {
+      shortest = taken - sent;
+      ahead = (int64_t)(sent + (shortest / 2) - root);
+    }
+  }
+  const uint64_t half = (shortest + 1) / 2;
+  (void)half;
+  ARTS_INFO("arts_mesh: this rank's clock is %" PRId64 " ns ahead of rank "
+            "0's, give or take %" PRIu64 " ns",
+            ahead, half);
+  if (one_clock) {
+    assert((uint64_t)(ahead < 0 ? -ahead : ahead) <= half &&
+           "the ranks of one machine read one clock");
+    ahead = 0;
+  }
+  atomic_store_explicit(&arts_cluster_clock_ahead_ns, ahead,
+                        memory_order_relaxed);
 }

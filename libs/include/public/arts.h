@@ -1804,6 +1804,30 @@ unsigned int arts_get_gpus_per_rank(void);
  *  anything. */
 uint64_t arts_get_time_stamp(void);
 
+/** @brief Return a timestamp in nanoseconds on rank 0's monotonic clock, from
+ *  any rank.
+ *
+ *  It is the calling rank's arts_get_time_stamp() less its distance from rank
+ *  0's, which the runtime measures once, before the rank runs any EDT.  From
+ *  then on the stamps of one rank never go back, and their differences are as
+ *  exact as that function's.  On rank 0, and on every rank under
+ *  launcher=local, it equals arts_get_time_stamp().
+ *
+ *  The difference of two ranks' stamps is an estimate.  Each of the two that
+ *  is not rank 0 adds an error of at most half of the shortest round trip it
+ *  measured with rank 0 at the start, and what its node's clock and rank 0's
+ *  have drifted apart since then.  The drift grows with the time since the
+ *  start of the run, not with the time between the stamps: clocks that run
+ *  10 parts per million apart drift 0.6 ms a minute and 36 ms an hour, and
+ *  only a time service on the nodes keeps them closer.  A stamp taken later
+ *  on another rank may therefore be the smaller one: take the difference as a
+ *  signed number, and never order events by it.
+ *
+ *  Before the measurement, in particular before arts_rt is called, it equals
+ *  arts_get_time_stamp(); on a rank other than 0 such a stamp must not be
+ *  compared with a later one. */
+uint64_t arts_get_cluster_time_stamp(void);
+
 /** @} */ /* end util */
 
 #ifdef __cplusplus

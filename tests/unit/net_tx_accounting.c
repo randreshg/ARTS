@@ -127,7 +127,7 @@ static void *sender(void *arg) {
   unsigned id = (unsigned)(uintptr_t)arg;
   struct sender_result *res = &g_results[id];
   struct arts_msg_header_s hdr;
-  arts_fill_packet_header(&hdr, sizeof(hdr) + PAYLOAD, MSG_TIME_SYNC_REQUEST);
+  arts_fill_packet_header(&hdr, sizeof(hdr) + PAYLOAD, MSG_EVENT_DESTROY);
   unsigned lo = 0; /* every send below lo is marked done */
   for (unsigned i = 0; i < SENDS; i++) {
     struct send_rec *r = &g_recs[id][i];
@@ -232,7 +232,7 @@ int main(void) {
    * bounded reap, which must complete every one before it frees the rings
    * that count them. */
   struct arts_msg_header_s hdr;
-  arts_fill_packet_header(&hdr, sizeof(hdr) + PAYLOAD, MSG_TIME_SYNC_REQUEST);
+  arts_fill_packet_header(&hdr, sizeof(hdr) + PAYLOAD, MSG_EVENT_DESTROY);
   for (unsigned i = 0; i < LAST; i++) {
     memset(g_last[i].data, 0x5a, sizeof(g_last[i].data));
     arts_net_send_core(0, (char *)&hdr, (unsigned)sizeof(hdr),

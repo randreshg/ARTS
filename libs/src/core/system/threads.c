@@ -58,7 +58,6 @@
 
 unsigned int arts_global_rank_id;
 unsigned int arts_global_rank_count;
-unsigned int arts_global_master_rank_id;
 
 struct arts_config_s *arts_thread_config;
 

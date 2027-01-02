@@ -972,7 +972,6 @@ static const struct arts_config_entry_s config_entries[] = {
     /* --- Networking (conditional defaults applied in config_compute_derived)
        --- */
     {"progress_threads", CONFIG_COUNTS, OFF(progress_counts), NULL, NULL},
-    {"master_node", CONFIG_STRING, OFF(master_node), NULL, NULL},
     {"provider", CONFIG_STRING, OFF(provider), NULL, NULL},
     {"fabric_domain", CONFIG_STRING, OFF(fabric_domain), NULL, NULL},
     {"regpool_slab_mb", CONFIG_UINT, OFF(regpool_slab_mb), "256", NULL},
@@ -1055,21 +1054,6 @@ static void config_parse_table(struct arts_config_s *config,
 
 /*--- Launcher Setup --------------------------------------------------------*/
 
-/* Set master node from routing table[0] and find master rank. */
-static void config_set_master_from_table(struct arts_config_s *config) {
-  if (config->master_node) {
-    arts_free(config->master_node);
-  }
-  config->master_node = arts_config_make_new_var(config->table[0].ip_address);
-  for (unsigned int i = 0; i < config->table_length; i++) {
-    config->table[i].rank = i;
-    if (strcmp(config->master_node, config->table[i].ip_address) == 0) {
-      config->master_rank = i;
-      break;
-    }
-  }
-}
-
 /* A scheduler's count variable: decimal digits only (no sign, space or
  * trailing text), at least 1 and within an unsigned int. */
 static bool config_parse_count(const char *text, unsigned int *out) {
@@ -1125,7 +1109,6 @@ static void config_setup_slurm(struct arts_config_s *config) {
                  i, env_list, config->nodes);
     }
   }
-  config_set_master_from_table(config);
 }
 
 /* Turn one line of whitespace-separated hostnames into a comma-separated
@@ -1235,7 +1218,6 @@ static void config_setup_flux(struct arts_config_s *config) {
     }
   }
   arts_free(line);
-  config_set_master_from_table(config);
 }
 
 static void config_setup_lsf(struct arts_config_s *config) {
@@ -1245,7 +1227,7 @@ static void config_setup_lsf(struct arts_config_s *config) {
     node_list = extract_nodelist_lsf("LSB_MCPU_HOSTS", 2, &count);
   }
   /* The walk skips each list's first entry, so a list naming one host leaves
-   * no node: the table would have no row 0 to take the master from. */
+   * no node. */
   if (count == 0) {
     arts_free(node_list);
     ARTS_ERROR("launcher=lsf: LSB_HOSTS / LSB_MCPU_HOSTS name no host after "
@@ -1255,7 +1237,6 @@ static void config_setup_lsf(struct arts_config_s *config) {
 
   arts_config_create_routing_table(&config, node_list);
   arts_free(node_list);
-  config_set_master_from_table(config);
 }
 
 static void config_setup_ssh(struct arts_config_s *config,
@@ -1297,26 +1278,10 @@ static void config_setup_ssh(struct arts_config_s *config,
   /* The table keeps copies of the names; the list was only parsed. */
   arts_config_create_routing_table(&config, node_list);
   arts_free(node_list);
-
-  if (config->master_node == NULL) {
-    config->master_node = arts_config_make_new_var(config->table[0].ip_address);
-  }
-  for (unsigned int i = 0; i < config->table_length; i++) {
-    config->table[i].rank = i;
-    if (strcmp(config->master_node, config->table[i].ip_address) == 0) {
-      config->master_rank = i;
-      break;
-    }
-  }
 }
 
 static void config_setup_local(struct arts_config_s *config,
                                struct arts_config_variable_s **vars) {
-  if (config->master_node) {
-    arts_free(config->master_node);
-    config->master_node = NULL;
-  }
-
   /* Determine node count from config file. */
   unsigned int node_count = 1;
   const char *node_count_value = config_lookup(vars, "node_count");
@@ -1343,15 +1308,11 @@ static void config_setup_local(struct arts_config_s *config,
       config->table[i].rank = i;
     }
 
-    config->master_rank = 0;
-    config->master_node = arts_config_make_new_var("127.0.0.1");
-
     ARTS_INFO("Local multi-node: %u nodes on 127.0.0.1", node_count);
   } else {
     /* Single-node local (original behavior). */
     config->nodes = 1;
     config->table_length = 1;
-    config->master_rank = 0;
   }
 }
 
@@ -1610,7 +1571,7 @@ static void config_free_variables(struct arts_config_variable_s *vars) {
  * Open file, parse key=value pairs into linked list
  * Allocate config, set non-zero pre-defaults
  * Table-driven parse
- * Launcher-specific setup (nodes, routing table, master)
+ * Launcher-specific setup (nodes, routing table)
  * Computed fields, warnings
  *===========================================================================*/
 
@@ -1627,7 +1588,7 @@ void arts_config_load(struct arts_config_s *config) {
   /* Table-driven parse. */
   config_parse_table(config, &vars);
 
-  /* Launcher-specific setup (nodes, routing table, master). */
+  /* Launcher-specific setup (nodes, routing table). */
   config_setup_launcher(config, &vars);
 
   /* Computed fields, warnings. */
@@ -1645,9 +1606,6 @@ void arts_config_destroy(struct arts_config_s *config) {
       arts_free(config->table[i].ip_address);
     }
     arts_free(config->table);
-  }
-  if (config->master_node) {
-    arts_free(config->master_node);
   }
   if (config->net_interface) {
     arts_free(config->net_interface);

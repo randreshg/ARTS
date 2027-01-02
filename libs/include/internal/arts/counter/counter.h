@@ -388,15 +388,12 @@ extern ARTS_THREAD_LOCAL_IE ARTS_ALIGNED(ARTS_CACHE_LINE_SIZE)
 
 // Counter initialization is handled internally by runtime init/cleanup.
 
-/* Thread 0 calls this before the startup barrier that lets this rank's
- * workers and progress threads run: the master fixes the instant the run's
- * capture epochs count from, which its answers carry; a rank other than the
- * master sends its time-sync request here, and arts_counter_capture_start,
- * after the barriers, waits for the response. */
-void arts_counter_capture_sync_begin(void);
 void arts_counter_capture_start();
 void arts_counter_capture_stop();
 #ifdef ARTS_DEBUG_INJECTION
+/* Acts on ARTS_CAPTURE_START_HOLD_MS.  Thread 0 calls it before the startup
+ * barrier that lets this rank's other threads run. */
+void arts_counter_capture_start_hold(void);
 /* Called by the capture start after it created the thread and stored its
  * handle, and before it moves the capture word.  NULL unless a test sets it,
  * before the runtime starts, to act on the start from another thread in that
@@ -466,24 +463,6 @@ void arts_counter_marks_destroy(void);
  * enabled counter.  Both calls are the ending thread's; the first of the two
  * to run takes the marks the record holds. */
 uint64_t arts_counter_record_estimate(void);
-
-/* How this rank's clock relates to the master rank's: RTT where the counter
- * capture's time sync ran (on the master, whose offset is 0, and on a rank
- * whose response arrived), TIMEOUT where its wait for the response timed out,
- * NONE where no sync ran. */
-enum arts_clock_sync {
-  ARTS_CLOCK_SYNC_NONE,
-  ARTS_CLOCK_SYNC_RTT,
-  ARTS_CLOCK_SYNC_TIMEOUT,
-};
-enum arts_clock_sync arts_counter_clock_sync(void);
-
-// RTT-based time synchronization for precise epoch alignment.
-// Worker initiates sync request, master responds, worker calculates offset.
-// The time-offset state lives in counter.c (co-located with these handlers).
-void arts_send_time_sync_request(void); // Worker sends request to master
-void arts_handler_time_sync_request(void *pack);  // Master handles request
-void arts_handler_time_sync_response(void *pack); // Worker handles response
 
 #ifdef __cplusplus
 }

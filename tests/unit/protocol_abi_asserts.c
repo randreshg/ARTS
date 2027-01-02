@@ -71,93 +71,86 @@ _Static_assert(MSG_EVENT_ADD_DEPENDENCE == 3,
                "ordinal MSG_EVENT_ADD_DEPENDENCE drifted");
 _Static_assert(MSG_EDT_CREATE == 4, "ordinal MSG_EDT_CREATE drifted");
 _Static_assert(MSG_EVENT_CREATE == 5, "ordinal MSG_EVENT_CREATE drifted");
-_Static_assert(MSG_TIME_SYNC_REQUEST == 6,
-               "ordinal MSG_TIME_SYNC_REQUEST drifted");
-_Static_assert(MSG_TIME_SYNC_RESPONSE == 7,
-               "ordinal MSG_TIME_SYNC_RESPONSE drifted");
-_Static_assert(MSG_DB_GRANT_REQUEST == 8,
+_Static_assert(MSG_DB_GRANT_REQUEST == 6,
                "ordinal MSG_DB_GRANT_REQUEST drifted");
-_Static_assert(MSG_DB_GRANT_RESPONSE == 9,
+_Static_assert(MSG_DB_GRANT_RESPONSE == 7,
                "ordinal MSG_DB_GRANT_RESPONSE drifted");
-_Static_assert(MSG_DB_PUBLISH == 10, "ordinal MSG_DB_PUBLISH drifted");
-_Static_assert(MSG_DB_PUBLISH_ACK == 11,
-               "ordinal MSG_DB_PUBLISH_ACK drifted");
-_Static_assert(MSG_DB_GRANT_INVALIDATE == 12,
+_Static_assert(MSG_DB_PUBLISH == 8, "ordinal MSG_DB_PUBLISH drifted");
+_Static_assert(MSG_DB_PUBLISH_ACK == 9, "ordinal MSG_DB_PUBLISH_ACK drifted");
+_Static_assert(MSG_DB_GRANT_INVALIDATE == 10,
                "ordinal MSG_DB_GRANT_INVALIDATE drifted");
-_Static_assert(MSG_DB_SNAPSHOT_REQUEST == 13,
+_Static_assert(MSG_DB_SNAPSHOT_REQUEST == 11,
                "ordinal MSG_DB_SNAPSHOT_REQUEST drifted");
-_Static_assert(MSG_DB_SNAPSHOT_RESPONSE == 14,
+_Static_assert(MSG_DB_SNAPSHOT_RESPONSE == 12,
                "ordinal MSG_DB_SNAPSHOT_RESPONSE drifted");
-_Static_assert(MSG_DB_CREATE == 15, "ordinal MSG_DB_CREATE drifted");
-_Static_assert(MSG_DB_DESTROY == 16, "ordinal MSG_DB_DESTROY drifted");
-_Static_assert(MSG_DB_CACHE_DESTROY == 17,
+_Static_assert(MSG_DB_CREATE == 13, "ordinal MSG_DB_CREATE drifted");
+_Static_assert(MSG_DB_DESTROY == 14, "ordinal MSG_DB_DESTROY drifted");
+_Static_assert(MSG_DB_CACHE_DESTROY == 15,
                "ordinal MSG_DB_CACHE_DESTROY drifted");
-_Static_assert(MSG_EVENT_DESTROY == 18, "ordinal MSG_EVENT_DESTROY drifted");
-_Static_assert(MSG_EDT_DESTROY == 19, "ordinal MSG_EDT_DESTROY drifted");
-_Static_assert(MSG_DB_SNAPSHOT_REDIRECT == 20,
+_Static_assert(MSG_EVENT_DESTROY == 16, "ordinal MSG_EVENT_DESTROY drifted");
+_Static_assert(MSG_EDT_DESTROY == 17, "ordinal MSG_EDT_DESTROY drifted");
+_Static_assert(MSG_DB_SNAPSHOT_REDIRECT == 18,
                "ordinal MSG_DB_SNAPSHOT_REDIRECT drifted");
-_Static_assert(MSG_DB_GRANT_CONFIRM == 21,
+_Static_assert(MSG_DB_GRANT_CONFIRM == 19,
                "ordinal MSG_DB_GRANT_CONFIRM drifted");
-_Static_assert(MSG_DB_GRANT_CONFIRM_ACK == 22,
+_Static_assert(MSG_DB_GRANT_CONFIRM_ACK == 20,
                "ordinal MSG_DB_GRANT_CONFIRM_ACK drifted");
-_Static_assert(MSG_DB_EXCL_REQUEST == 23,
+_Static_assert(MSG_DB_EXCL_REQUEST == 21,
                "ordinal MSG_DB_EXCL_REQUEST drifted");
-_Static_assert(MSG_DB_EXCL_GRANT == 24, "ordinal MSG_DB_EXCL_GRANT drifted");
-_Static_assert(MSG_DB_EXCL_RELEASE == 25,
+_Static_assert(MSG_DB_EXCL_GRANT == 22, "ordinal MSG_DB_EXCL_GRANT drifted");
+_Static_assert(MSG_DB_EXCL_RELEASE == 23,
                "ordinal MSG_DB_EXCL_RELEASE drifted");
-_Static_assert(MSG_DB_EXCL_FORWARD == 26,
+_Static_assert(MSG_DB_EXCL_FORWARD == 24,
                "ordinal MSG_DB_EXCL_FORWARD drifted");
-_Static_assert(MSG_DB_EXCL_DELIVER == 27,
+_Static_assert(MSG_DB_EXCL_DELIVER == 25,
                "ordinal MSG_DB_EXCL_DELIVER drifted");
-_Static_assert(MSG_DB_EXCL_CONFIRM == 28,
+_Static_assert(MSG_DB_EXCL_CONFIRM == 26,
                "ordinal MSG_DB_EXCL_CONFIRM drifted");
-_Static_assert(MSG_DB_EXCL_RORET == 29, "ordinal MSG_DB_EXCL_RORET drifted");
-_Static_assert(MSG_DB_PUBLISH_CTS == 30,
-               "ordinal MSG_DB_PUBLISH_CTS drifted");
-_Static_assert(MSG_DB_INV_REQUEST == 31, "ordinal MSG_DB_INV_REQUEST drifted");
-_Static_assert(MSG_DB_INV_DELIVER == 32, "ordinal MSG_DB_INV_DELIVER drifted");
-_Static_assert(MSG_DB_INV_INVALIDATE == 33,
+_Static_assert(MSG_DB_EXCL_RORET == 27, "ordinal MSG_DB_EXCL_RORET drifted");
+_Static_assert(MSG_DB_PUBLISH_CTS == 28, "ordinal MSG_DB_PUBLISH_CTS drifted");
+_Static_assert(MSG_DB_INV_REQUEST == 29, "ordinal MSG_DB_INV_REQUEST drifted");
+_Static_assert(MSG_DB_INV_DELIVER == 30, "ordinal MSG_DB_INV_DELIVER drifted");
+_Static_assert(MSG_DB_INV_INVALIDATE == 31,
                "ordinal MSG_DB_INV_INVALIDATE drifted");
-_Static_assert(MSG_DB_INV_INVALIDATE_ACK == 34,
+_Static_assert(MSG_DB_INV_INVALIDATE_ACK == 32,
                "ordinal MSG_DB_INV_INVALIDATE_ACK drifted");
-_Static_assert(MSG_DB_INV_REDIRECT == 35,
+_Static_assert(MSG_DB_INV_REDIRECT == 33,
                "ordinal MSG_DB_INV_REDIRECT drifted");
-_Static_assert(MSG_DB_CREATE_RETURN == 36,
+_Static_assert(MSG_DB_CREATE_RETURN == 34,
                "MSG_DB_CREATE_RETURN ordinal moved");
-_Static_assert(MSG_DB_EXCL_RECALL == 37,
-               "ordinal MSG_DB_EXCL_RECALL drifted");
-_Static_assert(MSG_DB_GRANT_RETURN == 38,
+_Static_assert(MSG_DB_EXCL_RECALL == 35, "ordinal MSG_DB_EXCL_RECALL drifted");
+_Static_assert(MSG_DB_GRANT_RETURN == 36,
                "ordinal MSG_DB_GRANT_RETURN drifted");
-_Static_assert(MSG_DB_FETCH_REQUEST == 39,
+_Static_assert(MSG_DB_FETCH_REQUEST == 37,
                "ordinal MSG_DB_FETCH_REQUEST drifted");
-_Static_assert(MSG_DB_FETCH_RESPONSE == 40,
+_Static_assert(MSG_DB_FETCH_RESPONSE == 38,
                "ordinal MSG_DB_FETCH_RESPONSE drifted");
-_Static_assert(MSG_DB_FLUSH_COMMIT == 41,
+_Static_assert(MSG_DB_FLUSH_COMMIT == 39,
                "ordinal MSG_DB_FLUSH_COMMIT drifted");
-_Static_assert(MSG_DB_FLUSH_ACK == 42, "ordinal MSG_DB_FLUSH_ACK drifted");
-_Static_assert(MSG_DB_FLUSH_ANNOUNCE == 43,
+_Static_assert(MSG_DB_FLUSH_ACK == 40, "ordinal MSG_DB_FLUSH_ACK drifted");
+_Static_assert(MSG_DB_FLUSH_ANNOUNCE == 41,
                "ordinal MSG_DB_FLUSH_ANNOUNCE drifted");
-_Static_assert(MSG_DB_FLUSH_CTS == 44, "ordinal MSG_DB_FLUSH_CTS drifted");
-_Static_assert(MSG_DB_CACHE_DESTROY_ACK == 45,
+_Static_assert(MSG_DB_FLUSH_CTS == 42, "ordinal MSG_DB_FLUSH_CTS drifted");
+_Static_assert(MSG_DB_CACHE_DESTROY_ACK == 43,
                "ordinal MSG_DB_CACHE_DESTROY_ACK drifted");
-_Static_assert(MSG_EVENT_TRY_DEPENDENCE == 46,
+_Static_assert(MSG_EVENT_TRY_DEPENDENCE == 44,
                "ordinal MSG_EVENT_TRY_DEPENDENCE drifted");
-_Static_assert(MSG_DB_GONE == 47, "ordinal MSG_DB_GONE drifted");
-_Static_assert(MSG_DB_NAME_REFILL == 48, "ordinal MSG_DB_NAME_REFILL drifted");
-_Static_assert(MSG_DB_NAME_BATCH == 49, "ordinal MSG_DB_NAME_BATCH drifted");
-_Static_assert(MSG_EDT_STEAL_ASK == 50, "ordinal MSG_EDT_STEAL_ASK drifted");
-_Static_assert(MSG_EDT_STEAL_GIVE == 51, "ordinal MSG_EDT_STEAL_GIVE drifted");
-_Static_assert(MSG_EDT_STEAL_NONE == 52, "ordinal MSG_EDT_STEAL_NONE drifted");
-_Static_assert(MSG_DB_ORDER_BACK == 53, "ordinal MSG_DB_ORDER_BACK drifted");
-_Static_assert(MSG_DB_TURN_OVER == 54, "ordinal MSG_DB_TURN_OVER drifted");
-_Static_assert(MSG_EDT_STEAL_OFFER == 55,
+_Static_assert(MSG_DB_GONE == 45, "ordinal MSG_DB_GONE drifted");
+_Static_assert(MSG_DB_NAME_REFILL == 46, "ordinal MSG_DB_NAME_REFILL drifted");
+_Static_assert(MSG_DB_NAME_BATCH == 47, "ordinal MSG_DB_NAME_BATCH drifted");
+_Static_assert(MSG_EDT_STEAL_ASK == 48, "ordinal MSG_EDT_STEAL_ASK drifted");
+_Static_assert(MSG_EDT_STEAL_GIVE == 49, "ordinal MSG_EDT_STEAL_GIVE drifted");
+_Static_assert(MSG_EDT_STEAL_NONE == 50, "ordinal MSG_EDT_STEAL_NONE drifted");
+_Static_assert(MSG_DB_ORDER_BACK == 51, "ordinal MSG_DB_ORDER_BACK drifted");
+_Static_assert(MSG_DB_TURN_OVER == 52, "ordinal MSG_DB_TURN_OVER drifted");
+_Static_assert(MSG_EDT_STEAL_OFFER == 53,
                "ordinal MSG_EDT_STEAL_OFFER drifted");
-_Static_assert(MSG_EDT_STEAL_TAKE == 56, "ordinal MSG_EDT_STEAL_TAKE drifted");
-_Static_assert(MSG_DB_MOVED == 57, "ordinal MSG_DB_MOVED drifted");
-_Static_assert(MSG_DB_MOVED_ANSWER == 58,
+_Static_assert(MSG_EDT_STEAL_TAKE == 54, "ordinal MSG_EDT_STEAL_TAKE drifted");
+_Static_assert(MSG_DB_MOVED == 55, "ordinal MSG_DB_MOVED drifted");
+_Static_assert(MSG_DB_MOVED_ANSWER == 56,
                "ordinal MSG_DB_MOVED_ANSWER drifted");
-_Static_assert(MSG_COUNT == 59,
-               "MSG_COUNT drifted (wire-compat: must be 59 in all configs)");
+_Static_assert(MSG_COUNT == 57,
+               "MSG_COUNT drifted (wire-compat: must be 57 in all configs)");
 
 /* ===== (1b) the bootstrap address frame is wire too, and its header
  * transfer's size is computed from offsetof(addr) on BOTH sides of the
@@ -168,11 +161,13 @@ _Static_assert(offsetof(struct arts_net_addr_frame_s, rank) == 0u,
                "address frame: rank drifted");
 _Static_assert(offsetof(struct arts_net_addr_frame_s, len) == 4u,
                "address frame: len drifted");
-_Static_assert(offsetof(struct arts_net_addr_frame_s, run_id) == 8u,
-               "address frame: run_id drifted");
-_Static_assert(offsetof(struct arts_net_addr_frame_s, addr) == 16u,
+_Static_assert(offsetof(struct arts_net_addr_frame_s, run.id) == 8u,
+               "address frame: the run's id drifted");
+_Static_assert(offsetof(struct arts_net_addr_frame_s, run.begin_ns) == 16u,
+               "address frame: the run's begin drifted");
+_Static_assert(offsetof(struct arts_net_addr_frame_s, addr) == 24u,
                "address frame: the blob's offset drifted");
-_Static_assert(sizeof(struct arts_net_addr_frame_s) == 16u + 256u,
+_Static_assert(sizeof(struct arts_net_addr_frame_s) == 24u + 256u,
                "address frame: total size drifted");
 
 /* ===== (2) header layout — read before the message type is known. ===== */
@@ -216,10 +211,6 @@ _Static_assert(sizeof(struct arts_msg_edt_satisfy_slot_packet_s) == 40,
                "edt_satisfy_slot sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_event_satisfy_slot_packet_s) == 36,
                "event_satisfy_slot sizeof drifted");
-_Static_assert(sizeof(struct arts_msg_time_sync_req_packet_s) == 24,
-               "time_sync_req sizeof drifted");
-_Static_assert(sizeof(struct arts_msg_time_sync_resp_packet_s) == 40,
-               "time_sync_resp sizeof drifted");
 _Static_assert(sizeof(struct arts_msg_edt_steal_ask_packet_s) == 40,
                "edt_steal_ask sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_edt_steal_ask_packet_s, want) == 16,

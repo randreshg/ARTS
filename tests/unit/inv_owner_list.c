@@ -379,8 +379,6 @@ UNREACHED(void arts_handler_db_name_refill(
     const struct arts_msg_name_refill_packet_s *p))
 UNREACHED(void arts_handler_db_name_batch(
     const struct arts_msg_name_batch_packet_s *p))
-UNREACHED(void arts_handler_time_sync_request(void *p))
-UNREACHED(void arts_handler_time_sync_response(void *p))
 UNREACHED(void arts_steal_receive(const struct arts_msg_header_s *p))
 UNREACHED(struct arts_db_buffer_s *arts_move_landing_draw(
     uint64_t n, struct arts_msg_move_landing_s *out))

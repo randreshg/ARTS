@@ -511,15 +511,15 @@ cell's rank count from the run's manifest; each counter's reduction is the
 `n<rank>.json` files are read, never the per-thread `n<rank>_t<thread>.json`.
 Keys: `run` (the run id), `ranks`, `missing` (ranks of the launched count
 that wrote no usable file), `pre_arm` (files written before the run id
-existed; not reduced), `origin` (rank 0's), `synced` and `t0_offset_ns` (per
-rank, from the synchronised start stamp only when every rank's clock sync
-was `rtt`, else from the wall-clock one), and `counters`: each counter's
+existed; not reduced), `origin` (rank 0's), `synced` (every rank's file has
+`t0_synced_ns`, its shutdown point on rank 0's clock) and `t0_offset_ns` (per
+rank, from that stamp when `synced` is true, else from the wall-clock one),
+and `counters`: each counter's
 `reduce` method (a SUM, of values, histories and marks alike, is taken modulo
 2^64, the runtime's own arithmetic, so a rank whose sum wrapped below zero and
 one whose did not combine to the true total), `value` and, for a PERIODIC
 counter, its `captureHistory`
-merged by epoch (an epoch names one instant on every rank when `synced` is
-true; a rank whose clock sync timed out counts epochs of its own). The
+merged by epoch (an epoch names one instant on every rank). The
 merged history spans the epochs every rank's history has, from the latest
 first epoch to the earliest last one, since a rank's history starts when its
 captures began; inside that span an epoch one rank skipped is reduced over

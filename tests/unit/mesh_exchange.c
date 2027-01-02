@@ -3,10 +3,10 @@
  * mesh_exchange — pure_unit (loopback pairs + fork)
  *
  * TARGET: the two exchanges over the formed mesh in
- * libs/src/core/transport/bootstrap.c, run under the startup deadline:
- * arts_mesh_exchange_threads (every rank's thread counts) and, after it,
- * arts_net_exchange_addresses (every rank's fabric address and rank 0's run
- * id).
+ * libs/src/core/transport/bootstrap.c in which every rank tells every other
+ * one frame, run under the startup deadline: arts_mesh_exchange_threads
+ * (every rank's thread counts) and, after it, arts_net_exchange_addresses
+ * (every rank's fabric address, and the run's id and begin from rank 0).
  *
  * PROPERTIES UNDER TEST (rank 0 of three; peers 1 and 2 are the far ends of
  * loopback TCP pairs this test drives), each for each exchange alone:
@@ -72,6 +72,7 @@ struct arts_runtime_shared_s arts_node_info;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 unsigned int arts_global_rank_id;
 unsigned int arts_global_rank_count;
+_Atomic(int64_t) arts_cluster_clock_ahead_ns;
 
 static int g_exit_rc;
 _Noreturn void arts_exit(int rc, enum arts_exit_origin origin) {
@@ -142,6 +143,8 @@ static const struct arts_rank_threads_s g_counts[3] = {
     {.workers = 1, .threads = 3},
     {.workers = 70000, .threads = 70001}};
 
+static const struct arts_net_run_s g_run = {.id = 77u, .begin_ns = 99u};
+
 static int g_failed;
 
 #define FAIL(...)                                                              \
@@ -200,7 +203,7 @@ static size_t frame_of(enum exchange which, unsigned int rank,
   memset(&f, 0, sizeof(f));
   f.rank = named;
   f.len = BLOB;
-  f.run_id = rank == 0 ? 77u : 0u;
+  f.run = rank == 0 ? g_run : (struct arts_net_run_s){0};
   blob_of(rank, f.addr);
   size_t n = offsetof(struct arts_net_addr_frame_s, addr) + BLOB;
   memcpy(out, &f, n);
@@ -273,13 +276,13 @@ static pid_t run_rank0(const int near[3], int far_to_close[3], int *err) {
         _exit(0);
       }
     }
-    uint64_t run = arts_net_exchange_addresses(77u);
+    const struct arts_net_run_s run = arts_net_exchange_addresses(g_run);
     uint8_t want[3 * BLOB];
     for (unsigned int r = 0; r < 3; r++) {
       blob_of(r, want + r * BLOB);
     }
-    _exit(run == 77u && g_table_count == 3 &&
-                  memcmp(g_table, want, sizeof(want)) == 0
+    _exit(run.id == g_run.id && run.begin_ns == g_run.begin_ns &&
+                  g_table_count == 3 && memcmp(g_table, want, sizeof(want)) == 0
               ? 0
               : 3);
   }

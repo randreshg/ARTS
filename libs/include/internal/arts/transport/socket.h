@@ -92,7 +92,8 @@ struct arts_rank_threads_s;
  * failure line names: every step, and a peer's end seen before the arm.  The
  * ranks' exchange of their thread counts opens the fabric step, since the
  * placement of the threads needs it; a line that names the exchange phase is
- * from this exchange or from the addresses' at the exchange step. */
+ * from this exchange, or from the addresses' or the clock's at the exchange
+ * step. */
 enum arts_mesh_phase {
   ARTS_MESH_PHASE_CONFIG,
   ARTS_MESH_PHASE_RESOLVE,
@@ -194,7 +195,18 @@ void arts_mesh_form(struct arts_config_s *config);
  * (arts_mesh_fail). */
 void arts_mesh_exchange_threads(struct arts_rank_threads_s *rank);
 
-/* Turns the mesh into payload-free liveness sentinels once the address
+/* Main thread, after the address exchange, as the mesh's last payload, and
+ * before any runtime thread exists: every rank but rank 0 measures how far its
+ * clock is ahead of rank 0's over a fixed number of round trips, which rank 0
+ * answers a few ranks at a time, and stores it
+ * (arts_cluster_clock_ahead_ns).  With `one_clock` the ranks share a machine:
+ * what they measure is only checked, in a Debug build, and 0 is stored.  It
+ * runs under the startup deadline.  A rank that stalls in its trips, or ends
+ * in them, ends rank 0 with an exchange or a hangup line naming it, and rank 0
+ * so ends the ranks whose trips it has not finished (arts_mesh_fail). */
+void arts_mesh_measure_clock(bool one_clock);
+
+/* Turns the mesh into payload-free liveness sentinels once the clock
  * exchange has finished: every connection stays open (its lifetime doubles as
  * the peer's: an orderly close and a process's death both surface as an end
  * of file or a hangup at the other end).  Its last act arms the mesh

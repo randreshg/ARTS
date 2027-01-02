@@ -42,6 +42,7 @@
 #include <time.h>
 
 #include "arts.h"
+#include "arts/system/cluster_clock.h"
 #include "arts/system/threads.h"
 
 /* The program's own output, on stdout: not a message of the runtime. */
@@ -66,4 +67,10 @@ uint64_t arts_get_time_stamp(void) {
   (void)clock_gettime(CLOCK_MONOTONIC, &res);
   uint64_t time_res = (res.tv_sec * NANOSECS) + res.tv_nsec;
   return time_res;
+}
+
+_Atomic(int64_t) arts_cluster_clock_ahead_ns;
+
+uint64_t arts_get_cluster_time_stamp(void) {
+  return arts_cluster_clock_of(arts_get_time_stamp());
 }

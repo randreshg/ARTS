@@ -194,8 +194,7 @@ def reduce_folder(folder: Path, nodes: int | None = None) -> dict:
     missing = [r for r in range(span) if r not in files]
     meta = {r: files[r]["metadata"] for r in ranks}
 
-    synced = bool(ranks) and all(m.get("clock_sync") == "rtt"
-                                 for m in meta.values())
+    synced = bool(ranks) and all("t0_synced_ns" in m for m in meta.values())
     key = "t0_synced_ns" if synced else "t0_realtime_ns"
     offsets: dict[str, int] = {}
     stamped = [r for r in ranks if key in meta[r]]

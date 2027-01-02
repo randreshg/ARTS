@@ -11,10 +11,10 @@ from artsexp.reduce import (MixedRunError, ReduceError, reduce_folder,
 
 
 def put(folder: Path, rank: int, counters: dict, *, run="00000000000000aa",
-        sync="rtt", **meta):
-    doc = {"metadata": {"rank": rank, "run": run, "clock_sync": sync,
-                        "t0_realtime_ns": 1000 + rank * 7,
-                        "t0_synced_ns": 500 + rank * 3, **meta},
+        ready=True, **meta):
+    clock = {"t0_synced_ns": 500 + rank * 3} if ready else {}
+    doc = {"metadata": {"rank": rank, "run": run,
+                        "t0_realtime_ns": 1000 + rank * 7, **clock, **meta},
            "counters": counters}
     (folder / f"n{rank}.json").write_text(json.dumps(doc))
 
@@ -330,14 +330,14 @@ def test_thread_files_are_not_read(tmp_path):
     assert reduce_folder(tmp_path)["ranks"] == [0]
 
 
-def test_offsets_synced_only_when_every_clock_is_rtt(tmp_path):
+def test_offsets_synced_only_when_every_rank_names_rank_zeros_clock(tmp_path):
     put(tmp_path, 0, {"X": c(1)}, origin="shutdown")
     put(tmp_path, 1, {"X": c(1)})
     got = reduce_folder(tmp_path)
     assert got["synced"] is True
     assert got["t0_offset_ns"] == {"0": 0, "1": 3}
     assert got["origin"] == "shutdown"
-    put(tmp_path, 1, {"X": c(1)}, sync="timeout")
+    put(tmp_path, 1, {"X": c(1)}, ready=False)
     got = reduce_folder(tmp_path)
     assert got["synced"] is False
     assert got["t0_offset_ns"] == {"0": 0, "1": 7}

@@ -221,6 +221,8 @@ set_tests_properties(mesh_line_budget_set PROPERTIES
 add_pure_unit_src(mesh_form PASS_REGEX "PASS mesh_form" TIMEOUT 120)
 set_property(TEST mesh_form APPEND PROPERTY RESOURCE_LOCK "arts_runtime")
 add_pure_unit_src(mesh_exchange PASS_REGEX "PASS mesh_exchange" TIMEOUT 60)
+# What each rank finds of its clock's distance from rank 0's over that mesh.
+add_pure_unit_src(mesh_clock PASS_REGEX "PASS mesh_clock" TIMEOUT 60)
 add_pure_unit_src(socket_net_interface_remap PASS_REGEX "PASS socket_net_interface_remap" TIMEOUT 60)
 add_pure_unit_src(launcher_shell_quote PASS_REGEX "PASS launcher_shell_quote" TIMEOUT 60)
 # Configuration parsing stays inside what it allocated: a routing table
@@ -1389,6 +1391,17 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
                 ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:stall:${_step}"
                 ARTS_RANK_STATUSES 143)
         endforeach()
+        # Nor does it claim rank 0's clock: the record of a rank that is not
+        # ready names no instant on it.
+        arts_add_multinode_test(startup_end_clock_3n
+            RECORD_CHECK record_meta.cmake no:t0_synced_ns no:capture_epoch0_ns
+            COMMAND ${ARTS_SPAWNER_DRIVER} --want 143 --on launch
+                --signal CONT --target spawner --then TERM:spawner:5000
+                -- $<TARGET_FILE:startup_end_record>)
+        arts_test_properties(startup_end_clock_3n PROPERTIES
+            LABELS "multinode" TIMEOUT 90 RESOURCE_LOCK "arts_runtime"
+            ENVIRONMENT "ARTS_CONFIG=${_cfg};node_count=3;ARTS_STARTUP_TIMEOUT_S=60;ARTS_MESH_FAULT=1:stall:exchange"
+            ARTS_RANK_STATUSES 143)
     endif()
     unset(_records)
 endif()
@@ -2090,16 +2103,34 @@ if(ARTS_TEST_REFERENCE_TREE AND ARTS_DEBUG_INJECTION)
     endif()
 endif()
 
+# The clock of rank 0 as every rank reads it, on one machine.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(cluster_time_stamp)
+    register_single_node_test(cluster_time_stamp TIMEOUT 30)
+    register_multinode_test(cluster_time_stamp TIMEOUT 60)
+    arts_test_properties(cluster_time_stamp cluster_time_stamp_2n_9w_1p
+        cluster_time_stamp_4n_4w_1p cluster_time_stamp_2n_8w_2p PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: cluster_time_stamp"
+        FAIL_REGULAR_EXPRESSION "FAIL")
+endif()
+
 # The record of a run's end: every rank's counter file names the run, its
 # rank's end and the time it began.  A run on one rank, on two and on four
-# ends at rank 0's arts_shutdown; each file names one run and status 0, and
-# rank 0's names the program as the origin.
+# ends at rank 0's arts_shutdown; each file names one run and status 0, rank
+# 0's names the program as the origin, and the shutdown point is the same on
+# rank 0's clock as on the rank's own, the ranks sharing one machine's.  The
+# epochs' instant is there only where a counter is captured PERIODIC.
 if(ARTS_TEST_REFERENCE_TREE)
     arts_counters_captured(_c NUM_EDT_CREATE)
+    arts_counters_periodic(_p)
+    set(_meta origin@0=APP rc=0 t0_synced_ns==t0_mono_ns)
+    if(NOT _p)
+        list(APPEND _meta no:capture_epoch0_ns)
+    endif()
     if(_c)
         arts_test_cfg(_cfg 1n_20w)
         arts_add_test(record_written RECORDS 1
-                      RECORD_CHECK record_meta.cmake origin@0=APP rc=0
+                      RECORD_CHECK record_meta.cmake ${_meta}
                       COMMAND term_shutdown)
         set_tests_properties(record_written PROPERTIES
             LABELS "single_node" TIMEOUT 30 RESOURCE_LOCK "arts_runtime"
@@ -2108,13 +2139,14 @@ if(ARTS_TEST_REFERENCE_TREE)
             string(REGEX MATCH "^[0-9]+" _ranks ${_v})
             arts_test_cfg(_cfg ${_v})
             arts_add_multinode_test(record_written_${_v} RECORDS ${_ranks}
-                RECORD_CHECK record_meta.cmake origin@0=APP rc=0
+                RECORD_CHECK record_meta.cmake ${_meta}
                 COMMAND term_shutdown)
             arts_test_properties(record_written_${_v} PROPERTIES
                 LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
                 ENVIRONMENT "ARTS_CONFIG=${_cfg}")
         endforeach()
     endif()
+    unset(_meta)
 endif()
 
 # Rank files of two runs in one counter folder are refused, not reduced as one
@@ -2173,18 +2205,17 @@ if(ARTS_TEST_REFERENCE_TREE)
 endif()
 
 # An instant has one capture epoch on every rank.  A run whose every rank has
-# run an EDT, and so has its time-sync request out, before its ender starts,
-# captured every 10 ms, on one rank, on two and on four.  Every rank's file
-# names the one instant the run's epochs count from, and the rank's last
-# epoch, counted from it, names an instant within one interval of the rank's
-# own shutdown point on rank 0's clock, give or take a second for a capture
-# thread that ran late.  Where the injection hooks are compiled the runs on
-# several ranks hold every rank but rank 0 two seconds before it sends its
-# time-sync request: those ranks' histories then begin near epoch 200, a rank
-# that numbered from its own start would end two seconds short, outside the
-# second, and one that counted from an instant of its own would name another
-# than rank 0's.  Registered where the counter the check reads is captured
-# PERIODIC at NODE level.
+# run an EDT before its ender starts, captured every 10 ms, on one rank, on two
+# and on four.  Every rank's file names the one instant the run's epochs count
+# from, and the rank's last epoch, counted from it, names an instant within one
+# interval of the rank's own shutdown point on rank 0's clock, give or take a
+# second for a capture thread that ran late.  Where the injection hooks are
+# compiled the runs on several ranks hold every rank but rank 0 two seconds
+# before its threads run: those ranks' histories then begin near epoch 200, a
+# rank that numbered from its own start would end two seconds short, outside
+# the second, and one that counted from an instant of its own would name
+# another than rank 0's.  Registered where the counter the check reads is
+# captured PERIODIC at NODE level.
 if(ARTS_TEST_REFERENCE_TREE)
     arts_counter_periodic_node(_c NUM_STEAL_SUCCESS)
     if(_c)
@@ -2493,31 +2524,19 @@ endif()
 # rank 0 takes in the shutdown message is not fixed (a receiver also stops
 # when it sees the initiator's connection close), so its receives are left
 # out.  The read is served by one one-sided payload from the home under this
-# tree's cell.  Rank 1 sends its read request and the SHUTDOWN post and, where
-# the tree captures a PERIODIC counter, its time-sync request, which leaves
-# before any EDT of rank 1 can run and which rank 0 answers: 3 sends there,
-# else 2.  Nothing rank 1 does waits for that answer, so it may land after
-# rank 1's record reads its counters: there rank 1 receives every message of
-# rank 0 or every one but the answer (one message of 32 bytes).  The post is
-# best effort and counts only when the transport accepts it; the connection
+# tree's cell.  Rank 1 sends its read request and the SHUTDOWN post.  The post
+# is best effort and counts only when the transport accepts it; the connection
 # is up here, since rank 1 has just sent its read request, so a refused post
 # would read as one send less.
 arts_counters_captured(_c NUM_REMOTE_SEND NUM_REMOTE_RECEIVE BYTES_REMOTE_SENT
                        BYTES_REMOTE_RECEIVED NUM_DB_PAYLOAD_SENT
                        BYTES_DB_PAYLOAD_SENT)
 if(_c AND ARTS_TEST_REFERENCE_TREE)
-    arts_counters_periodic(_p)
-    if(_p)
-        set(_ping 1:NUM_REMOTE_RECEIVE=0:NUM_REMOTE_SEND-0..1
-                  1:BYTES_REMOTE_RECEIVED=0:BYTES_REMOTE_SENT-0..32
-                  1:NUM_REMOTE_SEND=3)
-    else()
-        set(_ping 1:NUM_REMOTE_RECEIVE=0:NUM_REMOTE_SEND
-                  1:BYTES_REMOTE_RECEIVED=0:BYTES_REMOTE_SENT
-                  1:NUM_REMOTE_SEND=2)
-    endif()
-    list(APPEND _ping 0:NUM_DB_PAYLOAD_SENT=1 0:BYTES_DB_PAYLOAD_SENT=65536
-                      1:NUM_DB_PAYLOAD_SENT=0 1:BYTES_DB_PAYLOAD_SENT=0)
+    set(_ping 1:NUM_REMOTE_RECEIVE=0:NUM_REMOTE_SEND
+              1:BYTES_REMOTE_RECEIVED=0:BYTES_REMOTE_SENT
+              1:NUM_REMOTE_SEND=2
+              0:NUM_DB_PAYLOAD_SENT=1 0:BYTES_DB_PAYLOAD_SENT=65536
+              1:NUM_DB_PAYLOAD_SENT=0 1:BYTES_DB_PAYLOAD_SENT=0)
     set(_ping_runs 2n_9w_1p 2n_8w_2p)
     if(ARTS_DEBUG_INJECTION)
         list(APPEND _ping_runs split)

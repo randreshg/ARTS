@@ -97,7 +97,6 @@ struct arts_config_counts_s {
 
 struct arts_config_s {
   unsigned int my_rank;
-  char *master_node;
   char *net_interface;
   char *launcher;
   /* The port every row's is derived from (0 while unset): named by the
@@ -120,7 +119,6 @@ struct arts_config_s {
   unsigned int progress_thread_count;
   unsigned int thread_count;
   unsigned int nodes;
-  unsigned int master_rank;
   unsigned int route_table_size;
   unsigned int nohint_edt_spread_depth;
   /* EDT stealing between ranks; the factor lies in 1..64, the patience in

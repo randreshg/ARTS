@@ -361,6 +361,45 @@ workers gives that balance up.
 
 ``.worker`` is not read for a GPU EDT, which its device's queue serves.
 
+.. _edt_clock:
+
+Reading the Clock
+-----------------
+
+Two functions read the time, both in nanoseconds.
+
+:c:func:`arts_get_time_stamp` reads the monotonic clock of the rank the body
+runs on.  Each node's clock has its own origin, so only the difference of two
+stamps taken on one rank means anything.
+
+:c:func:`arts_get_cluster_time_stamp` reads rank 0's monotonic clock from any
+rank, so a stamp taken in one EDT can be subtracted from one taken in another
+wherever the two ran: an EDT that measures a step need not be placed where the
+step's first EDT was.
+
+.. code-block:: c
+
+   /* in the step's first EDT, whose stamp travels on as data */
+   uint64_t begin = arts_get_cluster_time_stamp();
+
+   /* in its last, on any rank */
+   int64_t took = (int64_t)(arts_get_cluster_time_stamp() - begin);
+
+On one rank the second function's differences are as exact as the first's.
+Across ranks a difference is an estimate.  Each rank measures its distance from
+rank 0 once, while it starts, by the shortest of several round trips, and is
+wrong by at most half of that one; from then on the two nodes' clocks drift
+apart by what their hardware and their time service let them.  The error
+therefore grows with the time since the run started, not with the length of
+what is timed, and a stamp taken later on another rank can be the smaller one:
+the difference is a signed number, and a stamp orders no events.  The
+function's description in ``arts.h`` gives the sizes.  A ``launcher=local`` run
+has one clock, and there the two functions agree on every rank.
+
+Neither gives the date.  Rank 0's wall clock less its monotonic clock is a
+constant (until the wall clock is set), which the first EDT, always on rank 0,
+can read and hand on as data.
+
 Execution Guarantees
 --------------------
 

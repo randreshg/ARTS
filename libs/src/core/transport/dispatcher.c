@@ -50,7 +50,7 @@
 #include "arts/coherence/coherence.h" /* arts_handler_db_grant_* bodies */
 #include "arts/coherence/handlers.h"
 #include "arts/coherence/move.h"
-#include "arts/counter/counter.h" /* arts_handler_time_sync_* */
+#include "arts/counter/counter.h"
 #include "arts/db.h"
 #include "arts/edt.h"
 #include "arts/edt_queue.h" /* a queued record's CTS unit */
@@ -651,16 +651,6 @@ static void dispatch_act(struct arts_msg_header_s *packet) {
                  (unsigned long)(sizeof(*pack) + sizeof(struct arts_event_s)));
     }
     arts_event_create_enter(pack, pack + 1);
-    break;
-  }
-  case MSG_TIME_SYNC_REQUEST: {
-    ARTS_DEBUG("Time Sync Request Received");
-    arts_handler_time_sync_request(packet);
-    break;
-  }
-  case MSG_TIME_SYNC_RESPONSE: {
-    ARTS_DEBUG("Time Sync Response Received");
-    arts_handler_time_sync_response(packet);
     break;
   }
   case MSG_EDT_STEAL_ASK:

@@ -11,9 +11,8 @@
  *
  * main starts a chain of EDTs, one on each rank from 1 to the last; the last
  * link creates the ender on rank 0, which sleeps <ms> and ends the run.  An
- * EDT runs on a rank only once the rank's startup has released its workers,
- * which is after the rank sent its time-sync request, so every rank has a
- * request out and <ms> for its answer and its first captures before the end.
+ * EDT runs on a rank only once the rank's startup has released its workers, so
+ * every rank has <ms> for its first captures before the end.
  */
 
 #include <errno.h>

@@ -137,10 +137,11 @@ void arts_runtime_node_init(struct arts_config_s *config) {
   size_t regpool_slab_bytes = (size_t)config->regpool_slab_mb * 1024 * 1024;
 
   /* Rank 0 draws the run's id; the address exchange hands it to the others. */
-  uint64_t run_id = 0;
+  struct arts_net_run_s run = {0};
   if (arts_global_rank_id == 0) {
-    run_id = runtime_draw_run_id();
-    atomic_store_explicit(&arts_exit_meta.run_id, run_id, memory_order_relaxed);
+    run.id = runtime_draw_run_id();
+    run.begin_ns = arts_get_time_stamp();
+    atomic_store_explicit(&arts_exit_meta.run_id, run.id, memory_order_relaxed);
   }
 
   /* Registered-slab pool for DB payload buffers + fabric bring-up.  The pool
@@ -158,10 +159,10 @@ void arts_runtime_node_init(struct arts_config_s *config) {
    * stays entirely fabric-free and carves the pool with a NULL (unregistered)
    * domain, identical to the plain-malloc path. */
   if (arts_global_rank_count > 1) {
+    const bool local =
+        config->launcher != NULL && strcmp(config->launcher, "local") == 0;
     arts_net_init(config->provider, config->fabric_domain,
-                  config->net_interface,
-                  config->launcher != NULL &&
-                      strcmp(config->launcher, "local") == 0);
+                  config->net_interface, local);
 #if defined(ARTS_DEBUG_INJECTION) && !defined(ARTS_DEBUG_TEARDOWN)
     /* Only the teardown's endpoint close acts on this hook: the run would read
      * as one that exercised it. */
@@ -177,13 +178,16 @@ void arts_runtime_node_init(struct arts_config_s *config) {
     }
     arts_net_rx_arm();
     arts_startup_step(ARTS_MESH_PHASE_EXCHANGE);
-    run_id = arts_net_exchange_addresses(run_id);
-    atomic_store_explicit(&arts_exit_meta.run_id, run_id, memory_order_relaxed);
+    run = arts_net_exchange_addresses(run);
+    atomic_store_explicit(&arts_exit_meta.run_id, run.id, memory_order_relaxed);
     /* Providers whose one-sided immediate path can be configured out prove
      * it now, against this rank's own memory, so a misconfiguration fails
      * here by name instead of at the first DB payload (no-op elsewhere). */
     arts_net_selfcheck();
-    /* Bootstrap is complete: the fi-address exchange was the last payload to
+    /* After the addresses: a rank that never came this far is then named by
+     * every other rank, and not by rank 0 alone. */
+    arts_mesh_measure_clock(local);
+    /* Bootstrap is complete: the clock exchange was the last payload to
      * ride the TCP mesh.  All live traffic now flows over the fabric; the mesh
      * connections stay open as payload-free liveness sentinels (a peer's
      * close surfaces as HUP, probed by the progress loop and the ring-full
@@ -216,6 +220,8 @@ void arts_runtime_node_init(struct arts_config_s *config) {
       ARTS_ERROR("arts_runtime_node_init: registered pool init failed");
     }
   }
+
+  arts_node_info.run_begin_ns = run.begin_ns;
 
   /* Scheduler */
 #ifdef ARTS_USE_GPU
@@ -724,10 +730,6 @@ static void arts_runtime_barrier(_Atomic(unsigned int) *remaining) {
 void arts_thread_zero_node_start(int argc, char **argv, arts_edt_t entry) {
   ARTS_INFO("Thread 0: starting node initialization");
 
-  // PERIODIC counter capture starts AFTER the barriers below (see
-  // arts_counter_capture_start), when progress threads are running; only its
-  // time-sync request leaves before the last one.
-  //
   // End-to-end marker (rank 0): take the start stamp here — initialization is
   // complete and the application, the main EDT, is about to run — so the
   // whole application span is bracketed.  This is a self-contained, env-gated
@@ -754,12 +756,12 @@ void arts_thread_zero_node_start(int argc, char **argv, arts_edt_t entry) {
     arts_idle_cause_leave(cause);
   }
 
-  // No EDT of this rank runs before this barrier releases the other threads.
-  arts_counter_capture_sync_begin();
+#ifdef ARTS_DEBUG_INJECTION
+  // No EDT of this rank runs before the barrier releases the other threads.
+  arts_counter_capture_start_hold();
+#endif
   arts_runtime_barrier(&arts_node_info.ready_to_inspect);
 
-  // Its wait for the time-sync response needs this rank's progress threads,
-  // which the barrier above released.
   arts_counter_capture_start();
 }
 

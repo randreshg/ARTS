@@ -689,9 +689,7 @@ function(arts_counter_periodic_node out name)
 endfunction()
 
 # arts_counters_periodic(out) is TRUE when the config captures some counter
-# PERIODIC, so every run starts the capture thread and, on a run of several
-# ranks, the counters' time sync, whose request is one more message from every
-# rank but the master.
+# PERIODIC, so every run starts the capture thread.
 function(arts_counters_periodic out)
     arts_parse_counter_config("${COUNTER_CONFIG_FILE}")
     set(_any FALSE)

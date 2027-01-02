@@ -47,7 +47,6 @@ extern "C" {
  * pulling in the thread/shutdown API. */
 extern unsigned int arts_global_rank_id;
 extern unsigned int arts_global_rank_count;
-extern unsigned int arts_global_master_rank_id;
 
 #ifdef __cplusplus
 }

@@ -179,7 +179,6 @@ int arts_rt(int argc, char **argv) {
     arts_exit_publish_rank(config.counter_folder);
   }
   arts_signal_handlers_set_rank(arts_global_rank_id);
-  arts_global_master_rank_id = config.master_rank;
 
   if (arts_global_rank_count > 1) {
     arts_mesh_form(&config);

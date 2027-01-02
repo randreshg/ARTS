@@ -133,6 +133,10 @@ struct arts_runtime_shared_s {
    * the start stamp is published by node_ready. */
   uint64_t e2e_start_stamp;
   int e2e_marker_enabled;
+  /* Rank 0's arts_get_time_stamp() where it drew the run's id, the same on
+   * every rank: the instant the run's capture epochs count from.  Written
+   * before any runtime thread exists and published by node_ready. */
+  uint64_t run_begin_ns;
   unsigned int gpu;
   unsigned int gpu_locality;
   unsigned int gpu_fit;

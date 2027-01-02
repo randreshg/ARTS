@@ -1,9 +1,11 @@
 # Checks the metadata of a run's rank files (n<rank>.json):
 #   cmake -DRECORD_DIR=<folder> -P record_meta.cmake -- <check>...
 # A check is <key>=<value> (every rank file's metadata.<key> reads <value>),
-# <key>@<rank>=<value> (n<rank>.json's does), with <key> origin or rc, or
-# t0_spread_ms<=<n> (the rank files' t0_realtime_ns lie within n ms of one
-# another).  Every check is made, and every failure named, before it fails.
+# <key>@<rank>=<value> (n<rank>.json's does), with <key> origin or rc,
+# <key>==<other> (every rank file's metadata has both, and they are equal),
+# no:<key> (no rank file's metadata has it), or t0_spread_ms<=<n> (the rank
+# files' t0_realtime_ns lie within n ms of one another).  Every check is made,
+# and every failure named, before it fails.
 if(NOT DEFINED RECORD_DIR)
     message(FATAL_ERROR "record_meta: -DRECORD_DIR= is required")
 endif()
@@ -98,6 +100,31 @@ foreach(_c IN LISTS _checks)
                         "(at most ${_limit_ms} ms)")
             endif()
         endif()
+    elseif(_c MATCHES "^([a-z0-9_]+)==([a-z0-9_]+)$")
+        set(_key ${CMAKE_MATCH_1})
+        set(_other ${CMAKE_MATCH_2})
+        foreach(_r IN LISTS _ranks)
+            _record_meta(${_r} ${_key} _got _has)
+            _record_meta(${_r} ${_other} _want _has_other)
+            if(NOT _has)
+                list(APPEND _bad "${_got}")
+            elseif(NOT _has_other)
+                list(APPEND _bad "${_want}")
+            elseif(NOT _got STREQUAL _want)
+                list(APPEND _bad "rank ${_r}'s ${_key} is ${_got} and its ${_other} ${_want}")
+            else()
+                message(STATUS "record_meta: rank ${_r}'s ${_key} and "
+                        "${_other} are ${_got}")
+            endif()
+        endforeach()
+    elseif(_c MATCHES "^no:([a-z0-9_]+)$")
+        set(_key ${CMAKE_MATCH_1})
+        foreach(_r IN LISTS _ranks)
+            _record_meta(${_r} ${_key} _got _has)
+            if(_has)
+                list(APPEND _bad "rank ${_r}'s ${_key} is ${_got}")
+            endif()
+        endforeach()
     elseif(_c MATCHES "^(origin|rc)(@([0-9]+))?=(.+)$")
         set(_key ${CMAKE_MATCH_1})
         set(_want "${CMAKE_MATCH_4}")

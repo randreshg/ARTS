@@ -5,8 +5,7 @@
  * Drives a full arts_config_load() end-to-end over a cfg the test writes and
  * names through ARTS_CONFIG.  The cfg populates: launcher (ssh), routing
  * table (3 hosts, each row its own host name and the one port), ports,
- * master_node, net_interface and counter_folder.  Then arts_config_destroy
- * frees them.
+ * net_interface and counter_folder.  Then arts_config_destroy frees them.
  *
  * Property (LSan): a single load+destroy leaks ZERO bytes, and destroy
  * releases a configuration once.
@@ -29,7 +28,6 @@ int main(void) {
                                  "node_count=3\n"
                                  "net_interface=eth0\n"
                                  "counter_folder=./artscnt\n"
-                                 "master_node=n01\n"
                                  "worker_threads=4(x2),5\n"
                                  "progress_threads=1,2(x2)\n";
   char path[] = "config_destroy_leak.XXXXXX";
@@ -73,8 +71,7 @@ int main(void) {
             (void *)cfg.launcher, (void *)cfg.table, cfg.table_length);
     return 1;
   }
-  if (cfg.master_node == NULL || cfg.net_interface == NULL ||
-      cfg.counter_folder == NULL) {
+  if (cfg.net_interface == NULL || cfg.counter_folder == NULL) {
     fprintf(stderr, "FAIL destroy_leak: string fields not populated\n");
     return 1;
   }

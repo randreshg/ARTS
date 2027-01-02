@@ -8,8 +8,8 @@
 /// flux publishes no hostlist variable).  The contract this pins:
 ///
 ///   - a two-node task env + a two-host expanded hostlist -> a two-row
-///     routing table in list order, master from row 0, no thread-count
-///     override (the cfg's worker/progress counts govern)
+///     routing table in list order, no thread-count override (the cfg's
+///     worker/progress counts govern)
 ///   - hostlist delimiters are normalized (spaces, tabs, commas alike)
 ///   - task count != node count            -> rejected (one task per node)
 ///   - a node or task count that is not a positive integer (zero, a sign,
@@ -188,13 +188,6 @@ int main(void) {
     printf("FAIL config_flux_setup: table is [%s, %s], want [hostA, hostB]\n",
            config.table[0].ip_address ? config.table[0].ip_address : "(null)",
            config.table[1].ip_address ? config.table[1].ip_address : "(null)");
-    fails++;
-  }
-  if (config.master_node == NULL ||
-      strcmp(config.master_node, "hostA") != 0 || config.master_rank != 0) {
-    printf("FAIL config_flux_setup: master is %s/rank %u, want hostA/0\n",
-           config.master_node ? config.master_node : "(null)",
-           config.master_rank);
     fails++;
   }
   /* The cfg's thread counts govern: no scheduler-env override exists. */

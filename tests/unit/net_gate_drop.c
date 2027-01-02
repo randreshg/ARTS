@@ -270,10 +270,10 @@ static void case_a(void) {
   arts_net_close_gate();
   struct arts_msg_header_s hdr;
   arts_fill_packet_header(&hdr, sizeof(hdr) + sizeof(g_a_payload),
-                          MSG_TIME_SYNC_REQUEST);
+                          MSG_EVENT_DESTROY);
   arts_net_send_core(0, (char *)&hdr, (unsigned)sizeof(hdr), g_a_payload, 0,
                      sizeof(g_a_payload), a_free);
-  arts_fill_packet_header(&hdr, sizeof(hdr), MSG_TIME_SYNC_REQUEST);
+  arts_fill_packet_header(&hdr, sizeof(hdr), MSG_EVENT_DESTROY);
   arts_net_send_core(0, (char *)&hdr, (unsigned)sizeof(hdr), NULL, 0, 0, NULL);
   int frees = atomic_load_explicit(&g_a_frees, memory_order_relaxed);
   if (frees != 1) {

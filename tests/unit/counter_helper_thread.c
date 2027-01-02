@@ -15,10 +15,9 @@
  *
  * Nothing else moves the noted counts once they are noted.  The main EDT
  * starts the thread and never returns, so every creation came before the
- * thread, no body ends after it, and rank 0 sends nothing but its answer to
- * the other rank's time-sync request, where a counter is captured
- * periodically, for which the thread waits.  The main EDT's worker therefore
- * never stops either, and the end frees no row a later call of the hook reads.
+ * thread, no body ends after it, and rank 0 sends nothing.  The main EDT's
+ * worker therefore never stops either, and the end frees no row a later call of
+ * the hook reads.
  */
 
 #include "arts.h"
@@ -30,9 +29,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 
-#include "../counter_rows.h"
 
 static const arts_counter_type_t g_touched[] = {
     NUM_EDT_CREATE, NUM_EDT_MAX_DEPTH, TIME_EDT_EXEC, NUM_REMOTE_SEND,
@@ -74,24 +71,8 @@ int arts_app_exit_status(void) {
   return atomic_load_explicit(&g_failed, memory_order_relaxed) ? 1 : 0;
 }
 
-/* The answer to the other rank's time-sync request is this rank's one send,
- * and both counts of it are written once. */
-static void wait_for_time_sync(void) {
-  bool captured = false;
-  for (unsigned int i = 0; i < NUM_COUNTER_TYPES; i++) {
-    captured = captured || arts_counter_mode_array[i] == 2; /* PERIODIC */
-  }
-  const struct timespec nap = {.tv_nsec = 1000000L};
-  while (captured && arts_get_total_ranks() > 1 &&
-         (arts_test_counter_sum(NUM_REMOTE_SEND) == 0 ||
-          arts_test_counter_sum(BYTES_REMOTE_SENT) == 0)) {
-    (void)nanosleep(&nap, NULL);
-  }
-}
-
 static void *helper(void *arg) {
   (void)arg;
-  wait_for_time_sync();
   const unsigned int threads = arts_node_info.total_thread_count;
   g_noted = (uint64_t *)calloc(threads * TOUCHED, sizeof(*g_noted));
   for (unsigned int t = 0; t < threads; t++) {

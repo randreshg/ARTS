@@ -139,8 +139,6 @@ static bool is_waited_for(enum arts_msg_type type) {
   case MSG_EVENT_ADD_DEPENDENCE:
   case MSG_EDT_CREATE:
   case MSG_EVENT_CREATE:
-  case MSG_TIME_SYNC_REQUEST:
-  case MSG_TIME_SYNC_RESPONSE:
   case MSG_DB_GRANT_REQUEST:
   case MSG_DB_GRANT_RESPONSE:
   case MSG_DB_PUBLISH:
@@ -244,14 +242,14 @@ int main(void) {
   int expected = 0;
 
   /* --- (1) small header-only send: fi_inject path --------------------- */
-  struct arts_msg_time_sync_req_packet_s pk;
+  struct arts_msg_guid_only_packet_s pk;
   memset(&pk, 0, sizeof(pk));
-  arts_fill_packet_header(&pk.header, sizeof(pk), MSG_TIME_SYNC_REQUEST);
-  pk.worker_send_time = 0xdeadbeefcafef00dULL;
+  arts_fill_packet_header(&pk.header, sizeof(pk), MSG_EVENT_DESTROY);
+  pk.guid = 0xdeadbeefcafef00dULL;
 
   if (sizeof(pk) > g_net.inject_size) {
     fprintf(stderr,
-            "NOTE net_selfsend: tsreq (%zu B) exceeds inject_size (%zu) — "
+            "NOTE net_selfsend: message 1 (%zu B) exceeds inject_size (%zu) — "
             "message 1 uses the bounce path\n",
             sizeof(pk), g_net.inject_size);
   }
@@ -275,7 +273,7 @@ int main(void) {
   unsigned char *big = (unsigned char *)malloc(big_len);
   memset(big, 0, big_len);
   struct arts_msg_header_s *bh = (struct arts_msg_header_s *)big;
-  arts_fill_packet_header(bh, big_len, MSG_TIME_SYNC_REQUEST);
+  arts_fill_packet_header(bh, big_len, MSG_EVENT_DESTROY);
   for (unsigned i = sizeof(*bh); i < big_len; i++) {
     big[i] = (unsigned char)(i * 31u + 7u);
   }
@@ -313,10 +311,10 @@ int main(void) {
   /* --- (3) 200 rapid sends: no loss; a refused post queues ----------- */
   const int burst = 200;
   for (int i = 0; i < burst; i++) {
-    struct arts_msg_time_sync_req_packet_s q;
+    struct arts_msg_guid_only_packet_s q;
     memset(&q, 0, sizeof(q));
-    arts_fill_packet_header(&q.header, sizeof(q), MSG_TIME_SYNC_REQUEST);
-    q.worker_send_time = (uint64_t)i;
+    arts_fill_packet_header(&q.header, sizeof(q), MSG_EVENT_DESTROY);
+    q.guid = (arts_guid_t)i;
     arts_net_send_core(0,(char *)&q, (unsigned)sizeof(q), NULL, 0, 0, NULL);
     /* Interleave a little progress so completions/recv keep flowing. */
     if ((i & 15) == 0) {

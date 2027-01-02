@@ -36,7 +36,6 @@ void arts_free(void *p) { free(p); }
 /* ── identity + thread-local referenced by print.h log macros ────────────── */
 unsigned int arts_global_rank_id = 0;
 unsigned int arts_global_rank_count = 1;
-unsigned int arts_global_master_rank_id = 0;
 ARTS_THREAD_LOCAL_IE struct arts_runtime_private_s arts_thread_info;
 
 /* ── abort stub: jump back to a test-installed landing pad if armed,

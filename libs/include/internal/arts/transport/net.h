@@ -55,7 +55,7 @@
  *                                  is non-NULL when the negotiated mr_mode
  *                                  demands endpoint-bound registrations
  *   arts_net_rx_arm()            — landing buffers from the pool, post multi-recv
- *   arts_net_exchange_addresses()— fi_getname blob and run id swap over the
+ *   arts_net_exchange_addresses()— fi_getname blob and run swap over the
  *                                  TCP mesh + av_insert
  *   arts_net_selfcheck()         — providers with a configurable one-sided
  *                                  immediate path prove it live (no-op elsewhere)
@@ -270,10 +270,17 @@ void arts_net_put_payload(int rank, uint64_t raddr, uint64_t rkey,
 /* Upper bound on a serialized fabric (fi_getname) address blob. */
 #define ARTS_NET_ADDR_MAX 256u
 
+/* What rank 0 tells every rank of the run: its id, and rank 0's
+ * arts_get_time_stamp() where it drew that id. */
+struct arts_net_run_s {
+  uint64_t id;
+  uint64_t begin_ns;
+};
+
 /* The bootstrap address frame, as it goes on the wire: the sender's rank
  * (which must be the peer of the connection it rides), the fabric address
- * blob's length, the sender's run id (rank 0's is the run's; every other
- * rank sends 0, having learned none yet), then the blob.
+ * blob's length, what the sender knows of the run (rank 0's is the run's;
+ * every other rank sends zeroes, having learned nothing yet), then the blob.
  * The header fields are host-endian on the wire: peers share one ABI and
  * endianness (the launcher never spans heterogeneous nodes), so no byte-order
  * conversion is applied.
@@ -285,11 +292,11 @@ void arts_net_put_payload(int rank, uint64_t raddr, uint64_t rkey,
 struct arts_net_addr_frame_s {
   uint32_t rank;
   uint32_t len;
-  uint64_t run_id;
+  struct arts_net_run_s run;
   uint8_t addr[ARTS_NET_ADDR_MAX];
 };
-static_assert(offsetof(struct arts_net_addr_frame_s, addr) == 16u,
-              "the address frame's blob must start at 16: both ranks compute "
+static_assert(offsetof(struct arts_net_addr_frame_s, addr) == 24u,
+              "the address frame's blob must start at 24: both ranks compute "
               "the header transfer's size from this offset");
 
 /* Accept a bootstrap address frame iff the embedded rank is in range AND the
@@ -374,13 +381,13 @@ void arts_net_rx_arm(void);
 
 /* Swap every rank's fi_getname address over the formed bootstrap mesh, under
  * the startup deadline, and fi_av_insert the full table in rank order
- * (fi_addr_t == rank).  Each frame carries its sender's `run_id`; the result
- * is the one rank 0 sent, or `run_id` itself on rank 0.  A peer whose frame
+ * (fi_addr_t == rank).  Each frame carries its sender's `run`; the result
+ * is the one rank 0 sent, or `run` itself on rank 0.  A peer whose frame
  * has not arrived whole at the deadline ends this rank with an exchange line,
  * and a peer's end that proves it never armed with a hangup line, both with
  * status 75 (arts_mesh_fail).  Must run after arts_net_init and after the
  * mesh is formed; its connections stay open afterward. */
-uint64_t arts_net_exchange_addresses(uint64_t run_id);
+struct arts_net_run_s arts_net_exchange_addresses(struct arts_net_run_s run);
 
 /* Reap the completion queue (rx dispatch + tx completion frees), repost
  * released multi-recv buffers, and drain the per-thread EAGAIN retry rings.

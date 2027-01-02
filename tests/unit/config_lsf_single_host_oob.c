@@ -13,7 +13,7 @@
  *     result).
  * A list that leaves no node is refused by the lsf launcher setup (an
  * ARTS_ERROR, probed through the armed longjmp stub) instead of building a
- * table with no row to take the master from.
+ * table with no row.
  *
  * The string getenv returns must not be modified, and every rank, child and
  * later getenv of the process reads it: the lsf setup over LSB_HOSTS and over

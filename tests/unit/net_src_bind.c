@@ -156,7 +156,7 @@ int main(void) {
   arts_net_av_insert_table(addr, alen, 1);
 
   struct arts_msg_header_s pk;
-  arts_fill_packet_header(&pk, sizeof(pk), MSG_TIME_SYNC_REQUEST);
+  arts_fill_packet_header(&pk, sizeof(pk), MSG_EVENT_DESTROY);
   arts_net_send_core(0, (char *)&pk, (unsigned)sizeof(pk), NULL, 0, 0, NULL);
   uint64_t deadline = now_ns() + 5000000000ULL;
   while (atomic_load_explicit(&g_recv_count, memory_order_acquire) < 1) {

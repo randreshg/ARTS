@@ -52,8 +52,6 @@ enum arts_msg_type {
   MSG_EVENT_ADD_DEPENDENCE,
   MSG_EDT_CREATE,
   MSG_EVENT_CREATE,
-  MSG_TIME_SYNC_REQUEST,
-  MSG_TIME_SYNC_RESPONSE,
   /* coherence protocol messages.  The dispatcher routes these to
    * arts_handler_db_* in libs/src/core/coherence/handlers.c.
    * Members are appended in order, with no gaps and no explicit values. */
@@ -388,22 +386,6 @@ struct ARTS_PACKED arts_msg_db_moved_answer_packet_s {
   uint64_t in;
   struct arts_msg_move_landing_s credit; /* for the first write-back; txid 0:
                                             none */
-};
-
-// Time synchronization packets for RTT-based clock sync
-// Worker sends request with its send time T1
-struct ARTS_PACKED arts_msg_time_sync_req_packet_s {
-  struct arts_msg_header_s header;
-  uint64_t worker_send_time; // T1: worker's local time when sending request
-};
-
-// Master responds with T1 (echoed), T2 (master's receive time) and the
-// instant, on its clock, the run's capture epochs count from
-struct ARTS_PACKED arts_msg_time_sync_resp_packet_s {
-  struct arts_msg_header_s header;
-  uint64_t worker_send_time; // T1: echoed back
-  uint64_t master_recv_time; // T2: master's local time when receiving request
-  uint64_t capture_base;     // the same value in every response of a run
 };
 
 /* ===== coherence wire packets =======================

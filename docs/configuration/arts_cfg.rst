@@ -433,11 +433,6 @@ Networking
        in 1-65535 (``25000``); a list or a range is refused.  **Required**
        with ``launcher=ssh``, ``slurm``, ``flux``, or ``lsf``, and
        **rejected** with ``launcher=local``.
-   * - ``master_node``
-     - first host of ``nodes``
-     - Host of the master rank under ``launcher=ssh``.  The other launchers
-       ignore it: under Slurm, Flux and LSF the first host of the job's own
-       node list is the master, and a ``launcher=local`` run's is rank 0.
 
 Who fixes the port depends on where the ranks land.  A remote launcher puts
 one rank on each host, so every rank listens on the same port — but each of
@@ -477,15 +472,16 @@ one connection for each pair of ranks: the higher rank connects to the lower
 one's port and names itself first, and the lower one accepts.  Over these
 connections the ranks tell each other how many worker and progress threads they
 run, place their threads and bring the fabric up, and then exchange their fabric
-addresses.  A rank whose own threads are too many for the CPUs it can be given
-ends before it tells the others, with status 1 and an error, and the others end
-with a ``hangup`` line naming it (below).  The connections afterwards stay open,
-carrying nothing, so that a peer's end closes them (see `Ending a Run`_).  A
-connection to the port that does not name a rank of the run is closed and
-ignored.
+addresses; last, every rank but rank 0 measures how far its clock is from rank
+0's (:ref:`edt_clock`).  A rank whose own threads are too many for the CPUs it
+can be given ends before it tells the others, with status 1 and an error, and
+the others end with a ``hangup`` line naming it (below).  The connections
+afterwards stay open, carrying nothing, so that a peer's end closes them (see
+`Ending a Run`_).  A connection to the port that does not name a rank of the
+run is closed and ignored.
 
 Each rank has one **startup budget**, counted from the start of ``arts_rt``
-to the moment its mesh and both exchanges are complete.  Within it a
+to the moment its mesh and these exchanges are complete.  Within it a
 connect that fails is retried 100 ms later, a connect that has not completed
 after a second is issued afresh (so a peer that starts listening late is
 reached within a second of it), and a port another process holds is tried
@@ -515,7 +511,9 @@ rank's own name in the routing table, or, on a ``rank=-`` line, the node name
   registration, between the exchange of the thread counts and that of the
   addresses;
 - ``exchange``: ``missing`` lists the peers whose thread counts, or in the later
-  exchange whose addresses, did not arrive;
+  exchange whose addresses, did not arrive, or with which the clock's round
+  trips did not finish: on rank 0 those it was answering, on any other rank
+  rank 0;
 - ``hangup``: ``missing`` lists the peers whose connection ended while that
   still proved they never started the program: before an exchange, or in one
   while what the peer or this rank had to send the other was incomplete.
@@ -695,7 +693,7 @@ the address table's insertion or the fabric's self-check.  It writes the
 ``ARTS_MESH_FAILED`` line naming that step, if standard error takes it within
 a second, and ends the process with status 75, writing no counter files; it
 does nothing once the process's end began.  The bound ends on a rank of a run
-of several once its mesh and its address exchange are complete; the spawner
+of several once its mesh and its exchanges are complete; the spawner
 ends it before it starts the ranks, and a run of one rank once its
 configuration is loaded and checked, so the steps after those points do not
 run under it.

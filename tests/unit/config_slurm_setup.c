@@ -7,14 +7,14 @@
  * and the routing table from SLURM_STEP_NODELIST, else SLURM_JOB_NODELIST.
  * An environment it cannot use is refused by name (an ARTS_ERROR, probed
  * through the armed longjmp stub) instead of being read as some other value
- * or leaving a table the master lookup would read past:
+ * or leaving a table with fewer rows than nodes:
  *   - neither node list is set;
  *   - SLURM_NNODES or SLURM_CPUS_PER_TASK is not a positive integer (zero, a
  *     sign, surrounding text, a value past an unsigned int);
  *   - the node list names fewer hosts than SLURM_NNODES.
- * A usable environment builds one row per node in list order, prefers the
- * step's list to the job's, and takes the master from row 0. A count may
- * carry leading zeros and reach the largest unsigned int.
+ * A usable environment builds one row per node in list order and prefers the
+ * step's list to the job's. A count may carry leading zeros and reach the
+ * largest unsigned int.
  */
 
 #include "../../libs/src/core/system/config.c"
@@ -95,13 +95,6 @@ static void expect_table(const char *desc, struct slurm_env e,
               ip ? ip : "(null)", want[i]);
       fails++;
     }
-  }
-  if (g_cfg.master_node == NULL || strcmp(g_cfg.master_node, want[0]) != 0 ||
-      g_cfg.master_rank != 0) {
-    fprintf(stderr, "FAIL slurm[%s]: master '%s' rank %u (want '%s' rank 0)\n",
-            desc, g_cfg.master_node ? g_cfg.master_node : "(null)",
-            g_cfg.master_rank, want[0]);
-    fails++;
   }
   arts_config_destroy(&g_cfg);
 }

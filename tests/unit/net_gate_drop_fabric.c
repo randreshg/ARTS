@@ -312,7 +312,7 @@ static void case_d(void) {
    * with a longer wait. */
   for (unsigned attempt = 0; attempt < 5; attempt++) {
     records_reset();
-    if (!inject_self(MSG_SHUTDOWN) || !inject_self(MSG_TIME_SYNC_REQUEST)) {
+    if (!inject_self(MSG_SHUTDOWN) || !inject_self(MSG_EVENT_DESTROY)) {
       return;
     }
     sleep_ms(20u << attempt);

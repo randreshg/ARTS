@@ -296,8 +296,8 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        have, and without it they stay to the process exit; any other
        non-empty value is refused),
        ``ARTS_CAPTURE_START_HOLD_MS=<n>`` (hold every rank but rank 0 for n ms
-       before it asks rank 0 for the capture clock and lets its threads run, so
-       that the ranks begin their ``PERIODIC`` captures that far apart; a run of one rank, or one that captures no
+       before its threads run, so that the ranks begin their ``PERIODIC``
+       captures that far apart; a run of one rank, or one that captures no
        counter periodically, refuses it),
        ``ARTS_MESH_FAULT=<rank>:stall:<step>``, ``<rank>:exit:<step>`` or
        ``<rank>:delay:<step>:<ms>`` (that rank, at the named step of forming
@@ -435,7 +435,7 @@ All options are set with ``-D<NAME>=<VALUE>`` on the cmake line.
        test reads back; the reference tree (INV·RETAIN·OWNER) and its sanitizer
        twins pass ``configs/counters_validation_capture.cfg`` instead, which
        differs from that set by its PERIODIC counters; they start the capture
-       thread and, on a run of several ranks, the counters' time sync.
+       thread.
 
 To pick a faster linker, use CMake's own ``-DCMAKE_LINKER_TYPE=MOLD`` (cmake ≥ 3.29).
 

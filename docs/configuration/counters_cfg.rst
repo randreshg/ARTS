@@ -20,7 +20,7 @@ captures only the counters a test reads back.  The reference validation tree
 and its sanitizer twins use ``configs/counters_validation_capture.cfg``, which
 differs from that set by its PERIODIC counters (``NUM_STEAL_SUCCESS``,
 ``BYTES_DB_HELD_HOME`` and ``BYTES_DB_HELD_COPY``): they start the capture
-thread and, on a run of several ranks, the counters' time sync.
+thread.
 After editing, re-run ``cmake`` to regenerate counter code.
 
 Each line follows the format:
@@ -1318,29 +1318,22 @@ file) and these fields about the run and the rank's end:
    * - ``t0_mono_ns``, ``t0_realtime_ns``
      - The rank's shutdown point on the monotonic and the wall clock.
    * - ``t0_synced_ns``
-     - ``t0_mono_ns`` shifted to rank 0's clock; present only when
-       ``clock_sync`` is ``rtt``.
-   * - ``clock_sync``
-     - ``rtt`` when the counters' time-sync round trip with rank 0 completed
-       (rank 0 itself is synced by definition), ``timeout`` when a rank's
-       request went unanswered for 500 ms, ``none`` when it did not run or
-       had not finished when the rank ended; the sync runs only with a
-       ``PERIODIC`` counter.
+     - ``t0_mono_ns`` on rank 0's clock, as
+       :c:func:`arts_get_cluster_time_stamp` gives it, with that function's
+       error (:ref:`edt_clock`).  Present once the rank was ready to run EDTs;
+       a rank that ended earlier may not have measured its clock.
    * - ``capture_epoch0_ns``
-     - The instant of capture epoch 0, on the clock the rank captured on:
-       rank 0's when ``clock_sync`` is ``rtt``, where every rank's file holds
-       the same value, and the rank's own when it is ``timeout``.  Present
-       only with a ``PERIODIC`` counter, once the rank's clock was decided.
+     - The instant of capture epoch 0 on rank 0's clock, the same value in
+       every rank's file.  Present only with a ``PERIODIC`` counter, once the
+       rank was ready.
 
 A node file also holds ``captureInterval`` and ``total_threads``, and a thread
 file ``counter_capture_interval``.  ``PERIODIC`` counters include a
 ``captureHistory`` array of ``[epoch, value]`` pairs.  The capture with epoch
 *e* was due *e* capture intervals after ``capture_epoch0_ns``, an instant rank
-0 fixes once for the run: an epoch names one instant on every rank whose
-``clock_sync`` is ``rtt``, and a rank's history starts at the first epoch due
-after its captures began, which need not be 1.  A rank whose ``clock_sync`` is
-``timeout`` counts from an instant of its own on its own clock, so its epochs
-do not line up with the other ranks'.
+0 fixes once for the run, early in its start: an epoch names one instant on
+every rank, and a rank's history starts at the first epoch due after its
+captures began, which need not be 1.
 
 A node file whose rank called ``arts_counter_mark`` also holds a ``marks``
 array, one object a call ordered by their first instants: ``mark`` (the
@@ -1353,9 +1346,7 @@ level, each read at some instant between the two.  A call that began after
 the rank's end took the marks is not in the file.  Where the rank has
 captures, an entry's instant *t* falls in the epoch (*t* - ``t0_mono_ns`` +
 ``t0_synced_ns`` - ``capture_epoch0_ns``) divided by the capture interval,
-rounded down; a rank whose ``clock_sync`` is ``timeout`` has no
-``t0_synced_ns`` and counts its epochs on its own clock, so there it is (*t* -
-``capture_epoch0_ns``) divided by the interval.
+rounded down.
 
 ``artsexp`` writes ``c.json`` beside a cell's rank files after the cell runs
 (``artsexp counters reduce <run_dir>`` rebuilds it).  It reduces each counter
@@ -1367,9 +1358,9 @@ over the epochs every rank's history spans (rank 0's history alone under
 ``MASTER``), and states the run id, the ranks that wrote no usable file (``missing``, for
 which each counter is marked ``partial``), the files written before the run id
 existed (``pre_arm``, not reduced), rank 0's ``origin``, whether every rank's
-clock sync was ``rtt`` (``synced``, without which the merged histories mix
-epochs that name different instants) and each rank's ``t0`` offset.  Files of
-two different runs refuse the cell.  The ranks' ``marks`` are merged into one
+file has ``t0_synced_ns`` (``synced``) and each rank's ``t0`` offset, taken from
+that field when every file has it and from ``t0_realtime_ns`` otherwise.  Files
+of two different runs refuse the cell.  The ranks' ``marks`` are merged into one
 ``marks`` array: the *k*-th entry a rank made under a mark is joined with the
 *k*-th of every other rank under that mark (``occurrence`` *k*), each counter
 reduced over those ranks by its method, with the ranks that have the entry
