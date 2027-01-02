@@ -191,6 +191,10 @@ arts_tsan_residue(db_publish_noop
 arts_tsan_residue(db_publish_word
     CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME FLUSH
     SHAPES R6)
+# The holder publishes a block and writes it again at once, then releases it.
+arts_tsan_residue(db_release_orders
+    CELLS VAL/RETAIN/HOME VAL/PURGE/HOME INV/RETAIN/HOME INV/PURGE/HOME FLUSH
+    SHAPES R6)
 
 # The storer keeps its hold through a publish and writes the block again at
 # once, off the block's home.

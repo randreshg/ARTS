@@ -60,6 +60,8 @@
  *   the EDT's writes: the older bytes replace nothing
  * - publishes: (HOME) the EDT publishes and satisfies before the home has
  *   answered; (OWNER) a joiner publishes beside it
+ * - releases: (HOME) the EDT releases the block in its body before the home has
+ *   answered: the release waits, and the block's word keeps the hold
  * - downgrades: (HOME) the EDT turns its hold into a read before the answer,
  *   (OWNER) at once, and goes on reading while C writes
  * - create_held (OWNER): the block's create is still on its way
@@ -442,6 +444,7 @@ enum {
   PUBLISHES = 2,  /* after it, and satisfies its event, then stays */
   DOWNGRADES = 4, /* writes nothing */
   READ_TOO = 8,   /* the block of slot 1 is read */
+  RELEASES = 16,  /* after its write, then stays */
 };
 enum { W_ROLE, W_FLAGS, W_FINDS, W_RANK, W_EVENT, W_COUNT };
 
@@ -500,6 +503,11 @@ static void writer_edt(EDT_ARGS) {
     check("the block it reads", (const uint64_t *)depv[1].ptr, 0u);
   } else if (depc > 1u) {
     write_one((uint64_t *)depv[1].ptr);
+  }
+  if ((flags & RELEASES) != 0u) {
+    arts_db_release((arts_guid_t)depv[0].guid);
+    (void)add(&g_in[role]);
+    stay();
   }
   if ((flags & PUBLISHES) != 0u) {
     arts_db_publish((arts_guid_t)depv[0].guid);
@@ -1583,6 +1591,24 @@ static void m_publishes(void) {
   g_total = GATED ? 2u : 1u;
 }
 
+#ifndef ARTS_READ_SOURCE_OWNER
+static void m_releases(void) {
+  const arts_guid_t done = gives(0, A, B);
+  WAIT_FOR(get(&g_in[GOES]) == 2u, "the EDT to release the block");
+  at(g_home, f_asided, MSG_DB_MOVED, 1);
+  expect("answers before the release", get(&g_move[ARTS_MOVE_STEP_ANSWERED]),
+         0u);
+  expect("the word while the release waits", word(0),
+         HELD(1) | ARTS_GRANT_CLOSED);
+  at(g_home, f_let, MSG_DB_MOVED, 0);
+  at(arts_global_rank_count > 2u ? C : A, f_waits, 1, waiter());
+  waited();
+  put(&g_end, 1u);
+  WAIT_FOR(over(done), "the EDT that went to end");
+  g_total = 2u;
+}
+#endif
+
 static void m_downgrades(void) {
   const arts_guid_t done = gives(0, A, B);
   WAIT_FOR(get(&g_in[GOES]) == 2u, "the EDT to turn its hold into a read");
@@ -1776,6 +1802,9 @@ static struct mode_s {
 #endif
     {"reply_late", m_reply_late, {0}, {0}},
     {"publishes", m_publishes, {.flags = STAYS}, {0}},
+#ifndef ARTS_READ_SOURCE_OWNER
+    {"releases", m_releases, {.flags = RELEASES}, {0}},
+#endif
     {"downgrades", m_downgrades, {.flags = DOWNGRADES}, {0}},
     {"destroy_told", m_destroy_told, {0}, {0}},
     {"end_given", m_ends, {.after = ends}, {0}},
@@ -1910,7 +1939,7 @@ static void known_edt(EDT_ARGS) {
   if (g_it->drives == m_publishes && !GATED) {
     g_gift[0].flags = PUBLISHES;
     g_gift[0].before = moved_waits;
-  } else if ((g_it->drives == m_downgrades && !GATED) ||
+  } else if ((g_it->drives == m_downgrades && !GATED) || is("releases") ||
              (g_it->drives == m_destroy_told && g_home != B)) {
     g_gift[0].before = moved_waits;
   }

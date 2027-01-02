@@ -792,6 +792,7 @@ static void move_right_in(struct arts_move_in_s *in,
   if (!arts_db_move_gates()) {
     in->cut = arts_edt_queue_open_cut(&edt->q, edt->self_cb, NULL, in->db_guid,
                                       ARTS_CUT_MOVED);
+    arts_dep_named(edt, in->slot);
   }
 }
 

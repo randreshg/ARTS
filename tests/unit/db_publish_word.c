@@ -25,12 +25,13 @@
  *     0 nor the one before.  On the home, and on a read hold, nothing
  *     changes.
  *
- * Its own bytes do not change.  A write hold then stores range B and ends;
- * a reader ordered after the EDT, on another rank when there is one, checks
- * both ranges, so the hold survived the publish to publish B at its release.
- * On one rank, under VAL and INV, the reader also finds the grant word holding
- * possession and no hold: each release, the publisher's included, ended its
- * hold though it bumped nothing.
+ * The hold's record is marked (`named`) exactly when the publish left an entry
+ * in the EDT's queue.  Its own bytes do not change.  A write hold then stores
+ * range B and ends; a reader ordered after the EDT, on another rank when there
+ * is one, checks both ranges, so the hold survived the publish to publish B at
+ * its release.  On one rank, under VAL and INV, the reader also finds the grant
+ * word holding possession and no hold: each release, the publisher's included,
+ * ended its hold though it bumped nothing.
  *
  * A wait that runs out fails the run and stops the later shapes' waits: the
  * publisher raises its rank's flag and hands a non-null result to its
@@ -50,7 +51,9 @@
 
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/types.h"
+#include "arts/db.h" /* struct arts_dep_acq_s */
 #include "arts/edt_context.h"
+#include "arts/edt_queue.h"
 #include "arts/gas/route_table.h"
 #include "arts/utils/shared.h"
 
@@ -432,8 +435,16 @@ static void publisher_edt(uint32_t paramc, const uint64_t *paramv,
     }
     struct snap_s before;
     if (before_publish(db, g, p, write, shape, &before)) {
+      const struct arts_edt_s *self = arts_current_edt;
+      const uint64_t appended = arts_edt_queue_appended(self->q);
       arts_db_publish(g);
       after_publish(db, p, write, shape, &before);
+      const bool named =
+          created ? created_record(g)->named : self->dep_acq[0].named;
+      if (named != (arts_edt_queue_appended(self->q) != appended)) {
+        fail(shape, "the hold's mark does not say whether the publish left an "
+                    "entry");
+      }
     }
     if (write ? !holds(p, BASE_A, 0, WA) : !holds(p, BASE_FRESH, 0, WORDS)) {
       fail(shape, "the hold's bytes changed under the publish");

@@ -125,8 +125,12 @@ void arts_created_track(arts_shared_ptr_t h, arts_guid_t guid) {
    * list without one. */
   assert((!created_index.on || arts_created_find(guid) == NULL) &&
          "an EDT holds one entry of a name");
-  struct arts_created_db_s entry = {
-      .db = h, .read = NULL, .guid = guid, .read_only = false};
+  struct arts_created_db_s entry = {.db = h,
+                                    .read = NULL,
+                                    .guid = guid,
+                                    .read_only = false,
+                                    .named = false,
+                                    .renamed = false};
   arts_vector_push(&created_list, &entry);
   uint64_t count = arts_vector_count(&created_list);
   if (!created_index.on) {

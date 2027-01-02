@@ -45,6 +45,13 @@ struct arts_created_db_s {
   arts_shared_ptr_t read;
   arts_guid_t guid;
   bool read_only;
+  /* While false, no live entry of the EDT's queue names the block for an
+   * operation under this hold (arts_dep_acq_s's, of a slot): an entry left by
+   * an earlier block of the name has had its effect. */
+  bool named;
+  /* Written by Debug builds only, for the check of `named`: such an entry was
+   * live when the hold began. */
+  bool renamed;
 };
 
 /* The index's first slot for `guid` in a table of 2^bits, bits in [1, 63].  A

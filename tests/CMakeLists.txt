@@ -2176,9 +2176,10 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
         set(_two writes joins held request_waits:0 asked_as_it_came parked_at_A
             parked_at_B:0 two_blocks_undone:0 tail_refused:0 destroy_told
             reply_late bad_trailer:0 bad_right:0 bad_word:0 publishes:0
-            late_credit:1 credit_kept:0 refused_parks:0 downgrades:0)
+            late_credit:1 credit_kept:0 refused_parks:0 downgrades:0
+            releases:0)
         set(_four writes request_waits:2 parked_at_A parked_at_B:2 tail_closes:0
-            tail_meets_return:0 tail_after_open:1 publishes:2 downgrades:2 destroy_told:2
+            tail_meets_return:0 tail_after_open:1 publishes:2 releases:2 downgrades:2 destroy_told:2
             reply_late:2 late_credit:2 credit_kept:2)
     else()
         set(_two writes joins held asked_before yours_travels yours_noted:0
@@ -2203,8 +2204,8 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
             # The home needs no landing, and its readers read the buffer that a
             # write-back lands in.
             list(APPEND _two publishes:0 confirm_overtaken late_credit:1
-                 credit_kept:0 refused_parks:0 downgrades:0)
-            list(APPEND _four publishes:2 confirm_overtaken:2 late_credit:2
+                 credit_kept:0 refused_parks:0 downgrades:0 releases:0)
+            list(APPEND _four publishes:2 releases:2 confirm_overtaken:2 late_credit:2
                  credit_kept:2)
         endif()
     endif()
@@ -5152,6 +5153,13 @@ endif()
 add_arts_test(db_publish_noop)
 arts_hold_test(db_publish_noop db_publish_noop SINGLE
                VARIANTS 2n_9w_1p 2n_8w_2p)
+
+# An EDT's many holds given up one by one, in slot order, in reverse and
+# shuffled, each handed on at once: with aliases, created blocks, a publish, a
+# downgrade or a store-side call before, twice, and half left to the end.
+# Which releases open a record of the EDT's queue is the cell's answer.
+add_arts_test(db_release_orders)
+arts_hold_test(db_release_orders db_release_orders SINGLE FUZZ)
 
 # The state a publish leaves, read where it lives: VAL's and INV's grant
 # word and version, EXCL's cache word, FLUSH's PUT credit and slot.

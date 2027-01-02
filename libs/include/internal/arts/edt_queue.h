@@ -219,12 +219,28 @@ struct arts_edt_queue_s {
   struct arts_edt_queue_entry_s entry[ARTS_EDT_QUEUE_INLINE];
 };
 
-/* The admission, asked by the producer before an operation of its EDT runs,
- * for an EDT that cut (q its queue block, not NULL): true when the operation
- * of class cls on obj runs at the call, false when the producer appends it.
- * Each class's question is stated with the class. */
+/* The admission, for an EDT that cut (q its queue block, not NULL): true when
+ * the operation of class cls on obj runs at the call, false when the producer
+ * appends it.  Each class's question is stated with the class.  The producer
+ * asks before every operation but a data operation on a block whose hold is
+ * not marked `named` (arts_dep_acq_s, arts_created_db_s), which runs at the
+ * call unasked.
+ *
+ * INVARIANT: whoever appends an entry (arts_edt_queue_append) or opens a cut at
+ * the call (arts_edt_queue_open_cut) that names a block the EDT holds marks
+ * that hold before the EDT's next operation (arts_db_hold_named, or
+ * arts_dep_named where the slot is known); the calls that act on a hold (db.c)
+ * do so for the entries their operations leave.  An unmarked hold whose block a
+ * live entry names is released ahead of that entry. */
 bool arts_edt_queue_admits(struct arts_edt_queue_s *q,
                            enum arts_edt_queue_class_e cls, arts_guid_t obj);
+
+/* The entries the producer has appended.  Asked before and after an operation
+ * it runs at the call, the two differ when the operation opened a cut. */
+static inline uint64_t
+arts_edt_queue_appended(const struct arts_edt_queue_s *q) {
+  return q != NULL ? q->appended : 0u;
+}
 
 /* The admission for any EDT: one that never cut (q NULL) runs every
  * operation at the call, and the producer's one plain load of q decides it

@@ -144,6 +144,10 @@ void *arts_db_user_ptr(struct arts_db_s *db) {
  */
 static void arts_db_auto_acquire(arts_shared_ptr_t h, arts_guid_t guid) {
   arts_created_track(h, guid);
+#ifndef NDEBUG
+  arts_created_find(guid)->renamed = !arts_edt_queue_at_call(
+      arts_current_edt_queue(), ARTS_EDT_QUEUE_DATA_OP, guid);
+#endif
 }
 
 /* Bytes a descriptor allocation must span.  A coherent DB's payload is its
@@ -2453,6 +2457,39 @@ static void db_dep_release_run(struct arts_edt_queue_entry_s *turn,
   arts_shared_release(&pin);
 }
 
+/* The rule of a hold's mark, checked where a data operation relies on it. */
+static inline void db_mark_check(struct arts_edt_queue_s *q, bool named,
+                                 arts_guid_t start) {
+  assert((named || start == NULL_GUID ||
+          arts_edt_queue_at_call(q, ARTS_EDT_QUEUE_DATA_OP, start)) &&
+         "a live entry of the queue names the block of an unmarked hold");
+  (void)q;
+  (void)named;
+  (void)start;
+}
+
+static inline void db_created_mark_check(struct arts_edt_queue_s *q,
+                                         const struct arts_created_db_s *e) {
+  db_mark_check(q, e->named || e->renamed, e->guid);
+}
+
+/* A data operation of an EDT whose queue is `q` (not NULL) on a block it holds
+ * runs at the call; with `named` false no entry that names the block is live,
+ * so none is looked for. */
+static inline bool db_data_op_at_call(struct arts_edt_queue_s *q, bool named,
+                                      arts_guid_t start) {
+  return !named || arts_edt_queue_at_call(q, ARTS_EDT_QUEUE_DATA_OP, start);
+}
+
+void arts_dep_named(struct arts_edt_s *edt, uint32_t owner) {
+  struct arts_dep_acq_s *acq = edt->dep_acq;
+  acq[owner].named = true;
+  for (uint32_t next = acq[owner].next_alias; next != 0u;
+       next = acq[next - 1u].next_alias) {
+    acq[next - 1u].named = true;
+  }
+}
+
 /* Slot i's release by an EDT that has a queue, as db_dep_release runs it;
  * out of line, as every *_queued function is.  At its turn it consumes the
  * pin, and the caller gets a copy of it with `keep` and NULL without. */
@@ -2462,8 +2499,18 @@ static ARTS_ATTRIBUTE(__noinline__) arts_shared_ptr_t
   struct db_dep_release_op_s op = {.dep = dep_release_of(edt, depv, i),
                                    .pin = dep_release_pin(edt, i),
                                    .gpu = gpu};
-  if (arts_edt_queue_at_call(edt->q, ARTS_EDT_QUEUE_DATA_OP, op.dep.guid)) {
-    return release_one_dep(&op.dep, op.pin, gpu);
+  /* A slot in a device-side internal mode is on no owner's list, so its block's
+   * entries mark it nowhere. */
+  const bool named = edt->dep_acq[i].named ||
+                     (op.dep.mode != DB_MODE_RO && op.dep.mode != DB_MODE_RW);
+  db_mark_check(edt->q, named, op.dep.guid);
+  if (db_data_op_at_call(edt->q, named, op.dep.guid)) {
+    const uint64_t appended = arts_edt_queue_appended(edt->q);
+    arts_shared_ptr_t pin = release_one_dep(&op.dep, op.pin, gpu);
+    if (arts_edt_queue_appended(edt->q) != appended) {
+      arts_dep_named(edt, i);
+    }
+    return pin;
   }
   /* The kept copy is taken before the frame is appended: a holder on another
    * thread may run it, and drop the pin, as soon as it is. */
@@ -2488,8 +2535,18 @@ db_dep_release(struct arts_edt_s *edt, const arts_edt_dep_t *depv, uint32_t i,
     return db_dep_release_queued(edt, depv, i, gpu, keep);
   }
   struct arts_dep_release_s dep = dep_release_of(edt, depv, i);
-  return release_one_dep(&dep, dep_release_pin(edt, i), gpu);
+  arts_shared_ptr_t pin = release_one_dep(&dep, dep_release_pin(edt, i), gpu);
+  if (edt->q != NULL) {
+    arts_dep_named(edt, i);
+  }
+  return pin;
 }
+
+/* Where this thread's next search for an owner starts: behind the slot its last
+ * one found.  It decides what a search costs and never what it finds, so any
+ * value is allowed; a CPU EDT's end puts it back to 0, where the next body's
+ * first search is likeliest to end at once. */
+static ARTS_THREAD_LOCAL_IE uint32_t tl_owner_from = 0;
 
 /*
  * arts_release_dbs — Release DB dependencies after EDT execution completes.
@@ -2499,6 +2556,7 @@ db_dep_release(struct arts_edt_s *edt, const arts_edt_dep_t *depv, uint32_t i,
 void arts_release_dbs(struct arts_edt_s *edt, bool gpu) {
   uint32_t depc = edt->depc;
   arts_edt_dep_t *depv = (arts_edt_dep_t *)arts_get_depv(edt);
+  tl_owner_from = 0;
   for (uint32_t i = 0; i < depc; i++) {
     /* A value slot holds no pin, and the body's release consumed the pin of a
      * slot it cleared. */
@@ -2563,7 +2621,8 @@ static ARTS_ATTRIBUTE(__noinline__) arts_shared_ptr_t
     db_created_release_queued(struct arts_edt_queue_s *q,
                               struct arts_created_db_s entry, bool keep) {
   arts_guid_t start = entry.guid;
-  if (arts_edt_queue_at_call(q, ARTS_EDT_QUEUE_DATA_OP, start)) {
+  db_created_mark_check(q, &entry);
+  if (db_data_op_at_call(q, entry.named, start)) {
     return release_one_created(&entry);
   }
   /* The kept copy is taken before the frame is appended: a holder on another
@@ -2585,8 +2644,46 @@ static ARTS_ALWAYS_INLINE arts_shared_ptr_t db_created_release(
   return release_one_created(entry);
 }
 
+/* Whether slot i owns the coherent acquisition of the block at `start`. */
+static inline bool dep_owns(const struct arts_edt_s *edt,
+                            const arts_edt_dep_t *depv, arts_guid_t start,
+                            uint32_t i) {
+  return edt->dep_acq[i].start == start && !edt->dep_acq[i].alias &&
+         (depv[i].mode == DB_MODE_RO || depv[i].mode == DB_MODE_RW);
+}
+
+#ifndef NDEBUG
+static ARTS_THREAD_LOCAL_IE uint32_t tl_owner_read;
+#define OWNER_READ_SET(n) (tl_owner_read = (n))
+#define OWNER_READ_ADD() (tl_owner_read++)
+uint32_t arts_dep_owner_read(void) { return tl_owner_read; }
+#else
+#define OWNER_READ_SET(n) ((void)0)
+#define OWNER_READ_ADD() ((void)0)
+#endif
+
+/* Reads slot i: true when it is the owner; else a slot of the block in a
+ * device-side internal mode lowers *unclassified to i. */
+static ARTS_ALWAYS_INLINE bool dep_owner_look(const struct arts_dep_acq_s *acq,
+                                              const arts_edt_dep_t *depv,
+                                              arts_guid_t start, uint32_t i,
+                                              uint32_t *unclassified) {
+  OWNER_READ_ADD();
+  if (ARTS_LIKELY(acq[i].start != start)) {
+    return false;
+  }
+  if (acq[i].alias || !arts_db_mode_names_block(depv[i].mode)) {
+    return false;
+  }
+  if (depv[i].mode == DB_MODE_RO || depv[i].mode == DB_MODE_RW) {
+    return true;
+  }
+  *unclassified = i < *unclassified ? i : *unclassified;
+  return false;
+}
+
 /*
- * db_dep_owner — The slot of `edt`'s dependence vector that owns its
+ * arts_dep_owner — The slot of `edt`'s dependence vector that owns its
  * acquisition of the block whose start is `start`, or depc when none does.
  *
  * An EDT acquires each distinct block once and every other slot naming it is
@@ -2602,37 +2699,67 @@ static ARTS_ALWAYS_INLINE arts_shared_ptr_t db_created_release(
  * is the strongest mode the EDT asked for and is the only one there is.  A
  * device-side internal mode is not part of that acquisition and is not
  * classified, so it is never the owner while a coherent slot names the same
- * block: the search takes the first RO/RW slot and falls back to an
- * unclassified one only when the block has no coherent acquisition here.
+ * block: the search takes the block's RO/RW owner and falls back to the lowest
+ * unclassified slot only when the block has no coherent acquisition here.
  * Releasing the internal-mode slot first would retire the acquisition's
  * aliases while the acquisition itself stayed held, so the bytes would reach
  * the home later than the program asked.
+ *
+ * The search walks outward from `from` on both sides in turn, each to its edge:
+ * an owner g slots from there is found within 2g + 1 reads.
  */
-static uint32_t db_dep_owner(const struct arts_edt_s *edt,
-                             const arts_edt_dep_t *depv, arts_guid_t start) {
-  uint32_t depc = edt->depc;
+ARTS_ATTRIBUTE(__noinline__)
+uint32_t arts_dep_owner(const struct arts_edt_s *edt,
+                        const arts_edt_dep_t *depv, arts_guid_t start,
+                        uint32_t from) {
+  const uint32_t depc = edt->depc;
   /* A slot in a read or write mode holds nothing only when its word is
    * NULL_GUID, whose start is NULL_GUID; every other such word was acquired
    * or ended the run at its acquire.  So a start of NULL_GUID (NULL_GUID
    * itself, or a word 1..63) is no hold, and any other start is compared with
    * the starts the slots recorded. */
+  OWNER_READ_SET(0u);
   if (start == NULL_GUID) {
     return depc;
   }
+  const struct arts_dep_acq_s *acq = edt->dep_acq;
   uint32_t unclassified = depc;
-  for (uint32_t i = 0; i < depc; i++) {
-    if (edt->dep_acq[i].start != start ||
-        !arts_db_mode_names_block(depv[i].mode) || edt->dep_acq[i].alias) {
-      continue;
+  uint32_t up = from < depc ? from : depc; /* the slots at and above it ... */
+  uint32_t down = up;                      /* ... and below it are unread */
+  for (; up < depc && down > 0u; up++) {
+    if (dep_owner_look(acq, depv, start, up, &unclassified)) {
+      return up;
     }
-    if (depv[i].mode == DB_MODE_RO || depv[i].mode == DB_MODE_RW) {
-      return i;
+    if (dep_owner_look(acq, depv, start, --down, &unclassified)) {
+      return down;
     }
-    if (unclassified == depc) {
-      unclassified = i;
+  }
+  for (; up < depc; up++) {
+    if (dep_owner_look(acq, depv, start, up, &unclassified)) {
+      return up;
+    }
+  }
+  while (down > 0u) {
+    if (dep_owner_look(acq, depv, start, --down, &unclassified)) {
+      return down;
     }
   }
   return unclassified;
+}
+
+/* The running EDT's search for the owner of the block at `start`, not
+ * NULL_GUID. */
+static inline uint32_t db_dep_owner(const struct arts_edt_s *edt,
+                                    const arts_edt_dep_t *depv,
+                                    arts_guid_t start) {
+  const uint32_t from = tl_owner_from;
+  const uint32_t owner = from < edt->depc && dep_owns(edt, depv, start, from)
+                             ? from
+                             : arts_dep_owner(edt, depv, start, from);
+  if (owner != edt->depc) {
+    tl_owner_from = owner + 1u;
+  }
+  return owner;
 }
 
 /*
@@ -2772,6 +2899,18 @@ uint64_t arts_db_get_size(arts_guid_t db) {
              : dep_length(&h.edt->dep_acq[h.owner]);
 }
 
+void arts_db_hold_named(arts_guid_t start) {
+  struct db_hold_ref_s h;
+  if (!db_hold_find(start, &h, "arts_db_sync_before_store")) {
+    return;
+  }
+  if (h.entry != NULL) {
+    h.entry->named = true;
+  } else {
+    arts_dep_named(h.edt, h.owner);
+  }
+}
+
 #ifndef NDEBUG
 bool arts_db_held_for_write(arts_guid_t word) {
   struct db_hold_ref_s h;
@@ -2819,13 +2958,17 @@ static void db_publish_run(struct arts_edt_queue_entry_s *turn, void *args) {
   }
 }
 
-/* A write half of an EDT that has a queue: `run` is db_downgrade_run or
- * db_publish_run. */
+/* A write half of an EDT that has a queue, on a hold whose mark is `named`:
+ * `run` is db_downgrade_run or db_publish_run. */
 static ARTS_ATTRIBUTE(__noinline__) void db_write_half_queued(
-    struct arts_edt_queue_s *q, arts_guid_t start, arts_edt_queue_run_t run,
-    struct arts_db_s *db, void *ptr, bool created) {
+    struct arts_edt_queue_s *q, bool named, arts_guid_t start,
+    arts_edt_queue_run_t run, struct arts_db_s *db, void *ptr, bool created) {
   struct db_write_half_op_s op = {.db = db, .ptr = ptr, .created = created};
-  arts_edt_queue_issue(q, ARTS_EDT_QUEUE_DATA_OP, start, run, &op, sizeof(op));
+  if (db_data_op_at_call(q, named, start)) {
+    run(NULL, &op);
+  } else {
+    arts_edt_queue_append(q, start, run, &op, sizeof(op));
+  }
 }
 
 /*
@@ -2870,11 +3013,17 @@ void arts_db_downgrade_release(arts_guid_t guid) {
      * stays valid across the release. */
     entry->read = arts_db_buf_acquire(&db->cache);
     struct arts_edt_queue_s *q = arts_current_edt_queue();
+    const uint64_t appended = arts_edt_queue_appended(q);
     if (q != NULL) {
-      db_write_half_queued(q, h.start, db_downgrade_run, db, NULL, true);
+      db_created_mark_check(q, entry);
+      db_write_half_queued(q, entry->named, h.start, db_downgrade_run, db, NULL,
+                           true);
     } else {
       arts_db_join_read(&db->cache);
       arts_db_release_created(&db->cache);
+    }
+    if (arts_edt_queue_appended(arts_current_edt_queue()) != appended) {
+      entry->named = true;
     }
     entry->read_only = true;
     return;
@@ -2889,12 +3038,18 @@ void arts_db_downgrade_release(arts_guid_t guid) {
   if (edt->dep_acq[owner].subtype == ARTS_DB) {
     struct arts_db_s *db =
         (struct arts_db_s *)arts_shared_get(dep_release_pin(edt, owner));
+    const uint64_t appended = arts_edt_queue_appended(edt->q);
     if (edt->q != NULL) {
-      db_write_half_queued(edt->q, h.start, db_downgrade_run, db,
-                           edt->dep_acq[owner].ptr, false);
+      db_mark_check(edt->q, edt->dep_acq[owner].named, h.start);
+      db_write_half_queued(edt->q, edt->dep_acq[owner].named, h.start,
+                           db_downgrade_run, db, edt->dep_acq[owner].ptr,
+                           false);
     } else {
       arts_db_join_read(&db->cache);
       arts_db_release_rw(&db->cache, edt->dep_acq[owner].ptr);
+    }
+    if (arts_edt_queue_appended(edt->q) != appended) {
+      arts_dep_named(edt, owner);
     }
   }
   depv[owner].mode = DB_MODE_RO;
@@ -2908,10 +3063,11 @@ void arts_db_downgrade_release(arts_guid_t guid) {
  * arts_db_publish — publish the calling EDT's writes to one DB and keep its
  * write hold: the write half of the hold's release runs (arts_db_publish_rw /
  * arts_db_publish_created) and nothing else.  The hold is found as
- * arts_db_downgrade_release finds it.  No slot, entry or pin is written, so the
- * hold ends as it would have.  A GPU kind carries no DB-level coherence and is
- * left as it is.  The write half is a data operation of the running EDT on the
- * block, at the call or at its turn.
+ * arts_db_downgrade_release finds it.  No slot, entry or pin is written but for
+ * the hold's mark (arts_dep_acq_s's `named`), so the hold ends as it would
+ * have.  A GPU kind carries no DB-level coherence and is left as it is.  The
+ * write half is a data operation of the running EDT on the block, at the call
+ * or at its turn.
  */
 void arts_db_publish(arts_guid_t guid) {
   struct db_hold_ref_s h;
@@ -2922,10 +3078,16 @@ void arts_db_publish(arts_guid_t guid) {
     struct arts_db_s *db = (struct arts_db_s *)arts_shared_get(h.entry->db);
     if (!h.entry->read_only && db->db_type == ARTS_DB) {
       struct arts_edt_queue_s *q = arts_current_edt_queue();
+      const uint64_t appended = arts_edt_queue_appended(q);
       if (q != NULL) {
-        db_write_half_queued(q, h.start, db_publish_run, db, NULL, true);
+        db_created_mark_check(q, h.entry);
+        db_write_half_queued(q, h.entry->named, h.start, db_publish_run, db,
+                             NULL, true);
       } else {
         arts_db_publish_created(&db->cache);
+      }
+      if (arts_edt_queue_appended(arts_current_edt_queue()) != appended) {
+        h.entry->named = true;
       }
     }
     return;
@@ -2934,11 +3096,17 @@ void arts_db_publish(arts_guid_t guid) {
       h.edt->dep_acq[h.owner].subtype == ARTS_DB) {
     struct arts_db_s *db =
         (struct arts_db_s *)arts_shared_get(dep_release_pin(h.edt, h.owner));
+    const uint64_t appended = arts_edt_queue_appended(h.edt->q);
     if (h.edt->q != NULL) {
-      db_write_half_queued(h.edt->q, h.start, db_publish_run, db,
-                           h.edt->dep_acq[h.owner].ptr, false);
+      db_mark_check(h.edt->q, h.edt->dep_acq[h.owner].named, h.start);
+      db_write_half_queued(h.edt->q, h.edt->dep_acq[h.owner].named, h.start,
+                           db_publish_run, db, h.edt->dep_acq[h.owner].ptr,
+                           false);
     } else {
       arts_db_publish_rw(&db->cache, h.edt->dep_acq[h.owner].ptr);
+    }
+    if (arts_edt_queue_appended(h.edt->q) != appended) {
+      arts_dep_named(h.edt, h.owner);
     }
   }
 }

@@ -15,7 +15,7 @@
 #include <string.h>
 
 #include "arts.h"
-#include "arts/db.h" /* arts_db_held_for_write */
+#include "arts/db.h" /* arts_db_held_for_write, arts_db_hold_named */
 #include "arts/db_sync.h"
 #include "arts/edt_context.h" /* arts_current_edt */
 #include "arts/edt_queue.h"
@@ -200,6 +200,7 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_make(struct arts_edt_s *edt,
   }
   ARTS_DB_SYNC_STEP(ARTS_DB_SYNC_STEP_MAKE_WAITED);
   arts_edt_queue_append(q, start, sync_end_run, &of_entry, sizeof of_entry);
+  arts_db_hold_named(start);
   /* sync_joined stays: a mark put in between the exchange and the count is
    * counted and not waited for. */
   q->sync_marked = q->appended;
@@ -255,6 +256,7 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_join(struct arts_edt_s *edt,
     arts_shared_ptr_t h = sync_claim(q, w, &own);
     if (h != NULL) {
       struct arts_edt_queue_entry_s *e = sync_wait(edt, start, h);
+      arts_db_hold_named(start);
       q = edt->q;
       sync_covered(q, w, e);
       q->sync_marked = q->appended;
@@ -265,9 +267,9 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_join(struct arts_edt_s *edt,
     }
   }
   /* Covered: the block's later operations wait for sync_entry if it, or an
-   * entry behind it, names the block.  The stage's value alone decides: what
-   * the entry stood for is taken by the queue's admission or by the reader's
-   * own call. */
+   * entry behind it, names the block.  The stage's acquire takes what a
+   * retired entry stood for: the EDT's next operation on the block may run
+   * without asking the queue. */
   struct arts_edt_queue_entry_s *e = q->sync_entry;
   if (e == NULL || atomic_load_explicit(&e->stage, memory_order_acquire) ==
                        ARTS_EDT_QUEUE_RETIRED) {
@@ -277,6 +279,7 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_join(struct arts_edt_s *edt,
     return;
   }
   arts_edt_queue_append(q, start, sync_name_run, NULL, 0);
+  arts_db_hold_named(start);
   q->sync_marked = q->appended;
 }
 

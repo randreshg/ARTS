@@ -164,7 +164,16 @@ struct arts_dep_acq_s {
    * count on a buffer in no cache, which ptr alone names (NULL: no bytes), and
    * no descriptor and no pin, but own_length.  Written with ptr, by the slot's
    * one resolver; an alias's too. */
-  bool own_copy;
+  bool own_copy : 1;
+  /* While false on a slot in DB_MODE_RO or DB_MODE_RW, no live entry of the
+   * EDT's queue names the slot's block: set on the block's owner and its
+   * aliases by every operation of the EDT that enters one
+   * (arts_dep_named, arts_db_hold_named), never cleared.  Read and written by
+   * the queue's producer alone: the thread that runs the EDT and, before an
+   * EDT that moved here is queued, the frame that installs it.  An operation at
+   * its turn does neither.  It shares its byte with `own_copy`, which the
+   * resolver of a read slot writes and which no entry's slot has. */
+  bool named : 1;
   /* Written by Debug builds only: the slot's one resolver exchanges it to 1,
    * and a second resolution aborts.  Relaxed: only its own value. */
   _Atomic(uint8_t) resolved;
@@ -373,6 +382,27 @@ void arts_db_drain_resume_list(void);
 /* Free the calling thread's resume worklist.  Called once the thread has left
  * its scheduler loop, when nothing can append to the list any more. */
 void arts_db_resume_list_free(void);
+
+/* The slot of `edt`'s dependence vector that owns its acquisition of the block
+ * whose start is `start`, or depc when none does.  `from`, any value, is where
+ * the search starts and never changes its answer: it reads the slots `from`,
+ * `from` - 1, `from` + 1, `from` - 2 and so on, each at most once. */
+uint32_t arts_dep_owner(const struct arts_edt_s *edt,
+                        const arts_edt_dep_t *depv, arts_guid_t start,
+                        uint32_t from);
+#ifndef NDEBUG
+/* How many slots the calling thread's last arts_dep_owner read. */
+uint32_t arts_dep_owner_read(void);
+#endif
+
+/* An entry of the EDT's queue names the block whose acquisition slot `owner`
+ * owns: marks the slot and its aliases. */
+void arts_dep_named(struct arts_edt_s *edt, uint32_t owner);
+
+/* The running EDT entered an entry naming the block `start` in its queue other
+ * than by a release, a downgrade or a publish: its hold on the block, if it has
+ * one, is marked so. */
+void arts_db_hold_named(arts_guid_t start);
 
 void arts_release_dbs(struct arts_edt_s *edt, bool gpu);
 void arts_release_created_dbs(void);

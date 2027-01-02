@@ -509,6 +509,7 @@ static void open_cut(struct arts_edt_s *self, unsigned int i,
   arts_guid_t start = arts_db_start(block);
   struct arts_cut_s *cut = arts_edt_queue_open_cut(
       &self->q, self->self_cb, NULL, start, ARTS_CUT_PUBLISH);
+  arts_db_hold_named(start); /* no operation on the hold entered it */
   arts_cut_charge(cut, 1u);
   if (arts_cut_frame_drop(cut)) {
     fail("a record with an answer owed took its counter to zero at the "

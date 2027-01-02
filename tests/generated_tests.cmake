@@ -876,6 +876,23 @@ if(ARTS_TEST_REFERENCE_TREE OR ARTS_VALIDITY STREQUAL "FLUSH" OR
     set_tests_properties(dep_alias_classify PROPERTIES PASS_REGULAR_EXPRESSION "PASS dep_alias_classify")
 endif()
 
+# dep_owner_search: pure_unit -- the slot a release, a publish or a downgrade
+# acts on is the same wherever the search for it starts, and lies within reach
+# of the last one found.  No cell changes it.
+if(ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(dep_owner_search)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" _owner_bt)
+    if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_owner_bt}}" MATCHES "-DNDEBUG")
+        target_compile_definitions(dep_owner_search PRIVATE
+            ARTS_TEST_RUNTIME_NDEBUG_UNSET=1)
+    endif()
+    unset(_owner_bt)
+    register_pure_unit_test(dep_owner_search TIMEOUT 30)
+    set_tests_properties(dep_owner_search PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS: dep_owner_search"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+endif()
+
 if(ARTS_TEST_REFERENCE_TREE)
 add_arts_test(scheduler_loop_variants)
 register_single_node_test(scheduler_loop_variants TIMEOUT 60)

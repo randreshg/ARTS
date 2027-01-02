@@ -51,6 +51,7 @@
 #include "arts/coherence/buffer.h"
 #include "arts/coherence/types.h"
 #include "arts/edt_context.h"
+#include "arts/edt_queue.h"
 #include "arts/gas/route_table.h"
 #include "arts/utils/shared.h"
 
@@ -189,11 +190,17 @@ static void cref_edt(uint32_t paramc, const uint64_t *paramv, uint32_t depc,
     return;
   }
   fill((uint64_t *)p, 0xCEF0000u, 0, WORDS);
+  const uint64_t appended = arts_edt_queue_appended(arts_current_edt_queue());
   arts_db_downgrade_release(g);
   struct arts_created_db_s *e = created_record(g);
   if (e == NULL || !e->read_only || e->read == NULL) {
     fail(shape, "the created record is not a read hold with a buffer ref");
     return;
+  }
+  if (e->named !=
+      (arts_edt_queue_appended(arts_current_edt_queue()) != appended)) {
+    fail(shape, "the record's mark does not say whether the downgrade left an "
+                "entry");
   }
   struct arts_db_buffer_s *buf =
       (struct arts_db_buffer_s *)arts_shared_get(e->read);

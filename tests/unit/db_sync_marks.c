@@ -25,6 +25,12 @@
  *   - every EDT is freed, once, and at the end the place is empty, no mark is
  *     open and each mark was freed once and not written since.
  *
+ * The fixture keeps the mark of an EDT's hold on a flag's block as the runtime
+ * does (arts_db_hold_named): an operation on the block of an unmarked hold runs
+ * at the call and asks the queue nothing.  Each store-side call must mark the
+ * block it was given once for what it entered (a mark's end, a wait, a name),
+ * and not at all when it entered nothing; a load-side call marks nothing.
+ *
  * A forced program holds one thread at a step of db_sync.c
  * (ARTS_DB_SYNC_STEP) until another has done its part.  A hold no thread
  * reached, a wait that ends by its bound and a count of what the calls did that
@@ -65,6 +71,7 @@
 #define arts_db_sync_teardown ds_teardown
 #define arts_db_sync_debug_check ds_debug_check
 #define arts_db_held_for_write ds_held_for_write
+#define arts_db_hold_named ds_hold_named
 
 static _Atomic(int) g_rank_end;
 #define ARTS_EDT_QUEUE_RANK_END()                                              \
@@ -151,6 +158,10 @@ static const struct prog progs[] = {
    .least = {N(WAIT) = 2, N(NAME) = 1}},
   {.name = "relay_giveup", .thr = {"P0 S0 !a", "?a L0 S1 R1 H !b", "?b L1 H", "?0?1?2 C0"},
    .least = {N(WAIT) = 2, N(NAME) = 1}},
+  /* The entry that names the block is the wait itself: the give-up stands
+   * behind it by the mark the wait left. */
+  {.name = "join_giveup", .thr = {"P0 S0 !a", "?a A0 S0 R0 H !b", NULL, "?0?b C0"},
+   .least = {N(WAIT) = 1}},
   {.name = "relay_update", .thr = {"P0 A0 !a", "?a A0 A1 !b", "?b L1 H", "?0?1?2 C0"},
    .least = {N(WAIT) = 2}},
   /* A store behind an observed flag, the EDT's own publication before the
@@ -269,6 +280,10 @@ static struct run *R;
 static _Thread_local int t_me = -1;
 static _Thread_local unsigned t_rng;
 static _Thread_local uint64_t t_did[DIDS]; /* this thread's */
+/* This thread's EDT: whether its hold on a flag's block is marked, and the
+ * calls that marked one. */
+static _Thread_local bool t_named[NFLAG];
+static _Thread_local int t_marks;
 static _Thread_local int t_seen[ARTS_DB_SYNC_STEP_DRAIN_NEXT + 1];
 static const char *g_name = "random";
 static unsigned g_seed = 1;
@@ -411,6 +426,17 @@ static arts_guid_t pub_obj(int id) {
                                      (UINT64_C(4096) * (uint64_t)(id + 100))));
 }
 
+void ds_hold_named(arts_guid_t start) {
+  for (int f = 0; f < NFLAG; f++) {
+    if (start == flag_obj(f)) {
+      t_named[f] = true;
+      t_marks++;
+      return;
+    }
+  }
+  fail("a mark for a block the call was not given", __LINE__);
+}
+
 /* The publications of the set are complete; the plain reads are the edge. */
 static void known_complete(uint32_t set, const char *what, int line) {
   for (int i = 0; i < NPUB; i++) {
@@ -497,9 +523,38 @@ static void issue(struct arts_edt_s *edt, enum arts_edt_queue_class_e cls,
     }                                                                          \
   } while (0)
 
+/* A data operation on a flag's block, which the EDT holds. */
+static void issue_held(struct arts_edt_s *edt, arts_edt_queue_run_t run,
+                       struct op o, int f) {
+  const uint64_t appended = arts_edt_queue_appended(edt->q);
+  if (t_named[f]) {
+    issue(edt, ARTS_EDT_QUEUE_DATA_OP, run, o);
+  } else {
+    run(NULL, &o);
+  }
+  t_named[f] = t_named[f] || arts_edt_queue_appended(edt->q) != appended;
+}
+
 /* Any word of the block. */
-static void before(int f) { CALL(arts_db_sync_before_store(flag_obj(f) + 8u)); }
-static void after(void) { CALL(arts_db_sync_after_load()); }
+static void before(int f) {
+  const uint64_t made = t_did[DID_MADE];
+  const uint64_t entered = t_did[DID_WAIT] + t_did[DID_NAME];
+  const bool named = t_named[f];
+  t_named[f] = false;
+  t_marks = 0;
+  CALL(arts_db_sync_before_store(flag_obj(f) + 8u));
+  const int want = t_did[DID_MADE] != made
+                       ? 1
+                       : (int)(t_did[DID_WAIT] + t_did[DID_NAME] - entered);
+  CHECK(t_marks == want && "a call marks the hold once for what it entered");
+  CHECK(t_named[f] == (want != 0) && "the hold marked is the block's");
+  t_named[f] = t_named[f] || named;
+}
+static void after(void) {
+  t_marks = 0;
+  CALL(arts_db_sync_after_load());
+  CHECK(t_marks == 0);
+}
 
 static void answer(int id) {
   double t0 = now_s();
@@ -572,8 +627,7 @@ static void run_script(int me) {
     case 'F': {
       s++; /* ':' */
       int id = (int)strtol(s, &s, 10);
-      issue(edt, ARTS_EDT_QUEUE_DATA_OP, publish_run,
-            (struct op){.obj = flag_obj(n), .n = id});
+      issue_held(edt, publish_run, (struct op){.obj = flag_obj(n), .n = id}, n);
       break;
     }
     case 'S':
@@ -593,8 +647,8 @@ static void run_script(int me) {
       break;
     case 'R':
       held[n] = false;
-      issue(edt, ARTS_EDT_QUEUE_DATA_OP, giveup_run,
-            (struct op){.obj = flag_obj(n), .n = n, .set = stored[n]});
+      issue_held(edt, giveup_run,
+                 (struct op){.obj = flag_obj(n), .n = n, .set = stored[n]}, n);
       break;
     case 'C':
       answer(n);
@@ -608,8 +662,8 @@ static void run_script(int me) {
   }
   for (int f = 0; f < NFLAG; f++) {
     if (held[f]) {
-      issue(edt, ARTS_EDT_QUEUE_DATA_OP, giveup_run,
-            (struct op){.obj = flag_obj(f), .n = f, .set = stored[f]});
+      issue_held(edt, giveup_run,
+                 (struct op){.obj = flag_obj(f), .n = f, .set = stored[f]}, f);
     }
   }
   issue(edt, ARTS_EDT_QUEUE_SYNC_OP, hand_run, (struct op){.set = know});
