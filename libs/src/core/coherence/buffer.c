@@ -16,6 +16,7 @@
 #include "arts/coherence/buffer.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -123,6 +124,32 @@ arts_shared_ptr_t arts_db_buf_acquire(struct arts_db_cache_s *cache) {
 
 void arts_db_buf_release(arts_shared_ptr_t *h) { arts_shared_release(h); }
 
+/* The states of payload_pending.  Whoever empties the slot stores PENDING, and
+ * no thread makes the buffer or waits for one then: the cache's end has the
+ * cache alone, and a created copy's release under FLUSH is off the home, where
+ * no thread ever does. */
+enum {
+  BUF_PRESENT = 0, /* the slot has a buffer */
+  BUF_PENDING = 1, /* it has none, and no thread makes one */
+  BUF_CLAIMED = 2, /* one thread makes it */
+  BUF_AWAITED = 3, /* and another may be asleep for it */
+};
+
+/* Who waits for a claim's end, of any block.  The mutex is held for the test
+ * and the wake alone, and the sleeper holds no other lock of the runtime, the
+ * pool or the fabric: no step of an allocation waits for one. */
+static pthread_mutex_t g_made_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_made_cv = PTHREAD_COND_INITIALIZER;
+
+/* Whoever takes the byte out of AWAITED wakes the sleepers.  They set and test
+ * it under the mutex, so each one that saw AWAITED sleeps by the time the mutex
+ * is taken here. */
+static ARTS_ATTRIBUTE(__noinline__) void buf_made_wake(void) {
+  pthread_mutex_lock(&g_made_lock);
+  pthread_cond_broadcast(&g_made_cv);
+  pthread_mutex_unlock(&g_made_lock);
+}
+
 /* One place records that the payload slot is no longer empty, so the
  * per-acquire question "does this block still need materializing" is a byte
  * load instead of a refcounted look at the slot.  Called wherever a non-NULL
@@ -131,8 +158,14 @@ void arts_db_buf_release(arts_shared_ptr_t *h) { arts_shared_release(h); }
  * that put that buffer in the slot happens before the store, and the fast
  * exit's acquire load hands it to a caller that reads the slot next. */
 static inline void buf_note_present(struct arts_db_cache_s *cache) {
-  atomic_store_explicit(&cache->payload_pending, (uint8_t)0,
-                        memory_order_release);
+  /* Relaxed: who stored a 0 woke the sleepers, and a buffer newer than it is
+   * ordered by the slot's own load. */
+  if (atomic_load_explicit(&cache->payload_pending, memory_order_relaxed) !=
+          BUF_PRESENT &&
+      atomic_exchange_explicit(&cache->payload_pending, (uint8_t)BUF_PRESENT,
+                               memory_order_release) == BUF_AWAITED) {
+    buf_made_wake();
+  }
 }
 
 #ifdef ARTS_CXL_DIRECT
@@ -194,16 +227,64 @@ struct arts_db_buffer_s *arts_db_buf_for_payload(struct arts_db_cache_s *cache,
 }
 #endif /* ARTS_CXL_DIRECT */
 
+#ifndef ARTS_CXL_DIRECT
+/* Take the making of this cache's first buffer (true), or sleep while another
+ * thread has it, until the slot has a buffer (false). */
+static bool buf_claim(struct arts_db_cache_s *cache) {
+  for (;;) {
+    uint8_t s =
+        atomic_load_explicit(&cache->payload_pending, memory_order_acquire);
+    if (s == BUF_PRESENT) {
+      return false;
+    }
+    if (s == BUF_PENDING) {
+      if (atomic_compare_exchange_strong_explicit(
+              &cache->payload_pending, &s, (uint8_t)BUF_CLAIMED,
+              memory_order_acquire, memory_order_relaxed)) {
+        return true;
+      }
+      continue;
+    }
+    pthread_mutex_lock(&g_made_lock);
+    /* Relaxed: only the value counts here; the load above acquires. */
+    s = BUF_CLAIMED;
+    if (atomic_compare_exchange_strong_explicit(
+            &cache->payload_pending, &s, (uint8_t)BUF_AWAITED,
+            memory_order_relaxed, memory_order_relaxed)) {
+      s = BUF_AWAITED;
+    }
+    while (s == BUF_AWAITED) {
+      pthread_cond_wait(&g_made_cv, &g_made_lock);
+      s = atomic_load_explicit(&cache->payload_pending, memory_order_relaxed);
+    }
+    pthread_mutex_unlock(&g_made_lock);
+  }
+}
+
+/* Give a claim back with nothing made, unless a buffer came by another way:
+ * each thread that waited tries for itself. */
+static void buf_unclaim(struct arts_db_cache_s *cache) {
+  uint8_t s = BUF_CLAIMED;
+  while (s != BUF_PRESENT &&
+         !atomic_compare_exchange_weak_explicit(
+             &cache->payload_pending, &s, (uint8_t)BUF_PENDING,
+             memory_order_release, memory_order_relaxed)) {
+  }
+  if (s == BUF_AWAITED) {
+    buf_made_wake();
+  }
+}
+#endif
+
 bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
   /* A byte load answers the common case: once anything has installed a
    * buffer, no later use has to materialize one, and asking the slot itself
    * would cost every acquire a refcount round-trip on a shared line.
    * Acquire: a caller that stops here reads the pointer from the slot next,
    * and must find there the buffer whose install this 0 follows — a sized
-   * block's EDT would otherwise be handed NULL.  A caller that reads a stale
-   * 1 simply tries an install that then fails and clears the flag. */
+   * block's EDT would otherwise be handed NULL. */
   if (atomic_load_explicit(&cache->payload_pending, memory_order_acquire) ==
-      0u) {
+      BUF_PRESENT) {
     return false;
   }
   if (db_size == 0) {
@@ -215,13 +296,18 @@ bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
   return arts_db_buf_adopt_external(
       cache, (void *)(uintptr_t)arts_db_cxl_slot_addr(cache), 1u, db_size);
 #else
+  if (!buf_claim(cache)) {
+    return false;
+  }
   arts_shared_ptr_t h = arts_db_buf_acquire(cache);
   if (arts_shared_get(h) != NULL) {
     arts_db_buf_release(&h);
+    buf_note_present(cache);
     return false;
   }
   struct arts_db_buffer_s *nb = buf_alloc(db_size);
   if (nb == NULL) {
+    buf_unclaim(cache);
     return false; /* OOM — caller decides how to surface. */
   }
   arts_db_buf_held(nb, cache->db_guid);
@@ -232,9 +318,9 @@ bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
   arts_shared_ptr_t cb = arts_shared_make(nb, buffer_deleter);
   nb->cb = cb;
   /* Install-if-absent, never the version-conditional publish: this buffer
-   * may only ever fill a hole.  Two first users therefore agree by
-   * construction — one installs, the other adopts the installed image, and
-   * neither image holds a value anyone wrote. */
+   * may only ever fill a hole.  The claim keeps out the other first users;
+   * a buffer that came meanwhile by another way stays, and this one, which
+   * holds no value anyone wrote, goes back. */
   if (!arts_shared_slot_compare_exchange(&cache->buffer, NULL, cb)) {
     arts_shared_release(&cb); /* last ref: the deleter ends nb */
     buf_note_present(cache);

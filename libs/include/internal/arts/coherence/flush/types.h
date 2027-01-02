@@ -40,7 +40,7 @@ struct arts_db_cache_s {
   /* The block's exact size once learned, 0 until then; relaxed throughout
    * (see the VAL layout and arts_db_cache_learn_size). */
   _Atomic(uint64_t) db_size;
-  /* 1 until a line is installed, 0 after; stored and loaded as in the VAL
+  /* Not 0 until a line is installed, 0 after; stored and loaded as in the VAL
    * layout, and as there only the destructor empties the home's slot.  A
    * non-home slot holds only the creator's copy: the create installs it, and
    * the creator's release empties the slot and then stores 1 with release.

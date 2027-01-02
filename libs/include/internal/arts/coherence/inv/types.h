@@ -379,7 +379,7 @@ struct arts_db_cache_s {
   /* The block's exact size once learned, 0 until then; relaxed throughout
    * (see the VAL layout and arts_db_cache_learn_size). */
   _Atomic(uint64_t) db_size;
-  /* 1 until a buffer has been installed, 0 after: stored 0 with release
+  /* Not 0 until a buffer has been installed, 0 after: stored 0 with release
    * after the slot's install and read with acquire at the fast exit (see the
    * VAL layout). */
   _Atomic(uint8_t) payload_pending;

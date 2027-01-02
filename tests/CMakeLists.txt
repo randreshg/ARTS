@@ -94,6 +94,7 @@ set(TEST_PROGRAMS
     db_no_acquire_remote_first_writer
     db_first_touch_matrix
     db_held_bytes
+    db_first_users_at_once
     db_get_size
     db_get_size_moved
 )
@@ -249,6 +250,7 @@ endif()
 #   buffer_external_payload              | no          | runs                     | the external descriptor's own contract
 #   cxl_direct_payload_identity          | no          | 1n_20w/2n_9w_1p/4n_4w_1p | false by construction under STAGED
 #   buffer_outlives_cache                | runs        | no                       | the late drop it asserts is a buffer's, and the slot is not one
+#   buffer_made_once                     | runs        | no                       | the payload it counts the draws of is a buffer's
 #   everything else                      | registered  | registered               | one behaviour, two representations
 set(ARTS_TESTS_INLINE_PAYLOAD_WHITEBOX
     buffer_payload_roundtrip
@@ -2463,6 +2465,46 @@ elseif(_c)
     foreach(_u _two _mixed _end _mixed_end _far_kept _4m _6m _8m _16m)
         unset(${_u})
     endforeach()
+endif()
+unset(_c)
+
+# db_first_users_at_once: all workers of rank 0 are the first users of one
+# 128 MiB block, which is homed there or on another rank
+# (tests/ocr/db_first_users_at_once.c).  What a rank's pool has mapped at the
+# run's end stays below two blocks: a mapping made for a block stays mapped when
+# its buffer is given back.  Under FLUSH an EDT off the home writes a copy of its
+# own, so there only the home's first users share one.
+arts_counters_captured(_c BYTES_POOL_MAPPED)
+if(_c)
+    arts_test_cfg(_cfg 1n_20w)
+    arts_add_test(db_first_users_at_once_1n_20w RECORDS 1
+        RECORD_CHECK record_values.cmake 0:BYTES_POOL_MAPPED=0..268435455
+        COMMAND db_first_users_at_once 0)
+    arts_test_properties(db_first_users_at_once_1n_20w PROPERTIES
+        LABELS "single_node" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+        ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+        PASS_REGULAR_EXPRESSION "PASS: db_first_users_at_once"
+        FAIL_REGULAR_EXPRESSION "FAIL:")
+    foreach(_h 0 1)
+        if(_h EQUAL 1 AND ARTS_VALIDITY STREQUAL "FLUSH")
+            continue()
+        endif()
+        foreach(_v 2n_9w_1p 2n_8w_2p)
+            set(_t db_first_users_at_once_h${_h}_${_v})
+            arts_test_cfg(_cfg ${_v})
+            arts_add_multinode_test(${_t} RECORDS 2
+                RECORD_CHECK record_values.cmake
+                    0:BYTES_POOL_MAPPED=0..268435455
+                    1:BYTES_POOL_MAPPED=0..268435455
+                COMMAND db_first_users_at_once ${_h})
+            arts_test_properties(${_t} PROPERTIES
+                LABELS "multinode" TIMEOUT 60 RESOURCE_LOCK "arts_runtime"
+                ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+                PASS_REGULAR_EXPRESSION "PASS: db_first_users_at_once"
+                FAIL_REGULAR_EXPRESSION "FAIL:")
+        endforeach()
+    endforeach()
+    unset(_t)
 endif()
 unset(_c)
 
@@ -9058,6 +9100,13 @@ add_pure_unit_src(buffer_outlives_cache
     SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/coherence/buffer.c
             ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c
     PASS_REGEX "PASS buffer_outlives_cache"
+    TIMEOUT 60)
+# A block's first buffer is made by one of the threads that come for it at once,
+# while the others sleep.
+add_pure_unit_src(buffer_made_once
+    SOURCES ${CMAKE_SOURCE_DIR}/libs/src/core/coherence/buffer.c
+            ${CMAKE_SOURCE_DIR}/libs/src/core/utils/shared.c
+    PASS_REGEX "PASS buffer_made_once"
     TIMEOUT 60)
 endif()
 

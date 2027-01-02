@@ -201,13 +201,13 @@ struct arts_db_cache_s {
    * allocation or a transfer length is ordered after the learn by its own
    * edge (the grant install, the route install, program order). */
   _Atomic(uint64_t) db_size;
-  /* Does this cache's payload slot still need materializing?  1 until a
-   * buffer has been installed, 0 after — the first entitled use of a block
-   * whose create left it no storage is what installs one, and every later
+  /* Does this cache's payload slot still need materializing?  Not 0 until a
+   * buffer has been installed (1, or 2 and 3 while one thread makes it and
+   * others may sleep for it: buffer.c), 0 after — the first entitled use of a
+   * block whose create left it no storage is what installs one, and every later
    * use must find that out without touching the slot's refcount.  The 0 is
    * stored with release after the slot's install, and the fast exit that
-   * reads it acquires the installed buffer with it.  A stale 1 costs one
-   * materialize attempt that then clears it.  The slot is monotone for a
+   * reads it acquires the installed buffer with it.  The slot is monotone for a
    * live cache — only the destructor puts NULL back — so a 0 can never go
    * stale. */
   _Atomic(uint8_t) payload_pending;

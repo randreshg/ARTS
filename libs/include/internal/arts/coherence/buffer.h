@@ -111,8 +111,11 @@ void arts_db_buf_release(arts_shared_ptr_t *h);
  * may never touch it.  The allocation is deferred to the first use instead,
  * and lands on the node of whichever thread that turns out to be.  Every
  * point that may BE that first use calls this before reading the buffer or
- * handing it out; install-if-absent makes it a no-op everywhere else, and
- * two racing first users cannot install twice.
+ * handing it out; it is a no-op everywhere else.  Of racing first users one
+ * makes the buffer and the others sleep until it is there, so a caller holds
+ * no lock an allocation needs.  Where a failed allocation does not end the
+ * run, its caller returns with the slot empty, and those that waited try for
+ * themselves.
  *
  * Only a rank ENTITLED to hold the block may call it: the caller must
  * already have established that its own copy is the one to answer from (it
