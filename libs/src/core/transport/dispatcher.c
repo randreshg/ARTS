@@ -401,7 +401,8 @@ void arts_db_packet_body(const struct arts_msg_header_s *packet,
   case MSG_DB_INV_INVALIDATE: {
     const struct arts_msg_inv_invalidate_packet_s *pack =
         (const struct arts_msg_inv_invalidate_packet_s *)(packet);
-    arts_handler_db_inv_invalidate(db, pack->header.rank, pack->round_token);
+    arts_handler_db_inv_invalidate(db, pack->header.rank, pack->round_token,
+                                   pack->version);
     break;
   }
 #ifdef ARTS_READ_SOURCE_OWNER

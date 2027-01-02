@@ -596,9 +596,12 @@ extern void (*arts_db_inv_invalidate_hook)(arts_guid_t db);
  *   ROUND_PUSHED   a write half pushed its entry on its rank's held round
  *   SHIPPED        a ship exchanged its rank's list into the trailer, before
  *                  its GRANT_RESPONSE leaves
+ *   SERVE          a holder's redirect handler found the right here and has not
+ *                  loaded the buffer
  * Called holding no lock and no completion-queue token.  NULL unless a test
  * sets it, before the runtime starts; it never calls the runtime.  It may
- * hold its thread at REDIRECT_IN, REDIRECT, BOUNCED and ROUND_CLAIMED alone:
+ * hold its thread at REDIRECT_IN, REDIRECT, SERVE, BOUNCED and ROUND_CLAIMED
+ * alone:
  * a held progress thread delays the messages behind the held one in its
  * batch, and a held write half the round's later entries. */
 enum arts_db_inv_list_step_e {
@@ -611,6 +614,7 @@ enum arts_db_inv_list_step_e {
   ARTS_DB_INV_LIST_STEP_ROUND_CLAIMED,
   ARTS_DB_INV_LIST_STEP_ROUND_PUSHED,
   ARTS_DB_INV_LIST_STEP_SHIPPED,
+  ARTS_DB_INV_LIST_STEP_SERVE,
 };
 extern void (*arts_db_inv_list_step_hook)(arts_guid_t db, unsigned int step);
 #define ARTS_DB_INV_LIST_STEP(db, step)                                        \
@@ -909,8 +913,9 @@ arts_db_acquire_remote_ro(struct arts_db_cache_s *cache, struct arts_edt_s *edt,
  *
  * arts_db_resolve_slot resolves to buf_h, which it CONSUMES (it becomes the
  * slot's hold; NULL resolves a block with no bytes): an arm that gives every
- * EDT a private copy passes that copy. */
-#ifdef ARTS_VALIDITY_FLUSH
+ * EDT a private copy passes that copy, and one whose slot can lose its buffer
+ * the ref it found there. */
+#if defined(ARTS_VALIDITY_FLUSH) || defined(ARTS_VALIDITY_INV)
 void arts_db_resolve_slot(struct arts_edt_s *edt, unsigned int slot,
                           arts_shared_ptr_t buf_h);
 #endif
@@ -1076,6 +1081,11 @@ void arts_db_reader_free_chain(struct arts_db_reader_pool_s *p, uint32_t head,
                                uint32_t tail);
 void arts_db_reader_serve_chain(struct arts_db_reader_pool_s *p,
                                 uint32_t head);
+#ifdef ARTS_VALIDITY_INV
+/* The same from `held`, on which each reader takes a ref of its own. */
+void arts_db_reader_serve_chain_from(struct arts_db_reader_pool_s *p,
+                                     uint32_t head, arts_shared_ptr_t held);
+#endif
 void arts_db_reader_pool_destroy(struct arts_db_reader_pool_s *p);
 #endif
 

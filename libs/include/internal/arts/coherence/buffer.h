@@ -95,7 +95,10 @@ arts_shared_ptr_t arts_db_buf_detached(uint64_t db_size,
  * ownership, or had a copy delivered to it — is guaranteed storage, because
  * every path that establishes a hold has passed one of the
  * arts_db_buf_ensure points above.  So a release, a publish, or any other
- * step under a hold can treat NULL as "zero-sized block" alone. */
+ * step under a hold can treat NULL as "zero-sized block" alone.  In INV also
+ * after an invalidation round retired this rank's copy (inv_copy_retire,
+ * inv/engine.c): whoever decided from a right or a valid copy and then finds
+ * NULL for a sized block has lost both since. */
 arts_shared_ptr_t arts_db_buf_acquire(struct arts_db_cache_s *cache);
 
 /* Drop a strong ref taken via acquire_buf.  On the last drop the cb deleter

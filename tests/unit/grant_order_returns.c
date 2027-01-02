@@ -34,9 +34,9 @@
  *
  * Rank 0 is the home.  With more than two ranks the right, the order and the
  * waiting writer are on three.  Every rank read the block first, so each has a
- * descriptor of it and its bytes, which nothing changes until the waiting
- * writers run (the move by hand carries their version alone); each adds one to
- * a count.  GRANT_ORDER_HOLD_MS bounds a wait
+ * descriptor of it, and the block's bytes do not change until the waiting
+ * writers run (the move by hand carries their version, and the bytes to a rank
+ * that has none); each adds one to a count.  GRANT_ORDER_HOLD_MS bounds a wait
  * only to end a broken run.
  */
 #include <stdatomic.h>
@@ -204,6 +204,16 @@ static uint64_t give(void) {
   arts_db_grant_drive(c);
   return load;
 }
+/* The bytes that come with a right: a rank whose copy a round retired has none,
+ * and until the waiting writers run they are the creator's. */
+static void bytes_come(struct arts_db_cache_s *c, uint64_t version) {
+  arts_shared_ptr_t h = arts_db_buf_acquire(c);
+  if (h == NULL) {
+    const uint64_t bytes[2] = {MARKER, 0u};
+    (void)arts_db_buf_install(c, version, bytes, sizeof(bytes));
+  }
+  arts_db_buf_release(&h);
+}
 static void install(unsigned int number, uint64_t load, unsigned int closed) {
   struct arts_db_cache_s *c = &desc()->cache;
   (void)expect(word() == 0u, "a right is installed on a holder");
@@ -215,6 +225,7 @@ static void install(unsigned int number, uint64_t load, unsigned int closed) {
                                      ~((uint64_t)1 << arts_get_current_rank()),
                                  memory_order_acq_rel);
 #endif
+  bytes_come(c, load >> LIST_BITS);
   (void)version_of(c, load >> LIST_BITS);
   atomic_fetch_add_explicit(&c->writer_count, HELD(1) | closed,
                             memory_order_acq_rel);

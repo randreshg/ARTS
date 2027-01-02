@@ -108,6 +108,7 @@ void arts_handler_db_acquire(void *item, void *args) {
     return;
   }
 
+decide:;
   /* Covering-copy fast path: pure loads, no CAS, no node.  A rank whose
    * writer_count is non-zero holds the write grant, its install confirmed or
    * not, and covers reads: its bytes are the newest, since the previous
@@ -137,11 +138,11 @@ void arts_handler_db_acquire(void *item, void *args) {
       (void)arts_db_buf_ensure(
           cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
     }
-    /* A durable copy answers with no message and no CAS. */
-    uint8_t census = arts_db_census_serving(false);
-    arts_db_resolve_slot_cached(edt, slot);
-    arts_db_census_served(census);
-    return;
+    /* A durable copy answers with no message and no CAS; one that a round
+     * retired since the loads above is fetched like any other. */
+    if (arts_db_inv_read_here(cache, edt, slot)) {
+      return;
+    }
   }
 
   /* Park-or-open: the decision CAS links our node as the chain head in the
@@ -169,14 +170,10 @@ void arts_handler_db_acquire(void *item, void *args) {
                                                   memory_order_acquire));
 
   switch (act) {
-  case INV_CACHE_ACT_SELF_SERVE: {
-    /* The copy turned valid while we were deciding — served from here. */
+  case INV_CACHE_ACT_SELF_SERVE:
+    /* The copy turned valid while we were deciding: decide again. */
     arts_db_reader_free(&cache->reader_pool, idx);
-    uint8_t census = arts_db_census_serving(false);
-    arts_db_resolve_slot_cached(edt, slot);
-    arts_db_census_served(census);
-    break;
-  }
+    goto decide;
   case INV_CACHE_ACT_SEND_RO:
     /* The fetch's count; the take rests on the install and the destroy
      * contract (coherence.h, "Orders"). */
@@ -323,13 +320,15 @@ static void inv_home_bounced(struct arts_db_s *db, unsigned int bouncer,
  * exchange takes the bit into the trailer, or the fetch_or reads that
  * exchange and the load below, after it, reads the count no older than its
  * zero edge: 0, and the read bounces, or a later tenure's count of this rank,
- * which serves it, its bit surviving for that tenure's rounds. */
+ * which serves it, its bit surviving for that tenure's rounds.  A count that
+ * reached its zero edge behind the load leaves the bytes here until a round of
+ * the next holder, which names the reader too and waits for its answer. */
 static void inv_holder_serve(struct arts_db_s *db, unsigned int requester,
                              const struct arts_rdzv_landing_s *rdzv,
                              uint64_t token, unsigned int number) {
   struct arts_db_cache_s *cache = &db->cache;
   if (requester == arts_global_rank_id) {
-    arts_send_db_inv_deliver(requester, db, rdzv, token);
+    (void)arts_send_db_inv_deliver(requester, db, rdzv, token);
     return;
   }
   ARTS_DB_INV_LIST_STEP(cache->db_guid, REDIRECT_IN);
@@ -340,8 +339,13 @@ static void inv_holder_serve(struct arts_db_s *db, unsigned int requester,
      * took no hold makes them here, as the holder's own read would. */
     (void)arts_db_buf_ensure(
         cache, atomic_load_explicit(&cache->db_size, memory_order_relaxed));
-    arts_send_db_inv_deliver(requester, db, rdzv, token);
-    return;
+    ARTS_DB_INV_LIST_STEP(cache->db_guid, SERVE);
+    if (arts_send_db_inv_deliver(requester, db, rdzv, token)) {
+      return;
+    }
+    /* The right left since the load, and a later holder's round retired this
+     * rank's copy: the home names that holder by now, so the read it gets back
+     * goes on at once. */
   }
   ARTS_DB_INV_LIST_STEP(cache->db_guid, BOUNCED);
   if (arts_guid_get_rank(cache->db_guid) == arts_global_rank_id) {

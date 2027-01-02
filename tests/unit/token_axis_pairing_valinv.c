@@ -548,12 +548,23 @@ UNREACHED(
 UNREACHED(unsigned int arts_route_table_parked_count(arts_route_table_t *t))
 #endif
 UNREACHED(void arts_db_free(void *ptr))
-UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
+void arts_db_buf_ref_release_cb(void *arg) {
+  arts_shared_ptr_t h = (arts_shared_ptr_t)arg;
+  arts_shared_release(&h);
+}
 UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
                                    uint64_t *k))
-UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
-                                    const void *s, uint64_t l,
-                                    void (*cb)(void *), void *arg))
+void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
+                          const void *s, uint64_t l, void (*cb)(void *),
+                          void *arg) {
+  (void)r;
+  (void)a;
+  (void)k;
+  (void)t;
+  (void)s;
+  (void)l;
+  cb(arg);
+}
 UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
                                             ooo_kind_t k, const void *a,
                                             uint32_t s))
@@ -650,6 +661,30 @@ void arts_db_buf_landing_return(struct arts_db_buffer_s *b) {
   in_install();
   landing_end(b);
 }
+static void landing_buf_free(void *p) { free(p); }
+/* The landing becomes the slot's buffer. */
+static void landing_installed(struct arts_db_cache_s *c, uint64_t v,
+                              struct arts_db_buffer_s *l) {
+  int i = 0;
+  while (i < MAXLANDINGS && g_drawn[i] != l) {
+    i++;
+  }
+  if (i == MAXLANDINGS) {
+    fail("an install published a landing that was not drawn");
+  }
+  g_drawn[i] = NULL;
+  g_landings--;
+  atomic_store_explicit(&l->version, v, memory_order_relaxed);
+  l->cb = arts_shared_make(l, landing_buf_free);
+  arts_shared_slot_store(&c->buffer, l->cb);
+}
+/* Under INV an answer's readers need its bytes, so it always fills an empty
+ * slot. */
+#ifdef ARTS_VALIDITY_INV
+#define FILLS_EMPTY true
+#else
+#define FILLS_EMPTY false
+#endif
 /* The landings an answer that moved no bytes offered as the cache's storage,
  * and how many of them found a buffer in the slot already, which the buffer
  * plane's install-if-absent keeps, ending the landing. */
@@ -657,7 +692,6 @@ static int g_adopts;
 static int g_adopts_on_full;
 bool arts_db_buf_adopt_landing(struct arts_db_cache_s *c, uint64_t v,
                                struct arts_db_buffer_s *l, uint64_t s) {
-  (void)v;
   (void)s;
   in_install();
   g_adopts++;
@@ -665,7 +699,11 @@ bool arts_db_buf_adopt_landing(struct arts_db_cache_s *c, uint64_t v,
   if (h != NULL) {
     g_adopts_on_full++;
     arts_shared_release(&h);
+  } else if (FILLS_EMPTY) {
+    landing_installed(c, v, l);
+    return true;
   }
+  (void)v;
   landing_end(l);
   return true;
 }
@@ -675,7 +713,6 @@ static uint64_t g_installed_v;
  * install then publishes its landing into the slot as the buffer plane does
  * when the version is above the slot's, instead of only ending it. */
 static bool g_install_publishes;
-static void landing_buf_free(void *p) { free(p); }
 struct arts_db_buffer_s *arts_db_buf_install_landed(struct arts_db_cache_s *c,
                                                     uint64_t v,
                                                     struct arts_db_buffer_s *l,
@@ -689,22 +726,11 @@ struct arts_db_buffer_s *arts_db_buf_install_landed(struct arts_db_cache_s *c,
       cur == NULL ||
       v > atomic_load_explicit(&cur->version, memory_order_relaxed);
   arts_shared_release(&h);
-  if (!g_install_publishes || !newer) {
+  if (!(g_install_publishes || (FILLS_EMPTY && cur == NULL)) || !newer) {
     landing_end(l);
     return NULL;
   }
-  int i = 0;
-  while (i < MAXLANDINGS && g_drawn[i] != l) {
-    i++;
-  }
-  if (i == MAXLANDINGS) {
-    fail("an install published a landing that was not drawn");
-  }
-  g_drawn[i] = NULL;
-  g_landings--;
-  atomic_store_explicit(&l->version, v, memory_order_relaxed);
-  l->cb = arts_shared_make(l, landing_buf_free);
-  arts_shared_slot_store(&c->buffer, l->cb);
+  landing_installed(c, v, l);
   return NULL;
 }
 #ifdef ARTS_DEBUG_LANDING_BALANCE
@@ -1294,7 +1320,10 @@ bool arts_route_table_sweep_take(arts_shared_ptr_t cb) {
 static void free_edts(void) {
   for (int i = 0; i < g_nedts; i++) {
     if (g_edts[i]->acq[0].ptr != NULL) {
-      fail("an EDT's buffer hold was never released");
+      if (!FILLS_EMPTY || g_install_publishes) {
+        fail("an EDT's buffer hold was never released");
+      }
+      release_buffer_hold(&g_edts[i]->edt);
     }
     free(g_edts[i]);
   }
@@ -1687,6 +1716,69 @@ static void read_answered(void) {
   read_answer(0, 0u);
   end(1);
 }
+
+#ifdef ARTS_VALIDITY_INV
+static bool slot_empty(void) {
+  arts_shared_ptr_t h = arts_shared_slot_load(&g_db->cache.buffer);
+  const bool empty = h == NULL;
+  arts_shared_release(&h);
+  return empty;
+}
+
+/* A round that retires this rank's copy, for bytes at version 4. */
+static bool copy_goes(void) {
+  arts_handler_db_inv_invalidate(g_db, HOME, 0x7a7a00u, 4u);
+  return true;
+}
+#ifdef ARTS_DEBUG_INJECTION
+/* A reader found the valid copy, and a round takes it before the reader loads
+ * the bytes: it fetches. */
+static void copy_goes_before_its_load(void) {
+  begin("a reader whose copy goes before its load fetches", GUID_SIZED, false);
+  acquire(DB_MODE_RO);
+  read_answer(0, 1u);
+  pairing_fire(true);
+  if (g_wakes != 1 || slot_empty()) {
+    fail("the first fetch left no copy");
+  }
+  g_fuzz_hook = copy_goes;
+  acquire(DB_MODE_RO);
+  if (g_fuzz_hook != NULL || !slot_empty() || g_wakes != 1 ||
+      count_sent(MSG_DB_INV_REQUEST) != 2) {
+    fail("the reader did not fetch, or was woken with no bytes");
+  }
+  read_answer_at(1, 1u, 4u);
+  pairing_fire(true);
+  end(2);
+}
+#endif
+
+/* A copy AT the version of the round that named it stays, and this rank's write
+ * request names that version: a grant that then brings no bytes finds them. */
+static void dataless_grant_finds_its_bytes(void) {
+  begin("a grant without bytes finds the copy it was asked for", GUID_SIZED,
+        false);
+  acquire(DB_MODE_RO);
+  read_answer_at(0, 1u, 4u);
+  pairing_fire(true);
+  (void)copy_goes();
+  acquire(DB_MODE_RW);
+  if (slot_empty() || write_request(0)->have_version != 4u) {
+    fail("a copy at its round's version went, or the request does not name it");
+  }
+  arts_shared_ptr_t h = arts_shared_slot_load(&g_db->cache.buffer);
+  const void *bytes = ((struct arts_db_buffer_s *)arts_shared_get(h))->data;
+  arts_shared_release(&h);
+  const int adopts_on_full = g_adopts_on_full;
+  write_answer(0, false);
+  confirm_ack_at(0);
+  if (g_adopts_on_full != adopts_on_full + 1 || g_wakes != 2 ||
+      g_edts[1]->acq[0].ptr != bytes) {
+    fail("the writer was not given the bytes its rank had");
+  }
+  end(2);
+}
+#endif
 
 /* A read request's closer reads no tag: on a descriptor retired with no
  * answer owed, as between a notice's retire and its decision, it commits as
@@ -3574,7 +3666,7 @@ static void answer_opens_before_recover(void) {
 /* A round's INVALIDATE finds the fetch out: it marks the fetch, and the ack
  * it owes stays with the rank. */
 static void round_kill_marks(void) {
-  arts_handler_db_inv_invalidate(g_db, HOME, ROUND_TOKEN);
+  arts_handler_db_inv_invalidate(g_db, HOME, ROUND_TOKEN, 0u);
   if (count_sent(MSG_DB_INV_INVALIDATE_ACK) != 0) {
     fail("an ack owed to a kill-marked fetch left at once");
   }
@@ -5129,7 +5221,8 @@ static void write_half_no_copy(void) {
 }
 
 /* A read request of REQ with a landing reaches the home, which holds the
- * write grant: it serves the read itself, recording REQ in its list first. */
+ * write grant and the block's bytes: it serves the read itself, recording REQ
+ * in its list first. */
 #define READER_TOKEN ((uint64_t)0x6c6c00u)
 static void holder_serves_req(void) {
   struct arts_db_inv_request_args_s a = {
@@ -5139,6 +5232,7 @@ static void holder_serves_req(void) {
       .rdzv = {.addr = 0x2000u, .key = 2u, .txid = 77u, .cookie = 0x3000u},
       .token = READER_TOKEN,
   };
+  home_buffer(1u);
   arts_shared_ptr_t pin = arts_shared_copy(g_db->self_cb);
   arts_handler_db_inv_request(g_db, &a);
   arts_shared_release(&pin);
@@ -5752,6 +5846,12 @@ int main(int argc, char **argv) {
   (void)sigaction(SIGBUS, &sa, NULL);
 #endif
   RUN(read_answered());
+#ifdef ARTS_VALIDITY_INV
+#ifdef ARTS_DEBUG_INJECTION
+  RUN(copy_goes_before_its_load());
+#endif
+  RUN(dataless_grant_finds_its_bytes());
+#endif
   RUN(read_opened_under_write(false));
 #ifdef ARTS_VALIDITY_INV
   RUN(read_opened_under_write(true));

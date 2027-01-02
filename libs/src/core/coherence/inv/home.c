@@ -16,6 +16,7 @@
 #include "arts/coherence/inv/types.h"
 
 #include "arts/utils/stdatomic_compat.h"
+#include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -92,6 +93,7 @@ void arts_handler_db_acquire(void *item, void *args) {
     return;
   }
 
+decide:;
   /* Covering-copy fast path: pure loads, no CAS, no node.  This is the whole
    * point of a write-invalidate sharer plane — a reader that holds a valid
    * copy costs nothing until a writer kills it.  A rank holding the grant
@@ -101,11 +103,11 @@ void arts_handler_db_acquire(void *item, void *args) {
   if (INV_CACHE_RO(peek) == INV_RO_VALID ||
       (int)atomic_load_explicit(&cache->writer_count, memory_order_acquire) >
           0) {
-    /* A durable copy answers with no message and no CAS. */
-    uint8_t census = arts_db_census_serving(false);
-    arts_db_resolve_slot_cached(edt, slot);
-    arts_db_census_served(census);
-    return;
+    /* A durable copy answers with no message and no CAS; one that a round
+     * retired since the loads above is fetched like any other. */
+    if (arts_db_inv_read_here(cache, edt, slot)) {
+      return;
+    }
   }
 
   /* Park-or-open: the decision CAS links our node as the chain head in the
@@ -133,14 +135,10 @@ void arts_handler_db_acquire(void *item, void *args) {
                                                   memory_order_acquire));
 
   switch (act) {
-  case INV_CACHE_ACT_SELF_SERVE: {
-    /* The copy turned valid while we were deciding — served from here. */
+  case INV_CACHE_ACT_SELF_SERVE:
+    /* The copy turned valid while we were deciding: decide again. */
     arts_db_reader_free(&cache->reader_pool, idx);
-    uint8_t census = arts_db_census_serving(false);
-    arts_db_resolve_slot_cached(edt, slot);
-    arts_db_census_served(census);
-    break;
-  }
+    goto decide;
   case INV_CACHE_ACT_SEND_RO:
     /* The fetch's count; the take rests on the install and the destroy
      * contract (coherence.h, "Orders"). */
@@ -314,7 +312,10 @@ void arts_handler_db_inv_request(void *item_v, void *args_v) {
      * reads the other: either that round names this reader, or this serve's
      * stamp load sees the round's hver store, which precedes the exchange. */
     (void)arts_rank_bitset_set(&db->roster, a->requester);
-    arts_send_db_inv_deliver(a->requester, db, &a->rdzv, a->token);
+    const bool sent =
+        arts_send_db_inv_deliver(a->requester, db, &a->rdzv, a->token);
+    assert(sent && "no round retires the home's buffer");
+    (void)sent;
     return;
   }
   /* There is no write branch: RW acquires go through the shared grant's

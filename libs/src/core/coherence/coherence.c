@@ -236,7 +236,7 @@ static void resolve_slot_body(struct arts_edt_s *edt, unsigned int slot,
   arts_idle_cause_leave(cause);
 }
 
-#ifdef ARTS_VALIDITY_FLUSH
+#if defined(ARTS_VALIDITY_FLUSH) || defined(ARTS_VALIDITY_INV)
 void arts_db_resolve_slot(struct arts_edt_s *edt, unsigned int slot,
                           arts_shared_ptr_t buf_h) {
   arts_dep_acq_resolve_once(edt, slot);
@@ -1428,6 +1428,22 @@ void arts_db_debug_quiescence_check(const struct arts_teardown_exempt_s *ex,
                        (unsigned long)c->db_guid, (unsigned long long)cs);
             viol++;
           }
+          /* A round takes a copy's buffer only behind the step that ends the
+           * copy, and never where the right is. */
+          arts_shared_ptr_t bh = arts_db_buf_acquire(c);
+          if (bh == NULL &&
+              atomic_load_explicit(&c->db_size, memory_order_relaxed) != 0u &&
+              atomic_load_explicit(&c->payload_pending, memory_order_relaxed) ==
+                  0u &&
+              (INV_CACHE_RO(cs) == INV_RO_VALID ||
+               atomic_load_explicit(&c->writer_count, memory_order_relaxed) !=
+                   0u)) {
+            ARTS_DEBUG("QUIESCENCE-DEBUG: guid %lu has a valid copy or the "
+                       "right and no bytes (word=%llx)",
+                       (unsigned long)c->db_guid, (unsigned long long)cs);
+            viol++;
+          }
+          arts_db_buf_release(&bh);
         }
 #endif
 #if defined(ARTS_VALIDITY_VAL) || defined(ARTS_VALIDITY_INV)

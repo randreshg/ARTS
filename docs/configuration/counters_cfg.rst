@@ -524,14 +524,25 @@ much memory the registered pool has mapped (``BYTES_POOL_MAPPED``, below, in
 every build): the pool keeps what it mapped.
 How long a rank holds another rank's block is its arm's own:
 
-- On the validation, invalidation and exclusion arms a rank holds a block's
-  bytes from the first time it needs them until the block's destroy reaches
-  it.  A copy that another rank's write made stale stays allocated, so
-  ``BYTES_DB_HELD_COPY`` at the end of a run that destroyed nothing is every
-  block of another rank that this rank ever read or wrote.
+- On the validation and exclusion arms a rank holds a block's bytes from the
+  first time it needs them until the block's destroy reaches it.  A copy that
+  another rank's write made stale stays allocated, so ``BYTES_DB_HELD_COPY`` at
+  the end of a run that destroyed nothing is every block of another rank that
+  this rank ever read or wrote.
+- On the invalidation arm a rank gives a copy's bytes back once an invalidation
+  round has retired the copy and the last EDT or transfer that uses it is done.
+  A copy no later write made stale stays until the destroy, as does, under the
+  ``HOME`` read source, the home's own buffer.  Two kinds of retired copy stay
+  until the rank's next install of the block, a later round that names the
+  rank, or the destroy: one that has the newest bytes, served between a
+  release's write and the start of the round that covers it, which can be as
+  long as the round before it takes; and, under ``HOME`` with ``edt_steal``, the
+  copy of a rank from which a writer was taken before it ran, which no round
+  names.
 - On the validation and invalidation arms a fetch draws a fresh landing
-  before its request leaves, while the stale copy is still installed: for
-  that time the block has two buffers on the rank.  On the exclusion arm
+  before its request leaves.  Where the stale copy is still installed, which on
+  the invalidation arm it normally is not, the block has two buffers on the
+  rank for that time.  On the exclusion arm
   every payload lands in the block's one buffer.
 - Under ``FLUSH`` an acquisition of another rank's block has a private copy,
   held from the acquisition to the end of its EDT: a rank holds copies only

@@ -478,7 +478,9 @@ _Static_assert(sizeof(struct arts_msg_inv_deliver_packet_s) == 64,
                "inv_deliver sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_inv_deliver_packet_s, token) == 56,
                "inv_deliver token drifted");
-_Static_assert(sizeof(struct arts_msg_inv_invalidate_packet_s) == 32,
+_Static_assert(offsetof(struct arts_msg_inv_invalidate_packet_s, version) == 32,
+               "inv_invalidate version drifted");
+_Static_assert(sizeof(struct arts_msg_inv_invalidate_packet_s) == 40,
                "inv_invalidate sizeof drifted");
 _Static_assert(offsetof(struct arts_msg_inv_invalidate_packet_s, round_token) ==
                    24,

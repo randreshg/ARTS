@@ -127,9 +127,10 @@ void arts_db_buf_release(arts_shared_ptr_t *h) { arts_shared_release(h); }
 /* The states of payload_pending.  Whoever empties the slot stores PENDING, and
  * no thread makes the buffer or waits for one then: the cache's end has the
  * cache alone, and a created copy's release under FLUSH is off the home, where
- * no thread ever does. */
+ * no thread ever does.  Only INV's retire of a dead copy leaves PRESENT: a rank
+ * that lost its copy makes no image. */
 enum {
-  BUF_PRESENT = 0, /* the slot has a buffer */
+  BUF_PRESENT = 0, /* the slot has a buffer, or its copy was retired */
   BUF_PENDING = 1, /* it has none, and no thread makes one */
   BUF_CLAIMED = 2, /* one thread makes it */
   BUF_AWAITED = 3, /* and another may be asleep for it */
@@ -562,6 +563,10 @@ bool arts_db_buf_adopt_landing(struct arts_db_cache_s *cache, uint64_t version,
     return false;
   }
   landing_count(-1); /* from here on it is a buffer, not a landing */
+#ifndef NDEBUG
+  const bool had = atomic_load_explicit(&cache->payload_pending,
+                                        memory_order_acquire) == BUF_PRESENT;
+#endif
   atomic_init(&landing->version, version);
   arts_shared_ptr_t cb = arts_shared_make(landing, buffer_deleter);
   landing->cb = cb;
@@ -574,6 +579,7 @@ bool arts_db_buf_adopt_landing(struct arts_db_cache_s *cache, uint64_t version,
     buf_note_present(cache);
     return false;
   }
+  assert(!had && "a rank whose bytes went is never answered without bytes");
   arts_db_cache_learn_size(cache, db_size);
   buf_note_present(cache);
   return true;

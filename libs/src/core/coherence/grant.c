@@ -616,9 +616,7 @@ void arts_db_send_grant_response(struct arts_db_cache_s *cache,
     /* One-sided ship: PUT straight from the live buffer into the new owner's
      * landing — zero copy at the source.  The strong buffer ref transfers to
      * the PUT's local completion, keeping the bytes valid until the fabric no
-     * longer reads them (a revoking home additionally keeps this cache's
-     * buffer slot untouched until the new owner CONFIRMs, but the ref makes
-     * the lifetime explicit rather than assumed). */
+     * longer reads them, whatever the cache's slot holds by then. */
     hdr.data_size = db_size;
     hdr.rdzv_txid = rdzv.txid;
     hdr.rdzv_cookie = rdzv.cookie;

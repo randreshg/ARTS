@@ -722,7 +722,8 @@ The mirror of VAL: there a reader checks its copy's validity, here the
 *writer* keeps reader copies valid. A reader's copy is durable — holding the
 copy is the permission to read it, so a repeated read on that node is a pure
 local load with no message, no atomic update, and no version comparison; a
-copy dies exactly one way, when an invalidation arrives. In exchange, every RW
+copy dies exactly one way, when an invalidation arrives, and its storage then
+goes back to the pool once nothing uses it. In exchange, every RW
 release, and every ``arts_db_publish``, completes only after an *invalidation
 round* covering it has closed: the rank that runs the rounds snapshots its
 list of the nodes that may hold a copy (one bit per node, set before a copy is
@@ -867,8 +868,8 @@ fetch, so such a reader joins the fetch if it is still out, is served from the
 copy the fetch made valid if the fetch has closed, and opens a fetch of its
 own if the fetch has closed and the copy has since been dropped.  A reader that
 joins the fetch after the permission left misses no release it is ordered
-after either: the node keeps its own buffer, at its last release's version or
-newer, over which an answer stamped no later installs nothing (a block with
+after either: while a fetch is out the node keeps its own buffer, at its last
+release's version or newer, over which an answer stamped no later installs nothing (a block with
 no bytes has no buffer, and no bytes to miss), and another
 node's release completes only after the answer to a fetch its invalidation
 round found out has served that fetch's readers.  A program can observe what

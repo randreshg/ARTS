@@ -212,12 +212,23 @@ bool arts_net_send_held_read(int rank, const char *message,
   }
 UNREACHED(arts_guid_kind_t arts_guid_get_kind(arts_guid_t g))
 UNREACHED(void arts_db_free(void *ptr))
-UNREACHED(void arts_db_buf_ref_release_cb(void *arg))
+void arts_db_buf_ref_release_cb(void *arg) {
+  arts_shared_ptr_t h = (arts_shared_ptr_t)arg;
+  arts_shared_release(&h);
+}
 UNREACHED(bool arts_net_rdzv_local(const void *p, uint64_t len, uint64_t *a,
                                    uint64_t *k))
-UNREACHED(void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
-                                    const void *s, uint64_t l,
-                                    void (*cb)(void *), void *arg))
+void arts_net_put_payload(int r, uint64_t a, uint64_t k, uint64_t t,
+                          const void *s, uint64_t l, void (*cb)(void *),
+                          void *arg) {
+  (void)r;
+  (void)a;
+  (void)k;
+  (void)t;
+  (void)s;
+  (void)l;
+  cb(arg);
+}
 UNREACHED(void arts_db_miss(arts_guid_t g, const char *what))
 UNREACHED(arts_shared_ptr_t arts_db_resolve(arts_guid_t g, const char *what,
                                             ooo_kind_t k, const void *a,
@@ -264,10 +275,18 @@ arts_shared_ptr_t arts_db_buf_acquire(struct arts_db_cache_s *cache) {
   return arts_shared_slot_load(&cache->buffer);
 }
 void arts_db_buf_release(arts_shared_ptr_t *h) { arts_shared_release(h); }
+static void slot_buf_free(void *p) { free(p); }
 bool arts_db_buf_ensure(struct arts_db_cache_s *cache, uint64_t db_size) {
-  (void)cache;
-  (void)db_size;
-  return false;
+  arts_shared_ptr_t h = arts_shared_slot_load(&cache->buffer);
+  if (h != NULL || db_size == 0u) {
+    arts_shared_release(&h);
+    return false;
+  }
+  struct arts_db_buffer_s *b =
+      (struct arts_db_buffer_s *)calloc(1, sizeof(*b) + db_size);
+  b->cb = arts_shared_make(b, slot_buf_free);
+  arts_shared_slot_store(&cache->buffer, b->cb);
+  return true;
 }
 uint64_t arts_db_first_fetch_size(const struct arts_db_cache_s *cache) {
   uint64_t s = atomic_load_explicit(&cache->db_size, memory_order_relaxed);
@@ -292,22 +311,32 @@ static void landing_end(struct arts_db_buffer_s *b) {
   g_landings--;
 }
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { landing_end(b); }
+/* The landing becomes an empty slot's buffer, and ends at any other. */
+static bool landing_kept(struct arts_db_cache_s *c, uint64_t v,
+                         struct arts_db_buffer_s *l) {
+  arts_shared_ptr_t h = arts_shared_slot_load(&c->buffer);
+  if (h != NULL) {
+    arts_shared_release(&h);
+    landing_end(l);
+    return false;
+  }
+  g_landings--;
+  atomic_store_explicit(&l->version, v, memory_order_relaxed);
+  l->cb = arts_shared_make(l, slot_buf_free);
+  arts_shared_slot_store(&c->buffer, l->cb);
+  return true;
+}
 bool arts_db_buf_adopt_landing(struct arts_db_cache_s *c, uint64_t v,
                                struct arts_db_buffer_s *l, uint64_t s) {
-  (void)c;
-  (void)v;
   (void)s;
-  landing_end(l);
-  return true;
+  return landing_kept(c, v, l);
 }
 struct arts_db_buffer_s *arts_db_buf_install_landed(struct arts_db_cache_s *c,
                                                     uint64_t v,
                                                     struct arts_db_buffer_s *l,
                                                     uint64_t s) {
-  (void)c;
-  (void)v;
   (void)s;
-  landing_end(l);
+  (void)landing_kept(c, v, l);
   return NULL;
 }
 #ifdef ARTS_DEBUG_LANDING_BALANCE
@@ -519,6 +548,11 @@ static void end(int wakes) {
     fail("a landing was not ended exactly once");
   }
   for (int i = 0; i < g_nedts; i++) {
+    struct arts_db_buffer_s *b = arts_db_buf_from_data(g_edts[i]->acq[0].ptr);
+    if (b != NULL) {
+      arts_shared_ptr_t held = b->cb;
+      arts_shared_release(&held);
+    }
     free(g_edts[i]);
   }
   printf("ok   %s\n", g_scenario);
@@ -591,6 +625,11 @@ static void ack(int nth) {
   if (inv->round_token != arts_db_token(g_db)) {
     fail("an INVALIDATE does not carry the round's token");
   }
+#ifdef ARTS_READ_SOURCE_HOME
+  if (inv->version != atomic_load_explicit(&g_db->hver, memory_order_relaxed)) {
+    fail("an INVALIDATE does not carry the version the home published");
+  }
+#endif
   struct arts_msg_inv_invalidate_ack_packet_s p;
   memset(&p, 0, sizeof(p));
   p.header.message_type = MSG_DB_INV_INVALIDATE_ACK;
@@ -1039,7 +1078,7 @@ static void round_home_sharer(void) {
     fail("the ship retired the shipper's copy");
   }
   int before = g_nsent;
-  arts_handler_db_inv_invalidate(g_db, REQ, FOREIGN_ROUND_TOKEN);
+  arts_handler_db_inv_invalidate(g_db, REQ, FOREIGN_ROUND_TOKEN, 0u);
   if (read_axis() != INV_RO_IDLE) {
     fail("the owner's INVALIDATE did not purge the home's copy");
   }
@@ -1108,14 +1147,15 @@ static void sharer_acks_at_once(void) {
   if (read_axis() != INV_RO_IDLE) {
     fail("the sharer starts with a copy or a fetch");
   }
-  arts_handler_db_inv_invalidate(g_db, SENDER, FOREIGN_ROUND_TOKEN);
+  arts_handler_db_inv_invalidate(g_db, SENDER, FOREIGN_ROUND_TOKEN, 0u);
   sharer_acked(0, SENDER, FOREIGN_ROUND_TOKEN);
   acquire(DB_MODE_RO);
   reply(0);
   if (read_axis() != INV_RO_VALID) {
     fail("the reply left no valid copy");
   }
-  arts_handler_db_inv_invalidate(g_db, LATER_SENDER, FOREIGN_ROUND_TOKEN + 64u);
+  arts_handler_db_inv_invalidate(g_db, LATER_SENDER, FOREIGN_ROUND_TOKEN + 64u,
+                                 0u);
   if (read_axis() != INV_RO_IDLE) {
     fail("the INVALIDATE did not purge the valid copy");
   }
@@ -1123,11 +1163,60 @@ static void sharer_acks_at_once(void) {
   end(1);
 }
 
+/* This rank's buffer, at `version`. */
+static void slot_version(uint64_t version) {
+  (void)arts_db_buf_ensure(&g_db->cache, SIZE);
+  arts_shared_ptr_t h = arts_shared_slot_load(&g_db->cache.buffer);
+  atomic_store_explicit(
+      &((struct arts_db_buffer_s *)arts_shared_get(h))->version, version,
+      memory_order_relaxed);
+  arts_shared_release(&h);
+}
+static bool slot_empty(void) {
+  arts_shared_ptr_t h = arts_shared_slot_load(&g_db->cache.buffer);
+  const bool empty = h == NULL;
+  arts_shared_release(&h);
+  return empty;
+}
+
+/* The slot of a sharer whose copy an INVALIDATE ends: a copy older than the
+ * version the INVALIDATE names goes, one at it stays; and that of a marked
+ * fetch goes behind its one serve and the ack it owes. */
+static void retired_copy_leaves_slot(void) {
+  begin("a copy older than its round leaves the slot, one at its version stays",
+        false);
+  acquire(DB_MODE_RO);
+  slot_version(2u);
+  reply(0);
+  arts_handler_db_inv_invalidate(g_db, SENDER, FOREIGN_ROUND_TOKEN, 2u);
+  if (read_axis() != INV_RO_IDLE || slot_empty()) {
+    fail("a copy at its round's version left the slot, or stayed valid");
+  }
+  acquire(DB_MODE_RO);
+  reply(1);
+  arts_handler_db_inv_invalidate(g_db, SENDER, FOREIGN_ROUND_TOKEN + 64u, 3u);
+  if (read_axis() != INV_RO_IDLE || !slot_empty()) {
+    fail("a copy older than its round stayed in the slot");
+  }
+  acquire(DB_MODE_RO);
+  slot_version(3u);
+  arts_handler_db_inv_invalidate(g_db, SENDER, FOREIGN_ROUND_TOKEN + 128u, 4u);
+  if (slot_empty()) {
+    fail("an INVALIDATE emptied the slot of a rank whose fetch is out");
+  }
+  reply(2);
+  if (read_axis() != INV_RO_IDLE || !slot_empty() ||
+      count_sent(MSG_DB_INV_INVALIDATE_ACK) != 3) {
+    fail("a marked fetch's copy outlived its one serve");
+  }
+  end(3);
+}
+
 /* The sharer's fetch out meets an INVALIDATE: it is kill-marked, and the ack
  * is owed, so none leaves. */
 static void sharer_marked(unsigned int sender, uint64_t token) {
   int before = count_sent(MSG_DB_INV_INVALIDATE_ACK);
-  arts_handler_db_inv_invalidate(g_db, sender, token);
+  arts_handler_db_inv_invalidate(g_db, sender, token, 0u);
   if (read_axis() != INV_RO_REQ_KILL) {
     fail("the INVALIDATE did not kill-mark the fetch out");
   }
@@ -1517,6 +1606,7 @@ int main(void) {
   round_home_sharer();
 #endif
   sharer_acks_at_once();
+  retired_copy_leaves_slot();
   sharer_owed_deliver();
 #endif
 #if REVOKES

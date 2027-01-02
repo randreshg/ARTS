@@ -85,6 +85,7 @@ enum iol_step_e {
   IOL_ROUND_CLAIMED,
   IOL_ROUND_PUSHED,
   IOL_SHIPPED,
+  IOL_SERVE,
   IOL_STEPS,
 };
 static void iol_step(enum iol_step_e step);
@@ -3258,6 +3259,100 @@ static void moved_list(void) {
   finish();
 }
 
+/* A right that comes with an EDT, which no request of its rank asked for, while
+ * that rank's INVALIDATE is between its ack and the end of its frame: the bytes
+ * that came stay, and the giver's copy goes at the moved EDT's round. */
+static struct fedt *g_moved;
+static struct arts_move_in_s g_in;
+static void right_moves_in(void) {
+  enum { X = 1, N = 3 };
+  quiesce(); /* the round ends, and with it its release's hold */
+  struct fedt *e = g_moved = writer(X);
+  must(e->wakes == 1 && arts_db_grant_close(&the(X)->db->cache),
+       "the holder's sole writer did not run and close its word");
+  struct arts_rdzv_landing_s to;
+  struct ctx c = enter(N, NULL);
+  struct arts_db_buffer_s *landing = arts_db_buf_landing_alloc(SIZE, &to);
+  arts_db_buf_held(landing, g_guid);
+  leave(c);
+  memcpy(landing->data, e->acq[0].ptr, SIZE);
+  memset(&g_in, 0, sizeof(g_in));
+  uint64_t trailer[1] = {0u};
+  c = enter(X, NULL);
+  const uint64_t size = arts_db_move_give(the(X)->db, N, &g_in.right, trailer);
+  leave(c);
+  drop_slot(e);
+  e->rank = N;
+  e->wakes = 0;
+  g_in.mode = DB_MODE_RW;
+  g_in.giver = X;
+  g_in.db_guid = g_guid;
+  g_in.size = SIZE;
+  g_in.edt = &e->edt;
+  g_in.db = arts_shared_copy(the(N)->cb);
+  g_in.right.trailer_size = (uint32_t)size;
+  g_in.trailer = arts_malloc(size);
+  memcpy(g_in.trailer, trailer, size);
+  g_in.landing = landing;
+  c = enter(N, NULL);
+  arts_db_move_install(&g_in);
+  leave(c);
+}
+static void retire_meets_a_moved_right(void) {
+  const unsigned int X = 1u, N = 3u;
+  begin("retire_meets_a_moved_right", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  for (int late = 0; late < 2; late++) {
+#ifndef ARTS_DEBUG_INJECTION
+    if (late != 0) {
+      break; /* the window inside the retire is a fuzz point */
+    }
+#endif
+    struct fedt *r = reader(N);
+    quiesce();
+    done(r);
+    struct fedt *w = writer(X);
+    quiesce();
+    turn(w);
+    int inv = need(MSG_DB_INV_INVALIDATE, (int)X, (int)N);
+    if (late == 0) {
+      g_on_send_type = MSG_DB_INV_INVALIDATE_ACK;
+      g_on_send = right_moves_in;
+    }
+#ifdef ARTS_DEBUG_INJECTION
+    else {
+      g_fuzz_seam = right_moves_in;
+    }
+#endif
+    deliver(inv);
+    struct fedt *e = g_moved;
+    must(holds_buffer(N) && same_bytes(N, e->acq[0].ptr) &&
+             word_at(e->acq[0].ptr) == w->value,
+         "the retire of a dead copy took the bytes that came with an EDT");
+    struct arts_msg_db_moved_packet_s moved;
+    memset(&moved, 0, sizeof(moved));
+    moved.header.rank = N;
+    moved.db_guid = g_guid;
+    moved.in = (uint64_t)(uintptr_t)&g_in;
+    moved.from = X;
+    moved.number = g_in.right.number;
+    struct ctx c = enter(HOME, NULL);
+    arts_db_move_home(the(HOME)->db, &moved);
+    leave(c);
+    const struct arts_msg_move_landing_s none = {0u, 0u, 0u};
+    c = enter(N, NULL);
+    arts_db_move_answered(&g_in, &none);
+    arts_db_acquire_account(&e->edt);
+    leave(c);
+    turn(e);
+    quiesce();
+    must(e->closed_at != 0u && !holds_buffer(X) && holds_buffer(N),
+         "the giver's copy outlived the moved EDT's round");
+  }
+  finish();
+}
+
 /* The holder's number is 15 bits.  The word stands at number 0x7ffe: the
  * next CONFIRM stores 0x7fff, which a redirect carries and a bounce echoes
  * in bits 15..1 of its flags, and the home holds that bounce; the CONFIRM
@@ -3540,6 +3635,316 @@ static void walk_right_left(void) {
 }
 #endif /* WALKS */
 
+/* ===== a retired copy gives up its bytes =============================== */
+
+/* `w`'s whole turn on a rank that asks for the right, and its round's end. */
+static void whole_turn(struct fedt *w) {
+  quiesce();
+  turn(w);
+  quiesce();
+  must(w->closed_at != 0u, "a release never closed");
+}
+
+/* The three ways a copy dies: a valid one, a former holder's that came with the
+ * right alone, and that of a fetch the round marked.  Each rank's slot is empty
+ * once its ack is out, an EDT that still reads keeps its bytes, and a rank that
+ * reads again is given the newest. */
+static void retired_copies_go(void) {
+  const unsigned int X = 1u, N = 2u, R = 3u;
+  begin("retired_copies_go", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  struct fedt *r = reader(R);
+  quiesce();
+  const uint64_t old = read_word(r);
+  /* The next owner's round: the reader's copy, which an EDT holds, and the
+   * creator's. */
+  struct fedt *w = writer(N);
+  whole_turn(w);
+  must(!holds_buffer(R) && !holds_buffer(X) && holds_buffer(N),
+       "a round left a dead copy's buffer in its slot, or took the holder's");
+  must(read_word(r) == old, "an EDT lost the bytes it holds");
+  must(g_bufs_live == 2, "a dead copy nobody reads was kept");
+  done(r);
+  must(g_bufs_live == 1, "the last reader's end did not free its bytes");
+  /* N's copy came with the right alone: its word is idle when X's round
+   * comes. */
+  must(INV_CACHE_RO(reader_word(N)) == INV_RO_IDLE,
+       "the scenario's former holder has a valid copy");
+  whole_turn(writer(X));
+  must(!holds_buffer(N) && g_bufs_live == 1,
+       "a former holder kept its dead copy");
+  /* A fetch whose reply is out when the round comes. */
+  r = reader(R);
+  pass(MSG_DB_INV_REQUEST, (int)R, HOME);
+  pass(MSG_DB_INV_REDIRECT, HOME, (int)X);
+  int dl = need(MSG_DB_INV_DELIVER, (int)X, (int)R);
+  w = writer(X);
+  turn(w);
+  pass(MSG_DB_INV_INVALIDATE, (int)X, (int)R);
+  must(INV_CACHE_RO(reader_word(R)) == INV_RO_REQ_KILL && w->closed_at == 0u,
+       "the round did not mark the fetch");
+  deliver(dl);
+  quiesce();
+  must(r->wakes == 1 && w->closed_at != 0u && !holds_buffer(R),
+       "a marked fetch's copy outlived its one serve");
+  done(r);
+  must(g_bufs_live == 1, "a marked fetch's bytes outlived its reader");
+  r = reader(R);
+  quiesce();
+  must(r->wakes == 1 && read_word(r) == w->value,
+       "a rank whose copy went was not given the newest bytes");
+  done(r);
+  finish();
+}
+
+/* ONLY the buffer that died: behind the ack the round ends and the rank fetches
+ * again before its INVALIDATE's frame goes on. */
+static struct fedt *g_again;
+static void reads_again(void) {
+  g_again = reader(3u);
+  quiesce();
+  must(g_again->wakes == 1, "the new fetch was not answered");
+}
+static void retire_meets_a_new_copy(void) {
+  const unsigned int X = 1u, R = 3u;
+  begin("retire_meets_a_new_copy", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  for (int late = 0; late < 2; late++) {
+#ifndef ARTS_DEBUG_INJECTION
+    if (late != 0) {
+      break; /* the window inside the retire is a fuzz point */
+    }
+#endif
+    struct fedt *r = reader(R);
+    quiesce();
+    done(r);
+    struct fedt *w = writer(X);
+    turn(w);
+    int inv = need(MSG_DB_INV_INVALIDATE, (int)X, (int)R);
+    if (late == 0) {
+      g_on_send_type = MSG_DB_INV_INVALIDATE_ACK;
+      g_on_send = reads_again;
+    }
+#ifdef ARTS_DEBUG_INJECTION
+    else {
+      g_fuzz_seam = reads_again;
+    }
+#endif
+    deliver(inv);
+    must(holds_buffer(R) && same_bytes(R, g_again->acq[0].ptr),
+         "the retire of a dead copy took the one that came after it");
+    r = reader(R);
+    must(r->wakes == 1 && read_word(r) == w->value,
+         "a valid copy did not answer with its bytes");
+    done(r);
+    done(g_again);
+    quiesce();
+    whole_turn(writer(X));
+  }
+  finish();
+}
+
+/* A reader served behind a release's step and named by that release's round has
+ * the round's own bytes, and its write request says so: the right then comes
+ * without bytes, whichever of the request and the INVALIDATE was first. */
+static struct fedt *g_late_reader;
+static void reads_the_new_bytes(void) {
+  g_late_reader = reader(3u);
+  pass(MSG_DB_INV_REQUEST, 3, HOME);
+  pass(MSG_DB_INV_REDIRECT, HOME, 1);
+  pass(MSG_DB_INV_DELIVER, 1, 3);
+}
+static void current_copy_keeps_bytes(void) {
+  const unsigned int X = 1u, N = 2u, R = 3u;
+  begin("current_copy_keeps_bytes", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  for (int first = 0; first < 2; first++) {
+    struct fedt *r = reader(N);
+    quiesce();
+    done(r);
+    struct fedt *w = writer(X);
+    quiesce();
+    g_step_hook[IOL_ROUND_CLAIMED] = reads_the_new_bytes;
+    turn(w);
+    done(g_late_reader);
+    struct fedt *next = NULL;
+    if (first != 0) {
+      next = writer(R);
+    }
+    pass(MSG_DB_INV_INVALIDATE, (int)X, (int)R);
+    if (first == 0) {
+      next = writer(R);
+    }
+    quiesce();
+    must(next->wakes == 1 && read_word(next) == w->value,
+         "a writer was given a buffer without the newest bytes");
+    turn(next);
+    quiesce();
+  }
+  finish();
+}
+
+/* A former holder answers another rank's read: it finds the right here, and
+ * before it loads its buffer the right leaves, the next owner writes, and that
+ * release's round retires this rank's copy.  The read goes back to the home and
+ * is served by the new holder. */
+static struct fedt *g_next;
+static void right_leaves_and_copy_goes(void) {
+  g_next = writer(2u);
+  pass(MSG_DB_GRANT_REQUEST, 2, HOME);
+  pass(MSG_DB_GRANT_INVALIDATE, HOME, 1);
+  migrate(1u, 2u, TO_ACK);
+  turn(g_next);
+  pass(MSG_DB_INV_INVALIDATE, 2, 1);
+  must(!holds_buffer(1u), "the round left the former holder's copy");
+}
+static void serve_finds_no_bytes(void) {
+  const unsigned int X = 1u, N = 2u, R = 3u;
+  begin("serve_finds_no_bytes", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  struct fedt *r = reader(R);
+  pass(MSG_DB_INV_REQUEST, (int)R, HOME);
+  g_step_hook[IOL_SERVE] = right_leaves_and_copy_goes;
+  pass(MSG_DB_INV_REDIRECT, HOME, (int)X);
+  must(g_step_hook[IOL_SERVE] == NULL, "the window never opened");
+  must(find(MSG_DB_INV_DELIVER, (int)X, (int)R) < 0,
+       "a rank without bytes answered a read");
+  quiesce();
+  must(r->wakes == 1 && g_next->closed_at != 0u &&
+           read_word(r) == g_next->value && g_steps[IOL_STALE] == 1,
+       "the read was not sent on to the new holder at once");
+  (void)N;
+  done(r);
+  finish();
+}
+
+#ifdef ARTS_DEBUG_INJECTION
+/* A reader that found a valid copy, which a round retired before the reader
+ * loads the buffer: it fetches. */
+static void copy_goes(void) {
+  quiesce();
+  must(!holds_buffer(3u), "the round left the dead copy");
+}
+static void local_reader_finds_no_bytes(void) {
+  const unsigned int X = 1u, R = 3u;
+  begin("local_reader_finds_no_bytes", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  struct fedt *r = reader(R);
+  quiesce();
+  done(r);
+  struct fedt *w = writer(X);
+  turn(w);
+  must(INV_CACHE_RO(reader_word(R)) == INV_RO_VALID && pending() == 1,
+       "the scenario's reader rank has no valid copy, or no round is under "
+       "way");
+  g_fuzz_seam = copy_goes;
+  r = reader(R);
+  must(g_fuzz_seam == NULL && r->wakes == 0 &&
+           INV_CACHE_RO(reader_word(R)) == INV_RO_REQ,
+       "a reader whose copy went did not fetch");
+  quiesce();
+  must(r->wakes == 1 && read_word(r) == w->value,
+       "the fetch did not bring the newest bytes");
+  done(r);
+  finish();
+}
+
+/* A round's INVALIDATE between a reply's load of its bytes and its close marks
+ * the fetch: the readers get the bytes, the ack follows, the copy goes. */
+static void round_before_the_close(void) {
+  g_next = writer(1u);
+  turn(g_next);
+  pass(MSG_DB_INV_INVALIDATE, 1, 3);
+  must(INV_CACHE_RO(reader_word(3u)) == INV_RO_REQ_KILL &&
+           find(MSG_DB_INV_INVALIDATE_ACK, 3, 1) < 0,
+       "the round did not mark the fetch, or was answered before its close");
+}
+/* Right behind the close it retires the copy before a reader is served. */
+static void round_behind_the_close(void) {
+  if (INV_CACHE_RO(reader_word(3u)) != INV_RO_VALID) {
+    g_fuzz_seam = round_behind_the_close; /* the fetch is still out */
+    return;
+  }
+  g_next = writer(1u);
+  turn(g_next);
+  quiesce();
+  must(g_next->closed_at != 0u && !holds_buffer(3u),
+       "the round did not retire the new copy");
+}
+static void chain_keeps_its_bytes(void) {
+  const unsigned int X = 1u, R = 3u;
+  begin("chain_keeps_its_bytes", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  uint64_t old = g_hold->value;
+  for (int behind = 0; behind < 2; behind++) {
+    struct fedt *r[3];
+    for (int i = 0; i < 3; i++) {
+      r[i] = reader(R);
+    }
+    pass(MSG_DB_INV_REQUEST, (int)R, HOME);
+    pass(MSG_DB_INV_REDIRECT, HOME, (int)X);
+    g_fuzz_seam = behind != 0 ? round_behind_the_close : round_before_the_close;
+    pass(MSG_DB_INV_DELIVER, (int)X, (int)R);
+    must(g_fuzz_seam == NULL, "the window never opened");
+    quiesce();
+    must(g_next->closed_at != 0u && !holds_buffer(R),
+         "the copy outlived its round");
+    for (int i = 0; i < 3; i++) {
+      must(r[i]->wakes == 1 && read_word(r[i]) == old,
+           "a reader of the reply was not given the bytes it brought");
+      done(r[i]);
+    }
+    must(g_bufs_live == 1, "the reply's bytes outlived its readers");
+    old = g_next->value;
+  }
+  finish();
+}
+
+/* Between a reply's load and its close the rank's own writer comes, writes
+ * and releases, and the right goes on; then a reader, ordered after that
+ * release, parks on the fetch still out: the reply's close takes it, and it
+ * reads the write. */
+static struct fedt *g_late;
+static void write_before_the_close(void) {
+  struct fedt *w = writer(3u);
+  quiesce();
+  turn(w);
+  quiesce();
+  must(w->closed_at != 0u, "the write's release never closed");
+  g_next = writer(2u);
+  quiesce();
+  must(g_next->wakes == 1 && count_of(3u) == 0u, "the right did not go on");
+  g_late = reader(3u);
+  must(g_late->wakes == 0 && g_late->floor == w->value,
+       "the late reader did not park behind the write's release");
+}
+static void parks_before_the_close(void) {
+  const unsigned int X = 1u, R = 3u;
+  begin("parks_before_the_close", 4u, GUID_SIZED, SIZE);
+  block(X);
+  creator_releases();
+  struct fedt *r = reader(R);
+  pass(MSG_DB_INV_REQUEST, (int)R, HOME);
+  pass(MSG_DB_INV_REDIRECT, HOME, (int)X);
+  g_fuzz_seam = write_before_the_close;
+  pass(MSG_DB_INV_DELIVER, (int)X, (int)R);
+  must(r->wakes == 1 && g_late->wakes == 1 &&
+           read_word(g_late) >= g_late->floor,
+       "a reader parked before the close was not served by it");
+  turn(g_next);
+  quiesce();
+  done(r);
+  done(g_late);
+  finish();
+}
+#endif
+
 /* ---- the scenarios, by name ---- */
 
 static const struct {
@@ -3547,6 +3952,15 @@ static const struct {
   void (*run)(void);
 } g_scenarios[] = {
     {"crossing_read", crossing_read},
+    {"retired_copies_go", retired_copies_go},
+    {"retire_meets_a_new_copy", retire_meets_a_new_copy},
+    {"current_copy_keeps_bytes", current_copy_keeps_bytes},
+    {"serve_finds_no_bytes", serve_finds_no_bytes},
+#ifdef ARTS_DEBUG_INJECTION
+    {"local_reader_finds_no_bytes", local_reader_finds_no_bytes},
+    {"chain_keeps_its_bytes", chain_keeps_its_bytes},
+    {"parks_before_the_close", parks_before_the_close},
+#endif
     {"redirect_after_ship", redirect_after_ship},
     {"ship_trailer", ship_trailer},
     {"aba_stale_bounce", aba_stale_bounce},
@@ -3577,6 +3991,7 @@ static const struct {
     {"one_rank", one_rank},
     {"trailer_words", trailer_words},
     {"moved_list", moved_list},
+    {"retire_meets_a_moved_right", retire_meets_a_moved_right},
     {"number_wrap", number_wrap},
 #if WALKS
     {"walk_armed_round", walk_armed_round},

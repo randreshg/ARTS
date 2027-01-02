@@ -738,10 +738,12 @@ void arts_handler_db_inv_deliver(void *payload, size_t size);
  * the dispatcher); round_rank is the INVALIDATE's sender and round_token the
  * round's, which the ack echoes;
  * when the ack is owed to a kill-marked fetch, the cache keeps both until it
- * is sent. */
+ * is sent.  After the ack the slot gives up the dead copy's buffer, one older
+ * than `version` (inv_copy_retire, inv/engine.c); after a kill-marked fetch's,
+ * its DELIVER does. */
 void arts_handler_db_inv_invalidate(struct arts_db_s *db,
                                     unsigned int round_rank,
-                                    uint64_t round_token);
+                                    uint64_t round_token, uint64_t version);
 /* INVALIDATE_ACK at the rank that runs the round (an answer to its round) on
  * the descriptor the round token names, under the round's count: the
  * decrement that ends the round finishes it, unless that descriptor was
@@ -787,16 +789,22 @@ void arts_send_db_inv_request(struct arts_db_cache_s *cache,
  * either side compares it to judge whether a copy is still valid. */
 
 /* db is the serving descriptor, which the caller holds; token the request's,
- * echoed. */
-void arts_send_db_inv_deliver(unsigned int requester_rank,
-                              struct arts_db_s *db,
+ * echoed.  False, and nothing sent: another rank's read of a block with bytes,
+ * and none here any more, for the right this rank had left it since and the
+ * next round retired its copy. */
+bool arts_send_db_inv_deliver(unsigned int requester_rank, struct arts_db_s *db,
                               const struct arts_rdzv_landing_s *rdzv,
                               uint64_t token);
 /* db: the descriptor of the rank that runs the round, which the caller holds;
  * it is the round's token.  sharer_rank is another rank: a round never
- * targets the rank that runs it. */
-void arts_send_db_inv_invalidate(struct arts_db_s *db,
-                                 unsigned int sharer_rank);
+ * targets the rank that runs it.  version: see the packet. */
+void arts_send_db_inv_invalidate(struct arts_db_s *db, unsigned int sharer_rank,
+                                 uint64_t version);
+/* Resolves a read's slot with this rank's buffer, for a caller that found a
+ * valid copy or the right here.  False, and nothing done: both went since and
+ * the buffer with them, so the caller decides again. */
+bool arts_db_inv_read_here(struct arts_db_cache_s *cache,
+                           struct arts_edt_s *edt, unsigned int slot);
 /* round_rank: the rank the ack goes to, the INVALIDATE's sender, another
  * rank; round_token: the round's, from its INVALIDATE. */
 void arts_send_db_inv_invalidate_ack(unsigned int round_rank,

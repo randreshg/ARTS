@@ -233,22 +233,33 @@ static void landing_end(struct arts_db_buffer_s *b) {
   g_landings--;
 }
 void arts_db_buf_landing_return(struct arts_db_buffer_s *b) { landing_end(b); }
+static void slot_buf_free(void *p) { free(p); }
+/* The landing becomes an empty slot's buffer, and ends at any other. */
+static bool landing_kept(struct arts_db_cache_s *c, uint64_t v,
+                         struct arts_db_buffer_s *l) {
+  arts_shared_ptr_t h = arts_shared_slot_load(&c->buffer);
+  if (h != NULL) {
+    arts_shared_release(&h);
+    landing_end(l);
+    return false;
+  }
+  g_landings--;
+  atomic_store_explicit(&l->version, v, memory_order_relaxed);
+  l->cb = arts_shared_make(l, slot_buf_free);
+  arts_shared_slot_store(&c->buffer, l->cb);
+  return true;
+}
 bool arts_db_buf_adopt_landing(struct arts_db_cache_s *c, uint64_t v,
                                struct arts_db_buffer_s *l, uint64_t s) {
-  (void)c;
-  (void)v;
   (void)s;
-  landing_end(l);
-  return true;
+  return landing_kept(c, v, l);
 }
 struct arts_db_buffer_s *arts_db_buf_install_landed(struct arts_db_cache_s *c,
                                                     uint64_t v,
                                                     struct arts_db_buffer_s *l,
                                                     uint64_t s) {
-  (void)c;
-  (void)v;
   (void)s;
-  landing_end(l);
+  (void)landing_kept(c, v, l);
   return NULL;
 }
 #ifdef ARTS_DEBUG_LANDING_BALANCE
@@ -528,7 +539,7 @@ static void race_mark_reply(unsigned int iteration) {
   if (pthread_create(&t, NULL, reply_when_marked, NULL) != 0) {
     fail("no second thread");
   }
-  arts_handler_db_inv_invalidate(g_db, SENDER, token);
+  arts_handler_db_inv_invalidate(g_db, SENDER, token, 0u);
   pthread_join(t, NULL);
   if (read_axis() != INV_RO_IDLE) {
     fail("the doomed reply did not purge the copy");

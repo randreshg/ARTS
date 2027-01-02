@@ -1124,13 +1124,16 @@ struct ARTS_PACKED arts_msg_inv_deliver_packet_s {
   uint64_t token; /* the request's, echoed */
 };
 
-/* The round's INVALIDATE and its ACK: the ACK answers the round, on the
+/* The round's INVALIDATE and its ACK.  `version` is that of the bytes the round
+ * retires copies for: the storage of an older one goes, and nothing judges a
+ * copy's validity by it.  The ACK answers the round, on the
  * descriptor `round_token` names, that of the rank that runs the round (the
  * home's under HOME, the write grant's holder's under OWNER). */
 struct ARTS_PACKED arts_msg_inv_invalidate_packet_s {
   struct arts_msg_header_s header;
   arts_guid_t db_guid;
   uint64_t round_token; /* the round's */
+  uint64_t version;
 };
 
 struct ARTS_PACKED arts_msg_inv_invalidate_ack_packet_s {

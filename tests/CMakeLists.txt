@@ -525,7 +525,7 @@ arts_test_steal_off(
 # EDT is counted, holds and takes its time where it runs.
 arts_test_steal_off(
     counter_exact counter_helper_thread db_first_touch_settles db_held_bytes
-    db_name_reuse_ring edt_create_counters edt_create_depv_counters
+    db_copies_go db_name_reuse_ring edt_create_counters edt_create_depv_counters
     edt_phase_timers grant_one_request_per_grant rdzv_cut_teardown
     shutdown_first_contact)
 # A first placement: the case judges the rank a creation names, or the runtime
@@ -2507,6 +2507,42 @@ if(_c)
     unset(_t)
 endif()
 unset(_c)
+
+# db_copies_go: a copy another rank's write made stale gives its bytes back
+# (tests/ocr/db_copies_go.c).  Under INV a round tells each rank its copy is
+# dead, so at the end no rank holds a byte of a block homed elsewhere.  The bytes
+# go behind the ack that lets the run end: where a rank has two progress threads,
+# one can write the record while the other has the last block still to give back.
+if(ARTS_VALIDITY STREQUAL "INV")
+    add_arts_test(db_copies_go)
+    arts_counters_captured(_c BYTES_DB_HELD_COPY)
+    foreach(_v ${ARTS_TEST_MULTINODE_VARIANTS})
+        string(REGEX MATCH "^[0-9]+" _n ${_v})
+        set(_record "")
+        if(_c)
+            set(_record RECORDS ${_n} RECORD_CHECK record_values.cmake)
+            math(EXPR _last "${_n} - 1")
+            set(_most 0)
+            if(_v MATCHES "_2p$")
+                set(_most 0..262144)
+            endif()
+            foreach(_r RANGE ${_last})
+                list(APPEND _record ${_r}:BYTES_DB_HELD_COPY=${_most})
+            endforeach()
+            unset(_most)
+        endif()
+        arts_test_cfg(_cfg ${_v})
+        arts_add_multinode_test(db_copies_go_${_v} ${_record}
+            COMMAND db_copies_go)
+        arts_test_properties(db_copies_go_${_v} PROPERTIES
+            LABELS "multinode;coherence_stress" TIMEOUT 60
+            RESOURCE_LOCK "arts_runtime" ENVIRONMENT "ARTS_CONFIG=${_cfg}"
+            PASS_REGULAR_EXPRESSION "PASS: db_copies_go"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+    unset(_c)
+    unset(_record)
+endif()
 
 # A dependence satisfied with NULL_GUID keeps its read or write mode: the
 # acquire phase skips the slot, and so does the EDT's release, which tests

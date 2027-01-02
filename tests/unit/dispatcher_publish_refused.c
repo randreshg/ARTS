@@ -133,7 +133,8 @@ UNREACHED(void arts_handler_db_inv_redirect(void *i, void *a))
 UNREACHED(void arts_handler_db_inv_deliver(void *p, size_t s))
 UNREACHED(void arts_handler_db_inv_invalidate(struct arts_db_s *db,
                                               unsigned int round_rank,
-                                              uint64_t round_token))
+                                              uint64_t round_token,
+                                              uint64_t version))
 UNREACHED(void arts_handler_db_inv_invalidate_ack(
     const struct arts_msg_inv_invalidate_ack_packet_s *p))
 #endif

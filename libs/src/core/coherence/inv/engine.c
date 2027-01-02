@@ -170,6 +170,7 @@ void arts_db_cache_init(struct arts_db_cache_s *c, arts_guid_t db_guid,
   atomic_init(&c->writer_count, creator ? ARTS_GRANT_SEED_HOLDING : 0u);
   arts_pending_rw_queue_init(&c->pending_rw);
   c->owed_ack_token = 0u;
+  c->owed_ack_version = 0u;
 
 #ifndef ARTS_RETENTION_PURGE
   c->incoming_new_owner = ARTS_NO_PENDING_OWNER;
@@ -488,6 +489,23 @@ inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
   if (ntargets == 0u) {
     return batch;
   }
+  /* Read after the snapshot, so every serve behind it, and every ship and serve
+   * after this round, sends this version or a later one. */
+#ifdef ARTS_READ_SOURCE_HOME
+  const uint64_t version =
+      atomic_load_explicit(&runner->hver, memory_order_acquire);
+#else
+  uint64_t version = 0u;
+  {
+    arts_shared_ptr_t h = arts_db_buf_acquire(cache);
+    const struct arts_db_buffer_s *b =
+        (const struct arts_db_buffer_s *)arts_shared_get(h);
+    if (b != NULL) {
+      version = atomic_load_explicit(&b->version, memory_order_acquire);
+    }
+    arts_db_buf_release(&h);
+  }
+#endif
   round->round_entries = batch;
   /* The round's count, under the caller's own: every ack reaches this
    * descriptor through the round token its INVALIDATE carries, and the one
@@ -500,8 +518,8 @@ inv_round_run(struct arts_db_inv_round_s *round, struct arts_db_s *runner,
   atomic_store_explicit(&round->round_acks, ntargets, memory_order_release);
   for (unsigned int wi = 0; wi < nwords; wi++) {
     for (uint64_t m = tmask[wi]; m != 0u; m &= m - 1u) {
-      arts_send_db_inv_invalidate(runner,
-                                  wi * 64u + (unsigned int)__builtin_ctzll(m));
+      arts_send_db_inv_invalidate(
+          runner, wi * 64u + (unsigned int)__builtin_ctzll(m), version);
     }
   }
   return NULL;
@@ -770,6 +788,41 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
 
 /* ===== Answers on tokens: DELIVER, INVALIDATE_ACK ======================= */
 
+/* The slot gives up a buffer older than `version`, the one a round retired
+ * copies for; whoever still uses it has its own ref.  The caller's step on the
+ * reader word left no valid copy here and followed the round's snapshot, so
+ * every buffer that comes to this rank after that step is at `version` or a
+ * later one: what is older is the dead copy, every install replaces it rather
+ * than keeps it, and no request that names its version is answered without
+ * bytes.  One at `version` has the round's own bytes, which a grant may find
+ * good enough to send none, and stays.  payload_pending stays 0: a rank whose
+ * copy was retired makes no image. */
+static void inv_copy_retire(struct arts_db_cache_s *cache, uint64_t version) {
+  arts_shared_ptr_t h = arts_db_buf_acquire(cache);
+  const struct arts_db_buffer_s *b =
+      (const struct arts_db_buffer_s *)arts_shared_get(h);
+  if (b != NULL &&
+      atomic_load_explicit(&b->version, memory_order_acquire) < version) {
+    arts_sched_fuzz_point(); /* widen the look<->exchange window */
+    (void)arts_shared_slot_compare_exchange(&cache->buffer, h, NULL);
+  }
+  arts_db_buf_release(&h);
+}
+
+bool arts_db_inv_read_here(struct arts_db_cache_s *cache,
+                           struct arts_edt_s *edt, unsigned int slot) {
+  arts_sched_fuzz_point(); /* widen the decision<->load window */
+  arts_shared_ptr_t h = arts_db_buf_acquire(cache);
+  if (h == NULL &&
+      atomic_load_explicit(&cache->db_size, memory_order_relaxed) != 0u) {
+    return false;
+  }
+  uint8_t census = arts_db_census_serving(false);
+  arts_db_resolve_slot(edt, slot, h);
+  arts_db_census_served(census);
+  return true;
+}
+
 /* Publish + whole-chain grab: install the landed payload (home-issued
  * install-lane version; a stale install retreats and ends its landing), then
  * ONE word CAS takes {REQ->VALID, chain head -> 0} together; on a fetch a
@@ -787,10 +840,20 @@ void arts_handler_db_publish(void *item_v, void *args_v) {
  * release completes only behind that ack.  A CAS whose pre-image
  * carries owed found the descriptor retired: the fetch closes and the
  * destroy's answer goes, nothing is served, and a landing installed before
- * it is one nothing reads.  The install comes before the CAS because the CAS
- * publishes VALID, which a covering reader then reads with no message.  Runs
- * under the fetch's count, which the CAS closes and the commit drops at its
- * end. */
+ * it is one nothing reads. The install comes before the CAS because the CAS
+ * publishes VALID, which a covering reader then reads with no message. The
+ * chain is served from one ref on the slot's buffer, taken before that CAS,
+ * since a round may retire the copy and empty the slot right behind it. It is
+ * there for a sized block: while the fetch is out an INVALIDATE only marks it,
+ * and a retire still running behind an earlier ack takes a buffer older than
+ * its round, while what this fetch installed or found is at that version or
+ * later. It is no older than any release a reader of the chain is ordered
+ * after, one that parks between the load and the CAS included: a release newer
+ * than these bytes runs a round that names this rank, finds the fetch out and
+ * waits for the ack this close owes. A write right that arrives meanwhile so
+ * has the same version, its install keeps this buffer, and this rank's writers
+ * write into it. Runs under the fetch's count, which the CAS closes and the
+ * commit drops at its end. */
 static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
                                struct arts_db_buffer_s *landing,
                                uint64_t data_size) {
@@ -800,8 +863,13 @@ static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
   }
   uint32_t act;
   uint64_t cur, next;
+  arts_shared_ptr_t held = NULL;
   do {
     cur = atomic_load_explicit(&cache->cache_state, memory_order_acquire);
+    if (held == NULL && INV_CACHE_HEAD_RO(cur) != 0u) {
+      held = arts_db_buf_acquire(cache);
+      arts_sched_fuzz_point(); /* widen the load<->close window */
+    }
     next = inv_cache_compute_next(cur, INV_CACHE_OP_DELIVER, 0u, &act);
     if (act == INV_CACHE_ACT_LATE) {
       ARTS_ERROR("inv: guid %lu got a read reply it has no fetch out for "
@@ -812,14 +880,19 @@ static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
   if (act == INV_CACHE_ACT_RETIRED) {
+    arts_db_buf_release(&held);
     INV_NOTICE_OWED_COUNT(-1);
     arts_send_db_notice_owed(db, db->notice_home_token);
     arts_db_axis_drop(db, 1u);
     return;
   }
-  if (act == INV_CACHE_ACT_PUBLISH || act == INV_CACHE_ACT_PUBLISH_KILL) {
-    arts_db_reader_serve_chain(&cache->reader_pool, INV_CACHE_HEAD_RO(cur));
-  }
+  assert((INV_CACHE_HEAD_RO(cur) == 0u || held != NULL ||
+          atomic_load_explicit(&cache->db_size, memory_order_relaxed) == 0u) &&
+         "a fetch that is out keeps its rank's buffer");
+  arts_sched_fuzz_point(); /* widen the close<->serve window */
+  arts_db_reader_serve_chain_from(&cache->reader_pool, INV_CACHE_HEAD_RO(cur),
+                                  held);
+  arts_db_buf_release(&held);
   if (act == INV_CACHE_ACT_PUBLISH_KILL) {
     uint32_t pact;
     do {
@@ -834,8 +907,12 @@ static void inv_deliver_commit(struct arts_db_s *db, uint64_t version,
     } while (!atomic_compare_exchange_weak_explicit(
         &cache->cache_state, &cur, next, memory_order_acq_rel,
         memory_order_acquire));
+    /* Read before the ack, which lets the next round begin and mark the next
+     * fetch. */
+    const uint64_t round_version = cache->owed_ack_version;
     arts_send_db_inv_invalidate_ack(cache->owed_ack_rank, cache->db_guid,
                                     cache->owed_ack_token); /* owed ack, LAST */
+    inv_copy_retire(cache, round_version);
   }
   arts_db_axis_drop(db, 1u);
 }
@@ -969,7 +1046,7 @@ void (*arts_db_inv_invalidate_hook)(arts_guid_t db) = NULL;
  * owed_ack_rank. */
 void arts_handler_db_inv_invalidate(struct arts_db_s *db,
                                     unsigned int round_rank,
-                                    uint64_t round_token) {
+                                    uint64_t round_token, uint64_t version) {
   struct arts_db_cache_s *cache = &db->cache;
 #ifdef ARTS_DEBUG_INJECTION
   if (arts_db_inv_invalidate_hook != NULL) {
@@ -995,12 +1072,16 @@ void arts_handler_db_inv_invalidate(struct arts_db_s *db,
       /* Published by the CAS that commits the mark. */
       cache->owed_ack_token = round_token;
       cache->owed_ack_rank = round_rank;
+      cache->owed_ack_version = version;
     }
   } while (!atomic_compare_exchange_weak_explicit(&cache->cache_state, &cur,
                                                   next, memory_order_acq_rel,
                                                   memory_order_acquire));
   if (act == INV_CACHE_ACT_PURGE_ACK || act == INV_CACHE_ACT_NOOP_ACK) {
     arts_send_db_inv_invalidate_ack(round_rank, cache->db_guid, round_token);
+    /* A valid copy, or, with the word idle, a former holder's, which came with
+     * the right alone. */
+    inv_copy_retire(cache, version);
   }
   /* PURGE_ACK answers at once, also while a reply's committer still serves the
    * chain its step to VALID took: that chain closed before this answer, so no
@@ -1053,8 +1134,8 @@ void arts_handler_db_inv_invalidate_ack(
  * round, which the caller holds; it is the round's token.  The snapshot
  * never names that rank (under HOME the home is exempt, under OWNER the
  * holder's bit is not in its own list), so the sharer is another rank. */
-void arts_send_db_inv_invalidate(struct arts_db_s *db,
-                                 unsigned int sharer_rank) {
+void arts_send_db_inv_invalidate(struct arts_db_s *db, unsigned int sharer_rank,
+                                 uint64_t version) {
   arts_guid_t db_guid = db->cache.db_guid;
   uint64_t round_token = arts_db_token(db);
   assert(sharer_rank != arts_global_rank_id &&
@@ -1064,6 +1145,7 @@ void arts_send_db_inv_invalidate(struct arts_db_s *db,
   p.header.rank = arts_global_rank_id;
   p.db_guid = db_guid;
   p.round_token = round_token;
+  p.version = version;
   arts_transport_send_async((int)sharer_rank, (char *)&p, sizeof(p));
 }
 
@@ -1140,9 +1222,7 @@ void arts_send_db_inv_request(struct arts_db_cache_s *cache,
   }
 }
 
-
-void arts_send_db_inv_deliver(unsigned int requester_rank,
-                              struct arts_db_s *db,
+bool arts_send_db_inv_deliver(unsigned int requester_rank, struct arts_db_s *db,
                               const struct arts_rdzv_landing_s *rdzv,
                               uint64_t token) {
   struct arts_db_cache_s *cache = &db->cache;
@@ -1164,6 +1244,10 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
   arts_shared_ptr_t src_h = arts_db_buf_acquire(cache);
   struct arts_db_buffer_s *src =
       (struct arts_db_buffer_s *)arts_shared_get(src_h);
+  if (src == NULL && p.data_size != 0u &&
+      requester_rank != arts_global_rank_id) {
+    return false; /* an answer without bytes would make a valid copy of none */
+  }
 #ifdef ARTS_READ_SOURCE_HOME
   /* Stamp on the home's publication axis, never the buffer's own lane — see
    * hver.  The stamp exists only to arbitrate the receiver's two asynchronous
@@ -1207,14 +1291,14 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
      * retire, if any, the commit's CAS decides; the landing is already
      * settled. */
     inv_deliver_on(arts_db_from_token(token, p.db_guid), &p);
-    return;
+    return true;
   }
   if (src == NULL || rdzv == NULL || rdzv->txid == 0) {
     if (src != NULL) {
       arts_db_buf_release(&src_h);
     }
     arts_transport_send_async((int)requester_rank, (char *)&p, sizeof(p));
-    return;
+    return true;
   }
   p.data_size = atomic_load_explicit(&cache->db_size, memory_order_relaxed);
   p.rdzv_txid = rdzv->txid;
@@ -1223,9 +1307,8 @@ void arts_send_db_inv_deliver(unsigned int requester_rank,
       atomic_load_explicit(&cache->db_size, memory_order_relaxed),
       arts_db_buf_ref_release_cb, (void *)src_h);
   arts_transport_send_async((int)requester_rank, (char *)&p, sizeof(p));
+  return true;
 }
-
-
 
 #ifdef ARTS_READ_SOURCE_HOME
 /* A rank whose tenure of the write right ended keeps the bytes it wrote, so

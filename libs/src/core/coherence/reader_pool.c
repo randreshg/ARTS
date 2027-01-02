@@ -134,8 +134,9 @@ void arts_db_reader_free(struct arts_db_reader_pool_s *p, uint32_t idx) {
 
 /* The chain stays private to this server until its push, so a wake that
  * parks a reader on the same cache takes another node. */
-void arts_db_reader_serve_chain(struct arts_db_reader_pool_s *p,
-                                uint32_t head) {
+static ARTS_ALWAYS_INLINE void reader_serve(struct arts_db_reader_pool_s *p,
+                                            uint32_t head, bool from,
+                                            arts_shared_ptr_t held) {
   if (head == 0u) {
     return;
   }
@@ -147,11 +148,32 @@ void arts_db_reader_serve_chain(struct arts_db_reader_pool_s *p,
     i = atomic_load_explicit(&r->next, memory_order_relaxed);
     uint8_t census = arts_db_census_serving_waiter(ARTS_DB_CENSUS_HELD(r));
     ARTS_DEP_WAITER_CHECK(r->edt, r->edt_guid, r->slot);
-    arts_db_resolve_slot_cached(r->edt, r->slot);
+#ifdef ARTS_VALIDITY_INV
+    if (from) {
+      arts_db_resolve_slot(r->edt, r->slot, arts_shared_copy(held));
+    } else
+#endif
+    {
+      (void)from;
+      (void)held;
+      arts_db_resolve_slot_cached(r->edt, r->slot);
+    }
     arts_db_census_served(census);
   } while (i != 0u);
   arts_db_reader_free_chain(p, head, tail);
 }
+
+void arts_db_reader_serve_chain(struct arts_db_reader_pool_s *p,
+                                uint32_t head) {
+  reader_serve(p, head, false, NULL);
+}
+
+#ifdef ARTS_VALIDITY_INV
+void arts_db_reader_serve_chain_from(struct arts_db_reader_pool_s *p,
+                                     uint32_t head, arts_shared_ptr_t held) {
+  reader_serve(p, head, true, held);
+}
+#endif
 
 /* The cache's last reference is gone, and its edge orders every pool access
  * before this one: relaxed. */

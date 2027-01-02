@@ -108,6 +108,7 @@ reference  arts_db_buf_install_landed  call  buf_publish                        
 reference  buf_publish                 call  arts_shared_slot_compare_exchange  -/1  -
 reference  arts_db_buf_acquire         call  arts_shared_slot_load              -/1  -
 reference  arts_db_resolve_slot_cached call  arts_db_buf_acquire                -/1  -
+INV.*.*    arts_db_inv_read_here       call  arts_db_buf_acquire                -/1  -
 
 # ---- In place: bytes landed in the buffer a reader already holds --------
 #
@@ -325,7 +326,8 @@ INV.*.HOME                       arts_db_home_init                    store roun
 INV.*.HOME                       arts_db_home_teardown                rmw   round_queue   -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_home_init                    store pending_return_from -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    arts_db_debug_quiescence_check       load  pending_return_from -/1  -
-INV.*.*,VAL.*.*                  arts_db_debug_quiescence_check       load  writer_count  -/2  -
+INV.*.*                          arts_db_debug_quiescence_check       load  writer_count  -/3  -
+VAL.*.*                          arts_db_debug_quiescence_check       load  writer_count  -/2  -
 reference                        net_rdzv_teardown                    load  word          -/1  -
 
 # The pairing word's pass count: a relaxed read-modify-write, which continues
@@ -377,7 +379,7 @@ EXCL.PURGE.*                     lock_release_commit                  load  lock
 VAL.*.*                          val_req_step                         load  req_state     -/1  -
 INV.*.HOME                       inv_round_submit                     load  round_queue   -/1  -
 INV.PURGE.HOME,VAL.PURGE.HOME    grant_tail                           load  pending_return_from -/1  -
-INV.*.HOME                       inv_round_run                        load  hver          -/1  -
+INV.*.HOME                       inv_round_run                        load  hver          -/2  -
 INV.*.*,VAL.*.*                  arts_db_grant_take_hold              load  writer_count  -/1  -
 reference                        net_cq_trylock                       load  g_net_cq_busy -/1  -
 reference                        arts_shared_slot_compare_exchange    load  slot          -/1  -
@@ -449,6 +451,8 @@ EXCL.RETAIN.*                      lock_answer_own_read                 load  ca
 EXCL.RETAIN.*                      owner_try_execute                    rmw   cache_state   -/2  -
 EXCL.PURGE.*                       lock_home_serve_ro                   load  lock_state    -/2  -
 INV.*.OWNER                        arts_send_db_inv_deliver             load  version       -/1  -
+INV.*.OWNER                        inv_round_run                        load  version       -/1  -
+INV.*.*                            inv_copy_retire                      load  version       -/1  -
 VAL.*.OWNER                        arts_handler_db_snapshot_redirect    load  version       -/1  -
 VAL.*.OWNER                        arts_handler_db_snapshot_redirect    load  writer_count  -/1  -
 VAL.*.*                            arts_handler_db_snapshot_response    load  version       -/1  -

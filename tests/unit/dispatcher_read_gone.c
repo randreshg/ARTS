@@ -183,6 +183,7 @@ static bool g_resolved_as_invalidate;
 static void *g_inv_db;
 static unsigned int g_inv_rank;
 static uint64_t g_inv_token;
+static uint64_t g_inv_version;
 arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what,
                                   ooo_kind_t kind, const void *args,
                                   uint32_t args_size) {
@@ -199,8 +200,9 @@ arts_shared_ptr_t arts_db_resolve(arts_guid_t guid, const char *what,
 }
 void arts_handler_db_inv_invalidate(struct arts_db_s *db,
                                     unsigned int round_rank,
-                                    uint64_t round_token) {
+                                    uint64_t round_token, uint64_t version) {
   g_invalidates++;
+  g_inv_version = version;
   g_inv_db = db;
   g_inv_rank = round_rank;
   g_inv_token = round_token;
@@ -445,8 +447,12 @@ static void inv_invalidate(void) {
   p.header.rank = OTHER;
   p.db_guid = GUID;
   p.round_token = TOKEN;
+  p.version = 7u;
   arts_transport_dispatch_packet(&p.header);
   g_invalidating = false;
+  if (g_inv_version != 7u) {
+    fail("the INVALIDATE's version did not reach its handler");
+  }
   if (g_resolves != 1 || g_resolved != GUID || g_invalidates != 1 ||
       g_inv_db != &g_object || g_releases != 1) {
     fail("the INVALIDATE did not run its handler once on the block it names");

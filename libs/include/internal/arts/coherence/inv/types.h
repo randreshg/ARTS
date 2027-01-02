@@ -326,7 +326,11 @@ struct arts_db_cache_s {
    * shared.h): an install's release carries the bytes to whoever loads the
    * slot.  A covering reader decides from cache_state before it loads the
    * slot, so what orders an install before that decision is DELIVER's CAS on
-   * cache_state, not the slot. */
+   * cache_state, not the slot.  Once a round retired this rank's copy the slot
+   * is empty until the next install (inv_copy_retire), and a reader that
+   * decided before finds it so: the exchange that emptied it, which it
+   * acquires, follows the step that ended the copy, so it reads the word
+   * again. */
   _Atomic(arts_shared_slot_t) buffer;
   /* RW waiters parked on this rank (Treiber, order-free drain-all): every
    * waiter is woken regardless of order, so a LIFO stack suffices. */
@@ -339,6 +343,9 @@ struct arts_db_cache_s {
    * finds the mark.  Plain, ordered by cache_state: a block runs one round at
    * a time, and the next round's INVALIDATE follows this ack. */
   uint64_t owed_ack_token;
+  /* The version that INVALIDATE named, for the storage of the copy the fetch
+   * brings: written and read as the token. */
+  uint64_t owed_ack_version;
 #ifndef ARTS_RETENTION_PURGE
   /* Next transfer target, published by the INVALIDATE handler BEFORE it
    * withdraws the right.  ARTS_NO_PENDING_OWNER = none pending.  Publishing
@@ -379,9 +386,9 @@ struct arts_db_cache_s {
   /* The block's exact size once learned, 0 until then; relaxed throughout
    * (see the VAL layout and arts_db_cache_learn_size). */
   _Atomic(uint64_t) db_size;
-  /* Not 0 until a buffer has been installed, 0 after: stored 0 with release
-   * after the slot's install and read with acquire at the fast exit (see the
-   * VAL layout). */
+  /* Not 0 until a buffer has been installed, 0 after, also once the slot gave
+   * up a dead copy: stored 0 with release after the slot's install and read
+   * with acquire at the fast exit (see the VAL layout). */
   _Atomic(uint8_t) payload_pending;
 
 #ifdef ARTS_READ_SOURCE_HOME
