@@ -23,7 +23,13 @@
  *     handing-on thread reads, so ThreadSanitizer judges the edge itself; every
  *     gate of the test is relaxed and gives no edge of its own;
  *   - every EDT is freed, once, and at the end the place is empty, no mark is
- *     open and each mark was freed once and not written since.
+ *     open and each mark was freed once and not written since;
+ *   - the thread's byte is set by an entry linked, clear behind a store-side
+ *     call, and behind a load-side one as the EDT's own operations say.
+ *
+ * Each forced program runs twice and the random ones alternate: with every
+ * store-side call entering, as in a runtime that checks it, and with the calls'
+ * inline tests alone deciding whether one is entered.
  *
  * The fixture keeps the mark of an EDT's hold on a flag's block as the runtime
  * does (arts_db_hold_named): an operation on the block of an unmarked hold runs
@@ -38,9 +44,9 @@
  * compiled into the unit under names of its own.
  *
  * Arguments: [random rounds [seed [program]]]; program is one of the table's
- * names, "random", "cut" or "all" (the default).  With DS_PATHS_FREE defined the
- * counts are not judged, so that a mutated source is judged by what its EDTs
- * hand on.
+ * names, "random", "stale", "moved", "cut" or "all" (the default).  With
+ * DS_PATHS_FREE defined the counts are not judged, so that a mutated source is
+ * judged by what its EDTs hand on.
  */
 #include <pthread.h>
 #include <sched.h>
@@ -68,10 +74,18 @@
 #define arts_edt_queue_free ds_free
 #define arts_db_sync_before_store ds_before_store
 #define arts_db_sync_after_load ds_after_load
+#define arts_db_sync_before_store_call ds_before_store_call
+#define arts_db_sync_after_load_call ds_after_load_call
+#define arts_db_sync_outstanding ds_outstanding
+#define arts_db_sync_unannounced ds_unannounced
 #define arts_db_sync_teardown ds_teardown
 #define arts_db_sync_debug_check ds_debug_check
 #define arts_db_held_for_write ds_held_for_write
 #define arts_db_hold_named ds_hold_named
+#define arts_current_edt ds_current_edt
+#define arts_current_group ds_current_group
+#define arts_set_thread_local_edt_info ds_set_thread_local_edt_info
+#define arts_cleanup_edt_tls ds_cleanup_edt_tls
 
 static _Atomic(int) g_rank_end;
 #define ARTS_EDT_QUEUE_RANK_END()                                              \
@@ -84,6 +98,10 @@ static void pause_maybe(void);
 #define DS_QUEUE_SRC "../../libs/src/core/edt_queue.c"
 #endif
 #include DS_QUEUE_SRC
+#ifndef DS_CONTEXT_SRC
+#define DS_CONTEXT_SRC "../../libs/src/core/edt_context.c"
+#endif
+#include DS_CONTEXT_SRC
 
 static void ds_step(int point);
 #define ARTS_DB_SYNC_STEP(point) ds_step((int)(point))
@@ -94,6 +112,15 @@ static void sync_append(struct arts_edt_queue_s *q, arts_guid_t obj,
                         size_t size);
 #undef arts_edt_queue_append
 #define arts_edt_queue_append sync_append
+/* The inline store-side test calls the unit's counter in front of the entry. */
+static _Thread_local unsigned t_entered;
+#undef arts_db_sync_before_store_call
+void ds_before_store_entry(arts_guid_t db);
+void ds_before_store_call(arts_guid_t db) {
+  t_entered++;
+  ds_before_store_entry(db);
+}
+#define arts_db_sync_before_store_call ds_before_store_entry
 /* The marks alone are freed through this unit: db_sync.c frees nothing else. */
 static void mark_free(void *p);
 #define arts_free mark_free
@@ -262,6 +289,7 @@ static const struct prog progs[] = {
 
 struct run {
   const struct prog *p; /* NULL: random */
+  bool tests_alone;     /* the inline tests decide which call is entered */
   char script[NTHR][200];
   struct arts_edt_s *edt[NEDT];
   arts_shared_ptr_t cb[NEDT];
@@ -502,9 +530,19 @@ static void destroy_run(struct arts_edt_queue_entry_s *turn, void *args) {
                  __LINE__);
 }
 
+static uint64_t appended(void) {
+  return arts_edt_queue_appended(arts_current_edt->q);
+}
+static bool byte_set(void) {
+  return (arts_db_sync_unannounced & ARTS_DB_SYNC_UNANNOUNCED) != 0u;
+}
+
 static void issue(struct arts_edt_s *edt, enum arts_edt_queue_class_e cls,
                   arts_edt_queue_run_t run, struct op o) {
+  uint64_t was = appended();
+  bool set = byte_set();
   arts_edt_queue_issue(edt->q, cls, o.obj, run, &o, sizeof o);
+  CHECK(byte_set() == (set || appended() != was));
 }
 
 /* Runs one call and notes one that appended nothing and made no mark. */
@@ -549,11 +587,19 @@ static void before(int f) {
   CHECK(t_marks == want && "a call marks the hold once for what it entered");
   CHECK(t_named[f] == (want != 0) && "the hold marked is the block's");
   t_named[f] = t_named[f] || named;
+  CHECK(!byte_set());
 }
 static void after(void) {
+  const uint64_t was = appended();
+  bool set = byte_set();
   t_marks = 0;
   CALL(arts_db_sync_after_load());
   CHECK(t_marks == 0);
+  if (appended() != was) {
+    const struct arts_edt_queue_s *q = arts_current_edt->q;
+    set = q->appended != q->sync_marked;
+  }
+  CHECK(byte_set() == set);
 }
 
 static void answer(int id) {
@@ -715,7 +761,10 @@ static void *thread_main(void *arg) {
   t_rng = g_seed * 31u + (unsigned)t_me;
   memset(t_seen, 0, sizeof t_seen);
   if (t_me < NEDT) {
-    arts_current_edt = R->edt[t_me];
+    arts_set_thread_local_edt_info(R->edt[t_me]);
+  }
+  if (R->tests_alone) {
+    arts_db_sync_unannounced = 0;
   }
   if (t_me >= NEDT && R->p == NULL) {
     answer_random();
@@ -770,7 +819,7 @@ static void run_one(struct run *r) {
   CHECK(atomic_load_explicit(&r->freed, memory_order_acquire) == r->nedt &&
         "every EDT ends: no wait is lost");
   CHECK(arts_shared_slot_empty(&place.newest));
-  CHECK(ARTS_DB_SYNC_OPEN(atomic_load_explicit(&place.made_open,
+  CHECK(ARTS_DB_SYNC_OPEN(atomic_load_explicit(arts_db_sync_outstanding,
                                                memory_order_acquire)) == 0u);
   uint64_t made =
       atomic_load_explicit(&r->count[DID_MADE], memory_order_relaxed);
@@ -810,10 +859,11 @@ static struct run *fresh(void) {
   return r;
 }
 
-static void run_forced(const struct prog *p) {
+static void run_forced(const struct prog *p, bool tests_alone) {
   g_name = p->name;
   struct run *r = fresh();
   r->p = p;
+  r->tests_alone = tests_alone;
   for (int i = 0; i < NTHR; i++) {
     if (p->thr[i] != NULL) {
       (void)snprintf(r->script[i], sizeof r->script[i], "%s", p->thr[i]);
@@ -827,6 +877,7 @@ static void run_random(unsigned seed, uint64_t total[DIDS]) {
   g_name = "random";
   g_seed = seed;
   struct run *r = fresh();
+  r->tests_alone = (seed & 1u) != 0u;
   unsigned rng = seed;
   int nedt = 2 + (int)((unsigned)rand_r(&rng) % 2u);
   int id = 0;
@@ -870,6 +921,99 @@ static void run_random(unsigned seed, uint64_t total[DIDS]) {
   free(r);
 }
 
+/* Two EDTs, one after the other, on one thread: what the first one's end
+ * appends leaves the byte set.  The second one's first store-side call enters,
+ * finds no queue and clears it; its next one enters no more. */
+static void run_stale(void) {
+  g_name = "stale";
+  struct run *r = fresh();
+  static const struct prog none = {.name = "stale"};
+  r->p = &none;
+  R = r;
+  t_me = 0;
+  for (int i = 0; i < 2; i++) {
+    r->edt[i] = aligned_alloc(ARTS_CACHE_LINE_SIZE, 4096);
+    CHECK(r->edt[i] != NULL && sizeof(struct arts_edt_s) <= 4096u);
+    memset(r->edt[i], 0, 4096);
+    r->cb[i] = arts_shared_make(r->edt[i], edt_free_fixture);
+    r->edt[i]->self_cb = r->cb[i];
+  }
+  unsigned char byte = arts_db_sync_unannounced;
+  arts_db_sync_unannounced = 0;
+  arts_set_thread_local_edt_info(r->edt[0]);
+  issue(r->edt[0], ARTS_EDT_QUEUE_DATA_OP, publish_run,
+        (struct op){.obj = pub_obj(0), .n = 0});
+  before(0);
+  issue(r->edt[0], ARTS_EDT_QUEUE_SYNC_OP, hand_run, (struct op){.set = 1u});
+  CHECK(!arts_edt_queue_end(r->edt[0]->q));
+  arts_current_edt = NULL;
+  answer(0);
+  CHECK(atomic_load_explicit(&r->freed, memory_order_relaxed) == 1);
+  CHECK(byte_set());
+
+  arts_set_thread_local_edt_info(r->edt[1]);
+  unsigned was = t_entered;
+  before(0);
+  CHECK(t_entered == was + 1u && r->edt[1]->q == NULL);
+  before(0);
+  CHECK(t_entered == was + 1u && r->edt[1]->q == NULL);
+  arts_current_edt = NULL;
+  arts_shared_release(&r->cb[1]);
+  arts_db_sync_unannounced = byte;
+  arts_free(g_kept[0]);
+  atomic_store_explicit(&g_nkept, 0u, memory_order_relaxed);
+  R = NULL;
+  free(r);
+}
+
+/* What the thread that takes a moved EDT in does to its queue. */
+static void *move_in(void *arg) {
+  struct arts_edt_s *edt = arg;
+  struct arts_cut_s *cut = arts_edt_queue_open_cut(&edt->q, edt->self_cb, NULL,
+                                                   flag_obj(0), ARTS_CUT_MOVED);
+  atomic_store_explicit(&R->rec[0], cut, memory_order_release);
+  return NULL;
+}
+
+/* An EDT whose queue another thread opened, and holds open, before its body:
+ * its first store-side call announces that entry, with the inline tests alone
+ * and nothing announced on the rank. */
+static void run_moved(void) {
+  g_name = "moved";
+  struct run *r = fresh();
+  static const struct prog none = {.name = "moved"};
+  r->p = &none;
+  R = r;
+  t_me = 0;
+  struct arts_edt_s *edt = aligned_alloc(ARTS_CACHE_LINE_SIZE, 4096);
+  CHECK(edt != NULL && sizeof(struct arts_edt_s) <= 4096u);
+  memset(edt, 0, 4096);
+  r->edt[0] = edt;
+  r->cb[0] = arts_shared_make(edt, edt_free_fixture);
+  edt->self_cb = r->cb[0];
+  unsigned char byte = arts_db_sync_unannounced;
+  arts_db_sync_unannounced = 0;
+  pthread_t th;
+  CHECK(pthread_create(&th, NULL, move_in, edt) == 0);
+  CHECK(pthread_join(th, NULL) == 0);
+  CHECK(!byte_set());
+  arts_set_thread_local_edt_info(edt);
+  before(0);
+  CHECK(atomic_load_explicit(&r->count[DID_MADE], memory_order_relaxed) == 1u);
+  answer(0);
+  CHECK(atomic_load_explicit(&r->count[DID_END], memory_order_relaxed) == 1u);
+  CHECK(!arts_edt_queue_end(edt->q));
+  arts_current_edt = NULL;
+  CHECK(atomic_load_explicit(&r->freed, memory_order_relaxed) == 1);
+  CHECK(arts_shared_slot_empty(&place.newest));
+  memset(t_named, 0, sizeof t_named);
+  arts_db_sync_unannounced = byte;
+  arts_free(g_kept[0]);
+  atomic_store_explicit(&g_nkept, 0u, memory_order_relaxed);
+  R = NULL;
+  free(r);
+}
+
 /* The rank's end before an EDT's end entry could run: the entry keeps its
  * mark, the observer's open wait loses its count to the sweep, and the place is
  * emptied. */
@@ -897,7 +1041,7 @@ static void run_cut(void) {
   arts_current_edt = NULL;
   atomic_store_explicit(&g_rank_end, 1, memory_order_relaxed);
   answer(0);
-  CHECK(ARTS_DB_SYNC_OPEN(atomic_load_explicit(&place.made_open,
+  CHECK(ARTS_DB_SYNC_OPEN(atomic_load_explicit(arts_db_sync_outstanding,
                                                memory_order_relaxed)) == 1u);
   CHECK(!arts_shared_slot_empty(&place.newest));
 #ifdef ARTS_DEBUG_TEARDOWN
@@ -931,7 +1075,8 @@ int main(int argc, char **argv) {
   int forced = 0;
   for (int i = 0; i < NPROG; i++) {
     if (all || strcmp(only, progs[i].name) == 0) {
-      run_forced(&progs[i]);
+      run_forced(&progs[i], false);
+      run_forced(&progs[i], true);
       forced++;
     }
   }
@@ -950,6 +1095,14 @@ int main(int argc, char **argv) {
       }
     }
     (void)printf("\n");
+  }
+  if (all || strcmp(only, "stale") == 0) {
+    run_stale();
+    forced++;
+  }
+  if (all || strcmp(only, "moved") == 0) {
+    run_moved();
+    forced++;
   }
   if (all || strcmp(only, "cut") == 0) {
     run_cut(); /* last: the rank's end stands */

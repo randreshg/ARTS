@@ -53,6 +53,9 @@
 extern "C" {
 #endif
 
+#ifndef __cplusplus
+#include <stdatomic.h>
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1578,6 +1581,23 @@ void arts_db_downgrade_release(arts_guid_t guid);
  */
 void arts_db_publish(arts_guid_t guid);
 
+#ifdef __cplusplus
+void arts_db_sync_before_store(arts_guid_t db);
+void arts_db_sync_after_load(void);
+#else
+/** @cond */
+/* The header's own: what the two calls below test.  A program does not use
+ * them, and a program and the library it links are built from one header. */
+#define ARTS_DB_SYNC_OUTSTANDING_BITS 28
+extern _Atomic(uint64_t) *const arts_db_sync_outstanding;
+/* The calling thread's: text that may continue on another thread reads it there
+ * anew, its address never carried from one thread to the other. */
+extern __attribute__((tls_model(
+    "initial-exec"))) _Thread_local unsigned char arts_db_sync_unannounced;
+void arts_db_sync_before_store_call(arts_guid_t db);
+void arts_db_sync_after_load_call(void);
+/** @endcond */
+
 /**
  * @brief Announce the calling EDT's earlier operations through the atomic
  *        store that follows, into a word of a DataBlock it holds for writing.
@@ -1602,9 +1622,11 @@ void arts_db_publish(arts_guid_t guid);
  * flushes, then calls.  The calls themselves are no flush.
  *
  * An atomic that both reads and writes (an exchange, a fetch-and-add, a
- * compare-and-swap, one that failed included) takes this call before it and
- * arts_db_sync_after_load() after it.  A synchronizing store with no call
- * before it announces nothing.
+ * compare-and-swap) takes this call before it if it has release order, and
+ * arts_db_sync_after_load() after it if it has acquire order; a
+ * compare-and-swap takes the calls of both orders it names, since its outcome
+ * is not known before it.  A synchronizing store with no call before it
+ * announces nothing.
  *
  * Neither call waits, publishes or releases anything: what X wants seen it
  * publishes first (arts_db_publish()).  Where a publication the call announces
@@ -1631,7 +1653,16 @@ void arts_db_publish(arts_guid_t guid);
  * @param db Any word of the DataBlock the store writes into.
  * @see arts_db_sync_after_load
  */
-void arts_db_sync_before_store(arts_guid_t db);
+inline void arts_db_sync_before_store(arts_guid_t db) {
+  if (__builtin_expect(
+          arts_db_sync_unannounced != 0 ||
+              (atomic_load_explicit(arts_db_sync_outstanding,
+                                    memory_order_acquire) &
+               ((UINT64_C(1) << ARTS_DB_SYNC_OUTSTANDING_BITS) - 1u)) != 0,
+          0)) {
+    arts_db_sync_before_store_call(db);
+  }
+}
 
 /**
  * @brief Take part in what the values the calling EDT read by synchronizing
@@ -1645,7 +1676,16 @@ void arts_db_sync_before_store(arts_guid_t db);
  *
  * @see arts_db_sync_before_store
  */
-void arts_db_sync_after_load(void);
+inline void arts_db_sync_after_load(void) {
+  if (__builtin_expect(
+          (atomic_load_explicit(arts_db_sync_outstanding,
+                                memory_order_acquire) &
+           ((UINT64_C(1) << ARTS_DB_SYNC_OUTSTANDING_BITS) - 1u)) != 0,
+          0)) {
+    arts_db_sync_after_load_call();
+  }
+}
+#endif
 
 /**
  * @brief Destroy all copies of a DataBlock system-wide, from any rank.

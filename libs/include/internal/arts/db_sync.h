@@ -19,6 +19,7 @@
 extern "C" {
 #endif
 
+#include "arts.h"      /* ARTS_DB_SYNC_OUTSTANDING_BITS */
 #include "arts/defs.h" /* ARTS_ALIGNED_MAX */
 #include "arts/utils/lockfree_lifo.h"
 #include "arts/utils/shared.h"
@@ -41,6 +42,27 @@ extern "C" {
     (defined(ARTS_VALIDITY_VAL) && defined(ARTS_READ_SOURCE_HOME))
 #define ARTS_DB_SYNC_MARKS
 #endif
+
+/* The bits of arts_db_sync_unannounced, which an EDT's own thread alone
+ * accesses.  UNANNOUNCED clear implies that the EDT installed on the thread has
+ * nothing of its own to announce: it has no queue, or its queue's `appended`
+ * equals `sync_marked` or `retired`.  Set at each append and, for an EDT whose
+ * queue another thread opened before its body, at its install on the thread.
+ * CHECKED is set for good where the runtime checks each store-side call. */
+#define ARTS_DB_SYNC_UNANNOUNCED 1u
+#define ARTS_DB_SYNC_CHECKED 2u
+
+/* The word arts_db_sync_outstanding points to, static, on a line no write but
+ * its own touches. */
+struct arts_db_sync_outstanding_s {
+  /* [made:36 | open:28]: the marks ever put into the slot, and those not ended.
+   * A maker adds to both after its exchange, with release: who reads a count
+   * with acquire and then the slot finds the last counted mark or a later one.
+   * An end takes one from `open` as its last write, with release: who reads
+   * open 0 has what every counted mark stood for.  0 for good in a cell without
+   * marks. */
+  _Atomic(uint64_t) made_open;
+} ARTS_ALIGNED_MAX;
 
 #ifdef ARTS_DB_SYNC_MARKS
 
@@ -65,23 +87,18 @@ struct arts_db_sync_mark_s {
   const struct arts_edt_queue_s *maker;
 };
 
-/* The rank's one place, static. */
+/* The rank's one place, static; the word of arts_db_sync_outstanding counts
+ * its marks. */
 struct arts_db_sync_place_s {
   /* The last mark made, or NULL once it has ended.  Written by a maker's
    * exchange and by the clear at a mark's end, a CAS from that mark. */
   _Atomic(arts_shared_slot_t) newest;
-  /* [made:36 | open:28]: the marks ever put into the slot, and those not ended.
-   * A maker adds to both after its exchange, with release: who reads a count
-   * with acquire and then the slot finds the last counted mark or a later one.
-   * An end takes one from `open` as its last write to the place, with release:
-   * who reads open 0 has what every counted mark stood for. */
-  _Atomic(uint64_t) made_open;
 } ARTS_ALIGNED_MAX;
 
-#define ARTS_DB_SYNC_OPEN_BITS 28
-#define ARTS_DB_SYNC_OPEN_MASK ((UINT64_C(1) << ARTS_DB_SYNC_OPEN_BITS) - 1u)
+#define ARTS_DB_SYNC_OPEN_MASK                                                 \
+  ((UINT64_C(1) << ARTS_DB_SYNC_OUTSTANDING_BITS) - 1u)
 #define ARTS_DB_SYNC_OPEN(word) ((word) & ARTS_DB_SYNC_OPEN_MASK)
-#define ARTS_DB_SYNC_MADE(word) ((word) >> ARTS_DB_SYNC_OPEN_BITS)
+#define ARTS_DB_SYNC_MADE(word) ((word) >> ARTS_DB_SYNC_OUTSTANDING_BITS)
 
 /* Empties the place, at the rank's end, after every other thread stopped and
  * the route tables were swept. */

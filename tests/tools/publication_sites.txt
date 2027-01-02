@@ -810,22 +810,27 @@ reference  arts_edt_queue_continue  call   arts_cut_close  -/1  -
 # ---- The calls around a synchronizing atomic (libs/src/core/db_sync.c) ------
 #
 # The store-side call's load of `retired` lets it go on without a mark only
-# behind the operations its EDT's entries were.  `made_open` counts the marks:
-# a maker's add, after the slot's exchange, releases, so who reads the count
-# finds in the slot the last counted mark or a later one and never records an
-# uncounted one as waited for; an end's subtraction releases what the mark stood
-# for to a call that reads no mark open; both calls load it with acquire.
+# behind the operations its EDT's entries were.  The word that
+# `arts_db_sync_outstanding` points to (`made_open`) counts the marks, and every
+# access goes through that pointer, the inline first tests of arts.h included,
+# which every cell compiles: a maker's add, after the slot's exchange, releases,
+# so who reads the count finds in the slot the last counted mark or a later one
+# and never records an uncounted one as waited for; an end's subtraction
+# releases what the mark stood for to a call that reads no mark open; both calls
+# load it with acquire, in the first tests and behind them.
 # `wait_head` is one word both sides of a wait exchange: a push reads the ended
 # value with acquire, at its first load or on failure, or is read by the
 # close's exchange.  The two looks at an entry's `stage` choose only whether an
 # entry is appended and carry nothing.
-INV.*.*,VAL.*.HOME  arts_db_sync_before_store  load  retired  1/1  acquire
+reference  arts_db_sync_before_store  load  arts_db_sync_outstanding  1/1  acquire
+reference  arts_db_sync_after_load  load  arts_db_sync_outstanding  1/1  acquire
+INV.*.*,VAL.*.HOME  arts_db_sync_before_store_call  load  retired  1/1  acquire
 INV.*.*,VAL.*.HOME  sync_join  load  stage  -/1  -
-INV.*.*,VAL.*.HOME  sync_make  rmw  made_open  1/1  release
-INV.*.*,VAL.*.HOME  sync_end_run  rmw  made_open  1/1  release
-INV.*.*,VAL.*.HOME  arts_db_sync_before_store  load  made_open  1/1  acquire
-INV.*.*,VAL.*.HOME  arts_db_sync_after_load  load  made_open  1/1  acquire
-INV.*.*,VAL.*.HOME  arts_db_sync_debug_check  load  made_open  -/1  -
+INV.*.*,VAL.*.HOME  sync_make  rmw  arts_db_sync_outstanding  1/1  release
+INV.*.*,VAL.*.HOME  sync_end_run  rmw  arts_db_sync_outstanding  1/1  release
+INV.*.*,VAL.*.HOME  arts_db_sync_before_store_call  load  arts_db_sync_outstanding  1/1  acquire
+INV.*.*,VAL.*.HOME  arts_db_sync_after_load_call  load  arts_db_sync_outstanding  1/1  acquire
+INV.*.*,VAL.*.HOME  arts_db_sync_debug_check  load  arts_db_sync_outstanding  -/1  -
 INV.*.*,VAL.*.HOME  mark_push  load  wait_head  1/1  acquire
 INV.*.*,VAL.*.HOME  mark_push  rmw  wait_head  1/1  acq_rel/acquire
 INV.*.*,VAL.*.HOME  mark_close  rmw  wait_head  1/1  acq_rel

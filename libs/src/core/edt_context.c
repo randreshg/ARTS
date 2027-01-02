@@ -39,6 +39,7 @@
 #include "arts/edt_context.h"
 
 #include "arts.h"
+#include "arts/db_sync.h" /* ARTS_DB_SYNC_UNANNOUNCED */
 #include "arts/system/print.h"
 
 ARTS_THREAD_LOCAL_IE struct arts_edt_s *arts_current_edt = NULL;
@@ -62,6 +63,12 @@ void arts_set_thread_local_edt_info(struct arts_edt_s *edt) {
   }
 #endif
   arts_current_edt = edt;
+#ifdef ARTS_DB_SYNC_MARKS
+  /* A moved EDT's queue was opened by the thread that took the EDT in. */
+  if (edt->q != NULL) {
+    arts_db_sync_unannounced |= ARTS_DB_SYNC_UNANNOUNCED;
+  }
+#endif
 }
 
 void arts_cleanup_edt_tls() { arts_created_cleanup(); }

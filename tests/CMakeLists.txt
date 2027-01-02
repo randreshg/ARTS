@@ -301,9 +301,11 @@ function(add_arts_test test_name)
     #           guards; exercise ARTS-internal mechanisms)
     set(_src "")
     foreach(_sub ocr unit)
-        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_sub}/${ARG_SOURCE}.c)
-            set(_src ${_sub}/${ARG_SOURCE}.c)
-        endif()
+        foreach(_ext c cpp)
+            if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_sub}/${ARG_SOURCE}.${_ext})
+                set(_src ${_sub}/${ARG_SOURCE}.${_ext})
+            endif()
+        endforeach()
     endforeach()
     add_executable(${test_name} ${_src})
 
@@ -2177,9 +2179,9 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
             parked_at_B:0 two_blocks_undone:0 tail_refused:0 destroy_told
             reply_late bad_trailer:0 bad_right:0 bad_word:0 publishes:0
             late_credit:1 credit_kept:0 refused_parks:0 downgrades:0
-            releases:0)
+            releases:0 announces:0)
         set(_four writes request_waits:2 parked_at_A parked_at_B:2 tail_closes:0
-            tail_meets_return:0 tail_after_open:1 publishes:2 releases:2 downgrades:2 destroy_told:2
+            tail_meets_return:0 tail_after_open:1 publishes:2 releases:2 announces:2 downgrades:2 destroy_told:2
             reply_late:2 late_credit:2 credit_kept:2)
     else()
         set(_two writes joins held asked_before yours_travels yours_noted:0
@@ -2204,8 +2206,8 @@ if(ARTS_DEBUG_INJECTION AND ARTS_VALIDITY MATCHES "^(VAL|INV)$")
             # The home needs no landing, and its readers read the buffer that a
             # write-back lands in.
             list(APPEND _two publishes:0 confirm_overtaken late_credit:1
-                 credit_kept:0 refused_parks:0 downgrades:0 releases:0)
-            list(APPEND _four publishes:2 releases:2 confirm_overtaken:2 late_credit:2
+                 credit_kept:0 refused_parks:0 downgrades:0 releases:0 announces:0)
+            list(APPEND _four publishes:2 releases:2 announces:2 confirm_overtaken:2 late_credit:2
                  credit_kept:2)
         endif()
     endif()
@@ -5545,6 +5547,55 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     unset(_ds_cfg)
 endif()
 unset(_ds_names)
+# The same two names from a C++ unit, for which the header declares them alone.
+add_arts_test(db_sync_calls_cxx)
+register_single_node_test(db_sync_calls_cxx TIMEOUT 30)
+set_tests_properties(db_sync_calls_cxx PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS: db_sync_calls_cxx"
+    FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+# An entry linked sets nothing of the calls' in a cell without announcements; the
+# reference tree, which registers the unit too, is one with them.
+if(ARTS_VALIDITY STREQUAL "VAL" AND ARTS_RETENTION STREQUAL "RETAIN" AND
+   ARTS_READ_SOURCE STREQUAL "OWNER" AND NOT ARTS_TEST_REFERENCE_TREE)
+    add_arts_test(edt_queue_seq)
+    register_pure_unit_test(edt_queue_seq TIMEOUT 120)
+    set_tests_properties(edt_queue_seq PROPERTIES
+        PASS_REGULAR_EXPRESSION "PASS edt_queue_seq")
+endif()
+# Linked against either library; optimised in every build type, so that the
+# header's text is inlined.
+add_arts_test(db_sync_inline)
+register_single_node_test(db_sync_inline TIMEOUT 30 ARGS quiet)
+set_tests_properties(db_sync_inline PROPERTIES
+    PASS_REGULAR_EXPRESSION "PASS: db_sync_inline quiet"
+    FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+set(_ds_programs db_sync_inline)
+if(ARTS_TEST_REFERENCE_TREE)
+    if(ARTS_BUILD_SHARED)
+        add_arts_test(db_sync_inline_shared RUNTIME arts_shared
+                      SOURCE db_sync_inline)
+        list(APPEND _ds_programs db_sync_inline_shared)
+    endif()
+    foreach(_p IN LISTS _ds_programs)
+        register_multinode_test(${_p} TIMEOUT 60 VARIANTS 2n_9w_1p
+                                ARGS announced)
+        arts_test_properties(${_p}_2n_9w_1p PROPERTIES
+            PASS_REGULAR_EXPRESSION "PASS: db_sync_inline announced"
+            FAIL_REGULAR_EXPRESSION "FAIL:;QUIESCENCE-DEBUG:")
+    endforeach()
+endif()
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _ds_bt)
+foreach(_p IN LISTS _ds_programs)
+    target_compile_options(${_p} PRIVATE -O2)
+    target_link_options(${_p} PRIVATE
+        -Wl,--wrap=arts_db_sync_before_store_call,--wrap=arts_db_sync_after_load_call)
+    if(NOT "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_ds_bt}}" MATCHES "-DNDEBUG")
+        target_compile_definitions(${_p} PRIVATE
+            ARTS_TEST_RUNTIME_NDEBUG_UNSET=1)
+    endif()
+endforeach()
+unset(_ds_bt)
+unset(_ds_programs)
 if(NOT ARTS_VALIDITY STREQUAL "FLUSH")
     add_arts_test(db_sync_soak)
     register_multinode_test(db_sync_soak TIMEOUT 180 ARGS 40)

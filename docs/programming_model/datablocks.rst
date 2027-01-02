@@ -194,8 +194,10 @@ The rules of use:
 * The store has release order and the load acquire order.  With a relaxed
   atomic and an explicit flush, the flush stands between the call and the
   access on both sides: call, flush, store; load, flush, call.
-* An atomic that reads and writes takes both calls, the store side before it
-  and the load side after it, whether or not a compare-and-swap succeeds.
+* An atomic that reads and writes takes the store-side call before it if it has
+  release order, and the load-side call after it if it has acquire order.  A
+  compare-and-swap takes the calls of both orders it names, whether or not it
+  succeeds.
 * Both EDTs hold the block for writing when they access the word.  A Debug
   build ends the run at a store-side call without such a hold.
 * One load-side call covers every value read before it.

@@ -39,7 +39,9 @@
  * runtime keeps the rank's balance of live queue entries (the teardown's), it
  * must equal, after every event, the entries the model holds linked and not
  * retired (or, for a shape with no model, the list's entries not retired), and
- * a run that drains leaves it where it found it.
+ * a run that drains leaves it where it found it.  An entry linked sets the
+ * thread's byte of the calls around a synchronizing atomic in the cells where a
+ * mark can be made, and in no other.
  *
  * Links the runtime library; the queue source is compiled into the unit under
  * names of its own.  A failure ends the program with status 1.
@@ -65,6 +67,7 @@
 #define arts_edt_queue_end qt_end
 #define arts_edt_queue_sweep qt_sweep
 #define arts_edt_queue_free qt_free
+#define arts_db_sync_unannounced qt_unannounced
 
 /* The rank's end, as this unit says it began; the step hook is the module's
  * default (the schedule-fuzz point, which this unit does not drive). */
@@ -305,6 +308,14 @@ static void fx_deleter(void *p) {
   f->freed++;
   CHECK(f->end_called);
   CHECK(f->allow_incomplete || f->ncomp == f->nops);
+  if (f->q != NULL) {
+    /* A queue has linked an entry, and no call of this unit clears the byte. */
+#ifdef ARTS_DB_SYNC_MARKS
+    CHECK((qt_unannounced & ARTS_DB_SYNC_UNANNOUNCED) != 0u);
+#else
+    CHECK((qt_unannounced & ARTS_DB_SYNC_UNANNOUNCED) == 0u);
+#endif
+  }
   qt_free(f->q);
 }
 
@@ -938,10 +949,10 @@ int main(int argc, char **argv) {
   struct {
     const char *name;
     void (*fn)(void);
-  } shapes[] = {{"q1", shape_q1},       {"q2", shape_q2},
-                {"cec", shape_cec},     {"ced", shape_ced},
-                {"pairs", shape_pairs}, {"park", shape_park},
-                {"sweep", shape_sweep}, {"rankend", shape_rankend},
+  } shapes[] = {{"q1", shape_q1},           {"q2", shape_q2},
+                {"cec", shape_cec},         {"ced", shape_ced},
+                {"pairs", shape_pairs},     {"park", shape_park},
+                {"sweep", shape_sweep},     {"rankend", shape_rankend},
                 {"rankcut", shape_rankcut}, {"rankretire", shape_rankretire}};
   bool ran = false;
   for (size_t k = 0; k < sizeof shapes / sizeof shapes[0]; k++) {

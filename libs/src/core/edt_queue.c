@@ -55,6 +55,13 @@ enum arts_edt_queue_step_e {
  * same thread. */
 static ARTS_THREAD_LOCAL struct arts_edt_queue_entry_s *tl_turn = NULL;
 
+#ifndef NDEBUG
+ARTS_THREAD_LOCAL_IE unsigned char arts_db_sync_unannounced =
+    ARTS_DB_SYNC_CHECKED;
+#else
+ARTS_THREAD_LOCAL_IE unsigned char arts_db_sync_unannounced = 0;
+#endif
+
 #ifdef ARTS_DEBUG_TEARDOWN
 /* The rank's live entries: incremented where an entry is linked, before its
  * link, and decremented where an entry is retired, so for each entry the
@@ -137,6 +144,9 @@ static void entry_link(struct arts_edt_queue_s *q,
     q->scan = e;
   }
   q->appended++;
+#ifdef ARTS_DB_SYNC_MARKS
+  arts_db_sync_unannounced |= ARTS_DB_SYNC_UNANNOUNCED;
+#endif
 }
 
 static void queue_advance(struct arts_edt_queue_s *q, uint64_t seen);

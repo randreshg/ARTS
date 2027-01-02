@@ -62,6 +62,9 @@
  *   answered; (OWNER) a joiner publishes beside it
  * - releases: (HOME) the EDT releases the block in its body before the home has
  *   answered: the release waits, and the block's word keeps the hold
+ * - announces: (HOME) the EDT makes the call before a synchronizing store of
+ *   its block before the home has answered: the wait for the answer, which
+ *   another thread entered in its queue, is announced
  * - downgrades: (HOME) the EDT turns its hold into a read before the answer,
  *   (OWNER) at once, and goes on reading while C writes
  * - create_held (OWNER): the block's create is still on its way
@@ -438,13 +441,15 @@ static arts_guid_t edt_on(unsigned int rank, arts_edt_t body, uint32_t paramc,
 /* Who touches X, by role: the EDT that goes, a joiner, a waiter. */
 enum { GOES, JOINS, WAITS, READS, ROLES };
 static word_t g_ran[ROLES], g_in[ROLES];
-static word_t g_end; /* a body told to stay may end */
+static word_t g_end;  /* a body told to stay may end */
+static word_t g_open; /* the announcements outstanding behind a body's own */
 enum {
   STAYS = 1,      /* before its write */
   PUBLISHES = 2,  /* after it, and satisfies its event, then stays */
   DOWNGRADES = 4, /* writes nothing */
   READ_TOO = 8,   /* the block of slot 1 is read */
   RELEASES = 16,  /* after its write, then stays */
+  ANNOUNCES = 32, /* its write, then stays */
 };
 enum { W_ROLE, W_FLAGS, W_FINDS, W_RANK, W_EVENT, W_COUNT };
 
@@ -497,7 +502,17 @@ static void writer_edt(EDT_ARGS) {
     stay();
     check("a downgraded hold's bytes", v, paramv[W_FINDS]);
   } else {
+    if ((flags & ANNOUNCES) != 0u) {
+      arts_db_sync_before_store((arts_guid_t)depv[0].guid);
+      put(&g_open,
+          atomic_load_explicit(arts_db_sync_outstanding, memory_order_acquire) &
+              ((UINT64_C(1) << ARTS_DB_SYNC_OUTSTANDING_BITS) - 1u));
+    }
     write_one(v);
+  }
+  if ((flags & ANNOUNCES) != 0u) {
+    (void)add(&g_in[role]);
+    stay();
   }
   if ((flags & READ_TOO) != 0u) {
     check("the block it reads", (const uint64_t *)depv[1].ptr, 0u);
@@ -1607,6 +1622,19 @@ static void m_releases(void) {
   WAIT_FOR(over(done), "the EDT that went to end");
   g_total = 2u;
 }
+
+static void m_announces(void) {
+  const arts_guid_t done = gives(0, A, B);
+  WAIT_FOR(get(&g_in[GOES]) == 2u, "the EDT to announce its store");
+  at(g_home, f_asided, MSG_DB_MOVED, 1);
+  expect("answers before the announcement",
+         get(&g_move[ARTS_MOVE_STEP_ANSWERED]), 0u);
+  expect("announcements outstanding", get(&g_open), 1u);
+  at(g_home, f_let, MSG_DB_MOVED, 0);
+  put(&g_end, 1u);
+  WAIT_FOR(over(done), "the EDT that went to end");
+  g_total = 1u;
+}
 #endif
 
 static void m_downgrades(void) {
@@ -1804,6 +1832,7 @@ static struct mode_s {
     {"publishes", m_publishes, {.flags = STAYS}, {0}},
 #ifndef ARTS_READ_SOURCE_OWNER
     {"releases", m_releases, {.flags = RELEASES}, {0}},
+    {"announces", m_announces, {.flags = ANNOUNCES}, {0}},
 #endif
     {"downgrades", m_downgrades, {.flags = DOWNGRADES}, {0}},
     {"destroy_told", m_destroy_told, {0}, {0}},
@@ -1940,6 +1969,7 @@ static void known_edt(EDT_ARGS) {
     g_gift[0].flags = PUBLISHES;
     g_gift[0].before = moved_waits;
   } else if ((g_it->drives == m_downgrades && !GATED) || is("releases") ||
+             is("announces") ||
              (g_it->drives == m_destroy_told && g_home != B)) {
     g_gift[0].before = moved_waits;
   }

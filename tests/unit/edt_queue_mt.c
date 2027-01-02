@@ -93,6 +93,7 @@
 #define arts_edt_queue_end qt_end
 #define arts_edt_queue_sweep qt_sweep
 #define arts_edt_queue_free qt_free
+#define arts_db_sync_unannounced qt_unannounced
 
 struct arts_edt_queue_s;
 static void qt_step(struct arts_edt_queue_s *q, int step);

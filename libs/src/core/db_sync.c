@@ -4,8 +4,8 @@
  * (db_sync.h).
  *
  * The calls hold no fence: the edge from the storer to the reader is the
- * program's own atomic, or its flush, which stands between the call's access of
- * the place and the access of the word on both sides (arts.h).
+ * program's own atomic, or its flush, which stands between the call's load of
+ * the marks' count and the access of the word on both sides (arts.h).
  */
 
 #include <assert.h>
@@ -22,6 +22,17 @@
 #include "arts/system/print.h"
 #include "arts/system/schedfuzz.h"
 #include "arts/utils/malloc.h"
+
+static_assert(_Alignof(struct arts_db_sync_outstanding_s) ==
+                      ARTS_CACHE_LINE_SIZE &&
+                  sizeof(struct arts_db_sync_outstanding_s) ==
+                      ARTS_CACHE_LINE_SIZE,
+              "the marks' count shares its cache line with nothing");
+static struct arts_db_sync_outstanding_s outstanding;
+_Atomic(uint64_t) *const arts_db_sync_outstanding = &outstanding.made_open;
+
+extern inline void arts_db_sync_before_store(arts_guid_t db);
+extern inline void arts_db_sync_after_load(void);
 
 #ifdef ARTS_DB_SYNC_MARKS
 
@@ -55,6 +66,11 @@ static arts_lf_link_t mark_ended;
  * whether a frame of it releases them. */
 static ARTS_THREAD_LOCAL arts_lf_link_t *tl_ended = NULL;
 static ARTS_THREAD_LOCAL bool tl_ending = false;
+
+/* Nothing of the calling EDT's own is left unannounced. */
+static void sync_all_announced(void) {
+  arts_db_sync_unannounced &= (unsigned char)~ARTS_DB_SYNC_UNANNOUNCED;
+}
 
 /* Same-word pairing with mark_close: a push that reads the ended value, at its
  * first load or in a failed CAS, reads the close and with it what the mark
@@ -132,8 +148,8 @@ static void sync_end_run(struct arts_edt_queue_entry_s *turn, void *args) {
    * one.  `h`, still held, keeps the comparison from an address used again. */
   (void)arts_shared_slot_compare_exchange(&place.newest, h, NULL);
   ARTS_DB_SYNC_STEP(ARTS_DB_SYNC_STEP_END_CLEARED);
-  uint64_t was =
-      atomic_fetch_sub_explicit(&place.made_open, 1u, memory_order_release);
+  uint64_t was = atomic_fetch_sub_explicit(arts_db_sync_outstanding, 1u,
+                                           memory_order_release);
   assert(ARTS_DB_SYNC_OPEN(was) != 0u && "a mark ends after it was counted");
   (void)was;
   while (chain != NULL) {
@@ -181,7 +197,8 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_make(struct arts_edt_s *edt,
   arts_shared_ptr_t old = arts_shared_slot_exchange(&place.newest, h);
   ARTS_DB_SYNC_STEP(ARTS_DB_SYNC_STEP_MAKE_EXCHANGED);
   uint64_t was = atomic_fetch_add_explicit(
-      &place.made_open, (UINT64_C(1) << ARTS_DB_SYNC_OPEN_BITS) + 1u,
+      arts_db_sync_outstanding,
+      (UINT64_C(1) << ARTS_DB_SYNC_OUTSTANDING_BITS) + 1u,
       memory_order_release);
   assert(ARTS_DB_SYNC_OPEN(was) != ARTS_DB_SYNC_OPEN_MASK &&
          "the open marks fit their field");
@@ -204,6 +221,7 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_make(struct arts_edt_s *edt,
   /* sync_joined stays: a mark put in between the exchange and the count is
    * counted and not waited for. */
   q->sync_marked = q->appended;
+  sync_all_announced();
   q->sync_entry = arts_edt_queue_last(q);
 }
 
@@ -260,6 +278,7 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_join(struct arts_edt_s *edt,
       q = edt->q;
       sync_covered(q, w, e);
       q->sync_marked = q->appended;
+      sync_all_announced();
       return;
     }
     if (!own) {
@@ -281,6 +300,7 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_join(struct arts_edt_s *edt,
   arts_edt_queue_append(q, start, sync_name_run, NULL, 0);
   arts_db_hold_named(start);
   q->sync_marked = q->appended;
+  sync_all_announced();
 }
 
 static ARTS_ATTRIBUTE(__noinline__) void sync_observe(struct arts_edt_s *edt,
@@ -301,10 +321,11 @@ static ARTS_ATTRIBUTE(__noinline__) void sync_observe(struct arts_edt_s *edt,
   sync_covered(q, w, e);
   if (none) {
     q->sync_marked = q->appended;
+    sync_all_announced();
   }
 }
 
-void arts_db_sync_before_store(arts_guid_t db) {
+void arts_db_sync_before_store_call(arts_guid_t db) {
   struct arts_edt_s *edt = arts_current_edt;
   if (edt == NULL) {
     return;
@@ -318,12 +339,18 @@ void arts_db_sync_before_store(arts_guid_t db) {
 #endif
   struct arts_edt_queue_s *q = edt->q;
   /* Entries retire in order: anything live means the last one appended is. */
-  if (q != NULL && q->appended != q->sync_marked &&
-      atomic_load_explicit(&q->retired, memory_order_acquire) != q->appended) {
+  bool own =
+      q != NULL && q->appended != q->sync_marked &&
+      atomic_load_explicit(&q->retired, memory_order_acquire) != q->appended;
+  assert((!own || (arts_db_sync_unannounced & ARTS_DB_SYNC_UNANNOUNCED) != 0) &&
+         "the thread's byte says what its EDT has to announce");
+  if (own) {
     sync_make(edt, arts_db_start(db));
     return;
   }
-  uint64_t w = atomic_load_explicit(&place.made_open, memory_order_acquire);
+  sync_all_announced();
+  uint64_t w =
+      atomic_load_explicit(arts_db_sync_outstanding, memory_order_acquire);
   if (ARTS_DB_SYNC_OPEN(w) == 0u) {
     return;
   }
@@ -332,8 +359,9 @@ void arts_db_sync_before_store(arts_guid_t db) {
   }
 }
 
-void arts_db_sync_after_load(void) {
-  uint64_t w = atomic_load_explicit(&place.made_open, memory_order_acquire);
+void arts_db_sync_after_load_call(void) {
+  uint64_t w =
+      atomic_load_explicit(arts_db_sync_outstanding, memory_order_acquire);
   if (ARTS_DB_SYNC_OPEN(w) == 0u) {
     return;
   }
@@ -357,7 +385,8 @@ unsigned int arts_db_sync_debug_check(void) {
     return 0u;
   }
   /* Every other thread stopped: the state's load carries its value only. */
-  uint64_t w = atomic_load_explicit(&place.made_open, memory_order_relaxed);
+  uint64_t w =
+      atomic_load_explicit(arts_db_sync_outstanding, memory_order_relaxed);
   arts_shared_ptr_t h = arts_shared_slot_load(&place.newest);
   unsigned int viol = ARTS_DB_SYNC_OPEN(w) != 0u || h != NULL ? 1u : 0u;
   if (viol != 0u) {
@@ -377,7 +406,7 @@ unsigned int arts_db_sync_debug_check(void) {
 
 #else /* !ARTS_DB_SYNC_MARKS */
 
-void arts_db_sync_before_store(arts_guid_t db) {
+void arts_db_sync_before_store_call(arts_guid_t db) {
 #ifndef NDEBUG
   if (arts_current_edt != NULL && !arts_db_held_for_write(db)) {
     ARTS_ERROR("arts_db_sync_before_store: the calling EDT does not hold the "
@@ -388,6 +417,6 @@ void arts_db_sync_before_store(arts_guid_t db) {
   (void)db;
 }
 
-void arts_db_sync_after_load(void) {}
+void arts_db_sync_after_load_call(void) {}
 
 #endif /* ARTS_DB_SYNC_MARKS */
